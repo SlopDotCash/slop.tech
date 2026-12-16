@@ -1869,6 +1869,82 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
     const proposal = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", review, ids.make("IdemKey")), "review all actions together")
     try same([proposal.buildState.requirements, proposal.buildState.apiChecks], [planText, [...firstChecks, ...addedChecks]])
     try same(try head(garden.repo, "thread/" + review.thread), undefined)
+    const handlers = {
+      "POST /api/join": { access: "public", javascriptBody: `const row = await one("INSERT INTO members DEFAULT VALUES RETURNING id")
+return signIn(row.id, row)` },
+      "GET /api/session": { access: "member", javascriptBody: `return json({ id: userId })` },
+      "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name FROM plants ORDER BY id"))` },
+      "POST /api/plants": { access: "member", javascriptBody: `if (!body.name?.trim()) return empty(400)
+return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id, name", body.name.trim(), userId), 201)` },
+      "DELETE /api/plants/:id": { access: "member", javascriptBody: `const removed = await run("DELETE FROM plants WHERE id = ? AND owner = ?", params.id, userId)
+return empty(removed.changes ? 204 : 403)` },
+    }
+    const initialSql = `CREATE TABLE members (id INTEGER PRIMARY KEY);
+CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL);`
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "routes", input: { handlers, initialSql } },
+      { kind: "tool_use", name: "write", input: { sourceCode: `import { useEffect, useState } from "react"
+export default function App() {
+  const [plants, setPlants] = useState<{ id: number, name: string }[]>([])
+  const [name, setName] = useState("")
+  const [ready, setReady] = useState(false)
+  async function load() { setPlants(await (await fetch("/api/plants")).json()) }
+  useEffect(() => { void load() }, [])
+  return <main>
+    <button onClick={async () => setReady((await fetch("/api/join", { method: "POST" })).ok)}>Join</button>
+    <input id="plant" value={name} onChange={event => setName(event.target.value)} />
+    <button disabled={!ready || !name.trim()} onClick={async () => {
+      await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
+      await load()
+    }}>Save</button>{plants.map(plant => <p key={plant.id}>{plant.name}</p>)}
+  </main>
+}` } },
+      { kind: "tool_use", name: "write", input: { sourceCode: `import assert from "node:assert/strict"
+export default async function check(request, site) {
+  const first = request.session()
+  const second = request.session()
+  const join = { method: "POST" }
+  assert.equal((await request("/api/session")).status, 401)
+  assert.equal((await first("/api/join", join)).status, 201)
+  assert.equal((await second("/api/join", join)).status, 201)
+  const a = await first("/api/session")
+  const b = await second("/api/session")
+  assert.equal(a.status, 200)
+  assert.notEqual((await a.json()).id, (await b.json()).id)
+  const post = name => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) })
+  assert.equal((await first("/api/plants", post(" "))).status, 400)
+  const saved = await first("/api/plants", post("Rose"))
+  assert.equal(saved.status, 201)
+  const { id } = await saved.json()
+  const remove = { method: "DELETE" }
+  assert.equal((await second("/api/plants/" + id, remove)).status, 403)
+  assert.deepEqual(await (await request("/api/plants")).json(), [{ id, name: "Rose" }])
+  assert.equal((await first("/api/plants/" + id, remove)).status, 204)
+  assert.deepEqual(await (await request("/api/plants")).json(), [])
+  const page = site.page
+  await page.getByRole("button", {name:"Join"}).click()
+  await page.locator("#plant").fill("Fern")
+  await page.getByRole("button", {name:"Save"}).click()
+  await page.getByText("Fern", {exact:true}).waitFor()
+  await page.reload()
+  await page.getByText("Fern", {exact:true}).waitFor()
+  const visitor = await site.open()
+  await visitor.getByText("Fern", {exact:true}).waitFor()
+}` } },
+      submitReview,
+    )
+    try done(try garden.transport.tool("chat_answer", { ...review, approvePlan: true, answer: "Build it", expectedPlan: planText,
+      expectedChecks: [...firstChecks, ...addedChecks] }, ids.make("IdemKey")), "build the shared service")
+    try garden.cells.deliverAll()
+    const service = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", review, ids.make("IdemKey")), "check the submitted service")
+    try same([service.buildState.error, service.buildState.phase, service.buildState.apiChecks], [undefined, "checking", [...firstChecks, ...addedChecks]])
+    const serviceFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + review.thread + "&path=" + path, { headers: repoHeaders }))
+    const serviceRoutes = (try serviceFile(worker)).text
+    for (const [name, handler] of Object.entries(handlers)) try check(serviceRoutes.includes(name) && serviceRoutes.includes(handler.javascriptBody), "keep " + name)
+    try check((try serviceFile("server/session.mjs")).text.includes("crypto.getRandomValues"), "session storage is part of the revision")
+    try check((try serviceFile("server/migrations/0001_schema.sql")).text.endsWith(initialSql), "keep the complete schema")
+    try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
     const draft = { ...review, thread: ids.make("ThreadId") }
     const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "api/plants", status: 200 }] }
     const addition = { title: "Add a plant", requirements: "Reject blank names.", apiChecks: [

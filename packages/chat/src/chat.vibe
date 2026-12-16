@@ -11,6 +11,7 @@ import type {
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
+import { sessionRoutes } from "./session-routes.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
@@ -828,6 +829,11 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
   return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
 }
 
+function plannedRoutes(job: CoordinateJobInput) {
+  const fresh = applicationEntry(job) === "server/index.mjs" && !job.draft?.files.length && !job.previousFiles["src/App.tsx"]
+  return sessionRoutes(fresh, !!job.shared, job.apiChecks)
+}
+
 function sharedForm(job: CoordinateJobInput) {
   const fresh = applicationEntry(job) === "server/check.mjs"
   const controls = fresh ? job.draft?.files.reduce((total, file) => file.path.endsWith(".tsx")
@@ -1272,6 +1278,10 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
     lines.push("Continue this part. Still to write: " + input.draft.remaining.paths.join(", ") + ". Supply the missing modules before moving on.")
     return lines.join("\n\n")
   }
+  if (plannedRoutes(input)) {
+    lines.push("Implement the complete server now. Use the approved method and path keys exactly. The routes tool provides session and database helpers. Use write for a custom Worker only if the app needs more.")
+    return lines.join("\n\n")
+  }
   if (part === "AppBackend") lines.push(
     "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required. Leave the browser journey for its own batch.",
     "Parse JSON into a distinct variable, e.g. const payload = await request.json(). Use payload.field or destructure from payload. Avoid redeclaring the request body as one of its own fields. Keep statements on separate lines.",
@@ -1511,7 +1521,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     if (source && !statement) return { kind: "format" }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
-      byStory: Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined),
+      routes: plannedRoutes(job), byStory: Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined),
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
@@ -1527,7 +1537,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     }
     if (!parsed && reply.call.name === "plan" && job.mode === "Plan") return { kind: "format" }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
-    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
+    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
     return parsed
   }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
@@ -1765,7 +1775,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const form = sharedForm(job)
   return {
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices, storyReview: !!job.draft?.storyReview,
-    byStory: Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined),
+    routes: plannedRoutes(job), byStory: Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined),
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }

@@ -582,6 +582,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   remain read-only. Chat can edit screens, server modules and their tests
   independently in one revision. The agent builds and exercises shared behavior against an
   isolated database and private file storage before a preview is ready.
+  For a new member-based service, the agent can use the approved routes
+  directly to create the handlers, session storage and sign-in support.
+  People should be able to return to their own session without exposing
+  their data or editing server settings.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working

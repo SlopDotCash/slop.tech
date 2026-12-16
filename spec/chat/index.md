@@ -934,6 +934,29 @@ Do not drop records or relax a constraint to make a failing write pass.
 Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any
 connections that the project still needs.
+For a new shared app with permissions, the agent can write a JSON API
+by supplying the SQLite schema and one handler for each distinct method
+and path in the approved plan. Keep each success and refusal in the plan
+and the checker. Build the route table only from those approved pairs.
+Handle literal paths before parameterized paths and pass real values for
+named segments. No handler may be missing, added or ambiguous. Offer
+this for a single batch of two to twelve operations. Larger applications,
+imports, additional services and different protocols still have full
+Worker and module writes. Keep this choice out of the designer’s way.
+
+Supply the handlers with bound database queries and the verified member
+ID, or no ID for a guest. Check membership before invoking a member
+handler. Ownership still has to be checked against saved records, and
+the server decides who created them. The join or login handler must
+establish the identity before starting a session. Never take a user ID
+or reusable secret supplied by a visitor as proof of identity. Keep the
+session out of URLs and response bodies. Issue a fresh random host-only
+Secure, HttpOnly cookie on sign-in. Store only its digest, member ID and
+expiration in this app’s own database. Expire it on the server, replace
+the previous session on sign-in and revoke it on sign-out. Keep sessions
+separate for each visitor. Review the generated routing, session, schema
+and handler files in the same revision as the interface and check them
+through the actual Worker and browser before preview.
 Keep sign-in usable in a private preview. Use same-origin requests so
 the browser can present preview access to Dispatch. Use the app's own
 token or declare a secure host cookie for the app session. For imports,
@@ -1171,6 +1194,22 @@ pure def singleFormInput(controls: int): bool = controls == 1
 pure def lawSingleInputOmitsExtras(controls: int): bool =
   (singleFormInput(controls) implies controls == 1) and singleFormInput(1) and
   not(singleFormInput(0)) and not(singleFormInput(2))
+
+pure def offerSessionRoutes(firstWorker: bool, shared: bool, restricted: bool, routes: int, distinct: bool): bool =
+  firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct
+
+pure def lawSessionRoutesUsePlan(firstWorker: bool, shared: bool, restricted: bool, routes: int, distinct: bool): bool =
+  (offerSessionRoutes(firstWorker, shared, restricted, routes, distinct) implies
+    (firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct)) and
+  offerSessionRoutes(true, true, true, 4, true) and not(offerSessionRoutes(false, true, true, 4, true))
+
+pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
+  2 <= planned and planned <= 12 and planned == provided and matches and parses
+
+pure def lawRequireAllHandlers(planned: int, provided: int, matches: bool, parses: bool): bool =
+  (sessionHandlersComplete(planned, provided, matches, parses) implies
+    (2 <= planned and planned <= 12 and planned == provided and matches and parses)) and
+  sessionHandlersComplete(3, 3, true, true) and not(sessionHandlersComplete(3, 2, true, true))
 
 pure def offerSharedLoader(code: str, screen: bool, sameCall: bool, isolated: bool, parses: bool): bool =
   (code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses
