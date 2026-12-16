@@ -243,7 +243,10 @@ copied files to draft the plan. Keep the import check separate from the
 first change. A passed import cannot verify that change, or the reverse.
 Show an import problem and the next retry in both Chat and Build.
 Treat a repository mentioned in an ordinary brief as a reference unless
-the builder explicitly chose to import it.
+the builder explicitly chose to import it. Only a repository import
+replaces thread progress with the steps for copying and setting up
+that repository. Keep the current build steps available when starting
+from an ordinary prompt.
 
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
