@@ -72,7 +72,7 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     const frames = try Fiber.join(plan)
     try same(frames[1]?.rows, [{
       kind: "section", id: section, title: "Checkout", body, version: editedPrd.state.prdVersion,
-      stories: [1, 2].map((id) => ({ spec: section, story: String(id), title: `Story ${id}`, drift: "prd", specVersion: 1, rules: [] })),
+      stories: [1, 2].map((id) => ({ story: String(id), title: `Story ${id}`, drift: "prd", specVersion: 1, rules: [] })),
     }])
     try cells.crash(projectCell)
     const stale = transport.tool("prd_editPrd", { ...base, expectedVersion, body: "Overwrite from a stale tab" }, ids.make("IdemKey")) catch (why) => why
@@ -143,7 +143,7 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     const relinked = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
     try same(relinked[0]?.rows, [{
       kind: "section", id: section, title: section, body: restored.body, version: restored.state.prdVersion,
-      stories: stories.map((story) => ({ ...story, spec: section, title: `Story ${story.story}`, drift: "prd", rules: [] })),
+      stories: stories.map((story) => ({ ...story, title: `Story ${story.story}`, drift: "prd", rules: [] })),
     }])
 
     const previous = { ...threadCell, thread: second }

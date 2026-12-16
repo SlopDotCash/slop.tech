@@ -166,6 +166,7 @@ function makeServer(options: ServerOptions = {}) {
               ],
             },
             { spec: "payments", story: "s5", title: "Extend a booking", drift: "spec", specVersion: 2, rules: [] },
+            { story: "1", title: "Story 1", drift: "prd", specVersion: 1, rules: [] },
           ],
         },
         {
@@ -582,6 +583,7 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
 
   const update = mountApp("/tidewater/harbor/prd/deposits?story=s5")
   await update.shows("Extend a booking")
+  await update.shows("spec/payments/index.md · s5")
   await update.shows("No rule results")
   assert.isNull(document.querySelector('ul[aria-label="Rules of Extend a booking"]'))
   assert.isNull(document.querySelector('[aria-label="0 proved, 0 tested, 0 failing, 0 unchecked"]'))
@@ -593,6 +595,14 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   const target = { org: "tidewater", project: "harbor", section: "deposits", id: 5, expectedVersion: 7, expectedSpecVersion: 2 }
   await waitForUi(() => assert.deepEqual(update.server.toolCalls.find((c) => c.tool === "prd_catchUpPrd")?.input, { ...target, body }))
   await update.close()
+
+  const unlinked = mountApp("/tidewater/harbor/prd/deposits?story=1")
+  await unlinked.shows("Story 1")
+  await unlinked.shows("No rule results")
+  assert.notInclude(unlinked.text(), "spec/")
+  clickByText("Update story")
+  await waitForUi(() => assert.isTrue(unlinked.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 1)))
+  await unlinked.close()
 })
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {

@@ -39,7 +39,7 @@ const RuleSchema = Schema.Struct({
 })
 
 const StorySchema = Schema.Struct({
-  spec: Schema.String,
+  spec: Schema.optional(Schema.NonEmptyString),
   story: Schema.String,
   title: Schema.String,
   drift: Drift,
@@ -140,7 +140,7 @@ function StoryItem({ story, open, href, children }: { readonly story: StoryRow; 
           </li>
         ))}
       </ul> : <p className="text-sm text-muted-foreground">No rule results</p>}
-      {open ? <span className="font-mono text-xs break-all text-muted-foreground">spec/{story.spec}/index.md · {story.story}</span> : null}
+      {open && story.spec ? <span className="font-mono text-xs break-all text-muted-foreground">spec/{story.spec}/index.md · {story.story}</span> : null}
       {children}
     </article>
   )
@@ -360,7 +360,7 @@ function SectionCard(props: SectionProps) {
             const focus = { section: section.id, story: story.story }
             const actionable = canBuild && !editing && /^s?\d+$/.test(story.story) && Number.isSafeInteger(Number(story.story.replace(/^s/, "")))
             return (
-              <StoryItem key={`${story.spec}:${story.story}`} story={story} open={current} href={planLink(where, section.id, story.story)}>
+              <StoryItem key={`${story.spec ?? ""}:${story.story}`} story={story} open={current} href={planLink(where, section.id, story.story)}>
                 {story.drift !== "ok" && actionable ? (
                   <div className="flex flex-wrap items-center gap-3 text-sm">
                     {story.thread ? <Link to={to.spine(where.org, projectId, "chat", story.thread, focus)}>Open thread</Link>

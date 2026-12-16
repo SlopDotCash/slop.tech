@@ -137,7 +137,7 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
         stories: state.stories.map((story) => {
           const active = handoffs.find((sent) => sent.id === story && sent.version === state.prdVersion && Prd.canCatchUpStory(state, story))
           return {
-            ...versioned(story), spec: id, title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
+            ...versioned(story), title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
             ...(active ? { thread: active.thread } : {}),
           }
         }),

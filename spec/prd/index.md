@@ -254,7 +254,8 @@ pure def sometimesOneStoryLeftBehind(s: Section): bool =
 
 The PRD shows each story under the section it implements, so following a
 link from a section opens its stories, and following one from a story opens
-its section.
+its section. Show a story’s specification path only when the story names
+its source. A section identifier alone cannot locate a file.
 
 A proposed plan has an editable source in the conversation. The full PRD
 shows that text, including each screen, service, state transition, permission,
