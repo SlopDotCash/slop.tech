@@ -10,6 +10,7 @@ import { canDescribeWorkflow, specializedGuide, workflowTool, workflowFiles, wor
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { entryStoryReady, closingAnchor, offerClaimRecovery, offerImportExtension, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, mayExtendStories, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { literalField } from "./literal-field.ts"
 import { submittedField, protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -906,7 +907,7 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
       const source = files[matched]
-      const field = submittedField(matched, source, focus)
+      const field = submittedField(matched, source, focus) ?? literalField(matched, source, focus)
       const edits = field ? [field] : fieldRepairs(matched, source, focus) ?? []
       edits.push(...explicitImports(matched, files, new Set(paths), [focus, ...(focus.related ?? [])]))
       const calls = new Set<string>()

@@ -151,6 +151,7 @@ ${personal ? "    setSavingFile(false)\n" : ""}  }
       if (signal?.aborted) return
       if (tag && !sameSession) setDrafts({})
       setTag(user.tag)
+      if (user.name) setName("")
       setMember(user.name)
       setExpires(user.expires)
 ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
@@ -160,7 +161,7 @@ ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
       setError(current ? "" : message)
     } catch {
       if (signal?.aborted) return
-      if (!sameSession) clear()
+      if (!sameSession && tag) clear()
       setStale(true)
       setError("Couldn’t get the latest changes. Refresh to try again.")
     } finally {
@@ -225,7 +226,7 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
           <button className={link} disabled={${personal ? "working" : "busy"}} onClick={() => { setBusy(true); void read() }}>Refresh</button>
         </div>
       </header>
-      {!member && !busy && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
+      {!member && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
         event.preventDefault()
         if (name.trim()) void save(plan.join, { [plan.nameField]: name.trim() })
       }}>
