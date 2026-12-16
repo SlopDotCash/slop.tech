@@ -27,6 +27,7 @@ import {
   serverModule,
   startingBuildState,
   unresolvedImport,
+  type CoordinatorContext,
   type DraftImport,
   updateBuildStep,
   type ParsedCodePlan,
@@ -930,6 +931,8 @@ function reviewCorrection(job: CoordinateJobInput) {
   return (issue === "visitor" || issue === "row" || issue === "request") && applicationPart(job) === "AppReview" ? issue : undefined
 }
 
+const reviewSuggestions = "Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
+
 function offeredRepairs(job: CoordinateJobInput) {
   if (reviewCorrection(job)) return []
   if (applicationPart(job) === "AppReview" && !job.draft?.unresolved && !job.draft?.remaining) {
@@ -1193,7 +1196,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       "If the database rejected a conflict key and the plan requires one record per key, keep ON CONFLICT DO NOTHING. DO UPDATE could overwrite the winner. Call build with a summary and files containing one new migration. Use CREATE UNIQUE INDEX index_name ON table_name(column_name) with the actual table and columns from INSERT INTO and ON CONFLICT. Leave JavaScript and assertions unchanged.")
   }
   if (input.mode === "Build" && input.focus === "backend") {
-    if (options.length) lines.push("D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding.")
+    if (options.length) lines.push(reviewSuggestions)
     if (!expected) lines.push("Compare server/check.mjs with the actual routes and approved outcomes. Preserve their coverage.", serverCheckGuide)
     else if (input.alsoMissing?.length) {
       const unresolved = [expected, ...input.alsoMissing.flatMap(position => input.apiChecks?.slice(position - 1, position) ?? [])]
@@ -1257,8 +1260,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       ? disconnectedActions(source).slice(0, 6).map(handler => ({ path, handler })) : [])
     if (unused.length) lines.push("Check these handlers with no callers. Connect required actions to reachable controls, including when there are no records. Use write to correct the screen before submission. " + JSON.stringify(unused.slice(0, 12)))
   }
-  if (part === "AppReview" && options.length) lines.push(
-    "D1 first() returns a single row or null. Unless the query selects a column named results, use build.edits to fix the binding by number. The corrected source returns for review before submission.")
+  if (part === "AppReview" && options.length) lines.push(reviewSuggestions,
+    "Use build.edits to select the fixes by number. The corrected source returns for review before submission.")
   if (part === "AppReview") lines.push(
     "Review the files shown in this batch. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
     "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Check required text rejects whitespace and the tests cover this. For ordered lists, check two different records are in the required order immediately after saving and after reload. Replace guessed IDs or stale state with a fresh GET. Ensure the journey tests each required status including refusals. Use write for corrections. When ready, call build with only a short summary. Never resubmit unchanged source.")
@@ -1620,6 +1623,20 @@ function pendingSummary(summary: string) {
   return tests.test(summary) || claim.test(summary) ? "I prepared the changes for checks." : summary
 }
 
+function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices: boolean, paths?: readonly string[], omitted?: number): CoordinatorContext {
+  const phase = job.draft?.files.length ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
+  const repair = job.testFailure ? "test" : formInsertion(job) ? "form" : typeof job.focus === "string" ? job.focus
+    : !job.focus ? Chat.repairSubmittedCode(committed, !!job.repairs) ? "verification" : undefined
+    : "control" in job.focus ? "control" : "assertion" in job.focus ? "assertion" : "reason" in job.focus ? "test" : "compiler"
+  const part = applicationPart(job)
+  const source = visitSource(job)
+  return {
+    mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
+    observations: Boolean(source && visitChoices(source)),
+    allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
+  }
+}
+
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
   (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
@@ -1780,19 +1797,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options, seed.kind === "ready" ? seed.testExcerpt : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
-      const staged = Boolean(draft?.files.length)
-      const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
-      const repair = job.testFailure ? "test" as const : formInsertion(job) ? "form" as const : typeof job.focus === "string" ? job.focus
-        : !job.focus ? Chat.repairSubmittedCode(base !== null, !!job.repairs) ? "verification" as const : undefined
-        : "control" in job.focus ? "control" as const : "assertion" in job.focus ? "assertion" as const
-        : "reason" in job.focus ? "test" as const : "compiler" as const
-      const part = applicationPart(job)
-      const source = visitSource(job)
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, {
-        observations: Boolean(source && visitChoices(source)),
-        mode: job.mode, phase, committed: base !== null, part, entry: applicationEntry(job, part), repair, choices: options.length > 0,
-        allShown: allSourceShown(job, base !== null, paths, omitted), correction: reviewCorrection(job),
-      }))
+      const context = coordinatorContext(job, base !== null, options.length > 0, paths, omitted)
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, context))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure

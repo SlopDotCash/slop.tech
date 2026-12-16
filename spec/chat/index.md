@@ -533,6 +533,16 @@ and method, and respond on every branch. Use the text value's trim()
 method after a type check. Use the database binding supplied to fetch.
 The first-batch correction still has one try in total.
 
+If a staged Worker still switches on a repeated path, offer one
+group of exact replacements during review. Each path case must
+guard its handler with a literal method of the request and then
+break. Require a final fallback for unmatched requests. Combine
+method and path in the switch and its labels only when every pair
+is unique. Never change the handlers, permissions, storage or
+journey. If the agent selects the correction, show the changed
+Worker for review and check the full revision. Ambiguous cases
+need a custom correction.
+
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
 needs work. Include the Worker and its checks as well as the browser.
@@ -1035,6 +1045,14 @@ pure def lawRouteLabelsWithinSwitch(path: str, route: bool, repeated: bool): boo
   reviewRouteLabel("server/index.mjs", true, true) and
   not(reviewRouteLabel("server/check.mjs", true, true)) and
   not(reviewRouteLabel("server/index.mjs", true, false))
+
+pure def offerMethodRoutes(path: str, cases: int, paths: int, pairs: int): bool =
+  path == "server/index.mjs" and cases <= 12 and 0 < paths and paths < cases and cases == pairs
+
+pure def lawRouteEditsKeepDistinctMethods(path: str, cases: int, paths: int, pairs: int): bool =
+  (offerMethodRoutes(path, cases, paths, pairs) implies
+    (path == "server/index.mjs" and 1 < cases and cases <= 12 and paths < cases and cases == pairs)) and
+  offerMethodRoutes("server/index.mjs", 2, 1, 2) and not(offerMethodRoutes("server/index.mjs", 2, 1, 1))
 
 pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   not(staged) and not(retrying) and

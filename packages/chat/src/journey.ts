@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerMethodRoutes, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -223,6 +223,45 @@ function workerIssue(program: Program, path: string, source: string) {
       const excerpt = source.slice(Math.max(0, offset - 115), offset + 80)
       return { kind: "bindings" as const, diagnostic: "Repeated D1 bind in " + path + " at line " + line(offset) + ". Source (data): " + JSON.stringify(excerpt) }
     }
+  }
+}
+
+/** @throws {never} */
+export function methodRoutes(path: string, source: string) {
+  if (!source.includes("switch")) return
+  try {
+    const entry = parse(source, moduleOptions).body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
+    if (entry?.type !== "ObjectExpression") return
+    const method = entry.properties.find(field => field.type === "Property" && !field.computed &&
+      field.key.type === "Identifier" && field.key.name === "fetch")
+    const handler = method?.type === "Property" && method.value
+    if (!handler || handler.type !== "FunctionExpression" || handler.params[0]?.type !== "Identifier" || handler.params[0].name !== "request") return
+    const node = handler.body.body.find(row => row.type === "SwitchStatement")
+    if (!node || node.discriminant.type !== "Identifier" || node.cases.at(-1)?.test !== null) return
+    const cases = node.cases.slice(0, -1)
+    const paths = new Set<string>()
+    const pairs = new Set<string>()
+    const edits = [{ path, before: source.slice(node.start, node.discriminant.end),
+      after: source.slice(node.start, node.discriminant.start) + 'request.method + " " + ' + node.discriminant.name }]
+    for (const branch of cases) {
+      const label = branch.test
+      const [guard, end] = branch.consequent
+      if (label?.type !== "Literal" || typeof label.value !== "string" || !label.value.startsWith("/api/") ||
+        branch.consequent.length !== 2 || end.type !== "BreakStatement" || end.label ||
+        guard.type !== "IfStatement" || guard.alternate || guard.test.type !== "BinaryExpression") return
+      const { left, operator, right } = guard.test
+      if (operator !== "===" || source.slice(left.start, left.end) !== "request.method" ||
+        right.type !== "Literal" || typeof right.value !== "string" || !/^(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS)$/.test(right.value)) return
+      const pair = right.value + " " + label.value
+      paths.add(label.value)
+      pairs.add(pair)
+      edits.push({ path, before: source.slice(branch.start, guard.test.end),
+        after: source.slice(branch.start, label.start) + JSON.stringify(pair) + source.slice(label.end, guard.test.end) })
+    }
+    if (offerMethodRoutes(path, cases.length, paths.size, pairs.size) &&
+      edits.every(({ before }) => before.length <= 240 && source.indexOf(before) === source.lastIndexOf(before))) return edits
+  } catch {
+    return undefined
   }
 }
 

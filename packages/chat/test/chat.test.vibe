@@ -1836,7 +1836,22 @@ export default { async fetch(request, env) {
   return Response.json(plant, { status: 201 })
 } }`
       const savedRow = source.replace(insert, insert + " RETURNING [id], [name]")
-      const returningRow = scenario === "visitor"
+      const routeSource = `export default { async fetch(request, env) {
+  const pathname = new URL(request.url).pathname
+  switch (pathname) {
+    case "/api/plants": if (request.method === "POST") {
+      const name = await request.text()
+      if (!name.trim()) return new Response(null, { status: 400 })
+      return Response.json(await env.DB.prepare("${insert} RETURNING [id], [name]").bind(name).first(), { status: 201 })
+    } break
+    case "/api/plants": if (request.method === "GET") return Response.json((await env.DB.prepare("SELECT name FROM plants").all()).results); break
+    default: return new Response(null, { status: 404 })
+  }
+} }`
+      const returningRow = scenario === "observe" ? routeSource
+        .replace("switch (pathname)", 'switch (request.method + " " + pathname)')
+        .replace('case "/api/plants"', 'case "POST /api/plants"').replace('case "/api/plants"', 'case "GET /api/plants"')
+        : scenario === "visitor"
         ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
         : savedRow
       const checkSource = automatic
@@ -1881,10 +1896,13 @@ export default { async fetch(request, env) {
           ] },
         }] : []),
         { kind: "tool_use", name: "write", input: { files: [
-          { path: worker, content: visitor || relative ? returningRow : source }, { path: schemaPath, content: schema },
+          { path: worker, content: scenario === "observe" ? routeSource : visitor || relative ? returningRow : source }, { path: schemaPath, content: schema },
           { path: "src/App.tsx", content: 'export default function App() { return <button onClick={() => fetch("/api/plants", {method:"POST",body:"Fern"})}>Save</button> }' },
           { path: checkPath, content: checkSource },
         ] } },
+        ...(scenario === "observe" ? [
+          { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
+        ] : []),
         submitReview,
         ...(relative ? [
           { kind: "tool_use", name: "write", input: { files: [], edits: [

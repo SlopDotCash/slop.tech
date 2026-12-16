@@ -4,7 +4,7 @@ import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
 import { mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, observeInput, requestExpression } from "./journey.ts"
+import { checksOtherPage, methodRoutes, observeInput, requestExpression } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -467,6 +467,9 @@ function rowRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
   const examples: Array<Array<typeof Edit.Type>> = []
   for (const [path, code] of modules) {
     if (!serverModule.test(path)) continue
+    const routes = methodRoutes(path, code)
+    if (routes) examples.push(routes)
+    if (examples.length === 4) return examples
     for (const [before, pattern, name] of code.matchAll(/\bconst\s+(\{\s*results(?:\s*:\s*([a-zA-Z_$][\w$]*))?\s*\})\s*=\s*await\s+env\.DB\.prepare\([^;\n]{1,320}\.first\(\)/g)) {
       if (code.indexOf(before) !== code.lastIndexOf(before)) continue
       examples.push([{ path, before, after: before.replace(pattern, () => name ?? "results") }])
