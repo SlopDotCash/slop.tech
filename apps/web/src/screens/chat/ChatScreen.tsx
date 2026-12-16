@@ -61,8 +61,7 @@ import {
   retryFor,
   modelName,
   projectThreads,
-  backendVerified,
-  failedOutcomes,
+  backendStatus,
   planReady,
   projectStateOf,
   reconcileMessages,
@@ -893,7 +892,7 @@ function useThreadWorkspace(where: Where) {
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
     here, projectId, canBuild, design, build, active, threads, live, goalPhase, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
-    checks, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
+    checks, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
     refreshPreview: () => refreshFrame(where.runtime, hostingOf(where.org, projectId)),
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
     working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
@@ -920,10 +919,10 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const { active, projectId, projectLive, source, checks, checkFrame, revision, branchChanged, preview, failure, working, progress, buildSteps, canBuild, canMerge, go, release } = workspace
   const managed = active.workerGoal !== undefined
   const reviewingPlan = !branchChanged && planReady(active)
-  const problem = branchChanged ? undefined : projectLive?.importError ?? failure
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
-  const unmet = backend && !active.merged ? failedOutcomes(active) : []
+  const { failed: unmet, verified, showFailure } = backendStatus(backend ? active : undefined, workspace.chatLive, checkFrame)
+  const problem = branchChanged ? undefined : projectLive?.importError ?? (backend && active.checksFailed && !showFailure ? undefined : failure)
   const storyFor = unmet.length && active.buildState?.requirements ? storyIndex(outline(active.buildState.requirements)) : undefined
   const first = unmet[0] && storyFor?.(unmet[0].story)
   const linked = first && unmet.every(check => storyFor?.(check.story) === first) ? first : undefined
@@ -976,7 +975,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {branchChanged ? revision && <p>Showing the latest Git push, <code>{revision.slice(0, 12)}</code>. Chat is reviewing a different commit.</p> : context}
         {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={to.spine(where.org, projectId, "prd", active.id,
           linked ? { section: linked.section.id, story: linked.story.id } : undefined)}>
-          {unmet.length > 1 ? `Review ${unmet.length} failed checks in Plan` : unmet.length ? "Review failed check in Plan" : `${backend} ${checkFrame.kind === "value" && !checkFrame.refreshing && backendVerified(active, checkFrame.value) ? "passed " : ""}backend ${backend === 1 ? "check" : "checks"} in Plan`}
+          {unmet.length > 1 ? `Review ${unmet.length} failed checks in Plan` : unmet.length ? "Review failed check in Plan" : `${backend} ${verified ? "passed " : ""}backend ${backend === 1 ? "check" : "checks"} in Plan`}
         </Link> : null}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {access ? <ConnectionRequest request={access} /> : problem ? <Alert variant="destructive">{problem}</Alert> : null}
