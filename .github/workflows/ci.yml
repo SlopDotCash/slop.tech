@@ -24,17 +24,20 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - &root_node
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - name: Check generation exclusions and locate pnpm store
+      - &root_store
+        name: Check generation exclusions and locate pnpm store
         id: store
         run: |
           jq -e '.spec.exclude | index("product") != null' vibestack.json
           echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
           echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v6
+      - &root_packages
+        uses: actions/cache/restore@v6
         id: packages
         with:
           path: ${{ steps.store.outputs.path }}
@@ -68,7 +71,9 @@ jobs:
             .spec-cache/types-*.json.zst
             .spec-cache/traces-*.json.zst
           key: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-${{ github.sha }}
-          restore-keys: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-
+          restore-keys: |
+            stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-
+            stages-root-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache/restore@v6
         id: workspace
         with:
@@ -134,16 +139,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
+      - *root_node
+      - *root_store
+      - *root_packages
       - run: pnpm install --frozen-lockfile
+      - name: Identify the installed Playwright release
+        id: playwright
+        run: node -p '"version=" + require("playwright/package.json").version' >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
-          key: studio-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: studio-browser-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+          restore-keys: studio-browser-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm exec playwright install chromium --only-shell
       - name: Walk the committed Studio prototype
         run: pnpm exec node prototype/journeys.mjs
@@ -209,7 +216,9 @@ jobs:
             design-first/.spec-cache/types-*.json.zst
             design-first/.spec-cache/traces-*.json.zst
           key: stages-draft-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/pnpm-workspace.yaml', 'design-first/tsconfig.base.json', 'design-first/vibestack.json') }}-${{ steps.store.outputs.tree }}
-          restore-keys: stages-draft-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/pnpm-workspace.yaml', 'design-first/tsconfig.base.json', 'design-first/vibestack.json') }}-
+          restore-keys: |
+            stages-draft-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/pnpm-workspace.yaml', 'design-first/tsconfig.base.json', 'design-first/vibestack.json') }}-
+            stages-draft-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache/restore@v6
         id: workspace
         with:
