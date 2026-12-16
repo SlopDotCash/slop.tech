@@ -353,11 +353,16 @@ pure def stepOnlyABuilderPublishes(before: App, via: str, after: App): bool =
 
 ### A version is published, a newer one replaces it, and the person goes back
 
+A newer preview alone does not count. A later version must have been released.
+
 ```quint
-pure def sometimesWentBack(a: App): bool = a.online and a.published > 0 and a.published < a.preview and a.previous == 0
+pure def sometimesWentBack(a: App): bool =
+  a.online and a.published > 0 and a.published < a.preview and a.previous == 0 and
+  a.released.some(version => version > a.published)
 
 pure val eval_witness_sometimesWentBack = (
   ("passMainChecks", "build-1/main-0", Owner), ("publish", Owner), ("passMainChecks", "build-1/main-0", Owner), ("publish", Editor),
+  ("stopPublishing", Editor), ("republish", Editor),
   ("goBack", Editor)
 )
 ```
@@ -366,6 +371,12 @@ pure val eval_witness_sometimesWentBack = (
 
 ```quint
 pure def sometimesStopped(a: App): bool = a.published > 0 and not(a.online)
+
+pure val eval_witness_sometimesStopped = (
+  ("passMainChecks", "build-1/main-0", Owner), ("publish", Owner),
+  ("passMainChecks", "", Owner), ("publish", Editor),
+  ("restoreRelease", 1, 2, Editor), ("stopPublishing", Editor)
+)
 ```
 
 ## Story: Keep the app up

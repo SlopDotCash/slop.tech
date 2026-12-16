@@ -488,6 +488,15 @@ pure def canRenewAgain(d: Domain, order: str, person: str, by: Sender): bool =
 pure def renewAgain(d: Domain, order: str, person: str, by: Sender): Domain =
   { ...d, order: order, renewalFailed: false, renews: true, asking: true }
 
+pure val eval_witness_canRenewAgain = (
+  ("buy", "www.shop.example", "shop.example", "o1/p1", "per_1", "ord_1", 1200, Owner),
+  ("priced", Platform),
+  ("paid", "ord_1", { name: "Ada Lovelace", email: "ada@example.com", phone: "+44.2071234567", street: "1 High St", city: "London", region: "London", postcode: "N1 1AA", country: "GB" }, Billing),
+  ("registered", 31536000000, Platform),
+  ("renew", "ord_2", 31104000000, Platform), ("notQuoted", Platform),
+  ("renewAgain", "ord_3", "per_1", Owner)
+)
+
 pure def canQuoted(d: Domain, price: int, by: Sender): bool = by == Platform and d.asking and price > 0
 pure def quoted(d: Domain, price: int, by: Sender): Domain =
   if (d.order != "" and not(d.renews)) { ...d, price: price, asking: false, order: "" }
