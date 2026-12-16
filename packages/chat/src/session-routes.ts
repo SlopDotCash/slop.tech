@@ -14,6 +14,7 @@ const Handler = Schema.Struct({
   }),
 })
 const Personal = Schema.Struct({ privateFile: Schema.Literal(true) })
+const Remove = Schema.Struct({ removeOwn: Schema.Literal(true) })
 const FileChoice = Schema.Union([Handler, Personal])
 const args = "{ body, params, query, userId, signIn, signOut, one, all, run, json, empty }"
 const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT NULL, expires INTEGER NOT NULL);\n" +
@@ -24,6 +25,7 @@ export interface SessionRoute {
   readonly conflict: boolean
   readonly member?: boolean
   readonly removal?: readonly string[]
+  readonly owned?: { readonly table: string; readonly fields: readonly string[]; readonly owner: string; readonly body: string }
 }
 
 export interface SessionBatch {
@@ -98,8 +100,14 @@ export const routesGuide = [
 
 /** @throws {never} */
 export function routesTool({ routes, personal, append }: SessionBatch) {
-  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name, member }) => {
-    if (append && member) return [name, Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })]
+  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name, member, owned }) => {
+    if (append && member) {
+      const custom = Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })
+      return [name, !owned ? custom : Schema.Union([Remove.annotate({
+        description: "Remove exactly one record in " + owned.table + " by " + owned.fields.join(" and ") +
+          " if " + owned.owner + " matches the signed-in member. Return 204 or 401, 403 or 404.",
+      }), custom])]
+    }
     const file = personal?.get(name)
     return [name, !file ? Handler : !file.prior ? FileChoice : file.selected ? Personal : Handler]
   })))
@@ -126,7 +134,9 @@ function parseHandler(code: string) {
 }
 
 function handlerSource(route: SessionRoute, input: unknown) {
-  const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
+  const handler = route.owned && Option.isSome(Schema.decodeUnknownOption(Remove)(input, strict))
+    ? { access: "member", javascriptBody: route.owned.body }
+    : Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
   if (!handler || !addedAccess(!!route.member, handler.access === "member")) return
   let code = handler.javascriptBody.trim()
   let program = parseHandler(code)

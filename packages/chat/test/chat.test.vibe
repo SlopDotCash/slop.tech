@@ -2470,7 +2470,9 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
         { kind: "tool_use", name: "amend", input: { stories: [{ title: "Discuss", add: removeNote,
           apiChecks: extraChecks.map(({ method, path, status }) => ({ method, path, status })) }] } },
         owner ? remove('await run("DELETE FROM replies WHERE id = ?", params.replyId); return empty(204)') : remove(operation, "public"),
-        remove(operation),
+        owner ? remove(operation) : { kind: "tool_use", name: "routes", input: {
+          handlers: { [method]: { removeOwn: true } }, screen: "update",
+        } },
         { kind: "tool_use", name: "write", input: { edits: [{ before, after: before + control }] } },
         { kind: "tool_use", name: "write", input: { api, browser } },
         submitReview,
@@ -2493,7 +2495,8 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
         journey.includes("await remove(writer.client)"), "append to the approved checks and keep the new browser control in scope")
       const service = (try requestFile(worker)).text
       try check(service.startsWith(revisedWorker.slice(0, revisedWorker.lastIndexOf("export default service("))) &&
-        service.includes(operation), "keep existing service actions and apply only the conditional deletion")
+        (owner ? service.includes(operation) : service.includes("WHERE entry = ? AND id = ? AND member = ?")),
+        "keep existing service actions and apply only the conditional deletion")
       try Effect.tryPromise(() => verifyEntries(service, sessions, sessionTables + "\n" + requestTables, actor, size, true))
     }
     const polls = { ...review, thread: ids.make("ThreadId") }

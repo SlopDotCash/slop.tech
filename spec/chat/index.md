@@ -476,6 +476,17 @@ once, only one can delete the record. Reject a blind delete even after
 a successful ownership read. The generated service must still pass
 the approved checks with real requests.
 
+When a member deletes their own record, the agent may select a
+conditional removal derived from one table. Require a numeric primary
+key, one reference to the member, an exact resource name, the parent
+reference for a nested URL and all four outcomes (204, 401, 403, 404).
+Read the migration files that belong to this Worker. Decline this
+shortcut for ambiguous names, later schema changes or a custom policy.
+Do not use the request body as the caller. Refuse a noncanonical or
+missing identifier. Existing rights, sign-in and storage stay in place.
+New reply tables must not reuse deleted identifiers. A stale control
+must never remove a subsequent reply.
+
 After adding the operation, automatically return for the affected screen
 and the service and browser checks. A backend-only change can keep its
 existing screen. The agent can ask to see more code. Preserve prior
@@ -1963,6 +1974,19 @@ pure def lawRequireAllAddedHandlers(planned: int, submitted: int, valid: bool): 
     (1 <= planned and planned <= 12 and submitted == planned and valid)) and
   completeAddedActions(1, 1, true) and not(completeAddedActions(2, 1, true)) and
   not(completeAddedActions(1, 2, true))
+
+pure def offerRowRemoval(statuses: bool, tables: int, primaryId: bool, owners: int, parents: int,
+    parameters: int, unmodified: bool): bool =
+  statuses and tables == 1 and primaryId and owners == 1 and unmodified and
+  ((parameters == 1 and parents == 0) or (parameters == 2 and parents == 1))
+
+pure def lawInferOneOwnedRow(tables: int, owners: int, parents: int, parameters: int, unmodified: bool): bool =
+  (offerRowRemoval(true, tables, true, owners, parents, parameters, unmodified) implies
+    (tables == 1 and owners == 1 and unmodified and parameters >= 1 and
+      parameters <= 2 and parents == parameters - 1)) and
+  offerRowRemoval(true, 1, true, 1, 1, 2, true) and
+  not(offerRowRemoval(false, 1, true, 1, 1, 2, true)) and
+  not(offerRowRemoval(true, 1, false, 1, 1, 2, true))
 
 pure def checkMemberDeletion(deleting: bool, signedIn: bool, forbidden: bool, missing: bool, keyCount: int): bool =
   deleting and signedIn and forbidden and missing and keyCount > 0

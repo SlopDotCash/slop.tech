@@ -3,7 +3,7 @@ import type { entryBindings } from "./planned-services.ts"
 
 type Actions = ReturnType<typeof entryBindings>
 
-const replies = `CREATE TABLE replies (id INTEGER PRIMARY KEY, entry INTEGER NOT NULL REFERENCES records(id), member INTEGER NOT NULL REFERENCES members(id), text TEXT NOT NULL);
+const replies = `CREATE TABLE replies (id INTEGER PRIMARY KEY AUTOINCREMENT, entry INTEGER NOT NULL REFERENCES records(id), member INTEGER NOT NULL REFERENCES members(id), text TEXT NOT NULL);
 CREATE INDEX replies_by_entry ON replies(entry, id);
 `
 const marks = `CREATE TABLE marks (entry INTEGER NOT NULL REFERENCES records(id), member INTEGER NOT NULL REFERENCES members(id), PRIMARY KEY(entry, member));

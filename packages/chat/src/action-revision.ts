@@ -3,7 +3,7 @@ import { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
 import { matchesService } from "./workflow.ts"
-import { checkMemberDeletion, extendService } from "../gen/chat.ts"
+import { checkMemberDeletion, extendService, offerRowRemoval } from "../gen/chat.ts"
 import { extensionPoint, type SessionBatch } from "./session-routes.ts"
 
 export interface ActionRevision {
@@ -59,14 +59,55 @@ export function actionRevision(approved: boolean, files: Source, paths: readonly
   return { worker, screen, journey, offset, checks: added }
 }
 
+function ownedRow(action: string, params: readonly string[], outcomes: readonly Check[], migrations: readonly string[]) {
+  const parts = action.split("/")
+  const table = parts.at(-2)
+  const parent = params.length === 2 ? parts[2] : undefined
+  if (parts[1] !== "api" || parts.length !== 2 + params.length * 2 || !table || !/^[a-z][a-z0-9_]*$/.test(table) ||
+    parts.at(-1) !== ":" + params.at(-1) || parent && parts[3] !== ":" + params[0] ||
+    params.some(key => !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key))) return
+  const statements = migrations.flatMap(source => source.split(";").map(sql => sql.trim())).filter(Boolean)
+  const definitions = statements.flatMap(sql => {
+    const match = /^CREATE\s+TABLE\s+(\w+)\s*\((.+)\)$/is.exec(sql)
+    return match?.[1] === table ? [match[2]] : []
+  })
+  const columns = (definitions[0] ?? "").split(",").map(column => column.trim())
+  const primary = columns.some(column => /^id INTEGER PRIMARY KEY(?: AUTOINCREMENT)?$/i.test(column))
+  const references = columns.flatMap(column => {
+    const match = /^([a-z][a-z0-9_]*) INTEGER NOT NULL REFERENCES ([a-z][a-z0-9_]*)\(id\)$/i.exec(column)
+    return match ? [{ field: match[1], table: match[2] }] : []
+  })
+  const owners = references.filter(ref => ref.table === "members")
+  const parents = references.filter(ref => ref.table !== "members")
+  const stable = statements.every(sql => /^CREATE\s+(?:(?:UNIQUE\s+)?INDEX|TABLE)\s+\w+\s/i.test(sql)) &&
+    (!parent || parents.every(ref => ref.table === parent || ref.field + "s" === parent || ref.field.replace(/y$/, "ie") + "s" === parent))
+  const statuses = new Set(outcomes.map(check => check.status))
+  if (!offerRowRemoval(statuses.size === 4 && [204, 401, 403, 404].every(status => statuses.has(status)), definitions.length,
+    primary, owners.length, parents.length, params.length, stable)) return
+  const owner = owners[0].field
+  const fields = [...parents.map(ref => ref.field), "id"]
+  const where = fields.map(field => field + " = ?").join(" AND ")
+  const values = params.map(key => "params." + key).join(", ")
+  const body = [
+    "if (![" + values + "].every(value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)))) return empty(404)",
+    'const row = await one("SELECT ' + owner + ' FROM ' + table + ' WHERE ' + where + '", ' + values + ')',
+    "if (!row) return empty(404)",
+    "if (row." + owner + " !== userId) return empty(403)",
+    'const result = await run("DELETE FROM ' + table + ' WHERE ' + where + ' AND ' + owner + ' = ?", ' + values + ', userId)',
+    "return result.changes === 1 ? empty(204) : empty(404)",
+  ].join("\n")
+  return { table, fields, owner, body }
+}
+
 /** @throws {never} */
-export function actionBatch(revision: ActionRevision, source: string): SessionBatch {
+export function actionBatch(revision: ActionRevision, source: string, migrations: readonly string[] = []): SessionBatch {
   const { checks, worker, screen, journey, offset } = revision
   const routes = Array.from(Map.groupBy(checks, route), ([name, outcomes]) => {
     const has = (status: number) => outcomes.some(check => check.status === status)
     const params = name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1))
     const guarded = checkMemberDeletion(name.startsWith("DELETE "), has(401), has(403), has(404), params.length)
-    return { name, conflict: has(409), member: has(401), removal: guarded ? params : undefined }
+    const owned = guarded ? ownedRow(name, params, outcomes, migrations) : undefined
+    return { name, conflict: has(409), member: has(401), removal: guarded ? params : undefined, owned }
   })
   return { index: 0, routes, modules: [], checks, append: { worker, screen, journey, offset, source } }
 }

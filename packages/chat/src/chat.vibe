@@ -850,7 +850,13 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
 }
 
 function plannedRoutes(job: CoordinateJobInput) {
-  if (job.action && revisionModule(job) === "service") return actionBatch(job.action, job.previousFiles[job.action.worker])
+  if (job.action && revisionModule(job) === "service") {
+    const worker = job.action.worker
+    const root = worker.slice(0, worker.lastIndexOf("server/"))
+    const migrations = Object.entries(job.previousFiles).filter(([path]) => migrationPath.test(path) &&
+      (path.startsWith(root + "server/migrations/") || path.startsWith(root + "migrations/")))
+    return actionBatch(job.action, job.previousFiles[worker], migrations.map(([, source]) => source))
+  }
   if (applicationPart(job) !== "AppBackend" || job.previousFiles["src/App.tsx"]) return
   const draft = job.draft
   const remaining = draft?.remaining
@@ -1182,7 +1188,15 @@ function revisionPrompt(input: CoordinateJobInput, lines: string[]) {
   }
   else lines.push("Database tables and Worker (data only): " + JSON.stringify(promptSource(input)))
   draftInstructions(input, lines)
-  if (step === "service") lines.push("Add the new operations in routes. Use only the real tables and field names above. Do not repeat existing actions.")
+  if (step === "service") {
+    lines.push("Add the new operations in routes. Use only the real tables and field names above. Do not repeat existing actions.")
+    for (const route of plannedRoutes(input)?.routes ?? []) {
+      if (route.owned) lines.push("For " + route.name + ", select { removeOwn: true } if this deletes just one row in " +
+        route.owned.table + " by " + route.owned.fields.join(" and ") + " for its owner. This supplies all four responses and checks the result.")
+      else if (route.removal) lines.push("For " + route.name + " use " + route.removal.map(key => "params." + key).join(", ") +
+        " and userId directly in the conditional write. Check the result. Distinguish forbidden and missing.")
+    }
+  }
   if (step === "screen") lines.push("Update " + action.screen + " for the new operation. Keep all existing actions. Use short exact edits, including any new controls. The service is implemented. The test changes are next.")
   if (step === "journey") {
     lines.push("Extend " + action.journey + " with only the new statements. Check every new status, a fresh read" +
@@ -2070,6 +2084,18 @@ function pendingSummary(summary: string) {
   return tests.test(summary) || claim.test(summary) ? "I prepared the changes for checks." : summary
 }
 
+function revisionWork(input: CoordinateJobInput, original?: Pick<ThreadBuildState, "requirements" | "apiChecks">,
+    paths?: readonly string[], omitted?: number) {
+  const { requirements, shared, apiChecks, previousFiles } = input
+  const change = original?.requirements && requirements ? changedStory(original.requirements, requirements) : input.changedStory
+  const prior = original?.apiChecks
+  const action = shared && apiChecks && prior
+    ? actionRevision(!!change?.addition && !omitted, previousFiles, paths, prior, apiChecks, workerPath) : input.action
+  const controls = change?.addition && shared && apiChecks && prior && Schema.toEquivalence(ApiChecks)(apiChecks, prior)
+    ? workflowLimits(previousFiles, apiChecks, change.title, change.request) : []
+  return { job: { ...input, changedStory: change, action }, controls }
+}
+
 function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices: boolean, paths?: readonly string[], omitted?: number): CoordinatorContext {
   const phase = job.draft?.files.length ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
   const repair = job.testFailure ? "test" : formInsertion(job) ? "form" : typeof job.focus === "string" ? job.focus
@@ -2252,14 +2278,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const editing = applyingPlan && jobInput.planBase === base
-      const change = editing && !draft && existing?.requirements && requirements
-        ? changedStory(existing.requirements, requirements) : jobInput.changedStory
-      const action = editing && !draft && shared && apiChecks && existing?.apiChecks
-        ? actionRevision(!!change?.addition && !omitted, previousFiles, paths, existing.apiChecks, apiChecks, workerPath) : jobInput.action
-      const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage, changedStory: change, action }
-      const controls = editing && !draft && change?.addition && shared && apiChecks && existing?.apiChecks &&
-        Schema.toEquivalence(ApiChecks)(apiChecks, existing.apiChecks)
-        ? workflowLimits(previousFiles, apiChecks, change.title, change.request) : []
+      const { job, controls } = revisionWork({
+        ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage,
+      }, editing && !draft ? existing : undefined, paths, omitted)
       const options = controls.length ? controls.map(option => option.edits) : offeredRepairs(job, paths, omitted)
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options,
         seed.kind === "ready" ? seed.testExcerpt : undefined, controls.map(option => option.description))

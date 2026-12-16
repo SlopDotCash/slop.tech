@@ -150,14 +150,14 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     const reactions = await Promise.all([apply(other), apply(other)])
     assert.deepEqual(reactions.map(item => item.status), [204, 204])
     const initial = completion ? "Open" : "Posted"
-    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null, more?: { post: string; reply?: string }) {
+    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null, more?: { post: string; reply?: string; replyId?: number }) {
       const list = await send("GET", "entries", cookie)
       assert.deepEqual(await list.json(), [
         ...(more ? [{ id: 3, owner: "Rue", status: initial, text: more.post, assignee: null, replies: [], count: 0, marked: false }] : []),
         { id: 2, owner: "Rue", status: initial, text: "Watering", assignee: null, replies: [], count: 0, marked: false },
         { id: 1, owner: "Ari", status, text: "Seed swap", assignee, count, marked,
           replies: [{ id: 1, author: "Rue", text: "When?" }, { id: 2, author: "Ari", text: "Saturday" },
-            ...(more?.reply !== undefined ? [{ id: 3, author: "Rue", text: more.reply }] : [])] },
+            ...(more?.reply !== undefined ? [{ id: more.replyId ?? 3, author: "Rue", text: more.reply }] : [])] },
       ])
     }
     await read("", 1, false)
@@ -226,7 +226,11 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
         const concurrent = await Promise.all([send("DELETE", target, other), send("DELETE", target, other)])
         assert.deepEqual(concurrent.map(result => result.status).sort(), [204, 404])
         assert.equal((await send("DELETE", target, other)).status, 404)
-        await read("", 1, false, finalStatus, winnerName, { post: action === post ? text : text + "b" })
+        const savedPost = action === post ? text : text + "b"
+        await read("", 1, false, finalStatus, winnerName, { post: savedPost })
+        assert.equal((await send("POST", reply, other, { text: "Fresh" })).status, 201)
+        assert.equal((await send("DELETE", target, other)).status, 404)
+        await read("", 1, false, finalStatus, winnerName, { post: savedPost, reply: "Fresh", replyId: 4 })
       }
     }
   } finally {
