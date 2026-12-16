@@ -82,7 +82,10 @@ VC.model = (() => {
   const sizeAllowed = (id) => planOf().sizes.includes(id);
   const sizeNow = () => size(sizeAllowed(S().ui.size) ? S().ui.size : "normal");
   const blocked = () => (me().suspended ? "Your account is paused, so nothing new starts for now." : "");
-  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.units, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? (p.build.units - p.build.chargedUnits) : 0), 0);
+  const partsNeeded = 4;
+  const settingUp = (p) => p.provisioned < partsNeeded;
+  const setupText = (p) => settingUp(p) ? `Setting up · ${p.provisioned} of ${partsNeeded}` : "";
+  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => !settingUp(p) && x.by === S().meId).reduce((m, x) => m + x.units, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? (p.build.units - p.build.chargedUnits) : 0), 0);
   const billingNow = () => me().plan.now || Date.now();
   const pointLots = (who = me()) => (who.plan.lots || []).filter((lot) => lot.units > 0 && lot.expiresAt > billingNow());
   const spendableLots = (who = me()) => paid(who) ? pointLots(who).filter((lot) => lot.releasesAt <= billingNow()).sort((a, b) => a.expiresAt - b.expiresAt) : [];
@@ -474,7 +477,10 @@ VC.model = (() => {
     commit(p, { kind: "start", text: "started the project", personal: true });
     S().projects.unshift(p);
     openProject(p.id);
-    if (prompt && prompt.trim()) send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "normal" });
+    if (prompt && prompt.trim()) {
+      p.provisioned = 0;
+      send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "normal" });
+    }
     return p;
   };
   const renameProject = (id, name) => { const p = project(id); if (name.trim()) p.name = name.trim(); return p; };
@@ -836,7 +842,7 @@ VC.model = (() => {
   const note = (p, o) => { const m = { id: `m${p.nextId++}`, minutesAgo: 0, chips: [], state: "done", units: 0, rev: null, links: null, suggest: [], ...o }; p.messages.push(m); return m; };
   const begin = (p) => {
     const item = p.sends[0];
-    if (!item || item.plan) return;
+    if (!item || item.plan || settingUp(p)) return;
     item.plan = script(p, item);
     p.messages.find((m) => m.id === item.ask).state = "done";
     item.reply = note(p, { by: "slop", text: item.plan.reply, state: "streaming" }).id;
@@ -854,7 +860,7 @@ VC.model = (() => {
     if (!text && !chips.length) return { error: "empty" };
     if (!canAfford(units)) return { error: "credits", needs: costWords(units), has: creditsLeft() };
     chips.forEach((c) => { c.state = "sending"; });
-    const ask = note(p, { by: s.meId, text, chips: chips.map((c) => ({ label: c.label, text: c.text, by: c.by })), state: p.sends.length ? "waiting" : "done" });
+    const ask = note(p, { by: s.meId, text, chips: chips.map((c) => ({ label: c.label, text: c.text, by: c.by })), state: settingUp(p) || p.sends.length ? "waiting" : "done" });
     const item = { id: `s${p.nextId++}`, by: s.meId, kind, text, story: opts.story || null, chips: chips.map((c) => c.id), size: sizeId, units, secs: 0, of: 3 + Math.min(3, chips.length), draft: opts.text == null, ask: ask.id, reply: null, plan: null };
     if (opts.text == null) p.draft = "";
     p.sends.push(item);
@@ -1187,6 +1193,12 @@ VC.model = (() => {
     let changed = false;
     if (s.ui.flash && (s.ui.flash.secs -= 1) <= 0) { s.ui.flash = null; changed = true; }
     s.projects.forEach((p) => {
+      if (settingUp(p)) {
+        p.provisioned += 1;
+        if (!settingUp(p)) begin(p);
+        changed = true;
+        return;
+      }
       const item = p.sends[0];
       if (item) { item.secs += 1; if (item.secs >= item.of) land(p); changed = changed || p.id === s.ui.project; }
       const open = p.id === s.ui.project;
@@ -1372,7 +1384,7 @@ VC.model = (() => {
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
-    project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
+    project, projects, access, canEdit, mayView, setupText, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,

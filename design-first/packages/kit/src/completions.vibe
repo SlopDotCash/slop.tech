@@ -256,12 +256,19 @@ const unwatched = (_tally: Tally): void!{ readonly retryable: boolean } => Effec
 
 const answerWithin = "8 minutes"
 
-export effect function ask(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched, charge?: CreditOperation): Asked!{ readonly retryable: boolean } {
+type AskFailure = { readonly retryable: boolean; readonly insufficientPoints?: boolean }
+
+export effect function ask(base: string, key: string, attempt: string, model: string, body: Readonly<Record<string, unknown>>, seen: (tally: Tally) => void!{ readonly retryable: boolean } = unwatched, charge?: CreditOperation): Asked!AskFailure {
   const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
   const keyOfAttempt = charge && wallet ? try surplusAttempt(charge.person, `${wallet.source}/${charge.operation}`) : attempt
   const quote = charge === undefined ? undefined : try generationQuote(base, key, model, body)
   if (charge !== undefined && quote) {
-    if (wallet === undefined || !(try wallet.authorize({ ...charge, reserveUnits: quote.reserved })).granted) throw { retryable: false }
+    if (wallet === undefined) throw { retryable: false }
+    const receipt = try wallet.authorize({ ...charge, reserveUnits: quote.reserved })
+    if (!receipt.granted) throw {
+      retryable: false,
+      insufficientPoints: !receipt.final && !receipt.pending && receipt.reserved === 0 && receipt.remaining < quote.reserved,
+    }
   }
   let last = tallyStart
   const watch = (tally: Tally) => effect {

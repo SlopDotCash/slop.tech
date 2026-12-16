@@ -226,7 +226,7 @@ const VC = (() => {
     const here = tab();
     const lit = route().seg === "history" ? state.ui.lastTab || "design" : route().seg;
     const made = p.doc.screens.length > 0;
-    const name = ui.menu("project-name", {
+    const name = m.setupText(p) ? `<span class="clip">${esc(p.name)}</span>` : ui.menu("project-name", {
       kind: "plain pbar-name", align: "left", label: `${p.name}, project menu`,
       button: `<span class="clip">${esc(p.name)}</span>${ui.icon("down", 14)}`,
       items: [

@@ -380,7 +380,8 @@ begins and when the result is accepted. A receipt expires on the
 same schedule as its cache entry even if deleting the bytes failed.
 Only an accepted restore refreshes the receipt's lifetime. Restore
 records installed packages. Model and Proofs record proof results.
-Other stages record build outputs.
+Other stages record build outputs. Each saved receipt sends its verified
+size in bytes to the cache, where only the organization's total is rounded.
 
 ```quint
 import cache as C from "../cache"

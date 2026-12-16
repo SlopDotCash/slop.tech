@@ -101,7 +101,7 @@ pure val cardsValues = Set(List(), List(yoga), List(yoga, menu), List(menu, shop
 
 ### The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu
 
-A project still being set up offers nothing yet. A deleted project offers
+A project still being set up has no card menu. A deleted project offers
 only Restore. The project name's menu offers the same.
 
 ```quint
@@ -944,6 +944,21 @@ and says what it uses and how many points are left. A person who cannot edit
 sees neither the conversation nor the composer, and one line says why. The
 conversation's own rules are in
 [Chat](../chat/), and what a send holds and uses in [Billing](../billing/).
+
+### The owner can queue messages while a project is being set up
+
+The project card and chat show "Setting up · 0 of 4" and count each part as
+it is ready. The owner sees the original prompt, can send more messages and
+can cancel a waiting message. Each says "Waiting for project setup". No
+points are held until the project is active. The project menu stays closed.
+
+```quint
+pure def chatAvailable(access: Access, phase: P::Phase): bool =
+  (phase == P::Provisioning and access == Owner) or actionsOn(access, phase).contains(Rename)
+
+pure def lawSetupChatKeepsTheMenuClosed(access: Access): bool =
+  (chatAvailable(access, P::Provisioning) == (access == Owner)) and actionsOn(access, P::Provisioning).size() == 0
+```
 
 ### Nothing is sent until Send, and only one send at a time waits for the server to take it
 

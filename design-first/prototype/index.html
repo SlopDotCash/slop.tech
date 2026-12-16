@@ -1216,7 +1216,7 @@ const VC = (() => {
     const here = tab();
     const lit = route().seg === "history" ? state.ui.lastTab || "design" : route().seg;
     const made = p.doc.screens.length > 0;
-    const name = ui.menu("project-name", {
+    const name = m.setupText(p) ? `<span class="clip">${esc(p.name)}</span>` : ui.menu("project-name", {
       kind: "plain pbar-name", align: "left", label: `${p.name}, project menu`,
       button: `<span class="clip">${esc(p.name)}</span>${ui.icon("down", 14)}`,
       items: [
@@ -1680,7 +1680,10 @@ VC.model = (() => {
   const sizeAllowed = (id) => planOf().sizes.includes(id);
   const sizeNow = () => size(sizeAllowed(S().ui.size) ? S().ui.size : "normal");
   const blocked = () => (me().suspended ? "Your account is paused, so nothing new starts for now." : "");
-  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.units, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? (p.build.units - p.build.chargedUnits) : 0), 0);
+  const partsNeeded = 4;
+  const settingUp = (p) => p.provisioned < partsNeeded;
+  const setupText = (p) => settingUp(p) ? `Setting up · ${p.provisioned} of ${partsNeeded}` : "";
+  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => !settingUp(p) && x.by === S().meId).reduce((m, x) => m + x.units, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? (p.build.units - p.build.chargedUnits) : 0), 0);
   const billingNow = () => me().plan.now || Date.now();
   const pointLots = (who = me()) => (who.plan.lots || []).filter((lot) => lot.units > 0 && lot.expiresAt > billingNow());
   const spendableLots = (who = me()) => paid(who) ? pointLots(who).filter((lot) => lot.releasesAt <= billingNow()).sort((a, b) => a.expiresAt - b.expiresAt) : [];
@@ -2072,7 +2075,10 @@ VC.model = (() => {
     commit(p, { kind: "start", text: "started the project", personal: true });
     S().projects.unshift(p);
     openProject(p.id);
-    if (prompt && prompt.trim()) send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "normal" });
+    if (prompt && prompt.trim()) {
+      p.provisioned = 0;
+      send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "normal" });
+    }
     return p;
   };
   const renameProject = (id, name) => { const p = project(id); if (name.trim()) p.name = name.trim(); return p; };
@@ -2434,7 +2440,7 @@ VC.model = (() => {
   const note = (p, o) => { const m = { id: `m${p.nextId++}`, minutesAgo: 0, chips: [], state: "done", units: 0, rev: null, links: null, suggest: [], ...o }; p.messages.push(m); return m; };
   const begin = (p) => {
     const item = p.sends[0];
-    if (!item || item.plan) return;
+    if (!item || item.plan || settingUp(p)) return;
     item.plan = script(p, item);
     p.messages.find((m) => m.id === item.ask).state = "done";
     item.reply = note(p, { by: "slop", text: item.plan.reply, state: "streaming" }).id;
@@ -2452,7 +2458,7 @@ VC.model = (() => {
     if (!text && !chips.length) return { error: "empty" };
     if (!canAfford(units)) return { error: "credits", needs: costWords(units), has: creditsLeft() };
     chips.forEach((c) => { c.state = "sending"; });
-    const ask = note(p, { by: s.meId, text, chips: chips.map((c) => ({ label: c.label, text: c.text, by: c.by })), state: p.sends.length ? "waiting" : "done" });
+    const ask = note(p, { by: s.meId, text, chips: chips.map((c) => ({ label: c.label, text: c.text, by: c.by })), state: settingUp(p) || p.sends.length ? "waiting" : "done" });
     const item = { id: `s${p.nextId++}`, by: s.meId, kind, text, story: opts.story || null, chips: chips.map((c) => c.id), size: sizeId, units, secs: 0, of: 3 + Math.min(3, chips.length), draft: opts.text == null, ask: ask.id, reply: null, plan: null };
     if (opts.text == null) p.draft = "";
     p.sends.push(item);
@@ -2785,6 +2791,12 @@ VC.model = (() => {
     let changed = false;
     if (s.ui.flash && (s.ui.flash.secs -= 1) <= 0) { s.ui.flash = null; changed = true; }
     s.projects.forEach((p) => {
+      if (settingUp(p)) {
+        p.provisioned += 1;
+        if (!settingUp(p)) begin(p);
+        changed = true;
+        return;
+      }
       const item = p.sends[0];
       if (item) { item.secs += 1; if (item.secs >= item.of) land(p); changed = changed || p.id === s.ui.project; }
       const open = p.id === s.ui.project;
@@ -2970,7 +2982,7 @@ VC.model = (() => {
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
-    project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
+    project, projects, access, canEdit, mayView, setupText, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
@@ -3596,6 +3608,7 @@ const VC_SEED = VC.model.seed();
     return access === "view" ? "Can view" : access === "edit" ? (model.canEdit(p) ? "Can edit" : "Can edit on a paid plan") : "";
   };
   const mark = (p) => {
+    if (model.setupText(p)) return model.setupText(p);
     if (p.build && p.build.state === "running") return `<span class="pcard-mark"><span class="dot run" aria-hidden="true"></span>Building</span> · about ${ui.plural(model.buildView(p).etaMin, "minute")} left`;
     if (p.notice && !p.notice.seen && mine(p)) return `<span class="pcard-mark"><span class="dot ok" aria-hidden="true"></span>Preview ready</span>`;
     if (p.app && p.app.published && !p.down.app) return `<span class="pcard-mark"><span class="dot ok" aria-hidden="true"></span>Live</span> · ${esc(model.addresses(p).live)}`;
@@ -3615,7 +3628,7 @@ const VC_SEED = VC.model.seed();
     ],
   });
   const card = (p) => {
-    const menu = model.canEdit(p) ? cardMenu(p) : "";
+    const menu = model.canEdit(p) && !model.setupText(p) ? cardMenu(p) : "";
     return `<li class="pcard">
       <button type="button" class="plain pcard-open" data-act="open-project" data-id="${esc(p.id)}" aria-labelledby="pn-${esc(p.id)}" aria-describedby="pm-${esc(p.id)}">${thumb(p)}
         <span class="pcard-text${menu ? " has-menu" : ""}"><strong class="clip" id="pn-${esc(p.id)}">${esc(p.name)}</strong><span class="small quiet clip" id="pm-${esc(p.id)}">${meta(p)}</span></span>
@@ -5400,10 +5413,10 @@ const VC_SEED = VC.model.seed();
     ].join("");
   };
 
-  const asked = (s, msg) => `<li class="msg ask">
+  const asked = (s, p, msg) => `<li class="msg ask">
       <span class="tiny quiet">${esc(who(s, msg.by))} · ${ui.ago(msg.minutesAgo)}</span>
       <div class="msg-bubble">${msg.chips.length ? `<ul class="msg-chips">${msg.chips.map((c) => `<li>${ui.chip({ label: chipLabel(s, c), text: c.text })}</li>`).join("")}</ul>` : ""}${msg.text ? `<p>${esc(msg.text)}</p>` : ""}</div>
-      ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>Runs after the current change</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
+      ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>${m.setupText(p) ? "Waiting for project setup" : "Runs after the current change"}</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
     </li>`;
   const replied = (s, p, msg, last, chain) => {
     if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.units ? `<span class="tiny quiet">${m.creditWords(msg.units)} used</span>` : ""}${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
@@ -5418,7 +5431,7 @@ const VC_SEED = VC.model.seed();
     if (!p.messages.length) return `<div class="chat-thread chat-start"><h2>${made ? "What should change?" : "What is this app for?"}</h2>${ideas(made ? m.SUGGESTIONS.slice(0, 4) : STARTERS)}</div>`;
     const chain = shown(p);
     const lastId = p.messages[p.messages.length - 1].id;
-    return `<ol class="chat-thread" data-stick-bottom="chat-${esc(p.id)}" aria-label="Conversation">${p.messages.map((msg) => (msg.by === "slop" ? replied(s, p, msg, msg.id === lastId, chain) : asked(s, msg))).join("")}</ol>`;
+    return `<ol class="chat-thread" data-stick-bottom="chat-${esc(p.id)}" aria-label="Conversation">${p.messages.map((msg) => (msg.by === "slop" ? replied(s, p, msg, msg.id === lastId, chain) : asked(s, p, msg))).join("")}</ol>`;
   };
 
   const queued = (s, p) => {
@@ -5438,7 +5451,7 @@ const VC_SEED = VC.model.seed();
   };
   const composer = (s, p) => {
     const size = m.sizeNow();
-    const busy = m.sending(p);
+    const busy = !m.setupText(p) && m.sending(p);
     const can = m.canAfford(size.units);
     const held = !can && (m.creditsLeft() + m.creditsHeld()) * m.POINT_UNITS >= size.units;
     const chips = m.queue(p).length;
@@ -5454,7 +5467,7 @@ const VC_SEED = VC.model.seed();
     </div>`;
   };
 
-  VC.pane("chat", { title: "Chat", render: (s, p) => `<div class="chat">${thread(s, p)}${composer(s, p)}</div>` });
+  VC.pane("chat", { title: "Chat", render: (s, p) => `<div class="chat">${m.setupText(p) ? `<div class="small quiet" role="status">${m.setupText(p)}</div>` : ""}${thread(s, p)}${composer(s, p)}</div>` });
 
   const show = (tab) => { VC.state.ui.side = "canvas"; VC.go(`project/${tab}`); };
   VC.on("chat-send", () => {
@@ -5686,7 +5699,7 @@ const VC_SEED = VC.model.seed();
   };
 
   const blank = (s, p, viewer) => (model.sending(p)
-    ? `<div class="canvas"><div class="canvas-stage"><div class="canvas-frame canvas-wait" role="status" aria-busy="true" aria-label="Making your first screens">
+    ? `<div class="canvas"><div class="canvas-stage"><div class="canvas-frame canvas-wait" role="status" aria-busy="true" aria-label="${model.setupText(p) || "Making your first screens"}">
         <div class="wait-bar"><span class="placeholder"></span></div>
         <div class="wait-hero"><div class="stack"><span class="placeholder tall"></span><span class="placeholder tall short"></span><span class="placeholder"></span><span class="placeholder pill"></span></div><div class="wait-photo"></div></div>
       </div></div></div>`
@@ -5731,7 +5744,7 @@ const VC_SEED = VC.model.seed();
     const hint = step ? stepBar(p, step)
       : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>`
       : s.ui.commented ? "" : `<p class="canvas-hint small quiet">To comment on a part${viewer ? "" : " or change it"}, switch to Comment</p>`;
-    const busy = !viewer && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
+    const busy = !viewer && !model.setupText(p) && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
     return `<div class="canvas" data-mode="${mode}">
       <div class="canvas-bar">${viewer ? `<strong class="clip canvas-name">${esc(sc.name)}</strong>` : screenMenu(p, sc)}${busy}${hint}
         <span class="canvas-mode">${ui.seg("ui.mode", [["use", "Use"], ["comment", "Comment"]], { label: "What a click does", act: "design-mode" })}</span></div>

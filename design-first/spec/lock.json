@@ -348,7 +348,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "fe78aceec093",
+        "d1977bbb429b",
         "a15a689da579"
       ],
       "Story: Wire and tool bindings for billing / Internal billing tools accept only authenticated runtime operations": [
@@ -509,39 +509,39 @@
     },
     "spec/cache/index.md": {
       "@document": [
-        "7feb9f49b3fb"
+        "75ad414864ab"
       ],
       "## Story: Never install twice": [
         "6e85f8344a48"
       ],
       "Story: Never install twice / An entry is absent, cached, expired or evicted": [
-        "cfed064e33d3",
-        "3014a2106abb"
+        "e91af4342892",
+        "35e2b6150c1e"
       ],
       "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
         "2230c7289e3d",
         "ccf4afbaeeaa",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Never install twice / What is cached is restored, not produced again": [
         "5f912eea1528",
         "225d7cf75a2e",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Never install twice / Only a cached entry is restored, and a restore counts as a use": [
         "cd53a3fb1840",
         "3577101d65ac",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Never install twice / An entry that exists was written, and its counts are never negative": [
         "e3b0c44298fc",
         "9e4e09ffe328",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Never install twice / One write can serve many restores": [
         "e3b0c44298fc",
         "faf07a7b7bdb",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "## Story: Keep my cache mine": [
         "6aff682f9be1"
@@ -553,42 +553,42 @@
       "Story: Keep my cache mine / slop.tech itself writes only public packages and toolchains, and the project's own runs write every kind": [
         "5bbc33ddf3c9",
         "52820c14aad8",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Keep my cache mine / A writer stores an entry that is not cached, when its content matches its hash and it fits in the quota": [
         "8edc6991575e",
-        "dc1708a8c906",
-        "1dddb6a46067"
+        "12d38fb332df",
+        "540953820fa0"
       ],
       "Story: Keep my cache mine / The project restores its own entries, a check on a merged change only trusted ones, and any other project only shared ones": [
         "8d81fc4019b2",
         "447ddd3129de",
-        "de6bde07cb75"
+        "05cf4b13b0fc"
       ],
       "Story: Keep my cache mine / A shared entry is a public package or toolchain that slop.tech fetched, and nothing else is shared": [
         "e3b0c44298fc",
         "33b6a4d31cce",
-        "b1c1382aca84"
+        "4c14772006f6"
       ],
       "Story: Keep my cache mine / An entry another project restored is shared": [
         "e3b0c44298fc",
         "cde8ccd6b2b8",
-        "de6bde07cb75"
+        "05cf4b13b0fc"
       ],
       "Story: Keep my cache mine / A trusted run's proof result is restored by a later check on a merged change": [
         "e3b0c44298fc",
         "3464647d08eb",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Keep my cache mine / An ordinary run's proof result is restored by a later ordinary run": [
         "e3b0c44298fc",
         "3d3fa90a8b0b",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Keep my cache mine / Another project restores a toolchain slop.tech fetched": [
         "e3b0c44298fc",
         "f0701d81f14c",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "## Story: Forget what nobody uses": [
         "9396079c5efd"
@@ -596,78 +596,78 @@
       "Story: Forget what nobody uses / Build outputs and installed packages are kept 14 days unused, everything else 30": [
         "e3b0c44298fc",
         "cbb40c0e8148",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Forget what nobody uses / Days unused grow with time for a cached entry, and the count stops at the entry's limit": [
         "e3b0c44298fc",
         "7c17cae6c147",
-        "ef82f3d3802c"
+        "391a65f9fe23"
       ],
       "Story: Forget what nobody uses / Only the sweeper expires an entry, and only one unused to its limit": [
         "e3b0c44298fc",
         "8cb3056e3dee",
-        "ef82f3d3802c"
+        "391a65f9fe23"
       ],
       "Story: Forget what nobody uses / An entry unused to its limit is expired, unless it is restored or evicted first": [
         "b455a39a465b",
         "3b13e26ff577",
-        "ef82f3d3802c"
+        "391a65f9fe23"
       ],
       "Story: Forget what nobody uses / An organization holds at most 20 GB: making room for an entry evicts just enough": [
-        "85b9f356a08a",
-        "b4255c47b765",
-        "de6bde07cb75"
+        "2037b09bbe3f",
+        "5ab1920271b2",
+        "05cf4b13b0fc"
       ],
       "Story: Forget what nobody uses / An entry of the project is never larger than the whole quota": [
         "54c725c4f1ad",
-        "e0e7174dd4ea",
-        "9f9b974b0bfb"
+        "4ea3221ed36f",
+        "c0fa2b1ceba5"
       ],
       "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
-        "219d4a9ae537",
-        "4fd39895c6f4",
-        "9f9b974b0bfb"
+        "f9380eb82479",
+        "7639a5dde069",
+        "c0fa2b1ceba5"
       ],
       "Story: Forget what nobody uses / The sweeper evicts an entry only to make room, and only when no other entry has gone unused longer": [
         "c2f5827dfbb4",
-        "fea8dc929093",
-        "9f9b974b0bfb"
+        "5926aaf76ce4",
+        "c0fa2b1ceba5"
       ],
       "Story: Forget what nobody uses / The organization's other entries are stored and expired within the same quota": [
         "bee26423da5c",
-        "4d3a4605a6bf",
-        "9f9b974b0bfb"
+        "646ffffb392f",
+        "c0fa2b1ceba5"
       ],
       "Story: Forget what nobody uses / A cached entry ends only by expiry at its limit or by an eviction that frees room": [
         "e3b0c44298fc",
         "674189cf904b",
-        "b6fcf4423507"
+        "4d5e50d6ac4b"
       ],
       "Story: Forget what nobody uses / The sweeper can forget an entry nobody restored": [
         "e3b0c44298fc",
         "c718820c2dbe",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "Story: Forget what nobody uses / An entry can be evicted for room before its limit": [
         "e3b0c44298fc",
         "4160d7075a38",
-        "ef82f3d3802c"
+        "391a65f9fe23"
       ],
       "Story: Forget what nobody uses / An organization can hold exactly its quota, this entry and others together": [
         "e3b0c44298fc",
-        "1b6664474221",
-        "9f9b974b0bfb"
+        "b1041f05cebe",
+        "c0fa2b1ceba5"
       ],
       "Story: Forget what nobody uses / An expired entry can be produced and cached again": [
         "e3b0c44298fc",
         "500d81ec1ad5",
-        "d72c8f096c2b"
+        "de9dec3ce4ee"
       ],
       "## Story: Wire and tool bindings for cache": [
         "57a224e1f9a8"
       ],
       "Story: Wire and tool bindings for cache / Cache declares its cross-area wires and external tools": [
-        "d611454b7706",
+        "3734365546fb",
         "17550dd942e1",
         "a15a689da579"
       ]
@@ -680,69 +680,69 @@
         "45427598edd1"
       ],
       "Story: Design by chatting / A conversation is its finished turns, the turn running now, the turns waiting, and the next turn's number": [
-        "7cd09c64f4a1",
-        "2d8c1e8d4735",
+        "bdd5590e2927",
+        "43e530cad07e",
         "5fd70f883488"
       ],
       "Story: Design by chatting / One send runs at a time, and the rest wait in order": [
-        "5814ab2155cb",
-        "c4d97b987787",
-        "ee046b206c1c"
+        "48e225598be2",
+        "8e575395ace1",
+        "617257d56d99"
       ],
       "Story: Design by chatting / A send is a message, a story edit or a story update, and says something": [
         "6fcf67e32069",
-        "0bb26c872e73",
-        "ee046b206c1c"
+        "64e04a3ce842",
+        "617257d56d99"
       ],
       "Story: Design by chatting / The prompt a project was made from is sent once, and waits behind any send made before it": [
-        "751008ea7460",
+        "fb8eec52ed9f",
         "afe6fe0ad463",
-        "5074c365d348"
+        "7bdaf9fc56c9"
       ],
       "Story: Design by chatting / The conversation keeps every turn for the project's life": [
         "f9ac4237e813",
         "9ef2f5bd30bc",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / Billing checks the sender’s access before the helper is asked": [
         "47af11934d12",
         "a24249d1c404",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / While the helper writes, the reply so far is shown": [
         "e3b0c44298fc",
         "40126d5fed08",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / The helper opens each call before it asks, and a send opens its first call and at most its one repair": [
         "971cb6e7d795",
         "171b1c3e6ad8",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / Every call the helper opened is recorded once, whatever became of its turn": [
         "18f6ab9a5b65",
         "851d4890bb8a",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / An answer the chat refuses is asked again once with a new paid reservation, and a second refused answer fails the turn": [
         "2ca09b744e3b",
         "267ccb9a2687",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / A comment-only send changes only the screens its comments are on and the stories linked there, and a story send touches its story": [
         "3169cfebfa24",
         "dd93759f5c93",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Design by chatting / The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments": [
         "3c3df991665b",
         "b9f2cd79cd80",
-        "fa3ca7718702"
+        "ab1a34e25d65"
       ],
       "Story: Design by chatting / An applied turn names exactly one version and its provider attempts settle independently": [
         "63b16511b904",
-        "6155d3a1e437",
-        "56fad318115f"
+        "0281e488183c",
+        "eabc6e25fb13"
       ],
       "## Story: Stop or cancel a send": [
         "b297c3a21646"
@@ -750,12 +750,12 @@
       "Story: Stop or cancel a send / A waiting send can be cancelled until it starts": [
         "e3b0c44298fc",
         "cc6f2791614f",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Stop or cancel a send / Stopping a send before its change lands leaves the project as it was and settles actual provider usage": [
         "b1514cf73d18",
         "e4e0162d18db",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "## Story: Every attempted generation settles its usage": [
         "d9cec6924c91"
@@ -763,24 +763,24 @@
       "Story: Every attempted generation settles its usage / A reply that only asks a question changes nothing and settles actual provider usage": [
         "e3b0c44298fc",
         "c2d0a9b39c41",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Every attempted generation settles its usage / A change that leaves the design as it was goes back as a reply without creating a version": [
         "f37764225d09",
         "c2b523f80fb4",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Every attempted generation settles its usage / A failed send releases unused reservations and retains actual provider charges": [
-        "f4fa44f0e2d7",
-        "7a86ceeb2b60",
-        "ee046b206c1c"
+        "da3f4de4e2d0",
+        "0928979c2555",
+        "617257d56d99"
       ],
       "## Story: Wire and tool bindings for chat": [
         "6de7739d5060"
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and tools": [
         "7b8763a489d4",
-        "0dd84978b428",
+        "014828005ea5",
         "a15a689da579"
       ]
     },
@@ -884,9 +884,9 @@
         "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "6290a31c06a5",
+        "e513f94f517a",
         "de3838df074d",
-        "157b67df86ba"
+        "42de8c6ca939"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
         "80fff3a8795d",
@@ -906,7 +906,7 @@
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
         "a80e4a8b5ab4",
         "f5c6f1f11144",
-        "d457c32685ff"
+        "5837f0f2e296"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
@@ -2250,7 +2250,7 @@
       ],
       "Story: Start a project from a prompt / A prompt typed before sign-up is kept, and the person's first project can be made from it with nothing else asked": [
         "e3b0c44298fc",
-        "52332acbf987",
+        "78c5e4b139a2",
         "e250c8518a82"
       ],
       "Story: Start a project from a prompt / A person creates a project in their own space from a name or a prompt, and nothing else is asked": [
@@ -2259,19 +2259,19 @@
         "e250c8518a82"
       ],
       "Story: Start a project from a prompt / The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there": [
-        "ec95df532cc9",
-        "f097387b99de",
+        "dd02986ab56f",
+        "913cb8c7363a",
         "e250c8518a82"
       ],
       "Story: Start a project from a prompt / Provisioning never waits on the member": [
         "eb31b0af25c4",
-        "0d861a8090b1",
-        "77007328b03b"
+        "1ac4e414782e",
+        "7287a374c425"
       ],
       "Story: Start a project from a prompt / A project still provisioning has a part yet to set up, an active or deleted one has had all four set up, and an absent one has none": [
         "6133704e23dd",
         "22d5ab994e3d",
-        "77007328b03b"
+        "7287a374c425"
       ],
       "Story: Start a project from a prompt / Only the owner or an editor starts work, and only in an active project": [
         "e3b0c44298fc",
@@ -2285,7 +2285,7 @@
       ],
       "Story: Start a project from a prompt / The owner or an editor renames an active project, and its addresses and history stay as they were": [
         "295d158f1ce4",
-        "06588d52bd27",
+        "38296071b038",
         "e250c8518a82"
       ],
       "Story: Start a project from a prompt / Only an active project that has been published serves its app": [
@@ -2303,18 +2303,18 @@
       ],
       "Story: Keep my work mine / The owner or an editor duplicates an active project, which leaves the original as it was": [
         "67de97ca4b22",
-        "ba48e5a7225a",
+        "59b3b122a6c6",
         "e250c8518a82"
       ],
       "Story: Keep my work mine / Only the owner deletes an active project, which stops everything it runs and takes its app offline at once": [
         "06a1decc3c5f",
         "e598fb0b8317",
-        "77007328b03b"
+        "7287a374c425"
       ],
       "Story: Keep my work mine / Deleting the owner's account deletes each of their projects at once, and each is kept 30 days as any deleted project is": [
         "cdc1ebe599b0",
-        "fc05a52c6576",
-        "7868a68016c1"
+        "0cbfd3ad412b",
+        "43e6989051fc"
       ],
       "Story: Keep my work mine / A deleted project is kept whole for 30 days, unchanged until the purge": [
         "e9c41e2888b2",
@@ -2324,7 +2324,7 @@
       "Story: Keep my work mine / Only the owner restores a deleted project within 30 days, and it comes back whole": [
         "2e60ece51c43",
         "bc0023914e0c",
-        "ce7cb328a31a"
+        "30839e63f69e"
       ],
       "Story: Keep my work mine / Only the owner's restore brings a deleted project back": [
         "e3b0c44298fc",
@@ -2338,7 +2338,7 @@
       ],
       "Story: Keep my work mine / A deleted project can come back with its app, and one left alone is purged": [
         "e3b0c44298fc",
-        "d5bdb609c643",
+        "b6326bbe89d2",
         "e250c8518a82"
       ],
       "## Story: Wire and tool bindings for projects": [
@@ -2346,7 +2346,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "c2a00862a592",
+        "c2ec02d06d53",
         "a15a689da579"
       ],
       "## Story: Use GitHub as the source of truth": [
@@ -2713,7 +2713,7 @@
         "560b1bc89fcf"
       ],
       "Story: Find and manage my projects / The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu": [
-        "c198e334409a",
+        "07fa921a46af",
         "b091bd49086b",
         "560b1bc89fcf"
       ],
@@ -2783,7 +2783,7 @@
       "Story: Work on the design on its canvas / The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so": [
         "83b6fd1bea55",
         "cc778ec24c0c",
-        "69e63e6fa5bc"
+        "b82b24e31a95"
       ],
       "Story: Work on the design on its canvas / A delete says which steps and stories went with it": [
         "81221125be77",
@@ -2859,6 +2859,11 @@
       "## Story: Send from the workspace": [
         "b199da819ce4"
       ],
+      "Story: Send from the workspace / The owner can queue messages while a project is being set up": [
+        "cd6882cdf37e",
+        "97ce7a971f90",
+        "7dfe0c88fe3d"
+      ],
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",
         "2615a7d322e2",
@@ -2867,7 +2872,7 @@
       "Story: Send from the workspace / A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer": [
         "9c762e24e609",
         "3f29aecb6ba1",
-        "bbad8af0d90c"
+        "2327306ec74b"
       ],
       "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal": [
         "0e32be16233c",
@@ -3062,7 +3067,7 @@
       "Story: Look after slop.tech as staff / A project's sends are the turns of its conversation that asked the model, each listed with a way to its record": [
         "3c80adb2912a",
         "c86836438894",
-        "ee046b206c1c"
+        "617257d56d99"
       ],
       "Story: Look after slop.tech as staff / Cost says of each plan's month and each person's month whether what they used cost more than they paid, more than three fifths of it, or less": [
         "e3b0c44298fc",
