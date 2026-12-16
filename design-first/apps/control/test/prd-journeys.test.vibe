@@ -1992,6 +1992,8 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const addressAgain = try visit("shopfront.slop.tech")
 
       const offers = (try tool<{ readonly offers: ReadonlyArray<{ readonly name: string; readonly price: number; readonly available: boolean }> }>("hosting_searchDomains", { ...at, query: "shopfront" })).offers
+      const twins = try Twins
+      try twins.freezeTime(env.namespace)
       const bought = try tool<{ readonly bought: boolean; readonly host: string }>("hosting_buyDomain", { ...at, name: "shopfront.com", price: 1200 })
       const unpaid = try domainOf(at)
       const opened = orderOf(try account(), "www.shopfront.com")
