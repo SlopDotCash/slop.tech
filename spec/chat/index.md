@@ -496,8 +496,10 @@ replace existing checks. Use only the methods, paths and statuses from
 the approved plan. Use distinct submitted values. Serialize every
 model-supplied string as data. Exercise the controls twice. Confirm
 both responses, the visible result after each save, a reload and a
-separate browser. Compare order when requested. Read the saved data
-through the API, test missing, empty, blank and non-text input directly
+separate browser. Compare the displayed order when requested. The API
+may return the same values in a different order. Check the values and
+their counts independently of display order. Use a custom journey if
+the API itself promises an order. Test missing, empty, blank and non-text input directly
 and verify the refusals leave the saved values unchanged. All of this
 must pass against the running application before it counts as tested.
 When a missing visitor needs a correction, the agent can select one

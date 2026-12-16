@@ -1819,9 +1819,14 @@ export default function App() {
       runKey: caseKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
       focus: { script: "name", line: 3, column: 3 },
     }, 44)
-    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Run both cases in sequence without relying on a test framework.", edits: [1],
-    } })
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "write", input: {
+        files: [{ path: checkPath, content: cases.slice(0, cases.indexOf('  it("Indoor plants appear"')) + "}" }],
+      } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Run both cases in sequence without relying on a test framework.", edits: [1],
+      } },
+    )
     try runtime.command({ kind: "signal", signal: { ...absent, cause: { cell: from, area: "checks", key: caseKey, seq: 44 } } })
     try fresh.cells.deliverAll()
     const repaired = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
@@ -1830,6 +1835,8 @@ export default function App() {
     const promptsAfterRepair = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const caseReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(promptsAfterRepair.json)
     const offer = caseReview.messages.at(-1)?.prompt ?? ""
+    try check(offer.includes("That whole batch was discarded") && offer.includes("Indoor plants appear"),
+      "a failed standalone check cannot be repaired by dropping a named case")
     try check(offer.includes("server/check.mjs at line 3, column 3") && !offer.includes("const handleLoad"),
       "start with the failed standalone check and keep unrelated code available through inspect")
   }
@@ -2008,6 +2015,10 @@ export default function App() {
             checked.text.includes("await records(), before") && checked.text.includes("assert.equal(lists.length, 1)") &&
             checked.text.includes("response.status(), 201") &&
             checked.text.includes("response.status, 400"), "stage the two values, both browsers and planned checks for ordinary review")
+          try check(checked.text.includes("one.or(two).allTextContents()") &&
+            checked.text.includes('lists[0].map(row => row["name"]).sort()') &&
+            checked.text.includes("assert.deepEqual(submitted, [...expected].sort())"),
+            "require the requested order in the browser and verify both saved values independently of API order")
         }
         if (visitor || relative) {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
