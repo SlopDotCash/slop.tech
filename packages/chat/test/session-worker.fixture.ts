@@ -1,0 +1,63 @@
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
+import { assert } from "vitest"
+import { Miniflare, Response as WorkerResponse, convertV4MiniflareOptions } from "miniflare"
+
+export async function verifySessionWorker(entry: string, sessions: string, migration: string) {
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    cf: false, host: "127.0.0.1", logRequests: false, compatibilityDate: "2026-01-01",
+    modules: [
+      { type: "ESModule", path: "server/index.mjs", contents: entry },
+      { type: "ESModule", path: "server/session.mjs", contents: sessions },
+    ],
+    d1Databases: ["DB"], outboundService: () => new WorkerResponse(null, { status: 403 }),
+  }))
+  try {
+    const db = await worker.getD1Database("DB")
+    for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
+    const send = async (method: string, route: string, status: number, cookie = "", body?: object) => {
+      const response = await worker.dispatchFetch("https://catalog.invalid/api/" + route, {
+        method, headers: { cookie, "content-type": "application/json" }, body: body && JSON.stringify(body),
+      })
+      assert.equal(response.status, status, method + " " + route)
+      return response
+    }
+    const join = async (prior?: string) => {
+      const response = await send("POST", "join", 201, prior)
+      const cookie = response.headers.get("set-cookie") ?? ""
+      assert.match(cookie, /^__Host-app-session=[a-f0-9]{64}; Path=\/; Max-Age=604800; HttpOnly; Secure; SameSite=Strict$/)
+      return cookie.split(";")[0]
+    }
+    const first = await join()
+    const other = await join()
+    assert.notEqual(first, other)
+    await send("GET", "session", 401)
+    await send("GET", "session", 401, first + "; " + other)
+    assert.deepEqual(await (await send("GET", "session", 200, first)).json(), { id: 1 })
+    assert.deepEqual(await (await send("GET", "session", 200, other)).json(), { id: 2 })
+    await send("POST", "plants", 401, "", { name: "Fern" })
+    await send("POST", "plants", 400, first, { name: "   " })
+    const plant = { name: "Fern", id: 1 }
+    assert.deepEqual(await (await send("POST", "plants", 201, first, { name: "Fern", owner: 2 })).json(), plant)
+    await send("DELETE", "plants/1", 403, other)
+    assert.deepEqual(await (await send("GET", "plants", 200, other)).json(), [plant])
+    await send("DELETE", "plants/1", 204, first)
+    assert.deepEqual(await (await send("GET", "plants", 200, other)).json(), [])
+    const rows = await db.prepare("SELECT digest FROM _app_sessions").all<{ digest: string }>()
+    assert.lengthOf(rows.results, 2)
+    for (const row of rows.results) {
+      assert.notInclude(first, row.digest)
+      assert.notInclude(other, row.digest)
+    }
+    const replacement = await join(first)
+    await send("GET", "session", 401, first)
+    await send("GET", "session", 200, replacement)
+    const logout = await send("POST", "leave", 204, replacement)
+    assert.include(logout.headers.get("set-cookie") ?? "", "Max-Age=0")
+    await send("GET", "session", 401, replacement)
+    await send("GET", "session", 200, other)
+    await db.prepare("UPDATE _app_sessions SET expires = unixepoch()").run()
+    await send("GET", "session", 401, other)
+  } finally {
+    await worker.dispose()
+  }
+}
