@@ -397,6 +397,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   explorerConsole: "The page logged an error during a browser check. Check how it handles failed requests and what the visitor sees.",
   explorerEmpty: "The browser found no controls on the first screen. Check how a new visitor can start when there’s no saved data.",
   explorerReload: "The page lost its controls after reloading. Keep the form visible while data loads and check that empty or failed reads leave a usable page.",
+  explorerPage: "No browser page was checked. Add an index.html and a working dev or start command to the web package, then retry.",
   explorerTimeout: "The browser timed out while starting or capturing the page. Retry the build on a fresh machine.",
 }
 
