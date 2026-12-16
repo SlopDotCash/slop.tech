@@ -251,6 +251,13 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
           const reply = try pCells.transport(dev).tool("projects_startMirror", { ...destination, target, snapshot }, ids.make("IdemKey"))
           return try Schema.decodeUnknownEffect(Schema.Struct({ ticket: Schema.NonEmptyString }))(reply.kind === "done" ? reply.value : undefined)
         }
+        const cancel = () => pCells.transport(dev).tool("projects_stopMirror", { org, project: p2 }, ids.make("IdemKey"))
+        const absent = cancel() |> Effect.map(%, () => "ok") catch (err) => err.kind
+        try Effect.try(() => assert.strictEqual(absent, "Rejected"))
+        try reserve("NewRepository", "0".repeat(64))
+        try cancel()
+        const duplicate = cancel() |> Effect.map(%, () => "ok") catch (err) => err.kind
+        try Effect.try(() => assert.strictEqual(duplicate, "Rejected"))
         const initial = try reserve("NewRepository", "1".repeat(64))
         const refreshed = try reserve("EmptyRepository", "2".repeat(64))
         const resume = try reserve("HasHistory", "3".repeat(64))

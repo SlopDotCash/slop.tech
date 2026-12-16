@@ -48,6 +48,7 @@ export default function PersonalFile({ actions, tag, switched, busy, block, expi
   const [generation, setGeneration] = useState(0)
   const [error, setError] = useState("")
   const [pending, setPending] = useState(false)
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -64,7 +65,7 @@ export default function PersonalFile({ actions, tag, switched, busy, block, expi
     }
     void load()
     return () => controller.abort()
-  }, [actions, tag])
+  }, [actions, tag, retry])
 
   useEffect(() => {
     if (typeof current !== "object") { setUrl(""); return }
@@ -112,7 +113,8 @@ export default function PersonalFile({ actions, tag, switched, busy, block, expi
   const deletion = actions.deletion
   return <section className="my-9 border-y border-stone-300 py-6" aria-labelledby="file-heading">
     <h2 id="file-heading" className="text-xl font-semibold tracking-tight">{actions.title}</h2>
-    {current === "failed" ? <p role="alert" className="mt-3 text-sm text-red-800">Couldn’t confirm your file. Refresh to check.</p>
+    {current === "failed" ? <p role="alert" className="mt-3 text-sm text-red-800">Couldn’t confirm your file.{" "}
+      <button type="button" className="underline" disabled={busy || pending} onClick={() => { setCurrent("reading"); setRetry(n => n + 1) }}>Try again</button></p>
       : typeof current === "string" ? <p role="status" id="file-state" className="mt-3 text-sm text-stone-600">{current === "reading" ? "Checking…" : "No file yet."}</p>
       : <>
         {url && current.image && <img src={url} className="mt-5 max-h-64 w-full rounded-lg object-contain" alt={actions.title} />}

@@ -115,49 +115,49 @@ export async function ensurePermitTables(db: D1DatabaseLike) {
   ])
 }
 
+const permitQuery = `WITH scopes AS (
+  SELECT key AS position, json_extract(value, '$.key') AS scope,
+    json_extract(value, '$.allowance') AS allowance, json_extract(value, '$.windows') AS windows
+  FROM json_each(?)
+), quotas AS (
+  SELECT scope, position, allowance, json_extract(w.value, '$.windowMs') AS duration,
+    json_extract(w.value, '$.limit') AS capacity FROM scopes, json_each(scopes.windows) w
+), buckets AS (
+  SELECT *, ? - (? % duration) AS opened FROM quotas
+), blocked AS (
+  SELECT s.allowance, h.until, 0 AS priority, s.position
+  FROM scopes s JOIN permit_holds h ON h.key = s.scope
+  UNION ALL
+  SELECT b.allowance, b.opened + b.duration, 1, b.position
+  FROM buckets b LEFT JOIN permit_counts c
+    ON c.key = b.scope AND c.window_ms = b.duration AND c.start = b.opened
+  WHERE coalesce(c.used, 0) >= b.capacity
+)`
+
 export function d1PermitStore(db: D1DatabaseLike): PermitBucketStore {
   let ready: Promise<void> | undefined = undefined
   const init = () => (ready ??= ensurePermitTables(db))
   return {
     take: async (now, asks) => {
       await init()
-      await db.batch([
+      const scopes = JSON.stringify(asks)
+      const results = await db.batch<{ readonly allowance: Allowance; readonly until: number }>([
         db.prepare("DELETE FROM permit_counts WHERE start + window_ms <= ?").bind(now),
         db.prepare("DELETE FROM permit_holds WHERE until <= ?").bind(now),
+        db.prepare(permitQuery + " SELECT allowance, until FROM blocked ORDER BY until DESC, priority, position LIMIT 1").bind(scopes, now, now),
+        db.prepare(permitQuery + ` INSERT INTO permit_counts (key, window_ms, start, used)
+          SELECT scope, duration, opened, 1 FROM buckets WHERE NOT EXISTS (SELECT 1 FROM blocked)
+          ON CONFLICT (key, window_ms, start) DO UPDATE SET used = used + 1`).bind(scopes, now, now),
       ])
-      const counted = asks.flatMap(({ allowance, key, windows }) =>
-        windows.map(({ limit, windowMs }) => ({ allowance, key, limit, windowMs, start: now - (now % windowMs) })),
-      )
-      const blocked: Array<{ readonly allowance: Allowance; readonly until: number }> = []
-      for (const ask of asks) {
-        const hold = await db.prepare("SELECT until FROM permit_holds WHERE key = ?").bind(ask.key).first<{ readonly until: number }>()
-        if (hold !== null && hold.until > now) blocked.push({ allowance: ask.allowance, until: hold.until })
-      }
-      for (const window of counted) {
-        const row = await db.prepare("SELECT used FROM permit_counts WHERE key = ? AND window_ms = ? AND start = ?").bind(window.key, window.windowMs, window.start).first<{ readonly used: number }>()
-        if ((row?.used ?? 0) >= window.limit) blocked.push({ allowance: window.allowance, until: window.start + window.windowMs })
-      }
-      let latest: { readonly allowance: Allowance; readonly until: number } | undefined = undefined
-      for (const item of blocked) {
-        if (latest === undefined || item.until > latest.until) latest = item
-      }
-      if (latest !== undefined) return { allowance: latest.allowance, until: latest.until, waitMs: Math.max(1, latest.until - now) }
-      if (counted.length > 0) {
-        await db.batch(
-          counted.map(({ key, windowMs, start }) =>
-            db.prepare("INSERT INTO permit_counts (key, window_ms, start, used) VALUES (?, ?, ?, 1) ON CONFLICT (key, window_ms, start) DO UPDATE SET used = used + 1").bind(key, windowMs, start),
-          ),
-        )
-      }
-      return undefined
+      const blocked = results[2].results[0]
+      return blocked ? { ...blocked, waitMs: Math.max(1, blocked.until - now) } : undefined
     },
     hold: async (now, ask, waitMs) => {
       await init()
-      const nextUntil = now + waitMs
-      const existing = await db.prepare("SELECT until FROM permit_holds WHERE key = ?").bind(ask.key).first<{ readonly until: number }>()
-      const until = existing !== null && existing.until > nextUntil ? existing.until : nextUntil
-      await db.prepare("INSERT INTO permit_holds (key, until) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET until = max(until, excluded.until)").bind(ask.key, until).run()
-      return { allowance: ask.allowance, until, waitMs: Math.max(1, until - now) }
+      const row = await db.prepare("INSERT INTO permit_holds (key, until) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET until = max(until, excluded.until) RETURNING until")
+        .bind(ask.key, now + waitMs).first<{ readonly until: number }>()
+      if (!row) throw new Error("Missing Git permit hold")
+      return { allowance: ask.allowance, until: row.until, waitMs: Math.max(1, row.until - now) }
     },
   }
 }

@@ -100,7 +100,7 @@ export interface ThreadBuildState {
 
 export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
 export const initialMigration = "server/migrations/0001_schema.sql"
-const workspace = /(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9._-]*\/)?/.source
+const workspace = /(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/)?/.source
 const within = "^(?=.{1,256}$)" + workspace
 export const migrationPath = new RegExp(within + /(?:server\/)?migrations\/[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/.source)
 export const serverModule = /(?:^|\/)(?:server|src\/(?:api|worker))\/.*\.(?:[jt]sx?|mjs|vibe)$/
@@ -860,35 +860,41 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
     }
     return closingRepair(files, matched, focus)
   }
-  const modules = Object.entries(files).filter(([path]) => !checks.test(path))
   if (typeof focus !== "string" && "script" in focus) {
     const target = singleJourney(files)
     const edits = target && standaloneCases(target, files[target], focus.script, focus.line, focus.column)
     return edits ? [edits] : []
   }
   if (typeof focus !== "string" && "control" in focus && focus.disabled) return missingSelection(files, focus.control)
-  const path = "server/index.mjs"
+  const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
+  const journeys = assertion ? paths.filter(path => journeyPath.test(path)) : []
+  if (assertion && journeys.length !== 1) return []
+  const check = journeys[0] ?? "server/check.mjs"
+  const prefix = check.slice(0, -"server/check.mjs".length)
+  const modules = Object.entries(files).filter(([path]) => !checks.test(path) &&
+    (!assertion || path.startsWith(prefix + "src/") || path.startsWith(prefix + "server/")))
+  const path = prefix + "server/index.mjs"
   if (focus === "console") return recoverClaim(files, focus, form) ?? []
-  if (form?.conflict && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
-    const edit = claimListEdit(path, files[path], form.read.path, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
+  if (form?.conflict && files[path] && (focus === "backend" || assertion)) {
+    const edit = claimListEdit(path, files[path], form.read.path, files[check], assertion?.assertion)
     if (edit) return [edit]
   }
-  const exercise = submitted["server/check.mjs"] ?? ""
+  const exercise = submitted[check] ?? ""
   const awaiting = exercise.includes('assert.equal(guarded, true, "Block a second submit while saving")')
-  const failed = typeof focus !== "string" && "assertion" in focus && /^\s*assert.equal\((guarded|retained), true,/.test(exercise.split("\n")[focus.assertion - 1] ?? "")
-  const app = "src/App.tsx"
-  if (form && !form.conflict && files[app] && !submitted["server/session.mjs"] && awaiting && (focus === "backend" || failed)) {
+  const failed = assertion && /^\s*assert.equal\((guarded|retained), true,/.test(exercise.split("\n")[assertion.assertion - 1] ?? "")
+  const app = prefix + "src/App.tsx"
+  if (form && !form.conflict && files[app] && !submitted[prefix + "server/session.mjs"] && awaiting && (focus === "backend" || failed)) {
     const updates = protectDraft(files[app], form.saved.path, awaiting)
     if (updates) return [updates.map(([before, after]) => ({ path: app, before, after }))]
   }
   if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []
-  const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
   if (!assertion && focus !== "reload") return edits
-  const journey = journeySource(files)
-  const multiline = assertion && /\b(?:tagName|nodeName|localName)\b.*\btextarea\b/i.test(journey?.split("\n")[assertion.assertion - 1] ?? "")
-  const numeric = modules.some(([path, code]) => migrationPath.test(path) && /\bid\s+integer\s+primary\s+key\b/i.test(code))
+  const multiline = assertion && /\b(?:tagName|nodeName|localName)\b.*\btextarea\b/i.test(exercise.split("\n")[assertion.assertion - 1] ?? "")
+  const numeric = assertion?.order && Object.entries(submitted).some(([path, code]) =>
+    (path.startsWith(prefix + "migrations/") || path.startsWith(prefix + "server/migrations/")) &&
+    migrationPath.test(path) && /\bid\s+integer\s+primary\s+key\b/i.test(code))
   const fields = modules.filter(([path, code]) => path.endsWith(".tsx") && /<input\b/.test(code))
   for (const [path, code] of modules) {
     const propose = (...parts: Array<[string, string]>) => {
