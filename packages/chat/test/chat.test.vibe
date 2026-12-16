@@ -1980,14 +1980,14 @@ export default async function check(request, site) {
     try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
-    const more = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
-    const allChecks = [...firstChecks, ...addedChecks, ...more]
+    const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
+    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks]
     const largePlan = planText + "\n### Browse collections\nRead the ordered collections and totals."
     const queries = ["id DESC", "id ASC", "name", "name DESC", "id", "id ASC LIMIT 1", "id DESC LIMIT 1"]
-    const reads = more.map(({ path }, i) => ["GET " + path,
+    const reads = collectionChecks.map(({ path }, i) => ["GET " + path,
       { access: "public", javascriptBody: 'return json(await all("SELECT ' + (i === 4 ? "COUNT(*) AS total" : "id, name") + ' FROM plants ORDER BY ' + queries[i] + '"))' }] as const)
     const prior = (try serviceFile("src/App.tsx")).text
-    const verifyReads = checkedSteps.replace("  const page = site.page", "  for (const path of " + JSON.stringify(more.map(check => check.path)) +
+    const verifyReads = checkedSteps.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
       ") assert.equal((await request(path)).status, 200)\n  const page = site.page")
     const deletion = handlers["DELETE /api/plants/:id"]
     const secondGroup = { ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion }
