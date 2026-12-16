@@ -81,3 +81,6 @@ overrides:
   typescript: ^6.0.3
   unenv: 2.0.0-rc.24
   workerd: 1.20261113.1
+
+patchedDependencies:
+  vibelang-vite@0.0.13: patches/vibelang-vite@0.0.13.patch
