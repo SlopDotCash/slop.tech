@@ -2166,12 +2166,19 @@ export default { async fetch(request, env) {
         ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
         : claim ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
           .replace('  if (request.method === "GET")', '  switch (new URL(request.url).pathname) {\n    case "/api/plants": { break\n    } default: return new Response(null, {status:404})\n  }\n  if (request.method === "GET")')
+          .replace('if (request.method === "GET") return Response.json((await env.DB.prepare("SELECT name FROM plants").all()).results)', `const pathname = new URL(request.url).pathname
+  if (request.method === "GET" && pathname === "/api/plants") {
+    const record = await env.DB.prepare("SELECT name FROM plants LIMIT 1").first()
+    if (!record) return Response.json([])
+    return Response.json([record])
+  }`)
           .replace("!name || known.has(name)", 'typeof name !== "string" || !name.trim()')
           .replace(insert, "INSERT INTO plants(id,name) VALUES (1, ?) ON CONFLICT(id) DO NOTHING")
           .replace("return Response.json(plant,", "if (!plant) return new Response(null, { status: 409 })\n  return Response.json(plant,")
         : structured ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
           .replace("!name ||", 'typeof name !== "string" || !name.trim() ||') : savedRow
-      const incomplete = claim ? returningRow.replace("} default:", "default:").replace("if (!plant)", "if (plant)") : returningRow.slice(0, -1)
+      const incomplete = claim ? returningRow.replace("} default:", "default:").replace("if (!plant)", "if (plant)")
+        .replace("Response.json([])", "Response.json({})").replace("Response.json([record])", "Response.json(record)") : returningRow.slice(0, -1)
       const checkSource = automatic
         ? `export default async function check(request, site) {
   const submit = async () => {
@@ -2248,6 +2255,7 @@ export default function App() {
           { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
         ] : []),
         ...(claim ? [
+          { kind: "tool_use", name: "build", input: { summary: "Give both reads a list.", edits: [1] } },
           submitReview,
           { kind: "tool_use", name: "write", input: { files: [], edits: [{ path: worker, before: "if (plant)", after: "if (!plant)" }] } },
         ] : []),
@@ -2328,6 +2336,9 @@ export default function App() {
     const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
     try check(schemas.length === 2 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
       "finish the missing database schema before reviewing a new application")
+    try check(prompts.messages.some(({ prompt }) => prompt.includes("This claim check reads a list") &&
+      prompt.includes("Response.json([record])") && prompt.includes("if (!record) return Response.json([])")),
+      "correct the empty and populated cases of the claim list together without changing the write or the check")
     const conflicts = prompts.messages.filter(({ prompt }) => prompt.includes("the next condition rejects it"))
     try check(conflicts.length === 1 && conflicts[0].prompt.includes("if (plant)") && conflicts[0].prompt.includes("ON CONFLICT(id)"),
       "review a returned row that reports a conflict before submitting the claim")

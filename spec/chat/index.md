@@ -566,6 +566,13 @@ responses, check the accepted name on screen, reload both pages and
 check the one saved result. A later attempt must leave the winner
 unchanged. Keep the full check editor for duplicate names, sign-in,
 more controls or other behavior.
+When this journey asks for a list and the approved read returns an
+empty object or one row instead, offer a paired repair to the Worker
+during review and at that list assertion. Require a single matching
+GET branch for the exact path, a single-row database read and both
+successful returns. Keep the saved fields, writes, status codes and
+checks intact. The agent can select the repair or edit the Worker.
+Do not apply the suggestion to detail reads or unrelated checks.
 When a missing visitor needs a correction, the agent can select one
 of up to six short values the first visitor enters and then waits to
 see as text in the submitted journey. Exclude unconfirmed input, earlier
@@ -1271,6 +1278,16 @@ pure def lawClaimNeedsConflict(fresh: bool, shared: bool, concrete: bool, outcom
     (fresh and shared and concrete and outcomes == 4 and readOk and writeOk and refused and conflict and single)) and
   offerClaimJourney(true, true, true, 4, true, true, true, true, true) and
   not(offerClaimJourney(true, true, true, 4, true, true, true, false, true))
+
+pure def offerClaimList(planned: bool, journeyRequiresList: bool, matchingReads: int, singleRead: bool, pairedReturns: bool): bool =
+  planned and journeyRequiresList and matchingReads == 1 and singleRead and pairedReturns
+
+pure def lawOnlyClaimLists(planned: bool, journeyRequiresList: bool, matchingReads: int, singleRead: bool, pairedReturns: bool): bool =
+  (offerClaimList(planned, journeyRequiresList, matchingReads, singleRead, pairedReturns) implies
+    (planned and journeyRequiresList and matchingReads == 1 and singleRead and pairedReturns)) and
+  offerClaimList(true, true, 1, true, true) and
+  not(offerClaimList(true, true, 2, true, true)) and
+  not(offerClaimList(true, false, 1, true, true))
 
 pure def lawFormJourneyNeedsPlan(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   (offerFormJourney(fresh, shared, concrete, outcomes, readOk, writeOk, refused) implies

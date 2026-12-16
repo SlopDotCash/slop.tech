@@ -7,7 +7,7 @@ import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./sessio
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { checksOtherPage, claimListEdit, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -617,10 +617,10 @@ function workerClosure(path: string, source: string, location?: { readonly line:
 }
 
 /** @throws {never} */
-export function reviewWorker(files: Readonly<Record<string, string>>) {
+export function reviewWorker(files: Readonly<Record<string, string>>, claim?: string) {
   const path = "server/index.mjs"
   const closure = files[path] && workerClosure(path, files[path])
-  return closure || repairOptions(files, "backend")
+  return closure || repairOptions(files, "backend", undefined, claim)
 }
 
 function loadingAction(code: string): Array<[string, string]> | undefined {
@@ -692,7 +692,7 @@ function fieldRepairs(path: string, source: string, failure: CompilerPoint & { r
   if (suggestFieldRepair(path.endsWith(".tsx"), edits.length > 0, distinct, read, state)) return edits
 }
 
-export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
+export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, claim?: string) {
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
@@ -719,6 +719,11 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
     return edits ? [edits] : []
   }
   if (typeof focus !== "string" && "control" in focus && focus.disabled) return missingSelection(files, focus.control)
+  const path = "server/index.mjs"
+  if (claim && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
+    const edit = claimListEdit(path, files[path], claim, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
+    if (edit) return [edit]
+  }
   if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []

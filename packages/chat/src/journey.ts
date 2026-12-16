@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -240,6 +240,77 @@ export function draftWorker(path: string, source: string) {
 
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+
+function jsonSuccess(statement: Statement) {
+  const result = statement.type === "BlockStatement" && statement.body.length === 1 ? statement.body[0] : statement
+  const value = result.type === "ReturnStatement" ? result.argument : undefined
+  if (value?.type !== "CallExpression" && value?.type !== "NewExpression") return
+  const target = value.type === "NewExpression" ? value.callee : receiver(value, "json")
+  const [body, options] = value.arguments
+  if (target?.type !== "Identifier" || target.name !== "Response" || !body || body.type === "SpreadElement") return
+  if (options) {
+    const init = options.type === "ObjectExpression" && fields(options)
+    if (!init) return
+    const status = init.get("status")
+    if (status && (status.type !== "Literal" || status.value !== 200)) return
+  }
+  return value.type === "NewExpression" ? serialized(body) : body
+}
+
+function selectsOne(statement: Statement, previous?: Statement) {
+  if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return
+  const { id, init } = statement.declarations[0]
+  if (id.type !== "Identifier" || init?.type !== "AwaitExpression" ||
+    init.argument.type !== "CallExpression" || init.argument.arguments.length) return
+  const query = receiver(init.argument, "first")
+  if (query?.type !== "CallExpression" || !databaseStatement(query)) return
+  const arg = query.arguments[0]
+  const binding = previous?.type === "VariableDeclaration" && previous.kind === "const" && previous.declarations.length === 1
+    ? previous.declarations[0] : undefined
+  const sql = arg?.type === "Identifier" && binding?.id.type === "Identifier" && binding.id.name === arg.name
+    ? literalSql(binding.init) : literalSql(arg)
+  if (sql && /^\s*SELECT\s+[^;]+;?\s*$/i.test(sql)) return id.name
+}
+
+/** @throws {never} */
+export function claimListEdit(path: string, source: string, read: string | undefined, journey: string | undefined, line?: number) {
+  if (!read || !journey || !journey.includes("await Promise.all(pages.map(submit))")) return
+  const expected = "assert.equal(lists.length, 1)"
+  const requiresList = journey.includes("const response = await request(" + JSON.stringify(read) + ")") &&
+    journey.includes("assert.deepEqual(await records(), [])") && journey.includes("before.map(item => item[display]), [winner]") &&
+    (line === undefined ? journey.includes(expected) : journey.split("\n")[line - 1]?.trim() === expected)
+  const worker = draftWorker(path, source)
+  if (!worker || worker.close !== undefined) return
+  const branches: Statement[][] = []
+  for (const node of syntaxNodes(worker.program)) {
+    if (node.type !== "IfStatement" || node.test.type !== "LogicalExpression" || node.test.operator !== "&&" ||
+      node.consequent.type !== "BlockStatement") continue
+    const tests = [node.test.left, node.test.right].flatMap(test => test.type === "BinaryExpression" && test.operator === "==="
+      ? [{ field: source.slice(test.left.start, test.left.end), value: literalSql(test.right) }] : [])
+    if (!tests.some(t => t.field === "request.method" && t.value === "GET") ||
+      !tests.some(t => (t.field === "pathname" || t.field === "url.pathname") && t.value === read)) continue
+    const body = node.consequent.body
+    branches.push(body.length === 1 && body[0].type === "TryStatement" ? body[0].block.body : body)
+  }
+  const body = branches[0]
+  if (!body || body.length < 3) return
+  const index = body.length - 3
+  const row = selectsOne(body[index], body[index - 1])
+  const branch = body[index + 1]
+  const last = body[index + 2]
+  if (branch.type !== "IfStatement" || branch.alternate || branch.test.type !== "UnaryExpression" ||
+    branch.test.operator !== "!" || branch.test.argument.type !== "Identifier" || branch.test.argument.name !== row) return
+  const empty = jsonSuccess(branch.consequent)
+  const saved = jsonSuccess(last)
+  const paired = empty?.type === "ObjectExpression" && !empty.properties.length && saved?.type === "Identifier" && saved.name === row
+  if (!offerClaimList(!!read, requiresList, branches.length, !!row, paired) || !paired) return
+  const before = source.slice(branch.start, last.end)
+  if (before.length > 2048 || source.indexOf(before) !== source.lastIndexOf(before)) return
+  const after = source.slice(branch.start, empty.start) + "[]" + source.slice(empty.end, saved.start) +
+    "[" + row + "]" + source.slice(saved.end, last.end)
+  const changed = draftWorker(path, source.slice(0, branch.start) + after + source.slice(last.end))
+  if (changed && changed.close === undefined) return [{ path, before, after }]
+}
 
 function returnedInsert(statement: Statement) {
   if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return
