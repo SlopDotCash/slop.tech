@@ -1,4 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
+import { SetupProgress } from "./SetupProgress.tsx"
 import { Invitations } from "../account/People.tsx"
 import {
   Alert,
@@ -103,7 +104,7 @@ function Tile({ runtime, card, now, owner, preview = true, onOpen }: { readonly 
   const duplicate = useDuplicate(runtime)
   const actions = actionsOn(card.access, card.phase)
   const menu = actions.filter((action) => action !== "Restore")
-  const where = card.phase === "Deleted" ? `Gone for good in ${daysText(daysLeft(card.changedAt, now))}` : card.phase === "Provisioning" ? "Setting up" : `Changed ${agoText(card.changedAt, now)}`
+  const where = card.phase === "Deleted" ? `Gone for good in ${daysText(daysLeft(card.changedAt, now))}` : card.phase === "Provisioning" ? <SetupProgress runtime={runtime} org={card.org} project={card.project} /> : `Changed ${agoText(card.changedAt, now)}`
   return (
     <li className="relative flex min-h-28 flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm transition-colors has-[a:hover]:border-input">
       <div className="flex items-start justify-between gap-2">

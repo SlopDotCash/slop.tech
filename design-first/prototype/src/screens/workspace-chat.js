@@ -33,10 +33,10 @@
     ].join("");
   };
 
-  const asked = (s, msg) => `<li class="msg ask">
+  const asked = (s, p, msg) => `<li class="msg ask">
       <span class="tiny quiet">${esc(who(s, msg.by))} · ${ui.ago(msg.minutesAgo)}</span>
       <div class="msg-bubble">${msg.chips.length ? `<ul class="msg-chips">${msg.chips.map((c) => `<li>${ui.chip({ label: chipLabel(s, c), text: c.text })}</li>`).join("")}</ul>` : ""}${msg.text ? `<p>${esc(msg.text)}</p>` : ""}</div>
-      ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>Runs after the current change</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
+      ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>${m.setupText(p) ? "Waiting for project setup" : "Runs after the current change"}</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
     </li>`;
   const replied = (s, p, msg, last, chain) => {
     if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.units ? `<span class="tiny quiet">${m.creditWords(msg.units)} used</span>` : ""}${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
@@ -51,7 +51,7 @@
     if (!p.messages.length) return `<div class="chat-thread chat-start"><h2>${made ? "What should change?" : "What is this app for?"}</h2>${ideas(made ? m.SUGGESTIONS.slice(0, 4) : STARTERS)}</div>`;
     const chain = shown(p);
     const lastId = p.messages[p.messages.length - 1].id;
-    return `<ol class="chat-thread" data-stick-bottom="chat-${esc(p.id)}" aria-label="Conversation">${p.messages.map((msg) => (msg.by === "slop" ? replied(s, p, msg, msg.id === lastId, chain) : asked(s, msg))).join("")}</ol>`;
+    return `<ol class="chat-thread" data-stick-bottom="chat-${esc(p.id)}" aria-label="Conversation">${p.messages.map((msg) => (msg.by === "slop" ? replied(s, p, msg, msg.id === lastId, chain) : asked(s, p, msg))).join("")}</ol>`;
   };
 
   const queued = (s, p) => {
@@ -71,7 +71,7 @@
   };
   const composer = (s, p) => {
     const size = m.sizeNow();
-    const busy = m.sending(p);
+    const busy = !m.setupText(p) && m.sending(p);
     const can = m.canAfford(size.units);
     const held = !can && (m.creditsLeft() + m.creditsHeld()) * m.POINT_UNITS >= size.units;
     const chips = m.queue(p).length;
@@ -87,7 +87,7 @@
     </div>`;
   };
 
-  VC.pane("chat", { title: "Chat", render: (s, p) => `<div class="chat">${thread(s, p)}${composer(s, p)}</div>` });
+  VC.pane("chat", { title: "Chat", render: (s, p) => `<div class="chat">${m.setupText(p) ? `<div class="small quiet" role="status">${m.setupText(p)}</div>` : ""}${thread(s, p)}${composer(s, p)}</div>` });
 
   const show = (tab) => { VC.state.ui.side = "canvas"; VC.go(`project/${tab}`); };
   VC.on("chat-send", () => {

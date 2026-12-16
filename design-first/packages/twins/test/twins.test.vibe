@@ -315,11 +315,18 @@ it.live(`Start working in seconds: the boat twin starts, runs, meters, stops and
       const call = (method: string, path: string, body?: unknown, headers: Readonly<Record<string, string>> = {}) => promise(() => http(method, `${boat}${path}`, { body, headers: { ...auth, ...headers } }))
 
       const anonymous = try promise(() => http("GET", `${boat}/sandboxes`))
+      const noKey = try promise(() => http("GET", `${boat}/limits`))
+      try same(noKey.status, 401)
+      try promise(() => http("POST", `${boat}/__twin/script`, { body: { maxActive: 1 } }))
+      const available = { ok: true, type: "limits.info", canStart: true, checkoutRequired: false }
+      try same((try call("GET", "/limits")).json, available)
+      try same((try call("GET", "/limits")).json, available)
       const created = try call("POST", "/sandboxes", { type: "default", name: "vc-ctr_1", ttlSeconds: 3600, labels: { org: "org_1" } }, { "idempotency-key": "ctr_1:1" })
       const again = try call("POST", "/sandboxes", { type: "default", name: "vc-ctr_1", ttlSeconds: 3600, labels: { org: "org_1" } }, { "idempotency-key": "ctr_1:1" })
       const reused = try call("POST", "/sandboxes", { type: "large" }, { "idempotency-key": "ctr_1:1" })
       const id: string = created.json.sandbox.id
       const ready = try waitFor(() => call("GET", `/sandboxes/${id}`), (r) => r.json.sandbox.state === "ready")
+      try same((try call("GET", "/limits")).json.canStart, false)
       try same(
         { anonymous: [anonymous.status, anonymous.json.code], created: [created.status, created.json.type, created.json.status, /^bx_[2-9a-hjkmnp-z]{8}$/.test(id)], again: again.json.sandbox.id, reused: [reused.status, reused.json.code], ready: [ready.json.sandbox.state, ready.json.sandbox.labels] },
         { anonymous: [401, "unauthorized"], created: [202, "sandbox.created", "provisioning", true], again: id, reused: [409, "idempotency_key_reused"], ready: ["ready", { org: "org_1" }] },
@@ -391,13 +398,17 @@ it.live(`Start working in seconds: the boat twin starts, runs, meters, stops and
       try same({ delivered, signed }, { delivered: 2, signed: ["sandbox.ready provisioning->ready true true true", "sandbox.archived archiving->archived true true true"] })
 
       try promise(() => http("POST", `${boat}/__twin/script`, { body: { startsPerDay: 2 } }))
+      try same((try call("GET", "/limits")).json, available)
       const resumed = try call("POST", `/sandboxes/${id}/resume`, { ttlSeconds: 60 })
+      try promise(() => http("POST", `${boat}/__twin/script`, { body: { maxActive: 100 } }))
+      try same((try call("GET", "/limits")).json.canStart, false)
       const capped = try call("POST", "/sandboxes", {})
       try waitFor(() => succeed(inbox.deliveries.length), (n) => n >= 3)
       const quietSince = ((try promise(() => http("GET", `${controls}/calls`))).json as ReadonlyArray<unknown>).length
       try promise(() => http("POST", `${controls}/clock`, { body: { advance: 72 * hours } }))
       const expiry = try waitFor(() => succeed(inbox.deliveries.slice(3).map((d) => jsonOf(d.body)).filter((e) => e.type === "sandbox.archived")), (found) => found.length > 0)
       const boatCallsWhileExpiring = ((try promise(() => http("GET", `${controls}/calls`))).json as ReadonlyArray<{ readonly path: string }>).slice(quietSince).filter((c) => c.path.startsWith("/boat/sandboxes")).length
+      try same((try call("GET", "/limits")).json, available)
       const expiredUsage = try call("GET", `/sandboxes/${id}/usage`)
       const expired = try call("GET", `/sandboxes/${id}`)
       try same(

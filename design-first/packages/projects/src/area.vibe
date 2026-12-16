@@ -1,4 +1,4 @@
-import { CellStore, Clock, Projector, ProviderInputs, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoStoreOf, repoStoreSecrets, spaceOf } from "@vc/kit"
+import { CellStore, Clock, Projector, ProviderInputs, accept, bindTools, bundleStoreSecrets, defineArea, emit, everyInstance, host, ids, repoStoreOf, repoStoreSecrets, spaceOf } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -138,10 +138,17 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider | CellStor
   {
     name: "provision_next_part",
     when: (accepted, event) => provisionedAfter.has(event.type) && accepted.phase === "Provisioning",
-    perform: (_key, accepted, _idem, cell) => effect {
-      if (cell.kind !== "project") return []
-      if (accepted.provisioned === 0) try (try ProjectsProvider).createArtifactsRepo(cell)
-      return [{ type: "provision" as const }]
+    perform: (key, accepted, _idem, cell) => effect {
+      const part = accepted.provisioned
+      const current = try projectOnCard(key)
+      if (cell.kind !== "project" || !current || !gen.canProvision(current.state, part)) return []
+      const provider = try ProjectsProvider
+      const prepare = [provider.createArtifactsRepo, provider.ensureCacheNamespace, provider.preparePreviewEnvironment, provider.prepareFirstContainer][part]
+      if (!prepare) return []
+      const confirmed = (prepare(cell)
+        |> Effect.as(%, true)
+        |> Effect.timeoutOrElse(%, { duration: "10 seconds", orElse: () => Effect.succeed(false) })) catch () => false
+      return confirmed ? [{ type: "provision" as const, part }] : []
     },
   },
   {
@@ -319,6 +326,11 @@ const projectEmits = [
     true,
   ),
   emit(
+    gen.emitProjectsReadyChat.instance,
+    (accepted: Project) => accepted.provisioned === 0 || accepted.phase === "Active" ? { active: accepted.phase === "Active" } : undefined,
+    (_msg, from) => hereAt(from, "chat" as InstanceKey),
+  ),
+  emit(
     gen.emitProjectsPromptChat.instance,
     (accepted: Project, _before: unknown, detail: unknown) => {
       const asked = promptOf(detail)
@@ -413,6 +425,6 @@ export const projects = defineArea({
     },
   ],
   webhooks: [artifactWebhook],
-  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET"],
+  secrets: [...new Set([...repoStoreSecrets, ...bundleStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET", "CLOUDFLARE_DISPATCH_NAMESPACE", "BOAT_API_KEY"])],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })

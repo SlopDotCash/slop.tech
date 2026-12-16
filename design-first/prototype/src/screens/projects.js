@@ -20,6 +20,7 @@
     return access === "view" ? "Can view" : access === "edit" ? (model.canEdit(p) ? "Can edit" : "Can edit on a paid plan") : "";
   };
   const mark = (p) => {
+    if (model.setupText(p)) return model.setupText(p);
     if (p.build && p.build.state === "running") return `<span class="pcard-mark"><span class="dot run" aria-hidden="true"></span>Building</span> · about ${ui.plural(model.buildView(p).etaMin, "minute")} left`;
     if (p.notice && !p.notice.seen && mine(p)) return `<span class="pcard-mark"><span class="dot ok" aria-hidden="true"></span>Preview ready</span>`;
     if (p.app && p.app.published && !p.down.app) return `<span class="pcard-mark"><span class="dot ok" aria-hidden="true"></span>Live</span> · ${esc(model.addresses(p).live)}`;
@@ -39,7 +40,7 @@
     ],
   });
   const card = (p) => {
-    const menu = model.canEdit(p) ? cardMenu(p) : "";
+    const menu = model.canEdit(p) && !model.setupText(p) ? cardMenu(p) : "";
     return `<li class="pcard">
       <button type="button" class="plain pcard-open" data-act="open-project" data-id="${esc(p.id)}" aria-labelledby="pn-${esc(p.id)}" aria-describedby="pm-${esc(p.id)}">${thumb(p)}
         <span class="pcard-text${menu ? " has-menu" : ""}"><strong class="clip" id="pn-${esc(p.id)}">${esc(p.name)}</strong><span class="small quiet clip" id="pm-${esc(p.id)}">${meta(p)}</span></span>
