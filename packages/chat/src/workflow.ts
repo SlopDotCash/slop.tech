@@ -51,7 +51,7 @@ function linkedActions(batch: SessionBatch) {
 function entryLabels(actions: EntryActions) {
   const fields: Record<string, typeof label> = {
     title: label, nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
-    ...(actions.leave ? { leaveButton: label } : {}),
+    ...(actions.leave ? { leaveButton: label.annotate({ description: "Explicit session action such as Sign out. Never use Leave or Exit alone." }) } : {}),
     ...(actions.reply ? { replyLabel: label, replyButton: label } : {}),
     ...(actions.mark ? { markButton: label, countLabel: label.annotate({ description: "Short name for the total, such as Likes or Votes." }) } : {}),
     ...(actions.remove ? { undoButton: label } : {}),

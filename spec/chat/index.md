@@ -964,6 +964,25 @@ is planned, it clears only the caller's mark and is safe to retry.
 Show each total publicly. Indicate the current person's own choice
 without listing who else marked the entry.
 
+For a new standard membership story keep joining, resuming and
+signing out together. Include all three before asking for approval.
+Derive the text of new standard entry stories from the chosen actions
+and the agent’s short names for the item and choice. Describe the
+session limit, what stays public after sign-out, what a retry does,
+and how a missing item is handled. Use the same actions to generate
+the checks. Never guess a server effect from a story title. Keep the
+agent’s own prose for custom outcomes and interface details. Never
+rewrite a prior plan or edits made by the designer this way. When
+custom actions require a different account model, keep their own
+checks and wording.
+
+On the screen, show the session limit and the consequence of signing
+out where the visitor chooses a name. Provide an unambiguous sign-out
+action. Check the signed-in and visitor views at phone width. The
+buttons, names, replies and long text must fit without horizontal
+scrolling. Let a person type while their reply is being saved. Do
+not let a different member see the previous member’s unsent text.
+
 Keep the public read and member creation together. Require joining
 and session recovery for writes. Never remove a mark without the
 ability to add one. Do not turn private conversation, external login
@@ -1391,6 +1410,23 @@ pure def lawFileVocabularyRequiresIntent(fresh: bool, personal: bool, files: boo
   (offerFileVocabulary(fresh, personal, files, transfer) implies
     (fresh and personal and files and transfer)) and
   offerFileVocabulary(true, true, true, true) and not(offerFileVocabulary(true, false, true, true))
+
+pure def entryStoryReady(standard: bool, actions: int, requirements: bool, custom: bool): bool =
+  if (standard) actions > 0 and not(requirements) and not(custom)
+  else requirements and custom
+
+pure def lawPreserveEntryStoryIntent(standard: bool, actions: int, requirements: bool, custom: bool): bool =
+  (entryStoryReady(standard, actions, requirements, custom) implies
+    (if (standard) actions > 0 and not(requirements) and not(custom) else requirements and custom)) and
+  entryStoryReady(true, 2, false, false) and entryStoryReady(false, 0, true, true) and
+  not(entryStoryReady(true, 1, true, false)) and not(entryStoryReady(true, 1, false, true))
+
+pure def memberServiceCoversSession(combined: bool, join: bool, resume: bool, leave: bool): bool =
+  not(combined) or (join and resume and leave)
+
+pure def lawMembershipKeepsSignOut(combined: bool, join: bool, resume: bool, leave: bool): bool =
+  ((combined and memberServiceCoversSession(combined, join, resume, leave)) implies (join and resume and leave)) and
+  memberServiceCoversSession(true, true, true, true) and not(memberServiceCoversSession(true, true, true, false))
 
 pure def offerEntryVocabulary(fresh: bool, publicText: bool, member: bool, linked: bool, privateOnly: bool): bool =
   fresh and publicText and member and linked and not(privateOnly)

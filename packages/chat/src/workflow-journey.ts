@@ -55,7 +55,8 @@ const entryServiceChecks = `  const { reply, mark, remove } = plan.links
   }
   assert.deepEqual((await rows(stream))[0], newest)
 `
-const entryBrowserChecks = `      if (reply) {
+const entryBrowserChecks = `      await fitsPhone()
+      if (reply) {
         const pending = row(visitor).locator("[data-response]")
         await pending.fill("  ")
         assert.ok(await row(visitor).locator("[data-respond]").isDisabled())
@@ -63,6 +64,7 @@ const entryBrowserChecks = `      if (reply) {
         await row(visitor).locator("[data-respond]").click()
         await row(visitor).locator("[data-reply]").waitFor()
         assert.equal(await pending.inputValue(), "")
+        await fitsPhone()
         await page.reload()
         const response = row(page).locator("[data-reply]")
         await response.waitFor()
@@ -84,6 +86,7 @@ const entryBrowserChecks = `      if (reply) {
         await state(page, 2, true)
         await visitor.reload()
         await state(visitor, 2, true)
+        await fitsPhone()
         if (remove) {
           await choice(visitor).click()
           await state(visitor, 1, false)
@@ -305,7 +308,9 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
   await page.locator("[data-account]").waitFor()
   assert.equal(await page.locator("[data-account]").textContent(), "Ari")
   const visitor = await site.open()
-  for (const [i, collection] of plan.collections.entries()) {
+${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
+  const fitsPhone = async () => assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+` : ""}  for (const [i, collection] of plan.collections.entries()) {
     const paths = [...collection.paths].sort((a, b) => b.length - a.length)
     const seen = new Set()
     for (const [n, path] of (paths.length ? paths : [[]]).entries()) {
@@ -319,7 +324,7 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
       await visitor.reload()
       await row(visitor).waitFor()
       assert.equal(await row(visitor).locator("[data-owner]").textContent(), "Ari")
-${linked ? '      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
+${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
       if (!i && !n) {
         assert.equal(await row(visitor).getByRole("button").count(), 0)
         await join(visitor, "Rue")

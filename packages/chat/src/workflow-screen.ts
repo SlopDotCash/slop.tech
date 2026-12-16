@@ -28,7 +28,7 @@ const entryControl = `function Responses({ row, member, locked, save }: {
   }
   return <div className="grid w-full min-w-0 gap-3">
     {actions.mark && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-      {member && <button type="button" data-mark="" aria-pressed={row.marked} className={link + " min-h-9 rounded-full border border-stone-300 px-4 aria-pressed:border-orange-800 aria-pressed:text-orange-900"}
+      {member && <button type="button" data-mark="" aria-pressed={row.marked} className={link + " min-h-11 rounded-full border border-stone-300 px-4 aria-pressed:border-orange-800 aria-pressed:text-orange-900"}
         disabled={locked || !change} onClick={() => { if (change) void save(target(change)) }}>
         {row.marked && actions.remove ? actions.undoButton : actions.markButton}
       </button>}
@@ -188,7 +188,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       </form>}
       {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
-${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. A name alone can’t restore it.</p>}
+${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out keeps public posts visible and you can’t sign back in with just your name.</p>}
+` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. A name alone can’t restore it.</p>}
       {member && !stale && <PersonalFile key={revision} actions={plan.file} busy={busy || stale} block={setSavingFile} expired={() => {
         setMember(null); setError("Your session ended.")
       }} />}

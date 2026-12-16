@@ -3,13 +3,13 @@ import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, 
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
-import { entriesGuide, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
+import { entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
 import { personalGuide } from "./personal-files.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
 import { canDescribeWorkflow, specializedGuide, workflowTool, workflowFiles, workflowGuide } from "./workflow.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
-import { closingAnchor, offerClaimRecovery, offerImportExtension, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { entryStoryReady, closingAnchor, offerClaimRecovery, offerImportExtension, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { submittedField, protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -301,14 +301,38 @@ const ServicePlan = sections(Schema.Struct({
   ...actionFields, services: FileServices,
   apiChecks: storyChecks.annotate({ description: "Only for additional custom server behavior. Use [] for existing service actions including all their refusals." }),
 }), DataFlow.annotate({ description: "Use sharedChanges for any services. Sharing a directory or storing private files requires a backend. Only device-local products with no services use thisBrowser." }))
-const EntryPlan = sections(Schema.Union([
-  Schema.Struct({ ...actionFields, services: EntryServices }),
+const namedEntryStories = sections(Schema.Union([
+  Schema.Struct({ title: Heading, services: EntryServices }),
   Schema.Struct({ ...actionFields, apiChecks: storyChecks }),
 ]), DataFlow.annotate({ description: "Use sharedChanges for any services. Only device-local products with no services use thisBrowser." }))
+const EntryPlan = Schema.Struct({ ...namedEntryStories.fields, ...entryNamesSchema })
+const entryInput = sections(Schema.Struct({
+  title: Heading, requirements: Schema.optional(Requirements), services: Schema.optional(EntryServices), apiChecks: Schema.optional(storyChecks),
+}))
+const NamedPlan = Schema.Struct({ ...entryInput.fields, ...entryNamesSchema })
 const ReadPlan = sections(Schema.Struct({ ...storyFields, services: Schema.optional(Services), apiChecks: Schema.optional(storyChecks) }))
 
+function readEntries(input: unknown) {
+  const proposal = Option.getOrUndefined(Schema.decodeUnknownOption(NamedPlan)(input, strict))
+  if (!proposal) return
+  const items = proposal.sections.flatMap(group => group.stories)
+  if (!items.every(item => entryStoryReady(!!item.services, item.services?.length ?? 0, !!item.requirements, !!item.apiChecks))) return
+  const all = items.flatMap(item => item.services ?? [])
+  return {
+    dataFlow: proposal.dataFlow,
+    sections: proposal.sections.map(group => ({
+      heading: group.heading,
+      stories: group.stories.map(item => ({
+        ...item,
+        requirements: item.services ? entryRequirements(item.services, all, proposal.entryName, proposal.markName) : item.requirements,
+      })),
+    })),
+  }
+}
+
 function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined): ParsedCodePlan | undefined {
-  const draft = Option.getOrUndefined(Schema.decodeUnknownOption(ReadPlan)(input, strict))
+  const standard = vocabulary === "entries" ? readEntries(input) : undefined
+  const draft = Option.getOrUndefined(Schema.decodeUnknownOption(ReadPlan)(standard ?? input, strict))
   if (!draft) return
   const stories = draft.sections.flatMap(section => section.stories)
   if (stories.some(item => !item.apiChecks && (vocabulary !== "entries" || !item.services?.length))) return
