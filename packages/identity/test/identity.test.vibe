@@ -27,7 +27,7 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId, passke
   return { principal, org, role }
 }
 
-it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate/dormancy work end-to-end, Passkey step-up gates closeOrganization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate work end-to-end, dormancy is modeled and unverified closure stays disabled, Passkey step-up gates closeOrganization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const twins = try Twins
     const env = try inCells([identity], {

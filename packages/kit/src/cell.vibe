@@ -707,7 +707,7 @@ effect function measure(clock: NonNullable<AnyHost["clock"]>, area: string, key:
         }
       }
       return count
-    }, event, store)
+    }, event, store, key)
     if (plan.next !== undefined) next = Math.min(next, plan.next)
     return { events: plan.events, cursors, until, ending, next: Number.isFinite(next) ? next : undefined }
   }

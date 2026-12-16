@@ -1583,6 +1583,9 @@ When [Identity](../identity/index.md) sends dormancy notice and later closes a
 dormant organization after the notice period, Billing refunds any remaining
 paid balance against the original payments and turns automatic top-up off, leaving trial
 credit and included usage untouched, never before notice was sent.
+A delayed domain order checks only the workspace's own purge record
+before releasing a refund. A member's state or an unverified automatic
+closure is insufficient.
 
 ```quint
 pure def canNoticeDormant(w: Wallet): bool = w.made and not(w.dormantNoticeSent) and not(w.dormantClosed)

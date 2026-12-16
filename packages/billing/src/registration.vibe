@@ -137,18 +137,13 @@ export function registrationJob(registrar?: Registrar): Job<Event, Wallet> {
       const event: Event = outcome.status === "registered" ? { type: "settleDomain" } : { type: "releaseDomain" }
       const events: Event[] = [event]
       const db = try CellStore
-      const [closing] = db.rows<{ readonly dormant: number; readonly notice: number; readonly balance: number }>(
-        `select json_extract(i.state, '$.closedDormant') as dormant,
-                json_extract(b.state, '$.dormantNoticeSent') as notice,
-                json_extract(b.state, '$.balance') + coalesce(json_extract(b.state, '$.domainCash'), 0) as balance
+      const [closing] = db.rows<{ readonly balance: number }>(
+        `select json_extract(b.state, '$.balance') + coalesce(json_extract(b.state, '$.domainCash'), 0) as balance
            from machine as i join machine as b on b.area = 'billing' and b.key = ''
-          where i.area = 'identity' and (json_extract(i.state, '$.phase') = 'Purged'
-             or (json_extract(i.state, '$.closedDormant') = 1 and json_extract(i.state, '$.phase') = 'Deleted'
-               and json_extract(b.state, '$.dormantNoticeSent') = 1))
-          order by dormant desc limit 1`,
+          where i.area = 'identity' and i.key = '' and json_extract(i.state, '$.phase') = 'Purged'
+            and json_extract(i.state, '$.closedDormant') = 0`,
       )
-      if (closing?.dormant && closing.notice) events.push({ type: "closeDormantAndRefund" })
-      else if (closing && (closing.balance > 0 || event.type === "releaseDomain")) events.push({ type: "refundAtPurge" })
+      if (closing && (closing.balance > 0 || event.type === "releaseDomain")) events.push({ type: "refundAtPurge" })
       return { kind: "accepted" as const, detail: held, events }
     },
   }

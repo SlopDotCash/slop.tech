@@ -5043,22 +5043,24 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try same(expired.json.why, { kind: "NotAnInput", issues: "This download expired. Prepare a new copy." })
         try same(observations.created, afterExpiry)
 
-        try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
-        const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org, key: owner })
+        try env.apiPasskeyTool("identity_closeOrganization", owner, { org })
+        const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org })
         try expectStatus(reopened, 200, "j13 identity_restore")
-        try expectStatus(try env.apiTool("identity_readOrg", `session:${owner}`, { org, key: owner }), 200, "owner reads restored organization")
+        try expectStatus(try env.apiTool("identity_readOrg", `session:${owner}`, { org }), 200, "owner reads restored organization")
 
-        try env.apiPasskeyTool("identity_closeOrganization", owner, { org, key: owner })
+        try env.apiPasskeyTool("identity_closeOrganization", owner, { org })
         try env.stack.advanceClock(31 * dayMs)
         const staff = `staff:${ids.make("PersonId")}`
-        try expectStatus(try env.apiTool("identity_readOrg", staff, { org, key: owner }), 403, "staff cannot read organization data directly")
-        try expectStatus(try env.apiTool("identity_openSupportView", staff, { org, key: owner }), 409, "no support visit after purge")
+        try expectStatus(try env.apiTool("identity_readOrg", staff, { org }), 403, "staff cannot read organization data directly")
+        try expectStatus(try env.apiTool("identity_openSupportView", staff, { org }), 409, "no support visit after purge")
         const orgFinal = try env.readMachineState<{ readonly phase: string }>(
           { kind: "org", org },
           "identity",
-          owner as unknown as InstanceKey,
+          "" as InstanceKey,
         )
         try same(orgFinal?.phase, "Purged")
+        const member = try env.readMachineState<Org>({ kind: "org", org }, "identity", owner as unknown as InstanceKey)
+        try same([member?.phase, member?.balanceRefunded], ["Active", false])
       }, Effect.ensuring(env.stack.close(), Effect.sync(() => restore())))
     }
   },

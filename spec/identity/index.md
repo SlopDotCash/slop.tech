@@ -937,7 +937,7 @@ the record, and restoring brings none back.
 pure def canCloseOrganization(o: Org, by: Role): bool =
   by == Owner and o.owners > 0 and o.phase == Active and not(o.suspended)
 pure def closeOrganization(o: Org, by: Role): Org =
-  val closed = { ...o, phase: Deleted, daysDeleted: 0, sessions: 0, containers: 0, boxes: 0 }
+  val closed = { ...o, phase: Deleted, daysDeleted: 0, sessions: 0, containers: 0, boxes: 0, closedDormant: false }
   if (o.watched == Invited) { ...closed, watched: Outsider, invitedAs: Outsider, inviteDays: 0, inviteForMe: false }
   else closed
 
@@ -946,7 +946,10 @@ pure def stepClosingEndsAPendingInvite(before: Org, via: str, after: Org): bool 
 
 pure def canRestore(o: Org, by: Role): bool =
   by == Owner and o.owners > 0 and o.phase == Deleted and not(o.suspended) and o.daysDeleted < retentionDays
-pure def restore(o: Org, by: Role): Org = clearDormancy({ ...o, phase: Active })
+pure def restore(o: Org, by: Role): Org = clearDormancy({ ...o, phase: Active, closedDormant: false })
+
+pure def stepOwnerControlsClosure(before: Org, via: str, after: Org): bool =
+  (via == "closeOrganization" or via == "restore") implies not(after.closedDormant)
 ```
 
 ### Closing the organization stops everything it runs
@@ -969,12 +972,17 @@ balance. A purged organization stays purged.
 The workspace's persisted retention timer counts complete 24-hour periods
 since the owner closed it, including across restarts. A purge sweep can
 check whether the time is up. It cannot add days, shorten the restore
-window or trigger a refund before 30 days have elapsed.
+window or trigger a refund before 30 days have elapsed. Only the
+workspace record can authorize that purge. A member record cannot start
+the retention timer or refund the workspace. A legacy automatic closure
+without verified notice must be held for review. Restoring the workspace
+or closing it explicitly clears the automatic closure marker.
 
 ```quint
 pure val retentionDays = 30
 pure val daysValues = Set(1, 10, 30, 365)
 
+pure def ownerClosed(o: Org): bool = o.phase == Deleted and not(o.closedDormant)
 pure def canElapse(o: Org, days: int): bool = o.phase == Deleted and days > 0
 pure def elapse(o: Org, days: int): Org = { ...o, daysDeleted: o.daysDeleted + days }
 
