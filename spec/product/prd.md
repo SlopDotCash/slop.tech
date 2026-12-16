@@ -638,6 +638,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   finish the work. Keep replies and votes through those changes.
   Explain a lost race beside the updated item, with the name of the
   person who took it. Remove the unavailable action.
+  Keep the product name, a compact post field, and each entry's
+  controls readable on a phone. Show the total with the vote action.
   Use distinct labels for each action on an entry. Voting never takes
   or finishes the work. Respect an explicit list of actions to omit.
   Before showing the plan, check separately for each requested reply,

@@ -50,7 +50,10 @@ compare the size and digest of every built script
 and stylesheet, including the on-demand sign-in and example viewers.
 A missing file or redirect fails the check. With a build, if a download
 returns HTTP 200 but its bytes or required content type do not match,
-recheck that URL once after a short delay. Keep the original expected
+recheck that URL once after a short delay. For a built script or
+stylesheet, allow a few seconds for a new release to reach the edge
+and ask the cache to revalidate the same URL on that retry. Make no
+extra requests for files that matched. Keep the original expected
 bytes and type. A second mismatch, including a substituted page, fails
 the release. Count the retry in the receipt. Report
 a failing Studio asset on the homepage and a failing example download
@@ -243,7 +246,10 @@ copied files to draft the plan. Keep the import check separate from the
 first change. A passed import cannot verify that change, or the reverse.
 Show an import problem and the next retry in both Chat and Build.
 Treat a repository mentioned in an ordinary brief as a reference unless
-the builder explicitly chose to import it.
+the builder explicitly chose to import it. Only a repository import
+replaces thread progress with the steps for copying and setting up
+that repository. Keep the current build steps available when starting
+from an ordinary prompt.
 
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
@@ -523,6 +529,14 @@ An authorized caller receives 404 until the repository is set up and again
 after purge. During the retention period a deleted repository still accepts
 clones. A push to a retained repository returns 409.
 
+When Git needs a call to the repository provider, reserve the account,
+organization and person allowances together. A person shares their
+allowance with their agents across organizations. For the final slot in
+a fixed window, only one concurrent call can proceed. A refusal consumes
+no allowance. Return 503 and the seconds to wait until the last applicable
+limit or provider hold expires, rounded up. The next window opens at
+its exact boundary. A shorter hold cannot replace a longer one.
+
 ```quint
 pure def mayClone(by: Actor): bool = by == Owner or by == Admin or by == Developer or by == Billing
 pure def lawMayCloneMatchesIdentity(by: Actor): bool = mayClone(by) iff I::may(roleOf(by), I::Clone)
@@ -598,7 +612,12 @@ return to settings without exchanging the code or copying refs twice. A failed
 or concurrent callback cannot replay the OAuth code; retry an authorized copy
 from Code settings. Canceling a pending connection invalidates unfinished OAuth callbacks,
 clears its setup reservation and rotates any reserved gateway epoch,
-without deleting either repository. API and emulator origins come only from trusted provider
+without deleting either repository. Only a builder may cancel a live authorization
+or an unfinished copy in an active project. Check for a pending or claimed OAuth
+request, a selected connection or a setup reservation on the server. A client
+claim is not evidence. With neither a mirror nor pending setup, refuse the
+disconnect. Cancellation alone sends no mirror change.
+API and emulator origins come only from trusted provider
 configuration. Repository renames, deletion and recreation cannot substitute a
 repository under an existing binding.
 
@@ -680,8 +699,16 @@ pure def canChooseRunner(p: Project, by: Actor): bool =
   (by == Owner or by == Admin) and p.phase == Active and p.mirrored
 pure def chooseRunner(p: Project, by: Actor): Project = p
 
+pure def mayCancelSetup(p: Project, by: Actor, pending: bool): bool =
+  builds(by) and p.phase == Active and not(p.mirrored) and pending
+
 pure def canStopMirror(p: Project, by: Actor): bool = builds(by) and p.phase == Active and p.mirrored
 pure def stopMirror(p: Project, by: Actor): Project = { ...p, mirrored: false }
+
+pure def lawMirrorCancellationRequiresPending(p: Project, by: Actor, pending: bool): bool =
+  (mayCancelSetup(p, by, pending) implies (pending and not(canStopMirror(p, by)))) and
+  ((canStopMirror(p, by) or mayCancelSetup(p, by, pending)) iff
+    (builds(by) and p.phase == Active and (p.mirrored or pending)))
 
 pure def reviewSurface(p: Project): Surface = if (p.mirrored) OnGitHub else InVibeCloud
 

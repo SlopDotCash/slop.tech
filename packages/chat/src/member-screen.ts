@@ -112,6 +112,7 @@ ${sessionView}  const [account, setAccount] = useState<string | null>(null)
   const [busy, setBusy] = useState(true)
   const [stale, setStale] = useState(false)
   const [error, setError] = useState("")
+  useSessionCheck(view.session, tag, busy || stale, reset)
 
   async function refresh(signal?: AbortSignal) {
     setBusy(true)

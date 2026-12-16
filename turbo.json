@@ -58,6 +58,7 @@
       ]
     },
     "test": {
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "dependsOn": [
         "gen",
         "//#runtime",

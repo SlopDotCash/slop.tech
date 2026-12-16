@@ -866,7 +866,7 @@ function useThreadWorkspace(where: Where) {
       (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
     ))
   const setup = projectLive?.phase === "Provisioning" ? projectLive : undefined
-  const preparing = setup && (setup.importRepo && !setup.importRevision
+  const preparing = setup?.importRepo && (!setup.importRevision
     ? `Importing ${setup.importRepo.replace("https://github.com/", "")}`
     : `Setting up · ${setup.provisioned} of 4`)
   const retryAt = setup?.retryAt ? new Date(setup.retryAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined

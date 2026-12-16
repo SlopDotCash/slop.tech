@@ -76,6 +76,7 @@ const entryBrowserChecks = `      await fitsPhone()
         const state = async (browser, count, pressed) => {
           await row(browser).locator("[data-mark][aria-pressed='" + pressed + "']").waitFor()
           assert.equal(await row(browser).locator("[data-count]").textContent(), String(count))
+          assert.equal(await choice(browser).locator("[data-count]").textContent(), String(count))
         }
         await state(visitor, 0, false)
         await choice(visitor).click()
@@ -179,6 +180,39 @@ const fileBrowserChecks = `  if (plan.file.directory) {
     await page.reload()
     await empty(page)
   }
+`
+
+const firstVisit = `  async function join(page, name) {
+    await page.locator("#join").fill(name)
+    await finishJoining(page, name)
+  }
+  async function finishJoining(page, name) {
+    await page.locator("#join-button").click()
+    await page.locator("[data-account]").waitFor()
+    assert.equal(await page.locator("[data-account]").textContent(), name)
+  }
+  const page = site.page
+  const visiting = url => url.pathname === plan.session.path
+  const firstRead = Promise.withResolvers()
+  const holdSession = async route => {
+    await firstRead.promise
+    return route.fallback()
+  }
+  await page.route(visiting, holdSession)
+  try {
+    await Promise.all([page.waitForRequest(r => visiting(new URL(r.url()))), page.reload()])
+    await page.locator("#join").fill("Ari")
+    assert.ok(await page.locator("#join-button").isDisabled())
+  } finally {
+    firstRead.resolve()
+  }
+  await page.locator("#join-button:enabled").waitFor()
+  await page.unroute(visiting, holdSession)
+  assert.equal(await page.locator("#join").inputValue(), "Ari")
+  await finishJoining(page, "Ari")
+  await page.reload()
+  await page.locator("[data-account]").waitFor()
+  assert.equal(await page.locator("[data-account]").textContent(), "Ari")
 `
 
 /** @throws {never} */
@@ -296,18 +330,7 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
     assert.equal((await (await expect(visitors[0].client, plan.session, 200)).json()).name, "Max")
   }
 
-  async function join(page, name) {
-    await page.locator("#join").fill(name)
-    await page.locator("#join-button").click()
-    await page.locator("[data-account]").waitFor()
-    assert.equal(await page.locator("[data-account]").textContent(), name)
-  }
-  const page = site.page
-  await join(page, "Ari")
-  await page.reload()
-  await page.locator("[data-account]").waitFor()
-  assert.equal(await page.locator("[data-account]").textContent(), "Ari")
-  const visitor = await site.open()
+${firstVisit}  const visitor = await site.open()
 ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
   const fitsPhone = async () => assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 ` : ""}  for (const [i, collection] of plan.collections.entries()) {
@@ -385,16 +408,24 @@ ${personal ? fileBrowserChecks : ""}  if (plan.leave) {
     await sibling.locator("[data-account]").waitFor()
     assert.equal(await sibling.locator("[data-account]").textContent(), "Ari")
     if (plan.collections.length) await sibling.locator("#field-0-0").fill("An unfinished draft")
-    await page.locator("#leave").click()
+${personal ? `    await sibling.locator("#file:enabled").waitFor()
+    await sibling.locator("#file").setInputFiles({ name: "draft.bin", mimeType: "application/octet-stream", buffer: Buffer.from(next) })
+    await sibling.locator("#save-file:enabled").waitFor()
+` : ""}    await page.locator("#leave").click()
     await sibling.locator("#join").waitFor()
     assert.equal(await sibling.locator("[data-account], #field-0-0, #download, #file").count(), 0)
-    await sibling.close()
     await page.locator("#join").waitFor()
     await page.reload()
     await page.locator("#join").fill("New visitor")
     await page.locator("#join-button:enabled").waitFor()
     assert.equal(await page.locator("[data-account]").count(), 0)
-${personal ? '    assert.equal(await page.locator("#file, #download").count(), 0)\n' : ""}    await visitor.reload()
+${personal ? '    assert.equal(await page.locator("#file, #download").count(), 0)\n' : ""}    await page.locator("#join-button").click()
+    await page.locator("[data-account]").waitFor()
+    await sibling.locator("[data-account]").waitFor()
+    assert.equal(await sibling.locator("[data-account]").textContent(), "New visitor")
+    if (plan.collections.length) assert.equal(await sibling.locator("#field-0-0").inputValue(), "")
+${personal ? '    await empty(sibling)\n    await sibling.locator("#save-file:disabled").waitFor()\n' : ""}    await sibling.close()
+    await visitor.reload()
     await visitor.locator("[data-account]").waitFor()
     assert.equal(await visitor.locator("[data-account]").textContent(), "Rue")
   }

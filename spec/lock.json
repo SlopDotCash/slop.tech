@@ -256,7 +256,7 @@
         "f6a40a4cd519"
       ],
       "Story: Sign in and stay signed in / An emailed link signs in once, and only within 15 minutes of being sent": [
-        "ce1fa065226f",
+        "b564abfc305d",
         "274b342d8e5b",
         "f6a40a4cd519"
       ],
@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "cc981195ae6d",
-        "e8003a108290",
+        "c37641eb00ff",
+        "dd00fe58dc7d",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,8 +1612,8 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "71dd8b3d4c3c",
-        "cdbb47b9b35e",
+        "e1fa36fb7eac",
+        "31e211cb2e0e",
         "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
@@ -1667,7 +1667,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "c3ddb19b2592",
+        "8893638e030e",
         "0988d1230b14",
         "05362f5f4e73"
       ],
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "aef4f30c66b2"
+        "d614e6ba6ff4"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3064,7 +3064,7 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked": [
-        "d34ecdaa1b15",
+        "de6242e9d4cc",
         "b98dab6700d9",
         "9baa2856be02"
       ],
@@ -3085,8 +3085,8 @@
       ],
       "Story: Start a project from a prompt / Only a builder starts work, and only in an active project": [
         "e3b0c44298fc",
-        "290edb3431c6",
-        "9baa2856be02"
+        "0ecc24e97478",
+        "b4a4e23cc46e"
       ],
       "Story: Start a project from a prompt / Only a builder starts a goal or asks for an answer, and only in an active project": [
         "fb6ce37dd981",
@@ -3137,13 +3137,13 @@
         "4480f172f858"
       ],
       "Story: Keep my work mine / A member can clone the repository from the moment it is set up until the project is purged": [
-        "e2bb9abf95f4",
+        "6d68b79d0259",
         "736e465bea6b",
         "452c418496e2"
       ],
       "Story: Keep my work mine / A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there": [
-        "a978ecbf58d0",
-        "9cf1f3eff92e",
+        "3eb8796bb27f",
+        "291a16cdaed3",
         "d47c90958230"
       ],
       "Story: Keep my work mine / A builder can export an active project whenever they ask": [
@@ -3194,7 +3194,7 @@
       "Story: Keep my work mine / A deleted project can come back with its mirror, and one left alone after an export is purged": [
         "e3b0c44298fc",
         "2c25b833696a",
-        "858bf19b2d63"
+        "324b46ef21ac"
       ],
       "Story: Keep my work mine / A project VibeCloud deleted for an empty wallet can be restored, and waits for a top-up to serve again": [
         "e3b0c44298fc",

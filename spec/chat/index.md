@@ -1008,7 +1008,9 @@ identity override and the state seen after a reload by an unrelated
 visitor. When marks are planned, race repeated requests from one member,
 test a second member and confirm that removing one leaves the other.
 Keep the reply draft on a failed submission or while a newer draft is
-being typed. Someone viewing a missing entry should know what happened.
+being typed. Clear a submitted reply after the write succeeds even
+if the next read fails. Someone viewing a missing entry should know
+what happened.
 
 Some public entries are work people take on. A person can reply or
 vote without taking the work. A member other than the author can take
@@ -1043,6 +1045,11 @@ see the entry, explain the change beside it. When somebody else took it,
 show their name there and remove the stale control. Clear that notice
 on refresh or another action. A missing item or changed account needs
 a message the person can see even without the original row.
+Use the product name alone for the title.
+On narrow screens keep the single-field composer and submit button
+on one line when they fit. Group a member’s vote and its count, and
+keep the total visible to a visitor. Differentiate the reply field
+from the button. Wrap longer labels instead of clipping the controls.
 Keep the visible actions on one entry distinct. A vote or its undo
 must not say that the entry was taken or finished. Have the agent
 correct ambiguous labels before writing the screen. A negative request
@@ -1066,6 +1073,10 @@ and file choices and revoke any private download. Notify other tabs
 on this origin without sending any account or file data. Recover
 the current account on a stale submission and explain that the
 action did not go through. Never retry a write under a new name.
+Recheck the session when a page returns to the foreground. Clear
+private state on expiry and as soon as sign-out starts, including
+when its response is lost. A refresh can check the result. Use the
+same session for a member’s vote status and their displayed name.
 Refresh a restored page before reusing its controls. Test a stale
 write, a stale sign-out and a stale private file action against the
 running service. A valid action from the new member still works.
@@ -1079,14 +1090,21 @@ action. Keep the full form for combinations with custom collections.
 
 Bind a personal file to a member workflow only when the approved
 methods, statuses and access agree. Only include the public directory
-when approved. Return display names in alphabetical order and nothing
+when approved. For the standard workflow, require the complete approved
+registration, session, save and retrieval actions. Match any sign-out,
+deletion and public directory to their standard actions too. Never infer
+a member directory from a lone public read or a file from a size error.
+Keep custom routes available for other paths and unmatched reads.
+Return display names in alphabetical order and nothing
 about files. The public part can also involve ordinary collections and
 their state changes. Generate the private storage, form and checks
 together. A member can select, save, retrieve and replace their file.
 Show the empty state and distinguish a failed read from a missing file.
 Let the file picker and save action use separate rows on phones. Explain
-the access limit before joining. Hide private controls when the session
-expires or its latest refresh cannot be confirmed.
+the access limit before joining. Explain that signing out leaves any
+saved copy in storage. Hide private controls when the session expires or
+its latest refresh cannot be confirmed. Keep the selected file across
+same-member list refreshes without fetching the original again.
 Keep the current saved copy after a failed write. Only offer deletion if
 planned. Stop displaying the previous member's file after signing out.
 Exercise the same route as two members, compare the original bytes,
@@ -1301,6 +1319,8 @@ describes its allowed starting state, next state, button and actor.
 An owner action stays with the creator. A claim admits one other member
 and remembers that person. An assignee action belongs to that person.
 Require every action to have a reachable path from the initial state.
+An assigned record cannot return to a state that takes claims. Ask
+for a custom handler to release an assignment before offering it again.
 Verify each action with a fresh record along its path. Never infer the
 actor from submitted member data. Bind identity, expected state and
 assignment in the same database update. A denied, conflicting or stale
@@ -1311,7 +1331,8 @@ Generate editable application modules, schema, React interface and
 checks together. Inspect them in the same review as ordinary source.
 A guest can see records, their owner, assignment and current state.
 Use the approved labels. Offer each person just their current actions.
-Keep drafts editable while waiting. Show a failed save inline and read
+Keep drafts editable while waiting. Keep unsent edits during a refresh
+for the same session. Show a failed save inline and read
 the winner after a conflict. The browser journey must exercise actual
 controls, refresh, sign out and inspect another person's view. In
 the service journey, race two independent sessions for each claim,
@@ -1376,7 +1397,10 @@ Use the session read on initial load and after a change. Show public
 entries to guests, present the action to join and keep the author's
 controls on their own entries. Use the server for authorization. Keep
 drafts through errors, permit a retry and read saved data back. A
-slow list or session request must not prevent typing. Block a second
+slow list or session request must not prevent typing. On the first
+screen, let a visitor start typing their name while the account is
+being checked. Wait for that read before enabling Join. Keep the
+draft for a guest and drop it if a member returns. Block a second
 submission during a write and clear only the submitted draft. Preserve
 new typing when the response arrives.
 
@@ -1858,6 +1882,16 @@ pure def lawFileActionsNeedPublicRead(fresh: bool, concrete: bool, pairs: int, r
     (fresh and concrete and pairs == 1 and reads >= 3 and joins >= 1)) and
   offerFileActions(true, true, 1, 3, 1) and not(offerFileActions(true, true, 1, 2, 1))
 
+pure def standardFileWorkflow(required: bool, optional: bool, directory: bool, reads: int, creates: int): bool =
+  required and optional and reads == creates and (directory or reads > 0)
+
+pure def lawStandardFileWorkflowNeedsApprovedActions(required: bool, optional: bool, directory: bool, reads: int, creates: int): bool =
+  (standardFileWorkflow(required, optional, directory, reads, creates) implies
+    (required and optional and reads == creates and (directory or creates > 0))) and
+  standardFileWorkflow(true, true, true, 0, 0) and standardFileWorkflow(true, true, false, 1, 1) and
+  not(standardFileWorkflow(true, true, false, 1, 0)) and not(standardFileWorkflow(false, true, true, 0, 0)) and
+  not(standardFileWorkflow(true, false, true, 0, 0))
+
 pure def offerWorkflow(fresh: bool, simple: bool, reads: int, creates: int, actions: int): bool =
   fresh and simple and reads >= 2 and creates >= 2 and actions > 0
 
@@ -1880,6 +1914,15 @@ pure def lawTransitionKeepsAuthor(actor: str, owner: bool, hasAssignee: bool, mi
   permitsTransition("claim", false, false, false, true) and
   permitsTransition("assignee", false, true, true, true) and
   not(permitsTransition("claim", false, true, false, true))
+
+pure def returnsToClaim(hasAssignee: bool, actor: str, expected: bool): bool =
+  hasAssignee and actor == "claim" and expected
+
+pure def lawNoClaimWhileAssigned(hasAssignee: bool, actor: str, expected: bool): bool =
+  (returnsToClaim(hasAssignee, actor, expected) implies
+    not(permitsTransition(actor, false, hasAssignee, false, expected))) and
+  returnsToClaim(true, "claim", true) and not(returnsToClaim(false, "claim", true)) and
+  not(returnsToClaim(true, "owner", true)) and not(returnsToClaim(true, "claim", false))
 
 pure def stageWorkflow(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
   planned == mapped and mapped == distinct and matches and actions > 0 and reached == actions

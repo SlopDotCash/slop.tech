@@ -10,7 +10,7 @@ import { nativeWorkflow } from "@vc/builds";
 import { applicationVerificationSource, checksWorkflow } from "@vc/checks";
 import type { DispatchNamespaceBinding } from "@vc/dispatch";
 import { deleteDispatchWorker, uploadDispatchWorker, type DispatchConfig } from "@vc/hosting";
-import { ApiChecks, describeProbe, ServerProbe, type CompilerFinding } from "@vc/kit";
+import { ApiChecks, AppResources, describeProbe, ServerProbe, type CompilerFinding } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -411,7 +411,7 @@ export function checkBrowserControls(prepare: string, pack: Pack) {
 }
 
 export function checkBrowserFailures(prepare: string, pack: Pack) {
-  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+  return withWorkspace(prepare, pack, ({ failed, requirements, cwd, dist, env }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
@@ -489,6 +489,56 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
+    rmSync(join(dist, "_worker.js"));
+    rmSync(join(dist, "notify.js"));
+    writeFileSync(requirements, JSON.stringify({ requirements: "Download my original", apiChecks: [
+      { story: "Save", method: "PUT", path: "/api/file", status: 204 },
+      { story: "Download", method: "GET", path: "/api/file", status: 200 },
+    ] }));
+    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ sessionCookie: "__Host-files", buckets: ["UPLOADS"] }));
+    writeFileSync(join(cwd, "server/index.mjs"), `export default { async fetch(request, { UPLOADS }) {
+      if (request.method === "PUT" && request.headers.get("if-match") === '"app-view-out"') {
+        await UPLOADS.put("original", await request.arrayBuffer())
+        return new Response(null, { status: 204, headers: { "Set-Cookie": "__Host-files=active; Secure; HttpOnly; Path=/" } })
+      }
+      if (request.headers.get("cookie") !== "__Host-files=active") return new Response(null, { status: 401 })
+      const body = new URL(request.url).search
+        ? new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(2048)) } })
+        : (await UPLOADS.get("original")).body
+      return new Response(body, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment" } })
+    } }`);
+    const exercise = (last: string) => `import assert from "node:assert/strict"
+      export default async (request, { page }) => {
+        await page.evaluate(async () => {
+          await fetch("/api/file", { method: "PUT", headers: { "if-match": '"app-view-out"' }, body: new Uint8Array([0, 42, 255]) })
+          const saved = await (await fetch("/api/file")).blob()
+          const changed = new Blob([new Uint8Array([0, 43, 255])])
+          for (const [id, href] of [["saved", URL.createObjectURL(saved)], ["changed", URL.createObjectURL(changed)], ["pending", "/api/file?pending"]]) {
+            const link = document.createElement("a")
+            Object.assign(link, { id, href, download: "original.bin", textContent: id })
+            document.body.append(link)
+          }
+        })
+        async function save(id) {
+          const event = page.waitForEvent("download")
+          await page.locator("#" + id).click()
+          return event
+        }
+        const chunks = []
+        for await (const part of await (await save("saved")).createReadStream()) chunks.push(part)
+        assert.deepEqual(Buffer.concat(chunks), Buffer.from([0, 42, 255]))
+        ${last}
+      }`;
+    writeFileSync(join(cwd, "server/check.mjs"), exercise('await (await save("saved")).path()'));
+    execFileSync("sh", ["-ec", pack("downloads.bin", import.meta.dirname)], { cwd, env });
+    const artifact = readFileSync(join(cwd, "downloads.bin"));
+    const manifest = Schema.fromJsonString(Schema.Struct({ server: AppResources }));
+    const { server } = Schema.decodeUnknownSync(manifest)(artifact.toString("utf8", 4, 4 + artifact.readUInt32BE(0)));
+    assert.equal(server.downloads, true);
+    assert.ok(server.checkedApi);
+    for (const last of ['await (await save("changed")).path()', 'await (await save("pending")).cancel()']) {
+      assert.match(failed(exercise(last)), /Every download must match a complete attachment for that visitor/);
+    }
   });
 }
 
@@ -886,7 +936,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "importFinding" | "listResponse" | "mixedExplorer") {
+function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "nestedTest" | "ambiguousTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "importFinding" | "listResponse" | "mixedExplorer") {
   const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
   try {
     const browser = {
@@ -905,9 +955,14 @@ function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "noT
     const violation = { stage: "explore", ok: false, summary: "noUncaughtExceptions", detail: "Uncaught TypeError: response.map is not a function" };
     const failures = fault === "mixedExplorer" ? [browser, violation] : [fault === "listResponse" ? violation : browser];
     const results = ["model", "always", "replay", "types", "proof", "tests"].map(stage => ({ stage, ok: true }));
-    const testFailure = fault === "mixedTest" || fault === "noTestLocation";
+    const nested = fault === "nestedTest" || fault === "ambiguousTest";
+    const testFailure = nested || fault === "mixedTest" || fault === "noTestLocation";
     if (testFailure) {
       mkdirSync(join(cwd, "test"));
+      if (nested) {
+        mkdirSync(join(cwd, "apps/reader.web/test"), { recursive: true });
+        writeFileSync(join(cwd, "apps/reader.web/test/board.test.ts"), '\nit("wait for messages", async () => await next())');
+      }
       writeFileSync(join(cwd, "test/board.test.ts"), [
         'it("wait for messages", async () => await receive())',
         'it("list the rooms", () => expect(rooms).toHaveLength(2))',
@@ -927,11 +982,12 @@ function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "noT
     if (testFailure || fault === "importFinding" || fault === "endOfModule") {
       const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
       git("init", "-q");
+      if (nested) git("add", "apps/reader.web/test/board.test.ts");
       git("add", testFailure ? "test/board.test.ts" : "server/index.mjs");
       git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "Board");
     }
     const detail = [
-      " FAIL  node  test/board.test.ts > " + (fault === "mixedTest" ? "wait for messages" : "board > wait for messages"),
+      " FAIL  node  " + (fault === "nestedTest" ? "apps/reader.web/" : "") + "test/board.test.ts > " + (nested || fault === "mixedTest" ? "wait for messages" : "board > wait for messages"),
       " TimeoutError: Test timed out",
       " FAIL  node  test/board.test.ts > list the rooms",
       " AssertionError: private expected value",
@@ -940,16 +996,16 @@ function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "noT
     const report = fault === "explorerPage" ? { ok: true, results } : { ok: false, results: fault === "endOfModule"
       ? [...results.slice(0, 3), { stage: "types", ok: false, summary: "Syntax error", detail: "server/index.mjs(4,1): error TS1005: '}' expected." }]
       : testFailure
-      ? [...results.slice(0, -1), { stage: "tests", ok: false, summary: "Tests failed", detail }]
+      ? [...results.slice(0, -1), { stage: "tests", ok: false, summary: "Tests failed", detail, where: nested ? "apps/reader.web" : undefined }]
       : [...results, ...failures] };
-    writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
+    const writeReport = (receipt: { readonly ok: boolean; readonly results: readonly unknown[] }) => writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
       if (process.argv[2] === "conformance") process.exit(0)
       fs.appendFileSync("attempts", "+")
       const seconds = fs.statSync("attempts").size === 1 ? 2 : 5
       for (const phase of ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]) console.error(" " + phase + " " + seconds + "s")
-      console.log(JSON.stringify(${JSON.stringify(report)}))
-      process.exitCode = ${report.ok ? 0 : 1}`);
-    const run = spawnSync(process.execPath, ["--input-type=module"], {
+      console.log(JSON.stringify(${JSON.stringify(receipt)}))
+      process.exitCode = ${receipt.ok ? 0 : 1}`);
+    const verify = () => spawnSync(process.execPath, ["--input-type=module"], {
       cwd, encoding: "utf8", input: `import fs from "node:fs"
         import { spawnSync } from "node:child_process"
         ${applicationVerificationSource}
@@ -957,10 +1013,28 @@ function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "noT
         console.log(JSON.stringify(report))
         if (!report.ok) process.exitCode = 1`,
     });
+    writeReport(report);
+    const run = verify();
     assert.equal(run.status, 1, run.stderr);
     assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "endOfModule" || fault === "importFinding" || fault === "explorerPage" || fault === "explorerEmpty" || fault === "explorerConsole" || failures.includes(violation) ? "+" : "++");
     assert.notInclude(run.stdout, "private expected value");
     assert.notInclude(run.stdout, "private-");
+    if (fault === "explorerPage") {
+      const observed = (where: string | undefined, matches: boolean) => {
+        writeReport({ ok: true, results: [...results, { stage: "explore", ok: true, where }] });
+        const checked = verify();
+        assert.equal(checked.status, matches ? 0 : 1, checked.stderr || checked.stdout);
+        if (!matches) assert.include(checked.stdout, '"issue":"explorerPage"');
+      };
+      observed(undefined, true);
+      observed("index.html", true);
+      observed("packages/docs", false);
+      mkdirSync(join(cwd, "apps/reading-room"), { recursive: true });
+      writeFileSync(join(cwd, "apps/reading-room/package.json"), JSON.stringify({ scripts: { "build:web": "vite build" } }));
+      observed("packages/docs", false);
+      observed("index.html", false);
+      observed("apps/reading-room", true);
+    }
     return { success: false, exitCode: 1, stdout: run.stdout };
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -993,7 +1067,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerPage" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerPage" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "mixedExplorer" | "mixedTest" | "nestedTest" | "ambiguousTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -1284,7 +1358,7 @@ export function stubBoatRevision(
           }) });
         }
         if (observations.failure === "explorerPage" || observations.failure === "endOfModule" || observations.failure === "importFinding" || observations.failure === "explorerEmpty" || observations.failure === "explorerConsole" ||
-            observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
+            observations.failure === "mixedTest" || observations.failure === "nestedTest" || observations.failure === "ambiguousTest" || observations.failure === "noTestLocation" ||
             observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
             observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
           assert.include(command.command, applicationVerificationSource);
