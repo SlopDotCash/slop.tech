@@ -468,6 +468,13 @@ origin for browser writes. Scope the cookie to the host, project and
 current domain claim or preview grant audience.
 Keep it secure, HTTP-only and inaccessible to sibling sites. Preserve
 logout and expiry. A new claim cannot use the previous claim's sessions.
+Only a checked download on a dedicated app with its own session can
+enable downloads in the sandbox. Carry that result from the checked
+revision through private previews, publication and rollback. Shared
+paths and static apps cannot opt in. Keep the rest of the sandbox
+and credential boundaries intact. Only preserve a plain attachment
+for a successful binary read. Never reflect a supplied filename,
+inline content directive or unrelated upstream headers.
 Forward the application's expected GitHub account header to its server
 so a stale tab can detect an account switch. This value is a precondition
 supplied by the client. It never grants access or identifies a session.

@@ -571,7 +571,10 @@ export effect function verifyApplicationPreview(checked: Extract<Checked, { kind
     if (!publication.registerPreview) throw "previewRegistration"
     const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha, version: 1,
       orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
-      scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
+      scriptName: artifact.scriptName, etag: artifact.etag,
+      ...(artifact.connections ? { connections: artifact.connections } : {}),
+      ...(artifact.sessionCookie ? { sessionCookie: artifact.sessionCookie } : {}),
+      ...(artifact.downloads ? { downloads: artifact.downloads } : {}) }
     const registration = try Effect.mapError(publication.registerPreview(preview), () => "previewRegistration")
     if (!registration) throw "previewRegistration"
     const entry = try Effect.mapError(Effect.tryPromise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now())), () => "previewRegistration")

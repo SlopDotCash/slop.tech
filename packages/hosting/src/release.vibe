@@ -51,6 +51,7 @@ export interface PreviewRouteTarget {
   readonly scriptName: string
   readonly etag?: string
   readonly sessionCookie?: string
+  readonly downloads?: true
   readonly connections?: typeof RevisionArtifactSchema.Type["connections"]
   readonly sha?: string
   readonly previewDomain?: string

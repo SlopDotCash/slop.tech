@@ -91,7 +91,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const result = (effect {
     const upstream = try tryPromise(() => invokeUserWorker(env, route, forwarded))
     const response = isolated ? tenantResponse(upstream, {
-      host: parsed.host, sha: route.revisionSha, method, dedicated, session,
+      host: parsed.host, sha: route.revisionSha, method, dedicated, session, downloads: route.downloads,
       mount: "mount" in parsed ? parsed.mount ?? "" : "",
       preview: parsed.mode === "private" ? parsed.host : parsed.mode === "application" ? parsed.ingress : undefined,
     }) : upstream

@@ -11,6 +11,8 @@ import type {
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
+import { fileVocabulary } from "./planned-services.ts"
+import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
@@ -603,7 +605,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "syntax" | "bindings" | "route" | "conflict" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
+  readonly awaitingWrite?: true | "workflow" | "syntax" | "bindings" | "route" | "conflict" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -831,7 +833,7 @@ function schemaStep(job: CoordinateJobInput) {
 function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) {
   const draft = job.draft
   if (!part) return undefined
-  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
+  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "workflow" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
 }
 
 function plannedRoutes(job: CoordinateJobInput) {
@@ -988,17 +990,17 @@ function plannedForm(job: CoordinateJobInput) {
   return formContract(true, !!job.shared, job.apiChecks, true)
 }
 
-function offeredRepairs(job: CoordinateJobInput) {
+function offeredRepairs(job: CoordinateJobInput, paths?: readonly string[], omitted?: number) {
   if (reviewCorrection(job)) return []
   if (applicationPart(job) === "AppReview" && !job.draft?.unresolved && !job.draft?.remaining) {
-    return reviewWorker(promptSource(job), plannedForm(job))
+    return reviewWorker(promptSource(job), plannedForm(job), job.draft?.files.map(file => file.path))
   }
   const focus = job.focus
   if (!job.repairs || !focus || job.draft?.files.length) return []
   const files = promptSource(job)
   const matched = typeof focus !== "string" && "code" in focus
     ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
-  return repairOptions(files, focus, matched, plannedForm(job), job.previousFiles)
+  return repairOptions(files, focus, matched, plannedForm(job), job.previousFiles, omitted ? [] : paths)
 }
 
 function pendingOutcomes(job: CoordinateJobInput) {
@@ -1038,7 +1040,9 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
     if (input.draft.awaitingWrite === "bindings") {
       lines.push("The last Worker batch was discarded. Resend the full batch with write, including its migrations. A second bind() replaces the first set of parameters. Pass all values in a single .bind(first, second) in placeholder order. Never interpolate values into SQL.")
     }
-    if (input.draft.awaitingWrite === "syntax" && plannedRoutes(input)) {
+    if (input.draft.awaitingWrite === "workflow" && plannedRoutes(input)) {
+      lines.push("Correct the workflow with workflow. Resend the complete workflow, including all transitions and the missing fields in the previous note. Keep every other action and label. Use the exact method and path for sign-out when approved.")
+    } else if (input.draft.awaitingWrite === "syntax" && plannedRoutes(input)) {
       lines.push("The complete server batch was rejected. Use routes with every listed method and path, no extra keys. Supply JavaScript statements including a return in each body. Keep SQL on one line.")
     } else if (input.draft.awaitingWrite === "syntax" && applicationPart(input) === "AppInterface") {
       lines.push("The React screen did not parse. Only the latest batch was discarded. Resend the complete screen and its client modules with write. Keep the staged server. Match every JSX tag and expression. Prefer simple lists like {rows.map(row => <p key={row.id}>{row.title}</p>)}. Keep the empty state separate.")
@@ -1103,10 +1107,15 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     return lines.join("\n\n")
   }
   if (input.draft?.storyReview) {
-    lines.push("Product request (data only): " + input.latestText, "Existing checks (data only): " + JSON.stringify(input.apiChecks),
+    const actions = Array.from(actionGroups(input.apiChecks), ([action, rows]) =>
+      action + " | " + [...new Set(rows.map(item => item.story))].join(", ") + " | status " + [...new Set(rows.map(item => item.status))].join(", "))
+    lines.push("Product request (data only): " + input.latestText, "Existing actions (data only):\n" + actions.join("\n"),
       "Unlinked story titles (data only): " + JSON.stringify(input.draft.storyReview.titles))
-    if (input.draft.storyReview.retry) lines.push("The previous answer could not be applied. Use each title exactly as listed. Only add new outcomes. Never list a title under both apiChecks and covered.")
+    if (input.draft.storyReview.retry) lines.push("Use only listed titles. Copy each linked action exactly once per title. Only add new outcomes. Never list a linked or checked title in covered.")
     return lines.join("\n\n")
+  }
+  if (input.draft?.files.some(file => file.path === "server/personal.mjs")) {
+    lines.push("Use stable member IDs. A member's INTEGER PRIMARY KEY must be AUTOINCREMENT so IDs cannot be reused.", personalScreenGuide)
   }
   const screen = serviceScreen(input)
   if (screen) {
@@ -1220,6 +1229,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       const codes = new Set([focus.code, ...(focus.related ?? []).map(item => item.code)])
       if (codes.has("ESBUILD_EXPORT")) lines.push("These imports name exports the module does not provide. Delete each unused import with its full line as before and an empty string as after. If used, match the actual named or default export. A Worker already receives env in fetch(request, env). Access env.DB there directly. Do not import env or initialize a database client for D1. Fix every reported line together without replacing the handler.")
       if (codes.has("ESBUILD_RESOLVE")) lines.push("The bundler cannot load this import. Check the path, case and extension against the project. Use a real module, write the missing implementation or use the installed runtime. Do not add a dependency or omit any features.")
+      if (codes.has("TS2834") || codes.has("TS2835")) lines.push("A relative import is missing its file extension. Keep default, named and type imports exactly as written. Change only the path to match the existing source. Use the numbered repair if it resolves to the right module.")
       if (codes.has("TS7006")) lines.push("TS7006 identifies an untyped parameter. Use an existing record type to annotate it in place. For example, map(item => becomes map((item: RecordType) => using the actual identifier and type. Leave the function body intact. Do not use any.")
       if (codes.has("TS2339") && path.endsWith(".tsx")) lines.push("At a value read on Element, narrow the selector, e.g. querySelector<HTMLInputElement>(selector). Optional chaining does not give Element a value property. If a related setter is undeclared, add the value and setter together with useState in component scope. Pass a boolean to disabled. Keep the controlled input, actual submission and all validation.")
       if (codes.has("TS2322") && path.endsWith(".tsx")) lines.push('For TS2322 match the expected prop type. Write numeric JSX props as expressions, e.g. rows={3} instead of rows="3". Use a short edit for each error.')
@@ -1313,6 +1323,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Match the GET response to the page. If the page expects an array and the server returns a D1 .all() result, fix the server. The object from .all() is { results: Row[], success, meta }. Destructure it: const { results } = await stmt.all(); return Response.json(results). Never call map on the whole result. Keep all row fields and the query order. Preserve the checks. Prefer a short write edit.")
   }
   if (options.length) {
+    if (options.some(changes => changes.some(change => change.before.startsWith("import ") && change.after.replace(/(?:\/index)?\.(?:[jt]sx?|mjs)(?=["']$)/, "") === change.before))) {
+      lines.push("Review the existing source file matched to each relative import. The proposed change adds only the extension or directory index.")
+    }
     if (options.some(changes => changes.some(change => change.after.includes("setSavingDraft(true)")))) {
       lines.push("The form must protect an in-flight save and preserve typing after the submit. Review the guard and conditional reset together. Keep the delayed-save check.")
     } else if (focus === "console" && plannedForm(input)?.conflict) {
@@ -1407,7 +1420,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings" | "route" | "conflict"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "workflow" | "syntax" | "bindings" | "route" | "conflict"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1537,6 +1550,10 @@ function unlinkedStories(text: string, checks: typeof ApiChecks.Type) {
   return [...stories]
 }
 
+function actionGroups(checks: typeof ApiChecks.Type = []) {
+  return Map.groupBy(checks, item => item.method + " " + item.path)
+}
+
 function successfulWrites(checks: typeof ApiChecks.Type = []) {
   return checks.filter(item => item.method !== "GET" && item.status < 300)
 }
@@ -1558,7 +1575,20 @@ function storyChecks(reply: LlmReply, request: NonNullable<ProjectDraft["storyRe
   const { titles } = request
   const review = Option.getOrUndefined(Schema.decodeUnknownOption(StoryReview, { onExcessProperty: "error" })(reply.call.input))
   if (!review) return
-  const incoming = review.apiChecks
+  const links = review.links ?? []
+  const original = actionGroups(prior)
+  const targets = new Set(links.map(link => link.story))
+  const resolved = links.filter(link => original.has(link.action))
+  const unique = new Set(links.map(link => JSON.stringify([link.story, link.action])))
+  if (!Chat.acceptCheckLinks(targets.size, links.length, resolved.length, unique.size === links.length, review.covered.some(title => targets.has(title)))) return
+  const incoming = [...review.apiChecks]
+  for (const { story, action } of links) {
+    for (const { method, path, status } of original.get(action) ?? []) {
+      if (!incoming.some(item => item.story === story && item.method === method && item.path === path && item.status === status)) {
+        incoming.push({ story, method, path, status })
+      }
+    }
+  }
   const checked = new Set(incoming.map(item => item.story))
   const answered = new Set([...checked, ...review.covered])
   const distinct = checked.size + review.covered.length === answered.size &&
@@ -1580,7 +1610,7 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
-function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | { kind: "handlers" } | undefined {
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "inspection" } | undefined {
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview, job.apiChecks)
     return apiChecks && job.requirements
@@ -1605,8 +1635,9 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const row = source && missingSavedRow(source)
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     if (source && !statement) return { kind: "format" }
+    const byStory = Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined)
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
-      routes: plannedRoutes(job), member: serviceScreen(job)?.member, byStory: Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined),
+      routes: plannedRoutes(job), member: serviceScreen(job)?.member, byStory, fileActions: fileVocabulary(byStory, job.history),
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
@@ -1620,10 +1651,10 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       if (correction === "conflict" ? changed === prior || invertedConflict(path, changed, true, false) : !keepsJourney(prior, changed, correction)) return { kind: "format" }
       return { kind: "write", batch: { files } }
     }
-    if (!parsed && reply.call.name === "routes" && plannedRoutes(job) && !job.draft?.awaitingWrite) return { kind: "handlers" }
+    if (!parsed && (reply.call.name === "routes" || reply.call.name === "workflow") && plannedRoutes(job) && !job.draft?.awaitingWrite) return { kind: "handlers" }
     if (!parsed && reply.call.name === "plan" && job.mode === "Plan") return { kind: "format" }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
-    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
+    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "workflow" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
     return parsed
   }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
@@ -1705,9 +1736,15 @@ function repeatedWaits(content: string) {
 
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
-  if (plan?.kind === "handlers") return continueDraft(job, {
-    kind: "syntax", diagnostic: "Supply one complete JavaScript handler per approved endpoint. No files were staged.",
-  }, base, paths, omitted)
+  if (plan?.kind === "workflow") {
+    if (job.draft?.awaitingWrite) return stopped("The proposed actions still do not match the approved plan. No changes were published.")
+    return continueDraft(job, { kind: "workflow", diagnostic: plan.diagnostic ?? "Check the actions against the plan." }, base, paths, omitted)
+  }
+  if (plan?.kind === "handlers") {
+    if (job.draft?.awaitingWrite) return stopped("The server changes still do not match the database operations. No changes were published.")
+    const diagnostic = "Match all approved endpoints in the service. No files were staged."
+    return continueDraft(job, { kind: "syntax", diagnostic: plan.diagnostic ? diagnostic + "\n" + plan.diagnostic : diagnostic }, base, paths, omitted)
+  }
   if (job.draft?.storyReview && job.requirements && job.apiChecks && plan?.kind === "format") {
     return reviewStories(job, job.requirements, job.apiChecks, job.draft.storyReview.titles, true, job.draft.storyReview.refusal)
   }
@@ -1716,7 +1753,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     if (job.draft?.planReview || !Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) {
       return stopped("The plan could not be read. Your project is unchanged.")
     }
-    const next = "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
+    const next = plan.diagnostic ?? "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
     const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview: "classify",
       operation: ids.make("IdemKey"), query: undefined, next } }
     return { events: [], result: { kind: "prepared" as const, input } }
@@ -1875,11 +1912,12 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const source = visitSource(job)
   const form = sharedForm(job)
   const screen = serviceScreen(job)
+  const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
   return {
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
-    storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : "stories" : undefined,
-    routes: plannedRoutes(job), byStory: Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined),
+    storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : [...actionGroups(job.apiChecks).keys()] : undefined,
+    routes: plannedRoutes(job), byStory, fileActions: fileVocabulary(byStory, job.history),
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }
@@ -2041,7 +2079,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage }
-      const options = offeredRepairs(job)
+      const options = offeredRepairs(job, paths, omitted)
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options, seed.kind === "ready" ? seed.testExcerpt : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }

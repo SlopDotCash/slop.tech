@@ -207,20 +207,22 @@ interface TenantSurface {
   readonly mount: string
   readonly dedicated: boolean
   readonly session: AppSession | undefined
+  readonly downloads?: true
 }
 
 /** @throws {never} */
-export function tenantResponse(response: Response, { host, sha, method, preview, mount, dedicated, session }: TenantSurface): Response {
+export function tenantResponse(response: Response, { host, sha, method, preview, mount, dedicated, session, downloads }: TenantSurface): Response {
   if (!sha || response.headers.get("x-slop-revision") !== sha || response.status < 200 || (response.status >= 300 && response.status < 400)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } })
   }
+  const files = dedicated && session && downloads
   const origin = `https://${host}${mount}`
   const ancestor = !preview ? "'none'" : preview === "tenant.slop.tech" ? "https://slop.tech" : "https://staging.slop.tech"
   const headers = new Headers({
     ...(dedicated ? { "origin-agent-cluster": "?1" } : { "access-control-allow-origin": "*" }),
     "cache-control": "no-store",
     "content-security-policy": [
-      dedicated ? "sandbox allow-scripts allow-forms allow-same-origin" : "sandbox allow-scripts allow-forms",
+      dedicated ? "sandbox allow-scripts allow-forms allow-same-origin" + (files ? " allow-downloads" : "") : "sandbox allow-scripts allow-forms",
       "default-src 'none'", "worker-src 'none'", `frame-ancestors ${ancestor}`, "form-action 'none'", "base-uri 'none'",
       `script-src ${origin} 'unsafe-inline'`, `style-src ${origin} 'unsafe-inline'`, `connect-src ${origin}`,
       `img-src ${origin} data: blob:`, `font-src ${origin} data:`, `media-src ${origin} blob:`,
@@ -230,6 +232,9 @@ export function tenantResponse(response: Response, { host, sha, method, preview,
     "x-slop-revision": sha,
   })
   if (preview) headers.set("x-robots-tag", "noindex, nofollow")
+  if (files && method === "GET" && response.status === 200 &&
+      response.headers.get("content-type") === "application/octet-stream" &&
+      response.headers.get("content-disposition") === "attachment") headers.set("content-disposition", "attachment")
   if (session) {
     const cookie = sessionHeader(response.headers, session)
     if (cookie) headers.set("set-cookie", cookie)

@@ -10,7 +10,7 @@ interface PreviewFrameProps {
 
 function EmbeddedPreview({ url, title, className, address }: PreviewFrameProps & { readonly address: ReturnType<typeof previewAddress> }) {
   const [entry] = useState(url)
-  return <iframe title={title} src={address?.kind === "preview" ? entry : url} className={className} sandbox={address?.dedicated ? "allow-scripts allow-forms allow-same-origin" : "allow-scripts allow-forms"} referrerPolicy="no-referrer" />
+  return <iframe title={title} src={address?.kind === "preview" ? entry : url} className={className} sandbox={address?.dedicated ? "allow-scripts allow-forms allow-same-origin allow-downloads" : "allow-scripts allow-forms"} referrerPolicy="no-referrer" />
 }
 
 export function PreviewFrame(props: PreviewFrameProps) {

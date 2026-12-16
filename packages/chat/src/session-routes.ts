@@ -2,6 +2,8 @@
 import type { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
+import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
+import { serviceIssue } from "./journey.ts"
 import { offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -11,6 +13,8 @@ const Handler = Schema.Struct({
     description: "JavaScript statements ending in return json(value, status), return signIn(id, value, status), return signOut() or return empty(204).",
   }),
 })
+const Personal = Schema.Struct({ privateFile: Schema.Literal(true) })
+const FileChoice = Schema.Union([Handler, Personal])
 const args = "{ body, params, query, userId, signIn, signOut, one, all, run, json, empty }"
 const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT NULL, expires INTEGER NOT NULL);\n" +
   "CREATE INDEX _app_session_expiration ON _app_sessions(expires);\n"
@@ -25,6 +29,9 @@ export interface SessionBatch {
   readonly index: number
   readonly modules: readonly string[]
   readonly entry?: string
+  readonly checks?: typeof ApiChecks.Type
+  readonly personal?: ReadonlyMap<string, PersonalFile>
+  readonly stored?: boolean
 }
 
 interface Pending {
@@ -50,7 +57,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
     name, conflict: checks.some(check => check.method + " " + check.path === name && check.status === 409),
   }))
-  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [] }
+  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
   for (let i = 0; i < routes.length;) {
     const count = sessionBatchWidth(routes.length - i)
@@ -63,14 +70,20 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
     "  " + JSON.stringify(name) + ": group" + (i + 1) + "[" + JSON.stringify(name) + "]"))
   const entry = 'import { service } from "./session.mjs"\n' + imports.join("\n") + "\n\nexport default service({\n" + assignments.join(",\n") + "\n})\n"
   const index = pending ? modules.length - pending.paths.length : 0
+  const stored = !!pending && privateStore(pending.files)
   if (pending) {
+    if (!stored && (Object.hasOwn(pending.files, "server/personal.mjs") ||
+      pending.files["server/resources.json"] !== storageFiles(false)[0].content)) return
     const same = pending.files["server/index.mjs"] === entry && pending.files["server/session.mjs"] === sessionWorker &&
       pending.files["server/migrations/0000_session.sql"] === schema
     const matches = modules.every((path, i) => i < index ? Object.hasOwn(pending.files, path)
       : !Object.hasOwn(pending.files, path) && pending.paths[i - index] === path)
     if (!resumeHandlerGroup(firstWorker, same, matches, index, modules.length)) return
   }
-  return { routes: groups[index], index, modules, entry }
+  const earlier = groups.slice(0, index).flat().map(route => route.name)
+  const sources = modules.slice(0, index).map(path => pending?.files[path] ?? "")
+  const personal = personalPaths(checks, groups[index].map(route => route.name), earlier, sources)
+  return { routes: groups[index], index, modules, entry, personal, stored }
 }
 
 export const routesGuide = [
@@ -81,22 +94,26 @@ export const routesGuide = [
 ].join(" ")
 
 /** @throws {never} */
-export function routesTool({ routes }: SessionBatch) {
-  const handlers = Schema.Struct(Object.fromEntries(routes.map(route => [route.name, Handler])))
+export function routesTool({ routes, personal }: SessionBatch) {
+  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name }) => {
+    const file = personal?.get(name)
+    return [name, !file ? Handler : !file.prior ? FileChoice : file.selected ? Personal : Handler]
+  })))
   return {
     name: "routes",
-    description: "Implement the listed JSON API endpoints. Return the JavaScript body for each request. Keep SQL strings on one line.",
+    description: personal?.size ? "Implement each listed operation. Select privateFile for every method at a personal upload path. Supply JavaScript for other endpoints."
+      : "Implement the listed JSON API endpoints. Return the JavaScript body for each request. Keep SQL strings on one line.",
     input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ handlers }), strict).schema,
   }
 }
 
-function parses(code: string) {
+function parseHandler(code: string) {
   try {
     const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
     const [fn] = program.body
-    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement")
+    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement") ? program : undefined
   } catch {
-    return false
+    return undefined
   }
 }
 
@@ -104,12 +121,17 @@ function handlerSource(route: SessionRoute, input: unknown) {
   const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
   if (!handler) return
   let code = handler.javascriptBody.trim()
-  if (!parses(code)) {
+  let program = parseHandler(code)
+  if (!program) {
     const repaired = code.replace(/\b(?:one|all|run)\s*\(\s*(["'])(?:SELECT|UPDATE|DELETE|INSERT)\b[^"'\\]*\1(?=\s*[,)])/gi,
       sql => sql.replace(/\r?\n/g, "\\n"))
-    if (repaired === code || !parses(repaired)) return
+    if (repaired === code) return
+    program = parseHandler(repaired)
+    if (!program) return
     code = repaired
   }
+  const issue = serviceIssue(program, route.conflict)
+  if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
 }
@@ -121,18 +143,36 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const { routes, modules, index } = batch
   const data = Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
   if (!data) return
-  const handlers = routes.map(route => handlerSource(route, data.handlers[route.name]))
+  const selected = routes.filter(route => batch.personal?.has(route.name) &&
+    Option.isSome(Schema.decodeUnknownOption(Personal)(data.handlers[route.name], strict))).map(route => route.name)
+  const conflict = fileConflict(selected, batch.personal)
+  if (conflict) return "Choose privateFile: true for every method at " + conflict +
+    " or use ordinary handlers for every method. Match any previously staged methods for this path."
+  const handlers = routes.map(route => {
+    const file = batch.personal?.get(route.name)
+    return file && selected.includes(route.name) ? personalHandler(route.name, file) : handlerSource(route, data.handlers[route.name])
+  })
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
+  const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
+  if (problems.length) return problems.join("\n")
+  if (!handlers.every(handler => typeof handler === "string")) return
   const table = "{\n" + handlers.join(",\n") + "\n}"
-  const group = modules.length ? [{ path: modules[index], content: "export default " + table + "\n" }] : []
-  if (index) return group
-  const entry = batch.entry ?? 'import { service } from "./session.mjs"\n\nexport default service(' + table + ')\n'
+  const install = selected.length > 0 && !batch.stored
+  const include = selected.length ? "import { personal } from " + JSON.stringify(modules.length ? "../personal.mjs" : "./personal.mjs") + "\n" : ""
+  const group = modules.length ? [{ path: modules[index], content: include + "export default " + table + "\n" }] : []
+  if (index) return install ? [...group, ...storageFiles(true)] : group
+  const entry = batch.entry ?? include + 'import { service } from "./session.mjs"\n\nexport default service(' + table + ')\n'
+  return sessionFiles(entry, group, install)
+}
+
+/** @throws {never} */
+export function sessionFiles(entry: string, group: readonly { path: string; content: string }[] = [], personal = false) {
   return [
     { path: "server/index.mjs", content: entry },
     ...group,
     { path: "server/session.mjs", content: sessionWorker },
-    { path: "server/resources.json", content: JSON.stringify({ sessionCookie: "__Host-app-session" }) },
+    ...storageFiles(personal),
     { path: "server/migrations/0000_session.sql", content: schema },
   ]
 }
@@ -214,6 +254,7 @@ export function service(handlers) {
       if (!params) continue
       const account = await session(env.DB, request)
       if (handler.member && account.userId === null) return json({ error: "Sign in first" }, 401)
+      if (handler.file) return handler.file(request, env.UPLOADS, account.userId, params)
       let body = {}
       if (request.body) {
         try {

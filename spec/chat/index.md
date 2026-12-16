@@ -442,7 +442,15 @@ with the stories attached to the proposed checks. Before presenting
 the plan, review each unlinked story. Add any missing server outcomes,
 including sign-in, ownership and refused actions. Identify stories about
 the interface or behavior already checked without adding duplicate
-requests. This internal review cannot change the wording, replace
+requests. If a story depends on the checks of another story, link it
+by the original action’s method and path. Attach the same outcomes to
+the new story while keeping the original. Overlapping sources count once
+per story. A link must resolve entirely against the original proposal.
+Never chain a review link through another new link or infer a path
+parameter from a permission. Reject an unknown action, a repeated
+link, a target marked as interface-only and any overflow.
+New behavior can still require additional explicit checks.
+This internal review cannot change the wording, replace
 an existing outcome or write files. If it misses a story, give it one
 more attempt. Never present an incomplete review for approval.
 The designer sees the combined plan and approves it once. A review
@@ -686,6 +694,14 @@ can write the dependency, change the import or use the installed runtime.
 When a relative import omits the extension, check the possible source and
 directory index files first. Show the agent the import declaration so it can
 match the exports or remove an unnecessary import.
+During final review of a new app, an extensionless relative import in
+a TypeScript screen with exactly one matching source can be made
+explicit. During repair, offer that edit only where the compiler
+reported the missing extension. Use the exact path and case of the
+existing file or directory index. Keep default, named and type imports
+intact. Never guess among matches or modify a test, shared dependency,
+package name, string literal or dynamic import. The agent reviews the
+edit and the same checks run again.
 Keep named work outstanding even if an import changes. Check the revised
 source again before review. Unrecognized syntax still goes through the
 compiler and the Worker bundler. Do not execute the draft to inspect it.
@@ -914,6 +930,78 @@ identify the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
+A new brief that asks members to manage their own uploaded files can
+describe standard service actions alongside custom requests. Only offer
+the file vocabulary for a personal file request. A public post, task
+or shared attachment must not become a private upload by default. In
+that vocabulary a member can join with a unique display name, recover
+their session and leave. A public member directory is a separate choice.
+Write the requirements in terms of what a person can see and do.
+Keep service identifiers in the structured actions. Explain that a
+display-name session lasts at most seven days in that browser. Ending
+it leaves the name registered and cannot restore access by name alone.
+The member's private file may be saved, replaced, read and optionally
+deleted. Every action expands to the actual methods, paths and outcomes
+on its story before approval. Include successful, invalid, oversized,
+missing, duplicate and signed-out cases where they apply. Do not silently
+drop a custom check, including when the agent also selected a standard
+operation. If two stories depend on one action, retain both links.
+When the agent declares a device-only product and also requests
+backend services, ask the agent to resolve the conflict before
+review. Identify the storage choice and any missing file pair. Never
+silently turn an offline product into a hosted one.
+Keep the original request format available for other products.
+
+When one approved action unambiguously admits members, one recovers
+the session and one lists the directory, and the only other non-file
+action is an optional sign-out, reuse those exact routes. Ask the
+agent just for visible labels. A directory is a read, never a second
+registration form. Do not infer a binding for an ambiguous or unclaimed
+action. Keep the full form for combinations with custom collections.
+
+Bind a personal file to a member workflow only when the approved
+methods, statuses and access agree. Only include the public directory
+when approved. Return display names in alphabetical order and nothing
+about files. The public part can also involve ordinary collections and
+their state changes. Generate the private storage, form and checks
+together. A member can select, save, retrieve and replace their file.
+Show the empty state and distinguish a failed read from a missing file.
+Let the file picker and save action use separate rows on phones. Explain
+the access limit before joining. Hide private controls when the session
+expires or its latest refresh cannot be confirmed.
+Keep the current saved copy after a failed write. Only offer deletion if
+planned. Stop displaying the previous member's file after signing out.
+Exercise the same route as two members, compare the original bytes,
+try invalid replacements and confirm the result with the actual file
+control after reload. Test the directory from another browser if present.
+Never change a public collection into a file, add an unrequested deletion
+or omit a workflow transition to fit a standard action.
+
+When a new session service needs personal files, the agent can bind an
+approved upload and read on the same path to private storage. Support
+a named slot or a path with a single identifier. Keep every planned
+outcome. The selection must agree on all methods of that path, including
+a planned deletion. Never combine an ordinary public read with a private
+upload or replace an existing module. The same service can have other
+handlers and routes. Keep ordinary services free of file storage when no
+file path was selected. Use a custom Worker for shared files, uploads
+requiring processing, external providers or a different permission model.
+
+Authenticate before reading the body. Key objects by the verified,
+non-reusable member ID, route and decoded slot. Keep all three out of
+object names. Ignore attempted identity overrides and never treat a
+filename as authorization. Store only nonempty binary uploads of at
+most eight MiB. Count bytes as they arrive. Accept exactly eight MiB,
+and return a size refusal at the first chunk over the limit. Do not
+end the request on the declared length alone. Reject a bad body before
+writing or replacing anything.
+Stream downloads as private attachments, independent of the supplied
+content type. A signed-out visitor gets a refusal. A member without
+a file sees it as missing even when another member has one in the
+same slot. Test exact byte recovery, independent replacement, sign-out
+and deletion using real storage. The designer manages none of the
+bucket or session configuration.
+
 Exercise the main action through the compiled interface, reload and
 confirm the result. When the product has live updates, keep a second
 reader connected and check what that reader sees after the change.
@@ -957,6 +1045,16 @@ a string or null, preserve its truth value with an explicit Boolean.
 Use one reviewable group of edits and recheck the entire application.
 Leave ambiguous selectors, unrelated components, tests
 and unmatched locations alone.
+
+For an inline form submission, the event's target can refer to a DOM
+property such as the form title. When the compiler points to a property
+of that exact read, use the value submitted by the named text field.
+Require one matching control inside the same form, the same event in
+preventDefault and in the read, and an immediate call to the submit
+handler. Preserve the handler, input and validation. Never infer a
+string for files, multiple values, disabled controls, dynamic names or
+a different form. Offer the edit only for a unique line in the submitted
+TypeScript screen. Keep the normal review and recheck.
 
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
@@ -1047,11 +1145,65 @@ every group's SQL in the schema review or make the relevant modules
 available for inspection. The designer approves one plan. Review,
 compile and exercise the complete service as one revision.
 
+For a new app where people advance shared records through named states,
+let the builder describe the transitions in the terms of the approved
+stories. Keep the entire choice in Chat. Offer this only on the first
+batch of an unambiguous member service with two or more distinct reads,
+two or more creations and an action on an individual record. Keep the
+custom handlers and direct source tools available. A workflow can have
+several collections with different fields and branches. Require every
+approved method, path and status to be covered. Reject added, missing
+or reused actions, unknown fields and ambiguous controls. On a rejected
+workflow, name the omitted actions. Ask for a complete corrected workflow
+once. Keep the reviewed method and path on sign-out. Never substitute raw
+handler instructions for a missing workflow field. Reuse the session
+runtime. Never replace an existing service or test this way.
+Use the regular module path for different data, credentials, external
+integrations or business logic.
+
+Start each record under its creator, without an assignee. A transition
+describes its allowed starting state, next state, button and actor.
+An owner action stays with the creator. A claim admits one other member
+and remembers that person. An assignee action belongs to that person.
+Require every action to have a reachable path from the initial state.
+Verify each action with a fresh record along its path. Never infer the
+actor from submitted member data. Bind identity, expected state and
+assignment in the same database update. A denied, conflicting or stale
+change leaves the record intact. Confirm the owner, winner and named
+state on a subsequent read after each action.
+
+Generate editable application modules, schema, React interface and
+checks together. Inspect them in the same review as ordinary source.
+A guest can see records, their owner, assignment and current state.
+Use the approved labels. Offer each person just their current actions.
+Keep drafts editable while waiting. Show a failed save inline and read
+the winner after a conflict. The browser journey must exercise actual
+controls, refresh, sign out and inspect another person's view. In
+the service journey, race two independent sessions for each claim,
+require exactly one success, reject a wrong actor and verify that
+sign-out invalidates only that session. Keep every approved outcome
+and the separate browser check before allowing review to finish.
+If several stories expect the same result, exercise it at least that
+many times. Never reuse a response. Repeat reads, failed requests and
+private writes against actual services. Recreate the file before a
+second deletion. Use fresh members for repeated joins and sign-outs.
+Start a fresh record for each required repeat of a state change,
+following its prerequisites again. Leave the interactive check in place.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
 for the app schema. Match every table and column used by the handlers.
 A malformed group gets a single new attempt with the same route list.
+Check the database calls against the available helpers before staging a
+group. A run result exposes the row ID and change count, never rows or
+an alternate ID property. For a competing change, use the caller's
+session and make the database decide which update succeeds. Do not
+select the winner by chance or transfer the author's identity. If a
+conflict-sensitive handler uses a random draw with an unguarded update,
+reject the group. Name each affected route and the correction needed.
+Use a condition on the current state in the write itself. Confirm the
+winner and the original owner independently against the running app.
 A fresh server batch sometimes consists of a self-contained Worker
 placed under src/server. If it is the only file, has no imports and
 nothing else is pending, stage that entry at server/index.mjs directly.
@@ -1200,6 +1352,23 @@ pure def draftByStory(mode: Mode, committed: bool, hasPlan: bool): bool =
 pure def lawKeepExistingPlanFormat(mode: Mode, committed: bool, hasPlan: bool): bool =
   (draftByStory(mode, committed, hasPlan) iff (mode == Plan and not(committed) and not(hasPlan)))
 
+pure def offerFileVocabulary(fresh: bool, personal: bool, files: bool, transfer: bool): bool =
+  fresh and personal and files and transfer
+
+pure def lawFileVocabularyRequiresIntent(fresh: bool, personal: bool, files: bool, transfer: bool): bool =
+  (offerFileVocabulary(fresh, personal, files, transfer) implies
+    (fresh and personal and files and transfer)) and
+  offerFileVocabulary(true, true, true, true) and not(offerFileVocabulary(true, false, true, true))
+
+pure def standardServicesFit(offered: bool, shared: bool, named: int, writes: bool, reads: bool, removes: bool): bool =
+  named == 0 or (offered and shared and writes == reads and (removes implies writes))
+
+pure def lawKeepStandardServicePairs(offered: bool, shared: bool, named: int, writes: bool, reads: bool, removes: bool): bool =
+  ((named > 0 and standardServicesFit(offered, shared, named, writes, reads, removes)) implies
+    (offered and shared and (writes iff reads) and (removes implies writes))) and
+  standardServicesFit(true, true, 3, true, true, true) and not(standardServicesFit(true, true, 1, true, false, false)) and
+  not(standardServicesFit(false, true, 3, true, true, false))
+
 pure def storyPlanFits(stories: int, titles: int, chars: int, checks: int): bool =
   stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128
 
@@ -1215,6 +1384,26 @@ pure def lawReviewUnlinkedStoriesOnce(newProduct: bool, shared: bool, reviewed: 
   (reviewUnlinkedStories(newProduct, shared, reviewed, missing) implies
     (newProduct and shared and not(reviewed) and missing > 0)) and
   reviewUnlinkedStories(true, true, false, 1) and not(reviewUnlinkedStories(true, true, true, 1))
+
+pure def extraObservations(planned: int, exercised: int): int =
+  if (planned > exercised) planned - exercised else 0
+
+pure def lawRepeatEveryOutcome(planned: int, exercised: int): bool =
+  (planned >= 0 and exercised >= 0) implies
+    (exercised + extraObservations(planned, exercised) >= planned and
+     extraObservations(planned, exercised) >= 0 and
+     (exercised >= planned implies extraObservations(planned, exercised) == 0) and
+     (exercised < planned implies exercised + extraObservations(planned, exercised) == planned))
+
+pure def acceptCheckLinks(targets: int, sources: int, resolved: int, distinct: bool, interfaceOnly: bool): bool =
+  targets >= 0 and sources >= targets and sources == resolved and distinct and not(interfaceOnly)
+
+pure def lawReuseOnlyOriginalChecks(targets: int, sources: int, resolved: int, distinct: bool, interfaceOnly: bool): bool =
+  (acceptCheckLinks(targets, sources, resolved, distinct, interfaceOnly) implies
+    (sources >= targets and sources == resolved and distinct and not(interfaceOnly))) and
+  acceptCheckLinks(0, 0, 0, true, false) and acceptCheckLinks(2, 3, 3, true, false) and
+  not(acceptCheckLinks(1, 2, 1, true, false)) and not(acceptCheckLinks(1, 1, 1, false, false)) and
+  not(acceptCheckLinks(1, 1, 1, true, true))
 
 pure def storyReviewComplete(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
   stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128
@@ -1408,6 +1597,83 @@ pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bo
   resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
   not(resumeHandlerGroup(true, true, true, 2, 2))
 
+pure def bindMemberActions(joins: int, sessions: int, lists: int, leaves: int, others: int): bool =
+  joins == 1 and sessions == 1 and lists == 1 and (leaves == 0 or leaves == 1) and others == 0
+
+pure def lawBindOnlyUnambiguousActions(joins: int, sessions: int, lists: int, leaves: int, others: int): bool =
+  (bindMemberActions(joins, sessions, lists, leaves, others) implies
+    (joins == 1 and sessions == 1 and lists == 1 and leaves <= 1 and others == 0)) and
+  bindMemberActions(1, 1, 1, 0, 0) and bindMemberActions(1, 1, 1, 1, 0) and
+  not(bindMemberActions(1, 2, 1, 1, 0)) and not(bindMemberActions(1, 1, 1, 0, 1))
+
+pure def offerFileActions(fresh: bool, concrete: bool, pairs: int, reads: int, joins: int): bool =
+  fresh and concrete and pairs == 1 and reads >= 3 and joins >= 1
+
+pure def lawFileActionsNeedPublicRead(fresh: bool, concrete: bool, pairs: int, reads: int, joins: int): bool =
+  (offerFileActions(fresh, concrete, pairs, reads, joins) implies
+    (fresh and concrete and pairs == 1 and reads >= 3 and joins >= 1)) and
+  offerFileActions(true, true, 1, 3, 1) and not(offerFileActions(true, true, 1, 2, 1))
+
+pure def offerWorkflow(fresh: bool, simple: bool, reads: int, creates: int, actions: int): bool =
+  fresh and simple and reads >= 2 and creates >= 2 and actions > 0
+
+pure def lawWorkflowNeedsActions(fresh: bool, simple: bool, reads: int, creates: int, actions: int): bool =
+  (offerWorkflow(fresh, simple, reads, creates, actions) implies
+    (fresh and simple and reads > 1 and creates > 1 and actions > 0)) and
+  offerWorkflow(true, true, 2, 2, 1) and not(offerWorkflow(true, true, 2, 2, 0))
+
+pure def permitsTransition(actor: str, owner: bool, hasAssignee: bool, mine: bool, expected: bool): bool =
+  expected and ((actor == "owner" and owner) or
+    (actor == "claim" and not(owner) and not(hasAssignee)) or
+    (actor == "assignee" and not(owner) and hasAssignee and mine))
+
+pure def lawTransitionKeepsAuthor(actor: str, owner: bool, hasAssignee: bool, mine: bool, expected: bool): bool =
+  (permitsTransition(actor, owner, hasAssignee, mine, expected) implies
+    (expected and (owner iff actor == "owner") and
+     (actor == "claim" implies not(hasAssignee)) and
+     (actor == "assignee" implies (hasAssignee and mine)))) and
+  permitsTransition("owner", true, true, false, true) and
+  permitsTransition("claim", false, false, false, true) and
+  permitsTransition("assignee", false, true, true, true) and
+  not(permitsTransition("claim", false, true, false, true))
+
+pure def stageWorkflow(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
+  planned == mapped and mapped == distinct and matches and actions > 0 and reached == actions
+
+pure def lawWorkflowCoversApprovedActions(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
+  (stageWorkflow(planned, mapped, distinct, matches, reached, actions) implies
+    (planned == distinct and planned == mapped and matches and actions > 0 and reached == actions)) and
+  stageWorkflow(7, 7, 7, true, 2, 2) and not(stageWorkflow(7, 7, 6, true, 2, 2)) and
+  not(stageWorkflow(7, 7, 7, true, 1, 2))
+
+pure def rejectServiceAssumption(invalidResult: bool, conflict: bool, randomDraw: bool, blindUpdate: bool): bool =
+  invalidResult or (conflict and randomDraw and blindUpdate)
+
+pure def lawEnforceServiceContract(invalidResult: bool, conflict: bool, randomDraw: bool, blindUpdate: bool): bool =
+  (rejectServiceAssumption(invalidResult, conflict, randomDraw, blindUpdate) iff
+    (invalidResult or (conflict and randomDraw and blindUpdate))) and
+  rejectServiceAssumption(true, false, false, false) and rejectServiceAssumption(false, true, true, true) and
+  not(rejectServiceAssumption(false, true, false, false))
+
+pure def offerPersonalFile(parameters: int, reads: int, writes: int, supported: bool): bool =
+  parameters >= 0 and parameters <= 1 and reads == 1 and writes == 1 and supported
+
+pure def lawPersonalFilePairsMethods(parameters: int, reads: int, writes: int, supported: bool): bool =
+  (offerPersonalFile(parameters, reads, writes, supported) implies
+    (parameters <= 1 and reads == 1 and writes == 1 and supported)) and
+  offerPersonalFile(0, 1, 1, true) and offerPersonalFile(1, 1, 1, true) and
+  not(offerPersonalFile(1, 1, 2, true)) and not(offerPersonalFile(2, 1, 1, true))
+
+pure def fileChoicesAgree(methods: int, selected: int, prior: int, privatePrior: int): bool =
+  selected + privatePrior == 0 or (methods == selected and prior == privatePrior)
+
+pure def lawFileScopeCoversRoute(methods: int, selected: int, prior: int, privatePrior: int): bool =
+  ((methods >= selected and selected >= 0 and prior >= privatePrior and privatePrior >= 0 and
+    fileChoicesAgree(methods, selected, prior, privatePrior)) implies
+    ((selected == 0 and privatePrior == 0) or (methods == selected and prior == privatePrior))) and
+  fileChoicesAgree(2, 2, 0, 0) and fileChoicesAgree(1, 1, 1, 1) and
+  not(fileChoicesAgree(1, 1, 1, 0)) and not(fileChoicesAgree(2, 1, 0, 0))
+
 pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
   2 <= planned and planned <= 12 and planned == provided and matches and parses
 
@@ -1415,6 +1681,27 @@ pure def lawRequireAllHandlers(planned: int, provided: int, matches: bool, parse
   (sessionHandlersComplete(planned, provided, matches, parses) implies
     (2 <= planned and planned <= 12 and planned == provided and matches and parses)) and
   sessionHandlersComplete(3, 3, true, true) and not(sessionHandlersComplete(3, 2, true, true))
+
+pure def offerImportExtension(review: bool, code: str, atSpecifier: bool, sourceCount: int, unique: bool): bool =
+  sourceCount == 1 and unique and (review or (atSpecifier and (code == "TS2834" or code == "TS2835")))
+
+pure def lawRepairOnlyResolvedImports(review: bool, code: str, atSpecifier: bool, sourceCount: int, unique: bool): bool =
+  (offerImportExtension(review, code, atSpecifier, sourceCount, unique) implies
+    (sourceCount == 1 and unique and (review or (atSpecifier and (code == "TS2834" or code == "TS2835"))))) and
+  offerImportExtension(true, "", false, 1, true) and offerImportExtension(false, "TS2835", true, 1, true) and
+  not(offerImportExtension(false, "TS2835", false, 1, true)) and not(offerImportExtension(true, "", false, 2, true))
+
+pure def offerSubmitRead(code: str, sameField: bool, oneForm: bool, controls: int, textOnly: bool): bool =
+  (code == "TS2551" or code == "TS2339" or code == "TS2345") and
+  sameField and oneForm and controls == 1 and textOnly
+
+pure def lawSubmitReadUsesNamedControl(code: str, sameField: bool, oneForm: bool, controls: int, textOnly: bool): bool =
+  (offerSubmitRead(code, sameField, oneForm, controls, textOnly) implies
+    (sameField and oneForm and controls == 1 and textOnly and
+     (code == "TS2551" or code == "TS2339" or code == "TS2345"))) and
+  offerSubmitRead("TS2551", true, true, 1, true) and
+  not(offerSubmitRead("TS2339", true, true, 2, true)) and
+  not(offerSubmitRead("TS2345", true, true, 1, false))
 
 pure def suggestFieldRepair(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
   screen and located and distinct and (typedRead or matchedState)

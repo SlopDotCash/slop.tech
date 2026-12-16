@@ -4,7 +4,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRep
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifySessionWorker } from "./session-worker.fixture.ts"
+import { verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -1981,26 +1981,80 @@ export default async function check(request, site) {
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
-    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks]
-    const largePlan = planText + "\n### Browse collections\nRead the ordered collections and totals."
+    const claimChecks = [
+      ...[200, 403, 409].map(status => ({ story: "Volunteer", method: "PATCH", path: "/api/plants/:id/claim", status })),
+      ...[200, 403].map(status => ({ story: "Finish", method: "PUT", path: "/api/plants/:id/complete", status })),
+    ]
+    const claimPlan = planText + "\n### Volunteer\nOne other member can claim a plant.\n### Finish\nOnly the owner can confirm completion."
+    const drawings = { story: "My drawing", path: "/api/drawings/:id" }
+    const drawingChecks = [
+      ...[204, 400, 401, 413].map(status => ({ ...drawings, method: "PUT", status })),
+      ...[200, 401, 404].map(status => ({ ...drawings, method: "GET", status })),
+      ...[204, 404].map(status => ({ ...drawings, method: "DELETE", status })),
+    ]
+    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks, ...claimChecks, ...drawingChecks]
+    const largePlan = claimPlan + "\n### Browse collections\nRead the ordered collections and totals.\n### My drawing\nOnly I can upload, replace, read and delete my drawing for each plant."
+    const largeSql = initialSql.replace("members (id INTEGER PRIMARY KEY)", "members (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+      .replace("owner INTEGER NOT NULL", "owner INTEGER NOT NULL, volunteer INTEGER, done INTEGER NOT NULL DEFAULT 0")
     const queries = ["id DESC", "id ASC", "name", "name DESC", "id", "id ASC LIMIT 1", "id DESC LIMIT 1"]
     const reads = collectionChecks.map(({ path }, i) => ["GET " + path,
       { access: "public", javascriptBody: 'return json(await all("SELECT ' + (i === 4 ? "COUNT(*) AS total" : "id, name") + ' FROM plants ORDER BY ' + queries[i] + '"))' }] as const)
     const prior = (try serviceFile("src/App.tsx")).text
-    const verifyReads = checkedSteps.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
+    const verifyClaims = checkedSteps.replace("  const remove =", `  const third = request.session()
+  assert.equal((await third("/api/join", join)).status, 201)
+  const claim = member => member("/api/plants/" + id + "/claim", { method: "PATCH" })
+  assert.equal((await claim(first)).status, 403)
+  const attempts = await Promise.all([claim(second), claim(third)])
+  assert.deepEqual(attempts.map(response => response.status).sort(), [200, 409])
+  const complete = member => member("/api/plants/" + id + "/complete", { method: "PUT" })
+  assert.equal((await complete(second)).status, 403)
+  assert.equal((await complete(first)).status, 200)
+  const drawing = "/api/drawings/" + id
+  const store = body => ({ method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body })
+  const pixels = new Uint8Array([0, 255, 65])
+  assert.equal((await request(drawing)).status, 401)
+  assert.equal((await request(drawing, store(pixels))).status, 401)
+  assert.equal((await first(drawing, store(pixels))).status, 204)
+  assert.equal((await first(drawing, store(new Uint8Array()))).status, 400)
+  assert.equal((await first(drawing, store(new Uint8Array(8388609)))).status, 413)
+  const original = await first(drawing)
+  assert.equal(original.status, 200)
+  assert.deepEqual(new Uint8Array(await original.arrayBuffer()), pixels)
+  assert.equal((await second(drawing)).status, 404)
+  assert.equal((await second(drawing, { method: "DELETE" })).status, 404)
+  assert.equal((await first(drawing, { method: "DELETE" })).status, 204)
+  assert.equal((await third("/api/leave", join)).status, 204)
+  const remove =`)
+    const verifyReads = verifyClaims.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
       ") assert.equal((await request(path)).status, 200)\n  const page = site.page")
     const deletion = handlers["DELETE /api/plants/:id"]
-    const secondGroup = { ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion }
+    const changes = {
+      "PATCH /api/plants/:id/claim": { access: "member", javascriptBody: `const saved = await one("UPDATE plants SET volunteer=? WHERE id=? AND owner<>? AND volunteer IS NULL RETURNING volunteer", userId, params.id, userId)
+if (saved) return json(saved)
+const plant = await one("SELECT owner FROM plants WHERE id=?", params.id)
+return empty(plant?.owner === userId ? 403 : 409)` },
+      "PUT /api/plants/:id/complete": { access: "member", javascriptBody: `const saved = await one("UPDATE plants SET done=1 WHERE id=? AND owner=? AND volunteer IS NOT NULL RETURNING done", params.id, userId)
+return saved ? json(saved) : empty(403)` },
+    }
+    const firstHandlers = {
+      ...Object.fromEntries(Object.entries(handlers).filter(([route]) => !route.startsWith("DELETE"))),
+      ...Object.fromEntries(reads.slice(0, 3)),
+    }
+    const badJoin = { access: "public", javascriptBody: `const result = await run("INSERT INTO members DEFAULT VALUES")
+return signIn(result.rows[0].id, result.rows[0])` }
+    const personal = { privateFile: true }
+    const secondGroup = {
+      ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion, ...changes,
+      "PUT /api/drawings/:id": personal, "GET /api/drawings/:id": personal, "DELETE /api/drawings/:id": personal,
+    }
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: largePlan, apiChecks: allChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
-      { kind: "tool_use", name: "routes", input: { handlers: {
-        ...Object.fromEntries(Object.entries(handlers).filter(([route]) => !route.startsWith("DELETE"))),
-        ...Object.fromEntries(reads.slice(0, 3)),
-      } } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...firstHandlers, "POST /api/join": badJoin } } },
+      { kind: "tool_use", name: "routes", input: { handlers: firstHandlers } },
       { kind: "tool_use", name: "routes", input: { handlers: { "DELETE /api/plants/:id": deletion } } },
       { kind: "tool_use", name: "routes", input: { handlers: secondGroup } },
-      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: initialSql }] } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: largeSql }] } },
       { kind: "tool_use", name: "write", input: {
         sourceCode: "export default function App() { return <main>{[1].map(value => (\n  <p>{value}</p>\n)))</main> }",
         files: [{ path: "src/Abandoned.tsx", content: "export default function Abandoned(){return null}" }],
@@ -2027,7 +2081,133 @@ export default async function check(request, site) {
     try same((try largeFile("src/App.tsx")).text, prior)
     try same((try largeFile("src/Abandoned.tsx")).status, 404)
     const largeService = (try largeFile(worker)).text
-    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + tables, [firstGroup, lastGroup]))
+    const largeTables = (try largeFile("server/migrations/0001_schema.sql")).text
+    try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
+    const storage = (try largeFile("server/personal.mjs")).text
+    try same((try largeFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session", buckets: ["UPLOADS"] }))
+    try check(storage.includes("bucket.put"), "write each drawing to its member's private storage")
+    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup], storage))
+    const unsafe = { ...review, thread: ids.make("ThreadId") }
+    const unsafeChecks = [...firstChecks, ...addedChecks, ...claimChecks]
+    const randomClaim = { access: "member", javascriptBody: `if (Math.random() < 0.5) return empty(409)
+return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params.id))` }
+    const blindHandlers = { ...handlers, ...changes, "PATCH /api/plants/:id/claim": randomClaim }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: claimPlan, apiChecks: unsafeChecks } },
+      { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...blindHandlers, "POST /api/join": badJoin } } },
+      { kind: "tool_use", name: "routes", input: { handlers: blindHandlers } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...unsafe, mode: "Build", prompt: "Let members volunteer and owners confirm." },
+      ids.make("IdemKey")), "plan volunteer claims")
+    try garden.cells.deliverAll()
+    try done(try garden.transport.tool("chat_answer", { ...unsafe, answer: "Build it", approvePlan: true, expectedPlan: claimPlan, expectedChecks: unsafeChecks },
+      ids.make("IdemKey")), "approve volunteer claims")
+    try garden.cells.deliverAll()
+    const held = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", unsafe, ids.make("IdemKey")), "hold an unconditional claim")
+    try same([held.buildState.phase, try head(garden.repo, "thread/" + unsafe.thread)], ["failed", undefined])
+    try check(held.buildState.error?.includes("database operations") === true, "reject a repeated blind claim before staging it")
+    const flow = { ...review, thread: ids.make("ThreadId") }
+    const flowPlan = [
+      "## Plant care", "### List plants", "Show the owner, volunteer and status.", "### Join", "Register a unique display name and remember it.",
+      "### Add a plant", "Reject blank names.", "### Volunteer", "One other member can claim a plant.",
+      "### Finish", "Only the owner can confirm care.", "### Sign out", "Leave this session.",
+    ].join("\n")
+    const flowChecks = [...firstChecks, ...addedChecks.slice(0, 2), { ...addedChecks[0], status: 409 }, { ...addedChecks[1], status: 401 },
+      addedChecks[4], ...claimChecks]
+    const volunteer = { route: "PATCH /api/plants/:id/claim", button: "Volunteer", from: "Open", to: "Reserved", actor: "claim" }
+    const finish = { route: "PUT /api/plants/:id/complete", button: "Confirm", from: "Reserved", to: "Cared for", actor: "owner" }
+    const care = (from: string) => ({ kind: "tool_use" as const, name: "workflow", input: {
+      title: "Plant care", join: "POST /api/join", session: "GET /api/session", leave: "POST /api/leave",
+      nameField: "alias", nameLabel: "Your name", joinButton: "Join", leaveButton: "Sign out",
+      collections: [{ title: "Plants", list: "GET /api/plants", create: "POST /api/plants", submit: "Share", empty: "No plants yet",
+        initial: "Open", fields: [{ key: "name", label: "Plant name" }], transitions: [volunteer, { ...finish, from }] }],
+    } })
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: flowPlan, apiChecks: flowChecks } },
+      care("Missing state"), care("Reserved"), submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...flow, mode: "Build", prompt: "Join to share plants, volunteer and confirm care." },
+      ids.make("IdemKey")), "plan the care workflow")
+    try garden.cells.deliverAll()
+    try done(try garden.transport.tool("chat_answer", { ...flow, answer: "Build it", approvePlan: true, expectedPlan: flowPlan, expectedChecks: flowChecks },
+      ids.make("IdemKey")), "approve the care workflow")
+    try garden.cells.deliverAll()
+    const reviewed = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", flow, ids.make("IdemKey")), "review the reachable workflow")
+    try same([reviewed.buildState.error, reviewed.buildState.phase, reviewed.buildState.apiChecks], [undefined, "checking", flowChecks])
+    const flowFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + flow.thread + "&path=" + path, { headers: repoHeaders }))
+    const serviceEntry = (try flowFile(worker)).text
+    const schema = (try flowFile("server/migrations/0001_schema.sql")).text
+    try same((try flowFile("server/session.mjs")).text, sessions)
+    try same((try flowFile("server/migrations/0000_session.sql")).text, sessionTables)
+    const view = (try flowFile("src/App.tsx")).text
+    const exercise = (try flowFile("server/check.mjs")).text
+    try check([serviceEntry, view, exercise].every(code => code.includes("Cared for") && code.includes("Volunteer") && !code.includes("Missing state")),
+      "share only the approved reachable actions across all three modules")
+    try check(exercise.includes("await site.open()") && exercise.includes("Promise.all(visitors.map"), "check the race and the second browser")
+    try Effect.tryPromise(() => verifyWorkflow(serviceEntry, sessions, sessionTables + "\n" + schema))
+    const locker = { ...review, thread: ids.make("ThreadId") }
+    const services = [
+      { title: "Members", requirements: "List display names alphabetically.", services: ["listMembers"], apiChecks: [] },
+      { title: "Join", requirements: "Remember my unique display name after refresh.", services: ["joinMember", "resumeSession"], apiChecks: [] },
+      { title: "Sign out", requirements: "End my session.", services: ["signOut"], apiChecks: [] },
+      { title: "Save", requirements: "Upload a private file of at most 8 MiB.", services: ["saveMyFile"], apiChecks: [] },
+      { title: "Open", requirements: "Download my original bytes.", services: ["readMyFile"], apiChecks: [] },
+      { title: "Replace", requirements: "Replace or delete only my own file.", services: ["saveMyFile", "deleteMyFile"], apiChecks: [] },
+      { title: "Size", requirements: "Reject oversized drawings.", services: [], apiChecks: [] },
+      { title: "Privacy", requirements: "Another member cannot read my drawing.", services: [], apiChecks: [] },
+    ]
+    const accept = (story: string, method: string, path: string, ...codes: number[]) => codes.map(status => ({ story, method, path, status }))
+    const saves = (story: string) => accept(story, "PUT", "/api/file", 204, 400, 401, 413)
+    const lockerChecks = [
+      ...accept("Members", "GET", "/api/members", 200), ...accept("Join", "POST", "/api/members", 201, 400, 409),
+      ...accept("Join", "GET", "/api/session", 200, 401), ...accept("Sign out", "DELETE", "/api/session", 204, 401), ...saves("Save"),
+      ...accept("Open", "GET", "/api/file", 200, 401, 404), ...saves("Replace"), ...accept("Replace", "DELETE", "/api/file", 204, 401, 404),
+      ...accept("Size", "PUT", "/api/file", 413, 204, 400, 401), ...accept("Privacy", "GET", "/api/file", 200, 401, 404),
+    ]
+    const lockerPlan = ["## Garden", ...services.flatMap(item => ["### " + item.title, item.requirements])].join("\n\n")
+    const lockerForm = {
+      title: "Garden", join: "POST /api/members", session: "GET /api/session", leave: "DELETE /api/session", nameField: "name",
+      nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out", collections: [],
+      file: { title: "Private drawing", save: "Save", download: "Download", remove: "Delete", directory: "GET /api/members", directoryTitle: "Members" },
+    }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "thisBrowser", sections: [{ heading: "Garden", stories: services }] } },
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Garden", stories: services }] } },
+      { kind: "tool_use", name: "coverage", input: { covered: ["Size"], apiChecks: [], links: [{ story: "Privacy", action: "GET /api/file/:id" }] } },
+      { kind: "tool_use", name: "coverage", input: { covered: [], apiChecks: accept("Size", "PUT", "/api/file", 413),
+        links: [{ story: "Size", action: "PUT /api/file" }, { story: "Privacy", action: "GET /api/file" }] } },
+      { kind: "tool_use", name: "workflow", input: { ...lockerForm, file: { ...lockerForm.file, directory: null } } },
+      { kind: "tool_use", name: "workflow", input: {
+        title: "Garden", nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out", fileTitle: "Private drawing",
+        saveButton: "Save", downloadButton: "Download", removeButton: "Delete", directoryTitle: "Members",
+      } }, submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...locker, mode: "Plan", prompt: "List members. Let each member upload a private drawing." },
+      ids.make("IdemKey")), "plan a private file alongside the public directory")
+    try garden.cells.deliverAll()
+    const papers = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", locker, ids.make("IdemKey")), "read the file plan")
+    try same([papers.buildState.requirements, papers.buildState.apiChecks], [lockerPlan, lockerChecks])
+    const revisionLog = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const revisions = (revisionLog.json as { readonly messages?: ReadonlyArray<{ readonly prompt?: string }> }).messages ?? []
+    try check(revisions.some(message => message.prompt?.includes("Any service needs dataFlow sharedChanges")), "identify a device-only plan that requested server actions")
+    try done(try garden.transport.tool("chat_answer", { ...locker, answer: "Build it", approvePlan: true, expectedPlan: lockerPlan,
+      expectedChecks: lockerChecks }, ids.make("IdemKey")), "approve public and private actions")
+    try garden.cells.deliverAll()
+    const readyForFiles = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", locker, ids.make("IdemKey")), "review the file workflow")
+    try same([readyForFiles.buildState.error, readyForFiles.buildState.phase, readyForFiles.buildState.apiChecks], [undefined, "checking", lockerChecks])
+    const lockerFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + locker.thread + "&path=" + path, { headers: repoHeaders }))
+    const lockerJourney = (try lockerFile("server/check.mjs")).text
+    try check(lockerJourney.includes('"PUT /api/file 413":1') && lockerJourney.includes('"PUT /api/file 400":1'),
+      "exercise the third rejection separately when three stories need it")
+    try check((try lockerFile("src/PersonalFile.tsx")).text.includes('type="file"') &&
+      lockerJourney.includes(".setInputFiles("), "exercise the uploaded file against both member sessions")
+    try same((try lockerFile("server/personal.mjs")).text, storage)
+    const lockerEntry = (try lockerFile(worker)).text
+    const lockerTables = (try lockerFile("server/migrations/0001_schema.sql")).text
+    try Effect.tryPromise(() => verifyPrivateDirectory(lockerEntry, sessions, sessionTables + "\n" + lockerTables, storage))
     const club = { ...review, thread: ids.make("ThreadId") }
     const clubPlan = planText.split("### Sign out")[0].trim()
     const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),
@@ -2139,6 +2319,8 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
     const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("A transition is unreachable") && prompt.includes("Resend the complete workflow") &&
+      !prompt.includes("Use routes with every listed method")), "repair a disconnected step without switching to handwritten SQL")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),
       "use all handlers when drafting the application schema")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Invalid JavaScript in server/index.mjs") && prompt.includes("const = 1")),
@@ -2849,6 +3031,49 @@ it.live(`Edit an imported application across packages without replacing the fron
       .replace(mount + "\n    " + refresh, "  " + refresh + "\n\n" + mount)
       .replace("setName(e.target.value.trim())", "setName(e.target.value)"))
     try same((try tip(repo, branch))?.parents, [formBuild.buildState.sha])
+    const newTask = "apps/app/src/NewTask.tsx"
+    const titleRead = '    <form onSubmit={(e) => { e.preventDefault(); save(e.target.title.value); }}>'
+    const addTask = [
+      'export function NewTask({ save }: { save: (title: string) => void }) {', '  return (', titleRead,
+      '      <label htmlFor="title">Task</label>', '      <input type="text" id="title" name="title" required />',
+      '      <button type="submit">Add</button>', '    </form>', '  )', '}',
+    ].join("\n")
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Add a task by title.", files: [{ path: newTask, content: addTask }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Let me add tasks by title." }, ids.make("IdemKey")), "Add task creation")
+    try cells.deliverAll()
+    const entryBuild = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the task form")
+    const entryKey = entryBuild.buildState.runKey as InstanceKey
+    const mistaken = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: entryKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([newTask]), code: "TS2551", line: 3, column: titleRead.indexOf("value") + 1 },
+    }, 54)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Read the submitted title.", edits: [1] } })
+    try runtime.command({ kind: "signal", signal: { ...mistaken, cause: { cell: from, area: "checks", key: entryKey, seq: 54 } } })
+    try cells.deliverAll()
+    try same((try read(newTask)).text, addTask.replace("e.target.title.value", 'String(new FormData(e.currentTarget).get("title") ?? "")'))
+    try same((try tip(repo, branch))?.parents, [entryBuild.buildState.sha])
+    const taskList = "apps/app/src/TaskList.tsx"
+    const modulePath = 'import { NewTask } from "./NewTask"'
+    const listingCode = modulePath + '\nexport default NewTask\n'
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Use the existing form.", files: [{ path: taskList, content: listingCode }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Make the form available in the task list." }, ids.make("IdemKey")), "Link the form")
+    try cells.deliverAll()
+    const linked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the task list")
+    const linkKey = linked.buildState.runKey as InstanceKey
+    const moduleIssue = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: linkKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([taskList]), code: "TS2835", line: 1, column: modulePath.indexOf('"') + 1 },
+    }, 55)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Resolve the task component.", edits: [1] } })
+    try runtime.command({ kind: "signal", signal: { ...moduleIssue, cause: { cell: from, area: "checks", key: linkKey, seq: 55 } } })
+    try cells.deliverAll()
+    try same((try read(taskList)).text, listingCode.replace("./NewTask", "./NewTask.tsx"))
+    try same((try read(newTask)).text, addTask.replace("e.target.title.value", 'String(new FormData(e.currentTarget).get("title") ?? "")'))
+    try same((try tip(repo, branch))?.parents, [linked.buildState.sha])
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'

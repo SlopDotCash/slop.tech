@@ -18,6 +18,7 @@ export interface RouteRecord {
   readonly revisionSha?: string
   readonly schedules?: readonly string[]
   readonly sessionCookie?: string
+  readonly downloads?: true
   readonly session?: { readonly app: string; readonly browser: string }
   readonly env: RouteEnv
   readonly status: RouteStatus
@@ -139,6 +140,7 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   if (!isRouteEnv(rec.env) || !isRouteStatus(rec.status)) return undefined
   if (rec.schedules !== undefined && !isSchedules(rec.schedules)) return undefined
   if (rec.sessionCookie !== undefined && !isAppCookie(rec.sessionCookie)) return undefined
+  if (rec.downloads !== undefined && (rec.downloads !== true || !rec.sessionCookie)) return undefined
   const limitsRaw = typeof rec.limits === "object" && rec.limits !== null && !Array.isArray(rec.limits)
     ? (rec.limits as Record<string, unknown>)
     : undefined
@@ -154,6 +156,7 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
     scriptName: rec.scriptName,
     ...(rec.schedules ? { schedules: rec.schedules } : {}),
     ...(rec.sessionCookie ? { sessionCookie: rec.sessionCookie } : {}),
+    ...(rec.downloads ? { downloads: rec.downloads } : {}),
     ...(typeof rec.revisionSha === "string" ? { revisionSha: rec.revisionSha } : {}),
     env: rec.env,
     status: rec.status,
@@ -278,12 +281,13 @@ const Preview = Schema.fromJsonString(Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   sha: Schema.String, scriptName: Schema.String, deployedAt: Schema.Int,
   sessionCookie: Schema.optionalKey(AppCookie),
+  downloads: RevisionArtifactSchema.fields.downloads,
   memberRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   secret: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 }))
 type StoredPreview = typeof Preview.Type
 export type PreviewHost = StoredPreview["host"]
-type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId" | "sessionCookie">>
+type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId" | "sessionCookie" | "downloads">>
 
 export async function previewAppHost(ingress: PreviewHost, review: boolean, token: string, sha: string) {
   const key = await scopeDigest([ingress, review ? "review" : "preview", token.slice(0, 32), sha])
@@ -310,7 +314,7 @@ function hex(bytes: Uint8Array): string {
 function verifiedPreview(payload: unknown) {
   const row = Schema.decodeUnknownSync(Preview)(payload)
   if (!ids.parse("OrgId", row.org) || !ids.parse("ProjectId", row.project) || !ids.parse("ThreadId", row.threadId) ||
-      row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName, "preview")) throw new Error("Invalid preview receipt")
+      (row.downloads && !row.sessionCookie) || row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName, "preview")) throw new Error("Invalid preview receipt")
   return row
 }
 
@@ -345,7 +349,7 @@ export async function registerPrivatePreview(
   if (!row) throw new Error("Superseded preview")
   const current = verifiedPreview(row.payload)
   if (current.sha !== preview.sha || current.scriptName !== preview.scriptName || current.host !== host || current.sessionCookie !== preview.sessionCookie ||
-      current.org !== preview.org || current.project !== preview.project || current.threadId !== preview.threadId) throw new Error("Conflicting preview receipt")
+      current.downloads !== preview.downloads || current.org !== preview.org || current.project !== preview.project || current.threadId !== preview.threadId) throw new Error("Conflicting preview receipt")
   return row.handle
 }
 
@@ -460,6 +464,7 @@ function previewRecord(preview: StoredPreview): RouteRecord {
   return {
     env: "preview", status: "active", orgId: preview.org, projectId: preview.project,
     ...(preview.sessionCookie ? { sessionCookie: preview.sessionCookie } : {}),
+    ...(preview.downloads ? { downloads: preview.downloads } : {}),
     scriptName: preview.scriptName, threadId: preview.threadId, revisionSha: preview.sha, deployedAt: preview.deployedAt,
   }
 }

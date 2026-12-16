@@ -602,6 +602,12 @@ Spec: [checks](../checks/). Prototype: `#build`.
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
   when revoked. Build identifies a missing service or failed API check.
+  When a record changes hands, keep the person who created it separate
+  from the person taking the work. Describe each step, its permissions
+  and its next state in Plan. Let the agent connect the steps to the
+  interface and storage. Test simultaneous claims and confirm the
+  result as a different visitor after a refresh. Include denied actions
+  and stale changes in the checks. No designer has to draw a state diagram.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash
@@ -670,6 +676,14 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
+  When the brief calls for private uploads, let the agent name the
+  operations in Plan. Expand them to checks on each relevant story
+  before approval. Keep any public directory separate from private
+  files. Show saved, empty, failed and signed-out states in the app.
+  For a personal file, verify that a second member cannot see or replace
+  it, including when they choose the same filename. Confirm that the
+  correct bytes are still there after a rejected update. Check sign-out,
+  removal and the actual download before offering the preview.
 - Builds exercise database setup and the project's API before preview.
   After upload, a backend preview must serve this revision's page.
   Where the journey established a signed-out API read on a clean database,

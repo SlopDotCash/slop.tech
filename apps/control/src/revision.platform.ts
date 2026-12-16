@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"
-import { matchesPreviewResponse, mayProbePreview } from "@vc/checks";
+import { matchesPreviewResponse, mayCarryDownloads, mayProbePreview } from "@vc/checks";
 import type { PreviewInvocation } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { fetchWithoutRedirect, AppResources, CompilerFinding, isBundleImport, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
@@ -156,7 +156,8 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
     if (!server || !code) return { assets };
     if (await digest("sha256", code) !== `sha256:${server.sha256}`) throw new InvalidManifest("Server digest mismatch");
     const { database, buckets, postgres, services, secrets, settings, generatedKeys, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
-    const { previewRead, checkedApi } = server;
+    const { previewRead, checkedApi, downloads } = server;
+    if (downloads && !mayCarryDownloads(!!checkedApi, mode === "api", !!sessionCookie, buckets.length)) throw new InvalidManifest("Invalid download receipt");
     if (previewRead && !mayProbePreview("GET", previewRead.status, true, !!sessionCookie)) throw new InvalidManifest("Invalid preview read");
     const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []),
       ...(settings ?? []), ...(generatedKeys ?? []), ...(origins ?? [])].filter(Boolean);
@@ -164,7 +165,7 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
         Boolean(database) === Boolean(postgres) || (migrations && !database) || (sessionCookie && readOnly)) throw new InvalidManifest("Invalid application bindings");
     return { assets, server: {
       code, mode, database, buckets, ...(checkedApi && { checkedApi }), ...(previewRead && { previewRead }), ...(postgres && { postgres }), ...(services && { services }),
-      ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(readOnly && { readOnly }),
+      ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(downloads && { downloads }), ...(readOnly && { readOnly }),
       ...(settings?.length && { settings }), ...(generatedKeys?.length && { generatedKeys }),
       ...(secrets && { secrets }), ...(schedules && { schedules }), ...(migrations && { migrations }), ...(email && { email }),
     } };

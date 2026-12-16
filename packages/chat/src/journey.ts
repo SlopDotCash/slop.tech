@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import { parse as parseScreen } from "@babel/parser"
+import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -241,6 +241,39 @@ export function draftWorker(path: string, source: string) {
 
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+
+/** @throws {never} */
+export function serviceIssue(program: Program, conflict: boolean) {
+  const nodes = syntaxNodes(program)
+  const results = new Set<string>()
+  const run = (node: AnyNode | null | undefined) => node?.type === "AwaitExpression" && node.argument.type === "CallExpression" &&
+    node.argument.callee.type === "Identifier" && node.argument.callee.name === "run"
+  const rowFields = new Set(["rows", "results", "insertId", "lastID", "lastInsertRowid", "last_row_id", "meta"])
+  let random = false, blind = false, invalid = false
+  for (const node of nodes) {
+    if (node.type === "VariableDeclarator" && run(node.init)) {
+      if (node.id.type === "Identifier") results.add(node.id.name)
+      if (node.id.type === "ObjectPattern" && node.id.properties.some(item =>
+        item.type === "Property" && item.key.type === "Identifier" && rowFields.has(item.key.name))) invalid = true
+    }
+    if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier" &&
+        rowFields.has(node.property.name) && (run(node.object) || (node.object.type === "Identifier" && results.has(node.object.name)))) {
+      invalid = true
+    }
+    if (node.type !== "CallExpression") continue
+    const call = node.callee
+    if (call.type === "MemberExpression" && call.object.type === "Identifier" && call.object.name === "Math" &&
+        call.property.type === "Identifier" && call.property.name === "random") random = true
+    if (call.type === "Identifier" && ["one", "all", "run"].includes(call.name)) {
+      const sql = literalSql(node.arguments[0])
+      if (sql && /^\s*UPDATE\b/i.test(sql) && (!/\bWHERE\b/i.test(sql) ||
+          /\bWHERE\s+(?:\w+\.)?\w+\s*=\s*\?\d*\s*(?:RETURNING\b.*)?;?\s*$/is.test(sql))) blind = true
+    }
+  }
+  if (!rejectServiceAssumption(invalid, conflict, random, blind)) return
+  return invalid ? "run() returns { id, changes }. Use result.id directly for a new numeric ID or one() with RETURNING for a row."
+    : "Do not decide a competing write randomly. Use one UPDATE with a condition on the current state. Return 409 if the change lost the race."
+}
 
 function claimWrite(statement: Statement, path: string) {
   if (statement.type !== "VariableDeclaration" || statement.kind !== "const" || statement.declarations.length !== 1) return
@@ -791,6 +824,57 @@ export function moduleIssue(path: string, source: string) {
     return { kind: "syntax" as const, diagnostic }
   }
   return undefined
+}
+
+/** @throws {never} */
+export function submittedField(path: string, source: string, { code, line, column }: { code: string; line: number; column: number }) {
+  if (!path.endsWith(".tsx") || !source.includes("onSubmit=") || /\b(?:FormData|form\s*=)/.test(source)) return
+  const before = source.split("\n")[line - 1]
+  if (!before || before.length > 2048 || source.indexOf(before) !== source.lastIndexOf(before)) return
+  const event = /^\s*<form\s+onSubmit=\{\(?([A-Za-z_]\w*)\)?\s*=>\s*\{\s*\1\.preventDefault\(\);\s*\w+\(([^;\n]+)\);?\s*\}\}\s*>\s*$/.exec(before)
+  if (!event) return
+  const value = event[2]
+  const direct = /^(\w+)\.(?:currentTarget|target)\.(?:elements\.)?([A-Za-z_]\w*)\.value$/.exec(value)
+  const selector = /^(\w+)\.(?:currentTarget|target)\.querySelector(?:<HTMLInputElement>)?\((['"])input\[name=(['"])([A-Za-z_]\w*)\3\]\2\)\??\.value$/.exec(value)
+  const key = direct?.[2] ?? selector?.[4]
+  if (!key || (direct?.[1] ?? selector?.[1]) !== event[1]) return
+  const start = before.indexOf(value)
+  const at = column - 1 - start
+  const matched = code === "TS2345" ? !!selector && at === 0 :
+    at === value.length - 5 || (!!direct && (at === value.length - 6 - key.length || at === value.indexOf(".elements.") + 1 && at > 0))
+  const opening = source.indexOf(before)
+  const end = source.indexOf("</form>", opening)
+  if (end < 0 || end - opening > 12000) return
+  try {
+    const node = parseMarkup(source.slice(opening, end + 7), { plugins: ["jsx", "typescript"] })
+    if (node.type !== "JSXElement") return
+    let fields = 0, text = false
+    for (const child of node.children) {
+      if (child.type === "JSXText") continue
+      if (child.type !== "JSXElement" || child.openingElement.name.type !== "JSXIdentifier") return
+      const tag = child.openingElement.name.name
+      const attrs = child.openingElement.attributes
+      if (attrs.some(a => a.type !== "JSXAttribute" || a.name.type !== "JSXIdentifier" || a.name.name === "form")) return
+      const names = attrs.flatMap(a => a.type === "JSXAttribute" && a.name.name === "name" ? [a] : [])
+      if (tag === "label" || tag === "button") {
+        if (names.length || child.children.some(item => item.type === "JSXElement")) return
+        continue
+      }
+      if (tag !== "input" && tag !== "textarea") return
+      fields++
+      if (names.length !== 1 || names[0].value?.type !== "StringLiteral" || names[0].value.value !== key) return
+      text = attrs.every(a => a.type === "JSXAttribute" && a.name.name !== "disabled" && a.name.name !== "multiple" &&
+        (a.name.name !== "type" || (a.value?.type === "StringLiteral" && ["text", "search", "url", "email", "tel"].includes(a.value.value))))
+      if (selector && tag !== "input") return
+    }
+    if (!offerSubmitRead(code, matched, true, fields, text)) return
+    const read = "String(new FormData(" + event[1] + ".currentTarget).get(" + JSON.stringify(key) + ') ?? "")'
+    const after = before.slice(0, start) + read + before.slice(start + value.length)
+    parseScreen(source.replace(before, () => after), { sourceType: "module", plugins: ["jsx", "typescript"] })
+    return { path, before, after }
+  } catch {
+    return
+  }
 }
 
 /** @throws {never} */

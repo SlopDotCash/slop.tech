@@ -715,6 +715,7 @@ const DeployPreviewJobInput = Schema.Struct({
   scriptName: RevisionArtifactSchema.fields.scriptName,
   etag: Schema.optionalKey(RevisionArtifactSchema.fields.etag),
   sessionCookie: RevisionArtifactSchema.fields.sessionCookie,
+  downloads: RevisionArtifactSchema.fields.downloads,
   connections: RevisionArtifactSchema.fields.connections,
   uploadedAlready: Schema.Boolean,
   previewHtml: Schema.optionalKey(Schema.String),
@@ -751,6 +752,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
           uploadedAlready: artifact !== undefined,
           ...(artifact ? { etag: artifact.etag } : {}),
           ...(artifact?.sessionCookie ? { sessionCookie: artifact.sessionCookie } : {}),
+          ...(artifact?.downloads ? { downloads: artifact.downloads } : {}),
           ...(artifact?.connections ? { connections: artifact.connections } : {}),
           ...(hostingDetail?.previewHtml !== undefined ? { previewHtml: hostingDetail.previewHtml } : {}),
           ...(hostingDetail?.previewBundle !== undefined ? { previewBundle: hostingDetail.previewBundle } : {}),
@@ -792,6 +794,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
             ...(jobInput.etag ? { etag: jobInput.etag } : {}),
             ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
             ...(jobInput.sessionCookie ? { sessionCookie: jobInput.sessionCookie } : {}),
+            ...(jobInput.downloads ? { downloads: jobInput.downloads } : {}),
             ...(jobInput.connections ? { connections: jobInput.connections } : {}),
             previewDomain: domain,
           }) catch effect (failure) => {
