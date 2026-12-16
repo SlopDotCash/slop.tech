@@ -38,6 +38,7 @@ export effect function loadWorkspace(project: Project) {
     if (existing) return existing
     const raw = try pack(project, kind)
     const decoded = try Effect.try({try: () => Schema.decodeUnknownSync(client)(raw), catch: () => "Preview data not recognized."})
+    if ((kind === "components" || kind === "states") && decoded.revision !== data.item.sha) throw "The plan and preview could not be matched."
     loaded.set(kind, decoded)
     return decoded
   }
