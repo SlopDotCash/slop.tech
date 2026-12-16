@@ -1870,19 +1870,23 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
     try same([proposal.buildState.requirements, proposal.buildState.apiChecks], [planText, [...firstChecks, ...addedChecks]])
     try same(try head(garden.repo, "thread/" + review.thread), undefined)
     const draft = { ...review, thread: ids.make("ThreadId") }
-    const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "/api/plants", status: 200 }] }
+    const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "api/plants", status: 200 }] }
     const addition = { title: "Add a plant", requirements: "Reject blank names.", apiChecks: [
       { method: "POST", path: "/api/plants", status: 201 }, { method: "POST", path: "/api/plants", status: 400 },
     ] }
+    const deleteOwn = { title: "Delete my plant", requirements: "Keep other plants.", apiChecks: [
+      { method: "DELETE", path: "/api/plants/{id}", status: 204 }, { method: "DELETE", path: "api/plants/:id", status: 403 },
+    ] }
     const planFor = (title: string) => ({ kind: "tool_use" as const, name: "plan", input: {
-      dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories: [listing, { ...addition, title }] }],
+      dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories: [listing, { ...addition, title }, deleteOwn] }],
     } })
     try scriptReplies(garden.endpoints.llm, planFor("list plants"), planFor("Add a plant"))
-    try done(try garden.transport.tool("chat_startThread", { ...draft, prompt: "Save and list plants together.", mode: "Plan" }, ids.make("IdemKey")), "draft by story")
+    try done(try garden.transport.tool("chat_startThread", { ...draft, prompt: "Save and list plants together and delete only my own.", mode: "Plan" }, ids.make("IdemKey")), "draft by story")
     try garden.cells.deliverAll()
     const grouped = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", draft, ids.make("IdemKey")), "check the exact story links")
     try same([grouped.buildState.requirements, grouped.buildState.apiChecks], [
-      ["## Plants", "### List plants", listing.requirements, "### Add a plant", addition.requirements].join("\n\n"), firstChecks,
+      ["## Plants", "### List plants", listing.requirements, "### Add a plant", addition.requirements, "### Delete my plant", deleteOwn.requirements].join("\n\n"),
+      [...firstChecks, ...addedChecks.slice(2)],
     ])
     try same(try head(garden.repo, "thread/" + draft.thread), undefined)
     const catalog = "Save a plant in the shared catalog."

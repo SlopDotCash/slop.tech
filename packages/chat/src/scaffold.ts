@@ -274,7 +274,7 @@ const StoryPlan = Schema.Struct({
       requirements: Requirements,
       apiChecks: Schema.Array(Schema.Struct({
         method: ApiChecks.value.fields.method,
-        path: ApiChecks.value.fields.path,
+        path: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
         status: ApiChecks.value.fields.status,
       })).check(Schema.isMaxLength(128)),
     })).check(Schema.isMinLength(1)),
@@ -296,7 +296,11 @@ function readStoryPlan(input: unknown): ParsedCodePlan | undefined {
     }
   }
   const text = lines.join("\n\n")
-  const apiChecks = stories.flatMap(item => item.apiChecks.map(check => ({ story: item.title.trim(), ...check })))
+  const apiChecks = stories.flatMap(item => item.apiChecks.map(check => ({
+    story: item.title.trim(), ...check,
+    path: check.path.replace(/^api(?=\/|$)/, "/api").replace(/\/\{([A-Za-z]\w*)\}(?=\/|$)/g, "/:$1"),
+  })))
+  if (apiChecks.length && !Schema.is(ApiChecks)(apiChecks)) return
   if (!storyPlanFits(stories.length, titles.size, text.length, apiChecks.length)) return
   return { kind: "plan", text, dataFlow: draft.dataFlow, apiChecks: apiChecks.length ? apiChecks : undefined }
 }

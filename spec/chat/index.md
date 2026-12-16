@@ -419,7 +419,13 @@ as sections of uniquely named stories. Put the expected responses on the
 story they describe. Form the readable PRD and the request list from the
 same titles, in order. Do not ask a designer to match or type identifiers.
 The chat thread identifier is not part of the product. Keep it out of
-the brief. Preserve the whole Markdown document when revising a plan.
+the brief. For these first-draft requests accept the standard {id}
+spelling of a path parameter and an omitted leading slash on api paths.
+Normalize them to /api paths with named :id segments. Apply the same
+path and response validation as any other plan before presenting it.
+Never discard a query, accept an external URL or change an approved
+request to recover from a malformed draft.
+Preserve the whole Markdown document when revising a plan.
 Do not silently drop a story or outcome to fit the limits of 32,000
 characters and 128 checks. A malformed first draft can be requested
 again once before stopping. Never put the invalid plan up for approval.
