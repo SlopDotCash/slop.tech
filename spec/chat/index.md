@@ -1047,8 +1047,10 @@ new typing when the response arrives.
 
 Verify a guest, two independent members and an attempted change to
 another member’s record. Use the real controls to join and contribute,
-reload to verify identity, and open a separate browser to verify public
-visibility. Check the actual author, reject invalid data and confirm
+wait for the saved entry in the list before reloading to verify identity,
+and open a separate browser to verify public visibility. Text still in
+the editor cannot stand in for the saved entry. Check the actual author
+on the entry, reject invalid data and confirm
 that refused writes have not changed storage. Exercise owner removal
 through the screen and read the result back. Review both files before
 submission. The ordinary checks and browser run decide the outcome.

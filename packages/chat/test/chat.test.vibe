@@ -2062,6 +2062,9 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
       "connect the owner control to the session, author and saved ID")
     try check(journey.includes("await site.open()") && journey.includes("request.session()") && journey.includes("await other(path, remove)") &&
       journey.includes("await first(path, remove)") && journey.includes("await page.reload()"), "check both member permissions and both browser visits")
+    try check(journey.includes('browser.locator("li").getByText(entry, { exact: true })') &&
+      journey.includes("await contribution(page).waitFor()\n  await page.reload()") && journey.includes("await contribution(visitor).waitFor()"),
+      "wait for the saved entry in both lists instead of the draft still visible in the editor")
     const draft = { ...review, thread: ids.make("ThreadId") }
     const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "api/plants", status: 200 }] }
     const addition = { title: "Add a plant", requirements: "Reject blank names.", apiChecks: [
