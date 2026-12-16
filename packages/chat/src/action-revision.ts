@@ -2,7 +2,7 @@
 import { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
-import { matchesService } from "./workflow.ts"
+import { matchesService, responseRevision } from "./workflow.ts"
 import { checkMemberDeletion, extendService, offerRowRemoval } from "../gen/chat.ts"
 import { extensionPoint, type SessionBatch } from "./session-routes.ts"
 
@@ -100,7 +100,8 @@ function ownedRow(action: string, params: readonly string[], outcomes: readonly 
 }
 
 /** @throws {never} */
-export function actionBatch(revision: ActionRevision, source: string, migrations: readonly string[] = []): SessionBatch {
+export function actionBatch(revision: ActionRevision, source: string, migrations: readonly string[] = [],
+    existing?: { readonly files: Source; readonly prior: typeof ApiChecks.Type }): SessionBatch {
   const { checks, worker, screen, journey, offset } = revision
   const routes = Array.from(Map.groupBy(checks, route), ([name, outcomes]) => {
     const has = (status: number) => outcomes.some(check => check.status === status)
@@ -109,7 +110,11 @@ export function actionBatch(revision: ActionRevision, source: string, migrations
     const owned = guarded ? ownedRow(name, params, outcomes, migrations) : undefined
     return { name, conflict: has(409), member: has(401), removal: guarded ? params : undefined, owned }
   })
-  return { index: 0, routes, modules: [], checks, append: { worker, screen, journey, offset, source } }
+  const owned = routes[0]?.owned
+  const connected = routes.length === 1 && owned && existing?.files[screen] && existing.files[journey]
+    ? responseRevision(existing.prior, source, existing.files[screen], existing.files[journey], routes[0].name,
+      owned.table, owned.fields, owned.owner) : undefined
+  return { index: 0, routes, modules: [], checks, append: { worker, screen, journey, offset, source, connected } }
 }
 
 export type RevisionPart = "screen" | "journey" | "api" | "edit"

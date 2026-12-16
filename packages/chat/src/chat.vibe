@@ -855,7 +855,9 @@ function plannedRoutes(job: CoordinateJobInput) {
     const root = worker.slice(0, worker.lastIndexOf("server/"))
     const migrations = Object.entries(job.previousFiles).filter(([path]) => migrationPath.test(path) &&
       (path.startsWith(root + "server/migrations/") || path.startsWith(root + "migrations/")))
-    return actionBatch(job.action, job.previousFiles[worker], migrations.map(([, source]) => source))
+    const prior = job.apiChecks?.slice(0, -job.action.checks.length)
+    return actionBatch(job.action, job.previousFiles[worker], migrations.map(([, source]) => source),
+      prior ? { files: job.previousFiles, prior } : undefined)
   }
   if (applicationPart(job) !== "AppBackend" || job.previousFiles["src/App.tsx"]) return
   const draft = job.draft
@@ -1190,7 +1192,9 @@ function revisionPrompt(input: CoordinateJobInput, lines: string[]) {
   draftInstructions(input, lines)
   if (step === "service") {
     lines.push("Add the new operations in routes. Use only the real tables and field names above. Do not repeat existing actions.")
-    for (const route of plannedRoutes(input)?.routes ?? []) {
+    const batch = plannedRoutes(input)
+    if (batch?.append?.connected) lines.push("For removeOwn with screen update, connect a Delete button beside each response by the current member. Keep every other control. Explain an already removed response and refresh. Include API, browser, keyboard and concurrent request checks. Review the files before submission.")
+    for (const route of batch?.routes ?? []) {
       if (route.owned) lines.push("For " + route.name + ", select { removeOwn: true } if this deletes just one row in " +
         route.owned.table + " by " + route.owned.fields.join(" and ") + " for its owner. This supplies all four responses and checks the result.")
       else if (route.removal) lines.push("For " + route.name + " use " + route.removal.map(key => "params." + key).join(", ") +
@@ -1598,7 +1602,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   }
   const input: CoordinateJobInput = {
     ...job, draft: {
-      step, base, files, paths, omitted, reviewed: reviewed ?? (base && draft?.remaining && !remaining.size ? [] : undefined), operation: ids.make("IdemKey"),
+      step, base, files, paths, omitted, reviewed: reviewed ?? (base && (draft?.remaining || job.action && wrote) && !remaining.size ? [] : undefined), operation: ids.make("IdemKey"),
       extended: plan.kind === "write" && plan.extended ? true : files === staged ? draft?.extended : undefined,
       remaining: (part || base) && remaining.size ? { part: base ? undefined : part, paths: [...remaining] } : undefined,
       unresolved: !part || base ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),

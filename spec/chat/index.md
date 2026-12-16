@@ -497,6 +497,17 @@ separate block inside the entry point. Run them after the existing
 checks. Show the agent the changed screen when writing a browser test.
 A focused check extension cannot replace the previous checks, return
 early from the enclosing function, or introduce a second entry point.
+When the approved action removes a member's own response from a
+recognized conversation and its existing screen and journey match
+exactly, the agent may connect all three parts in one choice. If a
+file changed or the relationship differs, keep the short edit path.
+Review each affected file before submitting. Never replace a custom
+screen or its checks. Preserve the accepted field limits.
+Only the writer sees a keyboard-accessible Delete button. A second
+reader sees the removal after refreshing. An outdated tab explains
+that the response is already gone and refreshes the list. Check that
+simultaneous requests produce only one success, and that the original
+entry, votes, status and remaining responses are unchanged.
 Keep the current preview while the replacement is being checked.
 
 For a shorter text limit on an existing shared form, let the agent
@@ -1974,6 +1985,16 @@ pure def lawRequireAllAddedHandlers(planned: int, submitted: int, valid: bool): 
     (1 <= planned and planned <= 12 and submitted == planned and valid)) and
   completeAddedActions(1, 1, true) and not(completeAddedActions(2, 1, true)) and
   not(completeAddedActions(1, 2, true))
+
+pure def connectOwnedRemoval(selected: bool, update: bool, actions: int, matched: bool, page: bool, checks: bool): bool =
+  selected and update and actions == 1 and matched and page and checks
+
+pure def lawKeepCustomResponseEdits(selected: bool, update: bool, actions: int, matched: bool, page: bool, checks: bool): bool =
+  (connectOwnedRemoval(selected, update, actions, matched, page, checks) implies
+    (selected and update and actions == 1 and matched and page and checks)) and
+  connectOwnedRemoval(true, true, 1, true, true, true) and
+  not(connectOwnedRemoval(true, true, 1, true, false, true)) and
+  not(connectOwnedRemoval(true, true, 1, true, true, false))
 
 pure def offerRowRemoval(statuses: bool, tables: int, primaryId: bool, owners: int, parents: int,
     parameters: int, unmodified: bool): bool =

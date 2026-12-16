@@ -4,7 +4,7 @@ import { parse } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { addedAccess, completeAddedActions, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -29,7 +29,7 @@ export interface SessionRoute {
 }
 
 export interface SessionBatch {
-  readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string }
+  readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string; readonly connected?: { readonly page: string; readonly check: string } }
   readonly routes: readonly SessionRoute[]
   readonly index: number
   readonly modules: readonly string[]
@@ -213,7 +213,13 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   if (batch.append) {
     const { worker, source, offset, screen, journey } = batch.append
     const content = source.slice(0, offset) + "\n" + handlers.join(",\n") + ",\n " + source.slice(offset)
-    const remaining = "screen" in data && data.screen === "keep" ? [journey] : [screen, journey]
+    const update = "screen" in data && data.screen === "update"
+    const selected = Option.isSome(Schema.decodeUnknownOption(Remove)(data.handlers[routes[0].name], strict))
+    const linked = batch.append.connected
+    if (linked && connectOwnedRemoval(selected, update, routes.length, !!routes[0].owned, !!linked.page, !!linked.check)) {
+      return { files: [{ path: worker, content }, { path: screen, content: linked.page }, { path: journey, content: linked.check }] }
+    }
+    const remaining = update ? [screen, journey] : [journey]
     return { files: [{ path: worker, content }], remaining }
   }
   const table = "{\n" + handlers.join(",\n") + "\n}"

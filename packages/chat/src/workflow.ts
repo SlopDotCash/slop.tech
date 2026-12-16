@@ -5,6 +5,7 @@ import { entryBindings, files as standardActions } from "./planned-services.ts"
 import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
+import { responseChanges } from "./conversation-removal.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
 
@@ -342,6 +343,24 @@ export function matchesService(prefix: string, checks: NonNullable<SessionBatch[
   const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
   if (!plan || !Schema.is(observedForm)(plan)) return false
   return service(config, !!plan.file, entryBindings(true, checks)) === prefix + "export default service({ ...handlers, ...changes })\n"
+}
+
+/** @throws {never} */
+export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, worker: string, page: string,
+    check: string, action: string, table: string, fields: readonly string[], owner: string) {
+  const entries = entryBindings(true, checks)
+  if (!entries?.reply || table !== "replies" || fields.join(",") !== "entry,id" || owner !== "member") return
+  const config = worker.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
+  const counts = check.match(/const repeats = new Map\(Object.entries\((\{.*\})\)\)/)?.[1]
+  if (!config || !counts) return
+  const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
+  const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
+  if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return
+  const reply = plan.links?.reply
+  if (!reply || reply.method + " " + reply.path !== entries.reply || !action.startsWith("DELETE " + reply.path + "/:")) return
+  if (worker !== service(config, false, entries) || page !== workflowScreen(config, false, true, !!entries.claim) ||
+    check !== workflowJourney(config, false, repeats, true)) return
+  return responseChanges(page, check)
 }
 
 /** @throws {never} */

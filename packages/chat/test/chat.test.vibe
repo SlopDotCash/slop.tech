@@ -2473,8 +2473,10 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
         owner ? remove(operation) : { kind: "tool_use", name: "routes", input: {
           handlers: { [method]: { removeOwn: true } }, screen: "update",
         } },
-        { kind: "tool_use", name: "write", input: { edits: [{ before, after: before + control }] } },
-        { kind: "tool_use", name: "write", input: { api, browser } },
+        ...(owner ? [
+          { kind: "tool_use", name: "write", input: { edits: [{ before, after: before + control }] } },
+          { kind: "tool_use", name: "write", input: { api, browser } },
+        ] : []),
         submitReview,
       )
       try done(try garden.transport.tool("chat_steer", { ...volunteer, mode: "Plan", note: removeNote }, ids.make("IdemKey")), "request a new action")
@@ -2488,11 +2490,17 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       try same([applied.buildState.error, applied.buildState.phase, applied.buildState.apiChecks], [undefined, "checking", approvedChecks])
       try same((try tip(garden.repo, "thread/" + volunteer.thread))?.parents, [changed.buildState.sha])
       const application = (try requestFile("src/App.tsx")).text
-      try same(application, revisedPage.replace(before, before + control))
+      if (owner) try same(application, revisedPage.replace(before, before + control))
+      else try check(application.includes("member === item.author") && application.includes("data-remove-reply") &&
+        application.includes("This reply is already gone.") && application.includes('"maximum": ' + size),
+        "show an accessible control on the writer's replies while retaining the earlier limit")
       assignmentScreens.push(application)
       const journey = (try requestFile("server/check.mjs")).text
-      try check(journey.startsWith(revisedTests.slice(0, revisedTests.lastIndexOf("}"))) && journey.includes("await visit.reload()") &&
-        journey.includes("await remove(writer.client)"), "append to the approved checks and keep the new browser control in scope")
+      try check(journey.startsWith(revisedTests.slice(0, revisedTests.lastIndexOf("}"))) && journey.includes("await remove(writer.client)"),
+        "append to the approved checks and keep the new browser control in scope")
+      if (owner) try check(journey.includes("await visit.reload()"), "retain the custom check on reload")
+      else try check(journey.includes("await reader.reload()") && journey.includes('button.press("Enter")') &&
+        journey.includes("await stale.click()"), "check deletion across readers, keyboard and stale views")
       const service = (try requestFile(worker)).text
       try check(service.startsWith(revisedWorker.slice(0, revisedWorker.lastIndexOf("export default service("))) &&
         (owner ? service.includes(operation) : service.includes("WHERE entry = ? AND id = ? AND member = ?")),
