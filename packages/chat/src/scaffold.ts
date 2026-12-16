@@ -4,6 +4,7 @@ import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
+import { canDescribeWorkflow, workflow, workflowFiles, workflowGuide } from "./workflow.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
@@ -402,7 +403,7 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
   if (routes?.index) return allShown ? [routesTool(routes)] : [routesTool(routes), inspect]
-  if (routes) return [routesTool(routes), stage]
+  if (routes) return canDescribeWorkflow(routes) ? [workflow, routesTool(routes), stage] : [routesTool(routes), stage]
   if (serviceScreen === "member") return [connect, stage]
   if (form) {
     const tool = form === "claim" ? claimExercise : form === "single" ? singleExercise : exercise
@@ -829,7 +830,7 @@ export const serverCheckGuide = [
 
 /** @throws {never} */
 export function chatSystemPrompt({ mode, phase, committed, part, repair, choices, allShown, correction, form, storyReview, byStory, routes, serviceScreen }: CoordinatorContext): string {
-  if (routes) return (routes.index
+  if (routes) return (canDescribeWorkflow(routes) ? workflowGuide + "\n" : "") + (routes.index
     ? routesGuide + " This is the next part of the same service. Use routes only for the keys in this group. Match the staged tables and fields. Do not repeat earlier handlers. Use inspect only when necessary."
     : routesGuide) + (routes.routes.some(route => route.conflict && /^(?:PATCH|PUT) /.test(route.name))
     ? " A competing change needs an atomic database update. Keep the creator and the person taking an action in separate columns. Use one('UPDATE ... SET ... WHERE id = ? AND status = ? RETURNING ...', ...) and return 409 if no row changed. A read followed by a blind update is unsafe. Never choose an actor by chance. Include the IDs, status and actual participants in public reads. Enforce ownership on the server."
@@ -1076,6 +1077,11 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     const content = source.slice(0, end) + extra.join("\n") + "\n" + source.slice(end)
     const files = [{ path, content }]
     return content.length <= 128 * 1024 && validFiles(files, sourcePath) ? { kind: "write", batch: { files }, extended: true } : undefined
+  }
+  if (call.name === workflow.name && routes && !hasApp && !staged && entry === "server/index.mjs") {
+    const files = workflowFiles(routes, call.input)
+    if (typeof files === "string") return { kind: "handlers", diagnostic: files }
+    return files && validFiles(files, sourcePath) ? { kind: "write", batch: { files } } : undefined
   }
   if (call.name === "routes" && routes && !hasApp) {
     if (routes.index ? !staged || part !== "AppBackend" : staged || entry !== "server/index.mjs") return

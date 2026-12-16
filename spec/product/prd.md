@@ -602,6 +602,12 @@ Spec: [checks](../checks/). Prototype: `#build`.
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
   when revoked. Build identifies a missing service or failed API check.
+  When a record changes hands, keep the person who created it separate
+  from the person taking the work. Describe each step, its permissions
+  and its next state in Plan. Let the agent connect the steps to the
+  interface and storage. Test simultaneous claims and confirm the
+  result as a different visitor after a refresh. Include denied actions
+  and stale changes in the checks. No designer has to draw a state diagram.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash

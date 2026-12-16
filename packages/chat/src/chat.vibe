@@ -1620,10 +1620,10 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       if (correction === "conflict" ? changed === prior || invertedConflict(path, changed, true, false) : !keepsJourney(prior, changed, correction)) return { kind: "format" }
       return { kind: "write", batch: { files } }
     }
-    if (!parsed && reply.call.name === "routes" && plannedRoutes(job) && !job.draft?.awaitingWrite) return { kind: "handlers" }
+    if (!parsed && (reply.call.name === "routes" || reply.call.name === "workflow") && plannedRoutes(job) && !job.draft?.awaitingWrite) return { kind: "handlers" }
     if (!parsed && reply.call.name === "plan" && job.mode === "Plan") return { kind: "format" }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
-    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
+    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "workflow" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
     return parsed
   }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
@@ -1707,7 +1707,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
   if (plan?.kind === "handlers") {
     if (job.draft?.awaitingWrite) return stopped("The server changes still do not match the database operations. No changes were published.")
-    const diagnostic = "Supply one complete JavaScript handler per approved endpoint. No files were staged."
+    const diagnostic = "Match all approved endpoints in the service. No files were staged."
     return continueDraft(job, { kind: "syntax", diagnostic: plan.diagnostic ? diagnostic + "\n" + plan.diagnostic : diagnostic }, base, paths, omitted)
   }
   if (job.draft?.storyReview && job.requirements && job.apiChecks && plan?.kind === "format") {

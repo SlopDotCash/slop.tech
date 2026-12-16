@@ -1045,6 +1045,42 @@ every group's SQL in the schema review or make the relevant modules
 available for inspection. The designer approves one plan. Review,
 compile and exercise the complete service as one revision.
 
+For a new app where people advance shared records through named states,
+let the builder describe the transitions in the terms of the approved
+stories. Keep the entire choice in Chat. Offer this only on the first
+batch of an unambiguous member service with two or more distinct reads,
+two or more creations and an action on an individual record. Keep the
+custom handlers and direct source tools available. A workflow can have
+several collections with different fields and branches. Require every
+approved method, path and status to be covered. Reject added, missing
+or reused actions, unknown fields and ambiguous controls. Reuse the
+session runtime. Never replace an existing service or test this way.
+Use the regular module path for different data, credentials, external
+integrations or business logic.
+
+Start each record under its creator, without an assignee. A transition
+describes its allowed starting state, next state, button and actor.
+An owner action stays with the creator. A claim admits one other member
+and remembers that person. An assignee action belongs to that person.
+Require every action to have a reachable path from the initial state.
+Verify each action with a fresh record along its path. Never infer the
+actor from submitted member data. Bind identity, expected state and
+assignment in the same database update. A denied, conflicting or stale
+change leaves the record intact. Confirm the owner, winner and named
+state on a subsequent read after each action.
+
+Generate editable application modules, schema, React interface and
+checks together. Inspect them in the same review as ordinary source.
+A guest can see records, their owner, assignment and current state.
+Use the approved labels. Offer each person just their current actions.
+Keep drafts editable while waiting. Show a failed save inline and read
+the winner after a conflict. The browser journey must exercise actual
+controls, refresh, sign out and inspect another person's view. In
+the service journey, race two independent sessions for each claim,
+require exactly one success, reject a wrong actor and verify that
+sign-out invalidates only that session. Keep every approved outcome
+and the separate browser check before allowing review to finish.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
@@ -1414,6 +1450,38 @@ pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bo
     (fresh and sameEntry and samePlan and 0 < done and done < groups)) and
   resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
   not(resumeHandlerGroup(true, true, true, 2, 2))
+
+pure def offerWorkflow(fresh: bool, simple: bool, reads: int, creates: int, actions: int): bool =
+  fresh and simple and reads >= 2 and creates >= 2 and actions > 0
+
+pure def lawWorkflowNeedsActions(fresh: bool, simple: bool, reads: int, creates: int, actions: int): bool =
+  (offerWorkflow(fresh, simple, reads, creates, actions) implies
+    (fresh and simple and reads > 1 and creates > 1 and actions > 0)) and
+  offerWorkflow(true, true, 2, 2, 1) and not(offerWorkflow(true, true, 2, 2, 0))
+
+pure def permitsTransition(actor: str, owner: bool, hasAssignee: bool, mine: bool, expected: bool): bool =
+  expected and ((actor == "owner" and owner) or
+    (actor == "claim" and not(owner) and not(hasAssignee)) or
+    (actor == "assignee" and not(owner) and hasAssignee and mine))
+
+pure def lawTransitionKeepsAuthor(actor: str, owner: bool, hasAssignee: bool, mine: bool, expected: bool): bool =
+  (permitsTransition(actor, owner, hasAssignee, mine, expected) implies
+    (expected and (owner iff actor == "owner") and
+     (actor == "claim" implies not(hasAssignee)) and
+     (actor == "assignee" implies (hasAssignee and mine)))) and
+  permitsTransition("owner", true, true, false, true) and
+  permitsTransition("claim", false, false, false, true) and
+  permitsTransition("assignee", false, true, true, true) and
+  not(permitsTransition("claim", false, true, false, true))
+
+pure def stageWorkflow(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
+  planned == mapped and mapped == distinct and matches and actions > 0 and reached == actions
+
+pure def lawWorkflowCoversApprovedActions(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
+  (stageWorkflow(planned, mapped, distinct, matches, reached, actions) implies
+    (planned == distinct and planned == mapped and matches and actions > 0 and reached == actions)) and
+  stageWorkflow(7, 7, 7, true, 2, 2) and not(stageWorkflow(7, 7, 6, true, 2, 2)) and
+  not(stageWorkflow(7, 7, 7, true, 1, 2))
 
 pure def rejectServiceAssumption(invalidResult: bool, conflict: bool, randomDraw: bool, blindUpdate: bool): bool =
   invalidResult or (conflict and randomDraw and blindUpdate)

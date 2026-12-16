@@ -4,7 +4,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRep
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifySessionWorker } from "./session-worker.fixture.ts"
+import { verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -2079,6 +2079,46 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const held = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", unsafe, ids.make("IdemKey")), "hold an unconditional claim")
     try same([held.buildState.phase, try head(garden.repo, "thread/" + unsafe.thread)], ["failed", undefined])
     try check(held.buildState.error?.includes("database operations") === true, "reject a repeated blind claim before staging it")
+    const flow = { ...review, thread: ids.make("ThreadId") }
+    const flowPlan = [
+      "## Plant care", "### List plants", "Show the owner, volunteer and status.", "### Join", "Register a unique display name and remember it.",
+      "### Add a plant", "Reject blank names.", "### Volunteer", "One other member can claim a plant.",
+      "### Finish", "Only the owner can confirm care.", "### Sign out", "Leave this session.",
+    ].join("\n")
+    const flowChecks = [...firstChecks, ...addedChecks.slice(0, 2), { ...addedChecks[0], status: 409 }, { ...addedChecks[1], status: 401 },
+      addedChecks[4], ...claimChecks]
+    const volunteer = { route: "PATCH /api/plants/:id/claim", button: "Volunteer", from: "Open", to: "Reserved", actor: "claim" }
+    const finish = { route: "PUT /api/plants/:id/complete", button: "Confirm", from: "Reserved", to: "Cared for", actor: "owner" }
+    const care = (from: string) => ({ kind: "tool_use" as const, name: "workflow", input: {
+      title: "Plant care", join: "POST /api/join", session: "GET /api/session", leave: "POST /api/leave",
+      nameField: "alias", nameLabel: "Your name", joinButton: "Join", leaveButton: "Sign out",
+      collections: [{ title: "Plants", list: "GET /api/plants", create: "POST /api/plants", submit: "Share", empty: "No plants yet",
+        initial: "Open", fields: [{ key: "name", label: "Plant name" }], transitions: [volunteer, { ...finish, from }] }],
+    } })
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: flowPlan, apiChecks: flowChecks } },
+      care("Missing state"), care("Reserved"), submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...flow, mode: "Build", prompt: "Join to share plants, volunteer and confirm care." },
+      ids.make("IdemKey")), "plan the care workflow")
+    try garden.cells.deliverAll()
+    try done(try garden.transport.tool("chat_answer", { ...flow, answer: "Build it", approvePlan: true, expectedPlan: flowPlan, expectedChecks: flowChecks },
+      ids.make("IdemKey")), "approve the care workflow")
+    try garden.cells.deliverAll()
+    const reviewed = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", flow, ids.make("IdemKey")), "review the reachable workflow")
+    try same([reviewed.buildState.error, reviewed.buildState.phase, reviewed.buildState.apiChecks], [undefined, "checking", flowChecks])
+    const flowFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + flow.thread + "&path=" + path, { headers: repoHeaders }))
+    const serviceEntry = (try flowFile(worker)).text
+    const schema = (try flowFile("server/migrations/0001_schema.sql")).text
+    try same((try flowFile("server/session.mjs")).text, sessions)
+    try same((try flowFile("server/migrations/0000_session.sql")).text, sessionTables)
+    const view = (try flowFile("src/App.tsx")).text
+    const exercise = (try flowFile("server/check.mjs")).text
+    try check([serviceEntry, view, exercise].every(code => code.includes("Cared for") && code.includes("Volunteer") && !code.includes("Missing state")),
+      "share only the approved reachable actions across all three modules")
+    try check(exercise.includes("await site.open()") && exercise.includes("Promise.all(visitors.map"), "check the race and the second browser")
+    try Effect.tryPromise(() => verifyWorkflow(serviceEntry, sessions, sessionTables + "\n" + schema))
     const club = { ...review, thread: ids.make("ThreadId") }
     const clubPlan = planText.split("### Sign out")[0].trim()
     const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),

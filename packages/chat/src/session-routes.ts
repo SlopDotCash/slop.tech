@@ -26,6 +26,7 @@ export interface SessionBatch {
   readonly index: number
   readonly modules: readonly string[]
   readonly entry?: string
+  readonly checks?: typeof ApiChecks.Type
 }
 
 interface Pending {
@@ -51,7 +52,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
     name, conflict: checks.some(check => check.method + " " + check.path === name && check.status === 409),
   }))
-  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [] }
+  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks }
   const groups: SessionRoute[][] = []
   for (let i = 0; i < routes.length;) {
     const count = sessionBatchWidth(routes.length - i)
@@ -137,6 +138,11 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const group = modules.length ? [{ path: modules[index], content: "export default " + table + "\n" }] : []
   if (index) return group
   const entry = batch.entry ?? 'import { service } from "./session.mjs"\n\nexport default service(' + table + ')\n'
+  return sessionFiles(entry, group)
+}
+
+/** @throws {never} */
+export function sessionFiles(entry: string, group: readonly { path: string; content: string }[] = []) {
   return [
     { path: "server/index.mjs", content: entry },
     ...group,
