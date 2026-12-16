@@ -400,8 +400,8 @@
       ],
       "Story: Close the organization / Only an Owner closes or restores the organization": [
         "e778f42516c4",
-        "582f66bdcd28",
-        "9a3f6bb3e35e"
+        "44c5b24847af",
+        "0311e6b2fed5"
       ],
       "Story: Close the organization / Closing the organization stops everything it runs": [
         "0bfc2ba15d35",
@@ -409,8 +409,8 @@
         "f6a40a4cd519"
       ],
       "Story: Close the organization / A closed organization is purged after 30 days, with a final invoice and its paid balance refunded": [
-        "9087cfeb5902",
-        "626130bb3f12",
+        "1f9a3a769820",
+        "491909ea0beb",
         "f6a40a4cd519"
       ],
       "Story: Close the organization / An organization can be purged after 30 days": [
@@ -473,7 +473,7 @@
         "3d4da7b269cb"
       ],
       "Story: Answer a support question / Staff open an organization only in a read-only support view, and every opening is recorded": [
-        "7fe28593170f",
+        "954731219461",
         "7c8815fc6c12",
         "f6a40a4cd519"
       ],
@@ -708,7 +708,7 @@
         "eee3b2d56e15"
       ],
       "## Story: Know what everything costs": [
-        "8fdb5e19b741"
+        "e7f4790dde5f"
       ],
       "Story: Know what everything costs / A wallet holds prepaid money, trial credit, the month's spend and its cap": [
         "2eed9f0e3ed2",
@@ -723,17 +723,17 @@
       "Story: Know what everything costs / A machine pays its quoted hourly rate once, taking only the funds available": [
         "769373a5ff55",
         "2c1008f38842",
-        "fac6471472e2"
+        "e20a06dbbc67"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
         "f804e8a43d88",
         "d788e7f5e1f4",
-        "1fa7748f50d5"
+        "9e169f5ef587"
       ],
       "Story: Know what everything costs / A device reading debits only its quoted price and records its provider cost": [
         "25f6355f03a2",
         "84c1a524a776",
-        "1661d0b7d8c3"
+        "9feea6ed5e23"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
         "372331a43167",
@@ -877,14 +877,14 @@
         "bc8583994f94"
       ],
       "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
-        "854ef002896d",
-        "3669d3957de6",
+        "c8af483bfa56",
+        "6ccaadea59c7",
         "7584292c957b"
       ],
       "Story: Try before paying / Free includes ten prompts and two hours of machine builds once": [
         "1467d6b8fa3a",
         "a0510934fa3e",
-        "bd5fa6b8c707"
+        "2b3a27fd675b"
       ],
       "Story: Try before paying / The trial stops when its credit reaches zero or on day 30, whichever comes first": [
         "fd0b2cefd285",
@@ -894,12 +894,12 @@
       "Story: Try before paying / The trial is granted once, never holds more than $5 or lasts more than 30 days, and otherwise only runs down": [
         "58de21832ce3",
         "4bfb38784a7e",
-        "fac6471472e2"
+        "e20a06dbbc67"
       ],
       "Story: Try before paying / A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs": [
         "9368ac4c5b5c",
         "6b68746f7a3e",
-        "bd5fa6b8c707"
+        "2b3a27fd675b"
       ],
       "Story: Try before paying / A builder can use the product on trial credit alone": [
         "e3b0c44298fc",
@@ -915,7 +915,7 @@
         "8416cf47e94a"
       ],
       "Story: Watch each organization's margin / Closing a dormant account happens only after prior notice and refunds the full paid balance": [
-        "c2cd42756224",
+        "4b50e54368e0",
         "333f39328a7e",
         "4e0e37b5af46"
       ],
@@ -2138,7 +2138,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "16370424d8db"
+        "bbc8d2ff691a"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
@@ -2921,7 +2921,7 @@
         "b5f60a17fc9b"
       ],
       "## Story: Edit the PRD and keep the specs in step": [
-        "2c0b36c650a7"
+        "803f25abaed7"
       ],
       "Story: Edit the PRD and keep the specs in step / A section links to each story that implements it, and each link remembers the versions at which its two ends last agreed": [
         "0e0148187008",
@@ -2948,7 +2948,7 @@
         "8b7079bac79d"
       ],
       "Story: Edit the PRD and keep the specs in step / A mark is cleared by bringing the other side up to date": [
-        "923c55ce4be9",
+        "4185580dedfd",
         "34ec678b2251",
         "381f04d3de5d"
       ],
@@ -3567,62 +3567,62 @@
       "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
         "b81cd326ef3f",
         "22cc2623c836",
-        "7b4ee6c71bf3"
+        "6fcf56a315b1"
       ],
       "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
         "15f4af3f5c54",
         "7c4ae0e614e9",
-        "0ebcac82cab8"
+        "824394c41e5b"
       ],
       "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "46dcdfe8a56b",
         "4bbc0257dc7f",
-        "4901a8d26fea"
+        "ddef0613e44d"
       ],
       "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
         "52613df97af0",
         "20ce4ed4d10d",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "f8d7f23dffa5",
-        "101502db7aa0"
+        "4e55822a71dd"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "891954cadb99"
+        "72dccda0ad66"
       ],
       "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
         "3fec10d673e0",
         "d2766f3fa9fb",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "d301ef169518",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "891954cadb99"
+        "72dccda0ad66"
       ],
       "## Story: Pay once for what was used": [
         "4b0f056bdde4"
@@ -3630,47 +3630,47 @@
       "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
         "a8af5dcfb9fc",
         "d7bb0700dc94",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "6ba4d1e7a9ec",
-        "3c6005b13d0c"
+        "e25166bb5b71"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "7d3f84b15db3"
+        "110f5a5f8a33"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",
         "088aca0256de",
-        "7d3f84b15db3"
+        "110f5a5f8a33"
       ],
       "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
         "6468f694549c",
         "9e4910aea822",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
         "df476ca3291b",
         "fe38d26b3718",
-        "7d3f84b15db3"
+        "110f5a5f8a33"
       ],
       "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
         "7b358824633c",
         "cf70062ec7b4",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "461b5f9f2ac9"
+        "a3fcb6b1aaaa"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "5ce8a996daff",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ]
     }
   },
