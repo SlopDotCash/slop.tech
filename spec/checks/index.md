@@ -178,6 +178,34 @@ these tools out of the application artifact. A missing tool or failed
 contract check blocks the release. Never use a live network or wallet
 to qualify these flows. A project without contract packages needs none
 of those downloads.
+Use the same application package for preparing dependencies, installing
+the browser, building the site, bundling its Worker, finding resources
+and running the journey. Apply the same choice in the hosted runner,
+the command line and the GitHub workflow. Preserve the conventional
+apps/app package. Otherwise prefer the root when it has a web build
+or a build script and browser entry page. Look one level below apps
+and packages for other packages with this evidence. A package declaring
+build:web identifies a web build. A library with only a build script
+does not. Use the sole web package, including when its Worker and
+check live beside it. With none, use the usual root build. Never
+guess between several candidates. Report the ambiguity at setup and
+explain how to select the application. Do not follow a link out of
+the checkout or interpolate package names as executable instructions.
+Accept only ordinary directory names. Never package an old bundle
+from a different directory. Keep root-level backend files available
+when the selected package uses them.
+
+A successful root check can omit browser exploration when its spec
+covers a shared library and the page belongs to a different package.
+In that case use the pinned verifier's browser explorer in the
+selected web package. Respect the package's actual page, configuration
+and start command. Run it on the checked revision. Count only an
+observed exploration result, never a skip or an empty result. Keep
+existing failures and retry a transient browser failure only within
+the existing limit. A missing page or unavailable explorer stops the
+build at Exploration and explains how to provide a runnable page.
+Do not misreport it as a broken model.
+
 Install Chromium for the packaged preview when the checkout includes a
 server journey. A static build without that journey needs no browser
 installation for packaging.
@@ -482,6 +510,31 @@ pure def lawRouteNeedsConcreteParameter(decoded: bool, empty: bool, separator: b
   (concreteSegment(decoded, empty, separator, placeholder) implies
     (decoded and not(empty) and not(separator) and not(placeholder))) and
   concreteSegment(true, false, false, false)
+
+pure def webPackage(conventional: bool, rootWeb: bool, nested: int): str =
+  if (conventional) "apps/app"
+  else if (rootWeb or nested == 0) "root"
+  else if (nested == 1) "nested"
+  else "ambiguous"
+
+pure def lawUseOneWebPackage(conventional: bool, rootWeb: bool, nested: int): bool =
+  ((webPackage(conventional, rootWeb, nested) == "nested") implies
+    (not(conventional) and not(rootWeb) and nested == 1)) and
+  ((not(conventional) and not(rootWeb) and nested > 1) implies
+    (webPackage(conventional, rootWeb, nested) == "ambiguous")) and
+  webPackage(true, true, 2) == "apps/app" and webPackage(false, true, 2) == "root" and
+  webPackage(false, false, 0) == "root" and webPackage(false, false, 1) == "nested"
+
+pure def pageEvidence(failed: bool, observed: bool, nested: bool): str =
+  if (failed) "stop"
+  else if (observed) "checked"
+  else if (nested) "explore"
+  else "missing"
+
+pure def lawRequireObservedPage(failed: bool, observed: bool, nested: bool): bool =
+  ((pageEvidence(failed, observed, nested) == "checked") iff (observed and not(failed))) and
+  ((pageEvidence(failed, observed, nested) == "explore") iff (nested and not(observed) and not(failed))) and
+  pageEvidence(false, false, false) == "missing" and pageEvidence(true, false, true) == "stop"
 
 pure def mayCarryDownloads(confirmed: bool, api: bool, session: bool, buckets: int): bool =
   confirmed and api and session and buckets > 0

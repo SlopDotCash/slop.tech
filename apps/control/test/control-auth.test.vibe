@@ -2873,10 +2873,17 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ org: target, project: freshProject }),
     }))
+    const permitNow = try clock.now
+    const permitBoundary = permitNow - permitNow % 60_000 + 60_000
+    try cells.freezeClock(permitBoundary - 1)
     const firstPermit = try repoPermit(`session:${developer}`)
     const secondPermit = try repoPermit(`session:${developer}`)
     try listMembers(cells, otherOrg)
     const agentPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
+    try cells.freezeClock(permitBoundary)
+    const renewedPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
+    const spentPermit = try repoPermit(`session:${developer}`)
+    try cells.setClock(permitBoundary)
 
     const watchDeleted = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:deleted`)}`, { authorization: `Bearer session:${who}` }))
     effect function trash(daysLeft: number, who = owner) {
@@ -3082,6 +3089,9 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       assert.ok(Number(secondPermit.headers["retry-after"]) >= 1)
       assert.strictEqual(agentPermit.status, 503)
       assert.deepInclude(agentPermit.body as Record<string, unknown>, { allowance: "person" })
+      assert.strictEqual(renewedPermit.status, 404)
+      assert.strictEqual(spentPermit.status, 503)
+      assert.deepInclude(spentPermit.body as Record<string, unknown>, { allowance: "person" })
     })
   }
 })

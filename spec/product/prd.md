@@ -580,6 +580,13 @@ Spec: [checks](../checks/). Prototype: `#build`.
   batch and ask the model for the application files only. Leave imported
   projects free to use their existing setup.
 - Chat reads the project's actual source, including imported workspaces.
+  A copied repository can keep its web app in its own package. The
+  builder finds the browser entry, builds the package and tests its
+  backend there. If several packages could be the app, explain the
+  choice instead of checking whichever directory appeared first.
+  If the app lives outside the main package, run the browser check in
+  the web package when needed. If no page can be tested, explain how
+  to start one and hold the preview.
   It can look up the product brief, stories, models and proofs across
   packages and follow those requirements into the code. These references
   remain read-only. Chat can edit screens, server modules and their tests

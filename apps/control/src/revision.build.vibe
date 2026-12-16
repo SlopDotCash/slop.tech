@@ -2,7 +2,7 @@
 import { BoatProvider, makeBoatProviderLayer, type BoatCommandResult } from "@vc/containers"
 import { boatAcceptsCommands, downloadPinnedTool, RevisionServerIssue, ServerProbe, type Endpoints, type SourceRevision } from "@vc/kit"
 import type { BuiltRevision } from "@vc/hosting"
-import { applicationPackSource, applicationToolSource } from "@vc/checks"
+import { applicationPackSource, applicationToolSource, applicationWorkspaceSource } from "@vc/checks"
 import { downloadManifest, InvalidManifest } from "./revision.platform.ts"
 
 export interface BuildRepository {
@@ -95,18 +95,25 @@ await installApplicationTools("/tmp/slop-verifier", ${verify});
 SLOP_TOOLS`
 }
 
+const selectApplication = `app=$(node <<'SLOP_WORKSPACE'
+import fs from "node:fs";
+${applicationWorkspaceSource}
+process.stdout.write(applicationWorkspace() || ".")
+SLOP_WORKSPACE
+) || exit ${artifactFailure}`
+
 export const prepareWorkspace = [
   "if test -d vendor/eliza/packages/core/src; then pnpm --if-present run eliza:gen; fi",
-  "if test -f apps/app/package.json; then",
+  selectApplication,
+  'if test "$app" != .; then',
   "  pnpm --filter '{packages/design-system}' --if-present run build",
   "  pnpm --filter '{packages/ui}' --if-present run gen",
-  "  pnpm --filter '{apps/app}^...' --filter '!{.}' --filter '!{vendor/**}' --filter '!{packages/design-system}' --if-present run build",
+  "  pnpm --filter \"{$app}^...\" --filter '!{.}' --filter '!{vendor/**}' --filter '!{packages/design-system}' --if-present run build",
   "fi",
 ].join("\n")
 
-const webBuildCommand = [
-  "app=.",
-  "if test -f apps/app/package.json; then app=apps/app; fi",
+export const webBuildCommand = [
+  selectApplication,
   `rm -rf -- "$app/dist" || exit ${artifactFailure}`,
   'has_build() { node -e \'process.exit(typeof require("./" + process.argv[1] + "/package.json").scripts?.[process.argv[2]] === "string" ? 0 : 1)\' "$app" "$1"; }',
   'if has_build build:web; then pnpm --dir "$app" run build:web; else (cd "$app" && pnpm build); fi',
