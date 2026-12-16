@@ -46,6 +46,11 @@ In Build, separate the downloadable web preview from a full application
 check. Show the latter only for a matching project, repository and source
 commit. Include the run link and its receipt in the exported record.
 Identify an adapted import, its private preview and simulated connections.
+Use the packer revision and verification time of that example. Never
+carry a failure description from another commit into this one. List
+a deployment that timed out separately from successful source checks.
+Match the delivered bytes, component IDs and all archived model files
+against the imported build before displaying its evidence.
 A successful import does not verify creating the same app from a prompt
 or running it in production.
 

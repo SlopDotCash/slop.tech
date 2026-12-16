@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, extname, join, resolve } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { gzipSync, gunzipSync } from "node:zlib"
 import { defineCommand } from "../runner.ts"
 
@@ -95,6 +96,35 @@ function verifyCatalog(data: Record<string, unknown>, variants: Set<string>) {
   for (const entry of Object.keys(entries)) if (!variants.delete(entry)) throw Error("Unknown component state " + entry)
 }
 
+function delivery(project: Project, pack: Record<string, unknown>) {
+  const evidence = record(JSON.parse(read(resolve(import.meta.dirname, "../../fixtures/guest/hosting.json"))))
+  const extra = record(JSON.parse(read(resolve(import.meta.dirname, "../../fixtures/guest/checks.json"))))
+  const verification = record(extra[project])
+  if (verification.sha !== pack.sha) throw Error("Backend checks reference a different revision")
+  const hosting = record(record(evidence.results)[project])
+  if (
+    hosting.sha !== pack.sha ||
+    hosting.revisionHeader !== pack.sha ||
+    pack.pack !== hosting.pack ||
+    pack.digest !== hosting.digest ||
+    pack.files !== hosting.files ||
+    pack.bytes !== hosting.bytes ||
+    pack.revision !== (hosting.revision ?? evidence.base) ||
+    hosting.input !== "accepted manifest"
+  ) {
+    throw Error("Delivery check does not match the build for " + project)
+  }
+  return {
+    verification,
+    pack,
+    hosting,
+    scope: evidence.scope,
+    verifiedAt: hosting.verifiedAt ?? evidence.verifiedAt,
+    limitations: evidence.limitations,
+    source: evidence.source,
+  }
+}
+
 function workspace(root: string, project: Project, pack: Record<string, unknown>) {
   const archive = read(join(root, "archive", project + ".json"))
   const item = record(JSON.parse(archive))
@@ -105,35 +135,12 @@ function workspace(root: string, project: Project, pack: Record<string, unknown>
   if (item.id !== project || audit.sha !== item.sha || digest(archive) !== audit.archiveSha256) {
     throw Error("Verification record does not match the source archive for " + project)
   }
-  const evidence = record(JSON.parse(read(resolve(import.meta.dirname, "../../fixtures/guest/hosting.json"))))
-  const extra = record(JSON.parse(read(resolve(import.meta.dirname, "../../fixtures/guest/checks.json"))))
-  const verification = record(extra[project])
-  if (verification.sha !== item.sha) throw Error("Backend checks reference a different revision")
-  const hosting = record(record(evidence.results)[project])
-  if (
-    pack.sha !== item.sha ||
-    hosting.sha !== item.sha ||
-    hosting.revisionHeader !== item.sha ||
-    pack.pack !== hosting.pack ||
-    pack.digest !== hosting.digest ||
-    pack.files !== hosting.files ||
-    pack.revision !== evidence.base ||
-    hosting.input !== "accepted manifest"
-  ) {
-    throw Error("Delivery check does not match the build for " + project)
-  }
   return {
     item,
     audit: {
       ...audit,
       previous: { pack: audit.pack, hosting: audit.hosting },
-      verification,
-      pack,
-      hosting,
-      scope: evidence.scope,
-      verifiedAt: evidence.verifiedAt,
-      limitations: evidence.limitations,
-      source: evidence.source,
+      ...delivery(project, pack),
     },
   }
 }
@@ -304,8 +311,11 @@ export const guestsCommand = defineCommand({
         const data = record(JSON.parse(content.toString()))
         if (kind === "workspace") {
           archive = verifyArchive(data, project)
-          const publicFiles = record(record(data.audit).pack)
-          if (publicFiles.sha !== archive.revision || build.sha !== archive.revision || publicFiles.digest !== build.digest) throw Error("Public build revision mismatch for " + project)
+          const audit = record(data.audit)
+          const publicFiles = record(audit.pack)
+          if (build.sha !== archive.revision || Object.entries(delivery(project, build)).some(([key, value]) => !isDeepStrictEqual(audit[key], value))) {
+            throw Error("Public build revision mismatch for " + project)
+          }
           if (dist && publicFiles.digest === dist.digest && publicFiles.files === dist.files && publicFiles.bytes === dist.bytes) matched = project
           projects[project] = { revision: archive.revision, files: archive.files, examples: archive.examples }
         } else {
