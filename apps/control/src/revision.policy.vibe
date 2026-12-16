@@ -257,13 +257,19 @@ function publishProjectPolicy(db: D1DatabaseLike, swarm: CourierShape | undefine
     perform: (_key, accepted, idem, { cell, input, lastAttempt, currentState }) => effect {
       if (cell.kind !== "project" || typeof input !== "boolean") throw { retryable: false }
       const seq = 1 + Number(idem.slice(idem.lastIndexOf(":") + 1))
+      const purging = !input && parseProject(accepted)?.phase === "Purged"
       const policy = Effect.tryPromise(async () => {
-        if (!await storeProjectPolicy(db, cell.org, cell.project, seq, input) || !input) return null
+        const stored = await storeProjectPolicy(db, cell.org, cell.project, seq, input)
+        if (!stored && purging) {
+          const inactive = await db.prepare("SELECT 1 FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND active = 0 AND seq >= ?")
+            .bind(cell.org, cell.project, seq).first()
+          if (!inactive) return undefined
+        }
+        if (!stored || !input) return null
         const installed = await db.prepare("SELECT name FROM pragma_table_info('dispatch_org_policy') WHERE name = 'funded'").bind().first()
         if (!installed) return null
         return await db.prepare("SELECT seq, stop_at, funded, paused FROM dispatch_org_policy WHERE org_id = ? AND seq > 0 AND funded IS NOT NULL").bind(cell.org).first()
       }) catch () => undefined
-      const purging = !input && parseProject(accepted)?.phase === "Purged"
       const released = purging && policy !== undefined
         ? (releaseDomains(db, domains, cell.org, cell.project) catch () => false)
         : true

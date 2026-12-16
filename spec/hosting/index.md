@@ -1472,8 +1472,10 @@ with the domain's name
 
 Deleting a project suspends serving at its custom address. The binding
 stays available for restoration during the 30 days in Trash. On permanent
-purge, release only the binding issued to that project and claim. Confirm
-the provider identity before removing it. A new project can then link the
+purge, release only the binding issued to that project and claim. First
+confirm that the dispatch policy has disabled this project at the purge
+sequence or later. If a newer active policy blocks the update, keep the
+claim and retry. Confirm the provider identity before removing it. A new project can then link the
 name with its own verification.
 
 ```quint
