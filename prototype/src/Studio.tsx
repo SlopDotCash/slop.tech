@@ -35,6 +35,8 @@ interface Run {
   secs: number
 }
 
+export { clean as cleanStoryTitle } from "../../apps/web/src/headings.ts"
+
 const result = { ok: "Passed", fail: "Failed", run: "Running", off: "Cancelled" } as const
 
 export function inspect(run: Run | undefined, preview: ResolvedPreview, previewVersion: string, mark?: (label: string) => void) {

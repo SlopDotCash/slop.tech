@@ -1211,11 +1211,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(editor.value, "An owner can edit a shared task.")
   assert.isTrue(editor.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   act(() => { editor.form?.requestSubmit() })
-  const revised = "## Roles\nOwners invite members.\n" + requirements
+  const revised = "## Roles\n### Invite a member\nOwners invite members.\n" + requirements
   const apiChecks = [
     { story: "Share a task", method: "GET", path: "/api/tasks/:id", status: 200 },
     { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 204 },
     { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 403 },
+    { story: "Story: Share a task", method: "DELETE", path: "/api/tasks/:id", status: 403 },
+    { story: "Invite a member", method: "POST", path: "/api/invitations", status: 201 },
+    { story: "Share a task", method: "GET", path: "/api/tasks/:id", status: 200 },
   ] as const
   const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "a4", role: "assistant", kind: "question", mode: "Plan", text: revised, createdAt: 6 }],
@@ -1269,15 +1272,38 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const markedChecks = () => [...document.querySelectorAll("li")].filter((row) => row.textContent?.includes("Needs attention") && !row.querySelector("li"))
   assert.strictEqual(markedChecks().length, 1)
   assert.include(markedChecks()[0]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
-  visit("Build")
-  failedPlan(revised, exhausted, { runKey, threadSha: sha }, [3])
-  await page.shows("Review 2 failed checks in Plan")
-  const reviewBoth = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "Review 2 failed checks in Plan")
-  act(() => reviewBoth?.click())
-  await waitForUi(() => assert.strictEqual(markedChecks().length, 2))
+  const reviewFailures = async (alsoMissing: readonly number[]) => {
+    visit("Build")
+    failedPlan(revised, exhausted, { runKey, threadSha: sha }, alsoMissing)
+    const count = 1 + alsoMissing.length
+    const label = `Review ${count} failed checks in Plan`
+    await page.shows(label)
+    const review = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === label) ?? assert.fail("Missing failed checks link")
+    act(() => review.click())
+    await waitForUi(() => assert.strictEqual(markedChecks().length, count))
+    assert.strictEqual(new URLSearchParams(window.location.search).get("thread"), threadId)
+  }
+  await reviewFailures([3])
   assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "share-a-task")
   assert.include(markedChecks()[0]?.textContent ?? "", "GET /api/tasks/:id · 200")
   assert.include(markedChecks()[1]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
+  assert.include(markedChecks()[0]?.textContent ?? "", "Needs attention (1 of 2)")
+  visit("Build")
+  failedPlan(revised, exhausted, { runKey, threadSha: sha }, [6])
+  await page.shows("Review 2 failed checks in Plan")
+  const repeatedChecks = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "Review 2 failed checks in Plan") ?? assert.fail("Missing repeated checks link")
+  act(() => repeatedChecks.click())
+  await page.shows("Needs attention (2 of 2)")
+  assert.strictEqual(markedChecks().length, 1)
+  await reviewFailures([3, 4])
+  assert.isTrue(window.location.pathname.endsWith("/prd/plan-assignments"))
+  assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "share-a-task")
+  assert.include(markedChecks()[2]?.textContent ?? "", "DELETE /api/tasks/:id · 403")
+  await reviewFailures([3, 4, 5])
+  assert.isTrue(window.location.pathname.endsWith("/prd"))
+  assert.isNull(new URLSearchParams(window.location.search).get("story"))
+  assert.deepStrictEqual(markedChecks().map(row => row.closest("article")?.querySelector("h3")?.textContent),
+    ["Invite a member", "Share a task", "Share a task", "Share a task"])
   visit("Build")
   const repeated = revised + "\n## Sharing\n### Share a task\nAnother task."
   failedPlan(repeated)
@@ -1288,16 +1314,27 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const otherSha = "a".repeat(40)
   failedPlan(repeated, exhausted, { runKey: runKey.replace(sha, otherSha), threadSha: sha })
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
-  failedPlan(repeated, awaitingWorker)
-  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
-  failedPlan(repeated, awaitingWorker, { runKey, threadSha: otherSha })
-  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
-  failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
-  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
-  const reportAt = (revision: string, result: "Passed" | "Running" = "Passed", stages = completedStages()) => act(() =>
+  const reportAt = (revision: string, result: "Passed" | "Running" | "Failed" = "Passed", stages = result === "Passed" ? completedStages() : []) => act(() =>
     srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${threadId}`,
       { trigger: "Push", result, position: result === "Passed" ? 10 : 2 },
       [{ kind: "checks_detail", thread: threadId, runKey: runKey.replace(sha, revision), sha: revision, stages }]))
+  reportAt(sha, "Failed")
+  failedPlan(repeated, awaitingWorker)
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  reportAt(otherSha, "Failed")
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  reportAt(sha, "Failed")
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  failedPlan(repeated, awaitingWorker, { runKey, threadSha: otherSha })
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  failedPlan(repeated, awaitingWorker, { runKey, threadSha: sha }, [5])
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 2))
+  assert.strictEqual(markedChecks()[0]?.closest("article")?.querySelector("h3")?.textContent, "Invite a member")
+  assert.include(markedChecks()[1]?.textContent ?? "", "Share a task")
+  reportAt(otherSha)
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
   reportAt(sha)
   const receipt = checkedApiKey(sha, revised, apiChecks)
   const passedPlan = (checkedApi?: string, threadSha = sha) => act(() => srv.publish(chatSub,
@@ -1331,8 +1368,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await expectedOnly()
   passedPlan(receipt)
   visit("Build")
-  await page.shows("3 passed backend checks in Plan")
-  const passedLink = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "3 passed backend checks in Plan")
+  await page.shows("6 passed backend checks in Plan")
+  const passedLink = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "6 passed backend checks in Plan")
   act(() => passedLink?.click())
   await page.shows("Backend checks passed")
   publishRevised()

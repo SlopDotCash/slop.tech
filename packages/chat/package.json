@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "acorn": "catalog:",
     "effect": "catalog:",
     "es-module-lexer": "catalog:",
     "vibelang-runtime": "catalog:",

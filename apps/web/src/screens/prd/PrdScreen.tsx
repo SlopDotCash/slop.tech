@@ -20,7 +20,7 @@ import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { outline, storyIndex } from "../../headings.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
-import { backendVerified, chatOf, checksOf, failedOutcomes, followsBranch, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
+import { backendVerified, chatOf, checksOf, currentChecks, failedOutcomes, followsBranch, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -169,12 +169,13 @@ function BackendChecks({ checks, detail, unlinked, status }: { readonly checks?:
           const [first] = rows
           if (!first) return null
           const { story, method, path, status } = first
+          const missed = failed.filter(check => rows.includes(check)).length
           return <li key={key} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
             {unlinked ? <span className="text-foreground">{story}</span> : null}
             <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
             {rows.length > 1 ? <span>×{rows.length}</span> : null}
             {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
-            {failed.some(check => rows.includes(check)) ? <span className="font-medium text-destructive">Needs attention</span> : null}
+            {missed ? <span className="font-medium text-destructive">Needs attention{rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</span> : null}
           </li>
         })}
       </ul>
@@ -390,10 +391,11 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const threadId = ids.parse("ThreadId", thread) ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main" as ThreadId)
   const chat = useFrame(where.runtime, canBuild && projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const active = valueOf(chat)?.threads.find((item) => !thread || item.id === thread)
-  const watching = active?.checksPassed && active.buildState?.apiChecks && followsBranch(active)
+  const watching = (active?.checksFailed || active?.checksPassed) && active.buildState?.apiChecks && followsBranch(active)
   const head = useFrame(where.runtime, watching ? checksOf(where.org, projectId, threadId, active, true) : undefined, "missing")
   const backend = {
-    failed: failedOutcomes(active),
+    failed: !watching || (chat.kind === "value" && !chat.refreshing && head.kind === "value" && !head.refreshing && currentChecks(active, head.value, undefined)?.result === "Failed")
+      ? failedOutcomes(active) : [],
     verified: chat.kind === "value" && !chat.refreshing && head.kind === "value" && !head.refreshing && backendVerified(active, head.value),
   }
   const [selection, setSelection] = useState<{ thread: string; tier: SurplusTier }>()
