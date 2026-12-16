@@ -48,7 +48,7 @@ import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
-import { checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { checkApiFailures, checkBrowserFailures, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -629,8 +629,25 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const first = try submit("create")
     const { endpoints } = try Twins
     const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
-    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
+    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      prompt: Schema.String, tools: Schema.Array(Schema.String),
+    })) }))(log.json)
     const prompts = history.messages.map(row => row.prompt)
+    const missingRow = prompts.filter(text => text.includes("The write with no returned row needs review"))
+    try check(missingRow.length === 1 && missingRow[0]?.includes("SQL has no RETURNING clause") &&
+      missingRow[0]?.includes("server/index.mjs") && missingRow[0]?.includes("fields the caller is allowed to read") &&
+      !prompts.at(-1)?.includes("SQL has no RETURNING clause"), "preserve working queries and recover the missing write result before submission")
+    const revisited = prompts.filter(text => text.includes("The staged check never opens the second browser"))
+    try check(revisited.length > 0 && revisited.every(text => text.includes("Missing browser check") && text.includes("const other = await site.open()")),
+      "retain the draft and catch the missing visitor before the first submission")
+    try check(prompts.some(text => text.includes("relative API path in server/check.mjs at line 2") &&
+      text.includes("The relative request prevented submission") && text.includes("Keep every assertion")),
+      "return a relative browser request to the agent with its source line before submission")
+    const corrections = history.messages.filter(row => row.prompt.includes("The write with no returned row needs review") ||
+      row.prompt.includes("The staged check never opens the second browser") || row.prompt.includes("The relative request prevented submission"))
+    try same(corrections.map(row => row.tools), [["write"], ["write"], ["write"]])
+    try check(history.messages.filter(row => row.prompt.includes("Staged paths:")).every(row => !row.tools.includes("inspect")),
+      "the entire draft is available without asking for an additional source read")
     try same(prompts.filter(text => text.includes("Still to write: server/schema.mjs, server/migrations/0001_jobs.sql.")).length, 2)
     try same(prompts.filter(text => text.includes("Still to write: server/migrations/0001_jobs.sql.")).length, 2)
     try check(prompts.at(-2)?.includes("Still to write: server/resources.json.") === true &&
@@ -884,6 +901,14 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same((try promise(() => serve(live + "/api/join", { method: "POST" }))).status, 404)
   }
 }, 180_000)
+
+it.live(`spec/checks/index.md, "Story: Check every change" — link a failed request to its outcome without leaking data`, () => effect {
+  try Effect.try(() => checkApiFailures(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — distinguish missing browser actions, readback and sharing`, () => effect {
+  try Effect.try(() => checkBrowserFailures(prepareWorkspace, packCommand))
+})
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
   effect {
@@ -2320,7 +2345,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2342,7 +2367,13 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                   [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
                 continue
               }
-              if (fault === "contradiction" || fault === "wrongTestStage") {
+              if (fault === "importFinding") {
+                const location = "compiler" in outcome ? outcome.compiler : undefined
+                try same([outcome.seconds.length, location?.code, location?.line, location?.column, location?.related],
+                  [8, "ESBUILD_EXPORT", 1, 19, [{ line: 2, column: 8, code: "ESBUILD_RESOLVE" }]])
+                continue
+              }
+              if (fault === "contradiction" || fault === "wrongTestStage" || fault === "wrongImportStage") {
                 try same([outcome.seconds.length, "issue" in outcome ? outcome.issue : undefined], [2, "invalidReport"])
                 continue
               }
@@ -2354,9 +2385,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 try same([outcome.seconds.length, outcome.failedSeconds, "issue" in outcome ? outcome.issue : undefined], [8, 2, "listResponse"])
                 continue
               }
+              if (fault === "explorerEmpty") try same(outcome.failedSeconds, 2)
               if (fault === "explorerReload" || fault === "explorerTimeout") try same(outcome.failedSeconds, 7)
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, network: 9, source: 9 }[fault])
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, explorerEmpty: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)

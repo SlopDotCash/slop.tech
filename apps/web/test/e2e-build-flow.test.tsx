@@ -1248,12 +1248,12 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`))
   const exhausted = { ...waitingPlan, mode: "Build", room: true, agents: 1, failures: 4 }
   const awaitingWorker = { ...waitingPlan, mode: "Build", stage: "Review", need: "NoNeed", room: false, checksFailed: true, failures: 1 }
-  const failedPlan = (requirements: string, state = exhausted, report = { runKey, threadSha: sha }) => act(() => srv.publish(chatSub, state,
+  const failedPlan = (requirements: string, state = exhausted, report = { runKey, threadSha: sha }, alsoMissing?: readonly number[]) => act(() => srv.publish(chatSub, state,
     [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [], turns: [], buildState: {
       phase: "failed", sha, ...report, branch: `thread/${threadId}`, steps: [], repairable: true,
       currentStep: state.checksFailed ? "Checks failed" : "Build failed",
       error: state.checksFailed ? "An unauthorized change succeeded." : "I couldn’t get past this check in three attempts. Review it in Build and tell me what to change.",
-      requirements, apiChecks, failedExpectation: 3,
+      requirements, apiChecks, failedExpectation: alsoMissing ? 1 : 3, alsoMissing,
     } }]))
   const failedLink = () => [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "Review failed check in Plan")
   failedPlan(revised)
@@ -1267,6 +1267,15 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const markedChecks = () => [...document.querySelectorAll("li")].filter((row) => row.textContent?.includes("Needs attention") && !row.querySelector("li"))
   assert.strictEqual(markedChecks().length, 1)
   assert.include(markedChecks()[0]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
+  visit("Build")
+  failedPlan(revised, exhausted, { runKey, threadSha: sha }, [3])
+  await page.shows("Review 2 failed checks in Plan")
+  const reviewBoth = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "Review 2 failed checks in Plan")
+  act(() => reviewBoth?.click())
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 2))
+  assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "share-a-task")
+  assert.include(markedChecks()[0]?.textContent ?? "", "GET /api/tasks/:id · 200")
+  assert.include(markedChecks()[1]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
   visit("Build")
   const repeated = revised + "\n## Sharing\n### Share a task\nAnother task."
   failedPlan(repeated)

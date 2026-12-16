@@ -437,6 +437,7 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
     ...(value.listing !== undefined ? { listing: value.listing } : {}),
     ...(value.apiChecks !== undefined ? { apiChecks: value.apiChecks } : {}),
     ...(typeof value.failedExpectation === "number" ? { failedExpectation: value.failedExpectation } : {}),
+    ...(Array.isArray(value.alsoMissing) ? { alsoMissing: value.alsoMissing } : {}),
     ...(typeof value.requirements === "string" ? { requirements: value.requirements } : {}),
     steps,
     ...(typeof value.containerId === "string" ? { containerId: value.containerId } : {}),

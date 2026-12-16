@@ -442,7 +442,9 @@ first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
 For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
-module also works on its own. Reject a file name or blank text in
+module also works on its own. If that source already starts with the
+entire declaration block on complete lines, keep just the complete
+source. Preserve any distinct declarations. Reject a file name or blank text in
 place of code, including in separately supplied declarations.
 While writing a new browser check, a model can get stuck repeating
 waits for the same value. When the identical wait appears at least six
@@ -452,6 +454,23 @@ Use the existing single retry before progress. Keep the earlier modules
 and every planned check. Never use this to rewrite an existing test.
 A successful wait already verifies visibility. Check values directly
 when order matters.
+Before submitting a new app where people share changes, look at the
+completed check. If it is self-contained and never opens a second
+browser, return the draft to the agent once. Keep the first visitor's
+steps and all assertions. Ask it to read back the saved value through
+the other visitor's screen. Do not use this hint for imports, checks
+that delegate to a helper module or a second recovery without progress.
+Only the running application can establish whether the browsers share
+a saved change. At review, lead with confirmation for complete work.
+When a database result, browser request or missing visitor returns for
+correction, offer the edit and any needed inspection. Keep confirmation
+for the review after the change. Keep the source and the same plan.
+For a new self-contained check that uses a browser request client with
+a relative API URL or navigates to a relative API address, keep the
+staged source and return it once for
+correction. The page is already open. Direct calls go through the
+provided request function. A journey must still use the controls to
+change data and read it back. Keep each status and assertion.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -496,10 +515,20 @@ interface, keep staged server modules and migrations in place. Check
 the server's real response shape and read the saved value after writing.
 For a list, match the records returned by the server to the array the
 interface renders. D1 returns the array in `results` for a list query.
-A call to `first()` returns the row itself or null. Keep the query
-metadata out of the records. During review and a failed request, point
+A call to `first()` returns the row itself or null. When a new Worker
+uses the result of a literal write as a row without asking the database
+to return one, point the agent to the statement. For a unique statement,
+request a correction once before submission. Ask for the column names
+the caller may read. Accept one to 32 distinct simple names. Quote each
+as an identifier. Never accept a wildcard, an expression, a duplicate
+or a second change in the same correction. Add the projection before
+the semicolon and return the module to review. Preserve the write, its
+parameters, other queries and checks. Keep query metadata out of the records. During review and a failed request, point
 out a single row being unpacked as a list. Let the agent check the
-selected columns and correct the binding. A failed render should lead the repair back through
+selected columns and correct the binding. In the initial review, a
+numbered correction stages only the selected changes and returns the
+changed files for review. A correction cannot itself approve the draft.
+A failed render should lead the repair back through
 the response, the component and the check, preserving real records.
 Give the agent instructions specific to the reported problem. For
 a list repair, read the page and its endpoint first. Prefer a small
@@ -518,15 +547,18 @@ a reported failure and the visible source point to them. Include both
 sides of a list ordering mismatch when identifiable. Never suggest a
 duplicate sort key. Skip ambiguous controls and leave the check's
 expectations intact.
-A loading-state suggestion must concern the form hidden during the
+A loading-state suggestion must concern controls hidden during the
 read. Let people type while it loads and guard submitting a change
-before the initial read finishes. Group dependent replacements under
+before the initial read finishes. Preserve every earlier reason the
+button was disabled. For a standalone action, require one named handler
+and no form. Never reveal a list that depends on a missing initial row. Group dependent replacements under
 one number so the model cannot choose just part of a control change.
 Offer a numbered choice in the build tool. Keep the write tool for
 custom edits and keep accepting exact repairs from earlier clients.
 Never apply a suggestion without a selection. Number the visible
 suggestions from one for this reply alone. Reject a repeated or
-unknown number and the entire batch containing it. Recheck uniqueness
+unknown number, or competing replacements for the same source, and
+discard the entire batch containing it. Recheck uniqueness
 as each edit applies. Keep test expectations and data access unchanged.
 Continue to accept whole corrected files and staged edits. No repair
 may submit an unchanged revision.
@@ -535,7 +567,11 @@ If a required API result is missing, identify its method, route and
 status from the submitted plan for this attempt. Keep the result's
 position for Plan only when the current revision failed its checks and
 the position is in that submission. A setup problem cannot implicate
-a requirement. Clear the position when checking again or submitting
+a requirement. After a completed journey, include all remaining unmet
+outcomes in the same repair so the agent can fix them together. Match
+each to the approved plan by its position, never by an untrusted route
+or description. Keep each position only once, in increasing order.
+Clear the positions when checking again or submitting
 a new revision. Begin with the server and its journey. When a request
 or a database check fails in a large project, read its server modules
 and latest migration before unrelated views fill the source window.
@@ -549,6 +585,36 @@ missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
+For a stalled browser step, compare the reported line and preceding
+actions with the actual controls. Check a disabled action for a missing
+required value or an unfinished load. If a single form has one required
+choice with known options, the agent can select an insertion before the
+failed click. Keep the click and all existing assertions. Never force
+the action, relax validation or lengthen a wait to hide the problem.
+For an import that prevents the browser from starting, read the
+reported lines in the submitted module. Correct the imports against
+available exports. A Worker gets its bindings from the handler. Keep
+the implementation, tests and runtime dependencies intact.
+Read the first screen on an empty database. When a visitor can create
+the first record, that action has to be reachable without any records
+already present. Connect the form to its handler and make failures
+recoverable. During review, look for action handlers that nothing
+calls. When a failed browser check finds no controls and the page has
+one unused handler, one main element and no form, the agent can supply
+the missing form alone. Require the complete form, including a reference
+to the handler. Insert it at the start of the visible main element,
+leaving all existing content and checks in place. Do not invite this
+shortcut for ambiguous pages or after staging a change.
+A child action must use the selected parent. A route
+parameter in the plan stands for the actual ID returned by the app.
+Decode that segment in the handler. Use the saved ID in the interface
+and the check. Keep each child with its parent after a fresh read.
+Use the same story titles in the plan and the outcomes. Carry the
+requested ordering and permissions consistently through review.
+For a new journey, derive the input fields, actions and persisted data
+from the staged app. Give inputs accessible names. Wait for the saved
+value before checking lists and compare the actual value separately
+from dates or controls. Never copy values or fields from an example.
 When a browser step matches multiple elements, start with the journey,
 clarify the data and narrow the lookup to its intended target. If an
 earlier setup request created a second match, distinguish the setup
@@ -562,8 +628,9 @@ a long indented block. If the assertion points to a planned
 response, prioritize that endpoint and its required status. Check the
 actual input against the requirement before editing a handler. For a
 length limit, test strings of the boundary length and one over it.
-Keep the expected status when correcting a mistaken input. When only
-the order of the records differs, show the page and the server query
+Keep the expected status when correcting a mistaken input. When comparing list values, wait for the intended rows and read the
+field the assertion actually names. Keep useful metadata on screen.
+When only the order of the records differs, show the page and the server query
 together. Check how the page updates and how the query breaks ties.
 Compare both with the approved behavior
 before editing. Preserve every acceptance condition.
@@ -609,8 +676,10 @@ check. Rerun every check on the new revision.
 
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
-the related locations in this file. Resolve their names against the
-submitted source and correct them together. Never infer a missing
+the related locations in this file. Include a bounded excerpt for each
+reported location. Resolve names against the submitted source and
+correct them together. Point out implicit parameter types and numeric
+component properties without recommending a weaker type. Never infer a missing
 declaration from a different version or a location outside the file.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
@@ -638,6 +707,13 @@ Refuse a change to a migration already in Git before writing the branch.
 For a database error, show the relevant server modules and latest
 migration first. Compare the operation with the saved schema. Fix
 the query, or add a migration when the approved data rules need one.
+Offer a complete migration as a direct repair. For staged repairs,
+ask the agent to confirm the saved changes with a short summary.
+A confirmation cannot omit pending work or submit an unchanged repair. A uniqueness failure
+needs a matching key when the plan calls for one winner. Preserve the
+winner and reject competing writes. A database repair cannot change
+the browser journey or the tests. Resolve technical errors in the
+builder. Ask the person only about missing product decisions.
 Do not drop records or relax a constraint to make a failing write pass.
 Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any
@@ -650,7 +726,11 @@ in step. Describe any remaining compatibility limits in Plan.
 Keep unfinished requirements visible. Design edits and paired computer
 checkpoints remain scoped to the interface.
 
-An agent can inspect files while planning. Only Build can stage source
+An agent can inspect files while planning. When the current prompt
+already contains every available source file, omit the inspection tool.
+Keep it available for a partial read or an unknown repository inventory.
+The next read must add context instead of repeating the same request.
+Only Build can stage source
 changes. Each follow-up uses the same reviewed base and a distinct request
 receipt. Allow 24 follow-ups, then up to one more per distinct file staged
 in Build, with an absolute limit of 64. If work stalls or the source moves,
@@ -664,7 +744,8 @@ to the same access check, source revision and follow-up budget. Use a
 new operation for this request. If a write or incomplete submission
 repeats the same files, direct the agent to the work still missing under
 the same conditions. Discard the entire input of an invalid inspect, write
-or build call. Ask for a corrected call using relative source paths. For
+or build call. Never mix a complete file and edits to that same file
+in a batch. Ask for a corrected call using relative source paths. For
 an invalid inspection, repeat the path and search limits. Never infer
 a destination or save the other files from that call. Cutoffs, invalid calls, repeated writes and conflicts with the
 supplied runtime share one recovery. A provider refusal or a question
@@ -694,6 +775,13 @@ pure def maySplitDraft(mode: Mode, approved: bool, repairing: bool, awaitingWrit
 pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bool): bool =
   not(maySplitDraft(mode, approved, repairing, true)) and
     (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
+
+pure def offerInspection(committed: bool, staged: bool, shown: bool): bool =
+  (committed or staged) and not(shown)
+
+pure def lawInspectOnlyMissingSource(committed: bool, staged: bool): bool =
+  not(offerInspection(committed, staged, true)) and
+    (offerInspection(committed, staged, false) iff (committed or staged))
 
 pure def needsRepairEdit(repairing: bool, changedSource: bool): bool =
   repairing and not(changedSource)
@@ -732,6 +820,14 @@ pure def mayWriteSource(existing: bool, path: str): bool =
   existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
     path != "test/app.test.vibe" and path != "test/drivers/index.ts")
 
+pure def offerForm(firstScreen: bool, mainElements: int, handlers: int, hasForm: bool, staged: bool): bool =
+  firstScreen and mainElements == 1 and handlers == 1 and not(hasForm) and not(staged)
+
+pure def lawInsertOnlyMissingForm(firstScreen: bool, mainElements: int, handlers: int, hasForm: bool, staged: bool): bool =
+  (offerForm(firstScreen, mainElements, handlers, hasForm, staged) implies
+    (firstScreen and mainElements == 1 and handlers == 1 and not(hasForm) and not(staged))) and
+  offerForm(true, 1, 1, false, false)
+
 pure def mayOfferClosing(code: str, sourceMatches: bool, locations: int): bool =
   code == "TS1005" and sourceMatches and locations >= 1 and locations <= 4
 
@@ -761,6 +857,36 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
+pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
+  shared and standalone and not(mentionsOpen) and not(retrying)
+
+pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
+  (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
+    (shared and standalone and not(mentionsOpen) and not(retrying))) and
+  revisitSharing(true, true, false, false)
+
+pure def revisitRequest(standalone: bool, relative: bool, retrying: bool): bool =
+  standalone and relative and not(retrying)
+
+pure def lawReviewRelativeRequest(standalone: bool, relative: bool, retrying: bool): bool =
+  (revisitRequest(standalone, relative, retrying) implies (standalone and relative and not(retrying))) and
+  revisitRequest(true, true, false)
+
+pure def revisitRow(consumedWrite: bool, returnsRow: bool, retrying: bool): bool =
+  consumedWrite and not(returnsRow) and not(retrying)
+
+pure def lawReviewSavedRow(consumedWrite: bool, returnsRow: bool, retrying: bool): bool =
+  (revisitRow(consumedWrite, returnsRow, retrying) implies (consumedWrite and not(returnsRow) and not(retrying))) and
+    revisitRow(true, false, false)
+
+pure def mayReturnColumns(matches: int, columns: int, distinctNames: int): bool =
+  matches == 1 and columns > 0 and columns <= 32 and columns == distinctNames
+
+pure def lawReturnedColumnsStayOnOneWrite(matches: int, columns: int, distinctNames: int): bool =
+  (mayReturnColumns(matches, columns, distinctNames) implies
+    (matches == 1 and distinctNames == columns and 1 <= columns and columns <= 32)) and
+  mayReturnColumns(1, 1, 1) and mayReturnColumns(1, 32, 32)
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6
@@ -1379,6 +1505,13 @@ pure def lawOnlyFailedPlanOutcomes(passed: bool, setup: bool, position: int, cou
   (marksOutcome(passed, setup, position, count) implies
     (not(passed) and not(setup) and 1 <= position and position <= count)) and
   (count > 0 implies marksOutcome(false, false, count, count))
+
+pure def nextMissingOutcome(prior: int, position: int, count: int): bool =
+  prior > 0 and position > prior and marksOutcome(false, false, position, count)
+
+pure def lawUnmetOutcomesStayInPlan(prior: int, position: int, count: int): bool =
+  nextMissingOutcome(prior, position, count) implies
+    (prior >= 1 and prior < position and position <= count)
 
 pure def afterRepairCheck(furthest: int, attempts: int, stage: str): RepairProgress = {
   val reached = repairStage(stage)

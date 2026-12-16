@@ -191,7 +191,11 @@ export default function App() {
           !await sql("SELECT id FROM posts WHERE id=? AND parent IS NULL", data.parent).first()) return new Response(null,{status:404})
       if (path === "posts") return Response.json(await sql("INSERT INTO posts(author,text,parent) VALUES (?,?,?) RETURNING id",actor,data.text,data.parent ?? null).first())
       if (path === "follow") return Response.json(await sql("INSERT INTO follows VALUES (?,?) RETURNING reader",actor,data.author).first())
-      if (path === "offer") return Response.json(await sql("INSERT INTO bounty(owner) VALUES (?) RETURNING id",actor).first())
+      if (path === "offer") {
+        const insert = "INSERT INTO bounty(owner) VALUES (?) RETURNING [id]"
+        const saved = await DB.prepare(insert).bind(actor).first()
+        return Response.json(saved)
+      }
       if (path === "submit" || path === "approve") {
         const row = path === "submit"
           ? await sql("UPDATE bounty SET contributor=? WHERE id=? AND owner!=? AND contributor IS NULL RETURNING id",actor,data.id,actor).first()
@@ -303,10 +307,10 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [screen] } },
     { kind: "tool_use", name: "write", input: { files: [screen], next: "Write the screen again." } },
     { kind: "tool_use", name: "write", input: {
-      files: [{ path: "server/index.mjs", content: server }, ...modules],
+      files: [{ path: "server/index.mjs", content: server.replace("INSERT INTO bounty(owner) VALUES (?) RETURNING [id]", "INSERT INTO bounty(owner) VALUES (?)") }, ...modules],
       remaining: ["server/schema.mjs", "server/migrations/0001_jobs.sql"],
     } },
-    { kind: "tool_use", name: "inspect", input: { paths: ["server/index.mjs"] } },
+    { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
     { kind: "tool_use", name: "write", input: { files: [{ path: "server/schema.mjs", content: schema }] } },
     { kind: "blocks", stopReason: "max_tokens", content: [{ type: "tool_use", name: "write", input: {
       files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
@@ -314,7 +318,6 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "tool_use", name: "write", input: { files: [
       { path: "server/migrations/0001_jobs.sql", content: migration },
     ], next: "Wire the UI and check approvals." } },
-    { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
     { kind: "tool_use", name: "write", input: { files: [
       { path: "src/discarded.ts", content: "throw new Error('Unexpected module')" },
       { path: "/server/check.mjs", content: journey },
@@ -322,7 +325,13 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "tool_use", name: "build", input: { summary: "Added the journey.", files: [
       { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
     ] } },
-    { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx", "server/check.mjs", "server/index.mjs"] } },
+    { kind: "tool_use", name: "build", input: { summary: "Submit the offer route without a returned row." } },
+    { kind: "tool_use", name: "write", input: { returning: ["id"] } },
+    { kind: "tool_use", name: "build", input: { summary: "Submit without a second browser." } },
+    { kind: "tool_use", name: "write", input: { files: [
+      { path: "server/check.mjs", content: 'export default async function check(request, site) {\n  await site.page.request.get("/api/board")\n  await site.open()\n}' },
+    ] } },
+    { kind: "tool_use", name: "build", input: { summary: "Read a board through the browser request client." } },
     { kind: "tool_use", name: "write", input: {
       files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],
     } },

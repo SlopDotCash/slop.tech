@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@repo/check-report": "workspace:*",
     "@repo/native": "workspace:*",
     "@noble/hashes": "catalog:",
     "effect": "catalog:",

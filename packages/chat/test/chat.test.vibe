@@ -1241,6 +1241,10 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try editorSession()
     try scriptReplies(endpoints.llm,
       localPlan("Track a daily goal and mark each completion."),
+      { kind: "tool_use", name: "write", input: { files: ["earlier", "latest"].map(period => ({
+        path: "src/history-" + period + ".json",
+        content: JSON.stringify(Array.from({ length: 5000 }, (_, goal) => ({ goal, count: goal % 7 }))),
+      })) } },
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
@@ -1354,6 +1358,8 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     const missing = try done<ThreadSnapshot>(try transport.tool("chat_readThread", wall, ids.make("IdemKey")), "review missing writes")
     try same([missing.buildState.phase, missing.buildState.planBase, try head(repo, "thread/" + wall.thread)], ["failed", undefined, undefined])
 
+    try check(missing.buildState.error?.includes("missing how data is saved") === true,
+      "the agent inspects the full project and still cannot replace shared writes with a read-only plan")
     const stalled = { org, project, thread: ids.make("ThreadId") }
     const note = "Show today's garden suggestions."
     const files = [{ path: "src/App.tsx", content: "export default function App() { return <main>Garden</main> }" }]
@@ -1430,9 +1436,11 @@ export default function App() {
     const submitReview = (title?: string) => ({
       kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
+    const repeatedScreen = 'import "missing-router"\n' + catalogPage("Load").content
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     const catalogCheck = { path: "server/check.mjs", content: 'import assert from "assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' }
-    const handler = { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' }
+    const latest = 'export async function latest(env) { const { results: plant } = await env.DB.prepare("SELECT name FROM plants ORDER BY id DESC LIMIT 1").first(); return plant }'
+    const handler = { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' + "\n" + latest }
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: {
@@ -1443,11 +1451,13 @@ export default function App() {
         ],
       } },
       { kind: "tool_use", name: "write", input: {
-        declarations: 'import "missing-router"', sourceCode: catalogPage("Load").content,
+        declarations: repeatedScreen, sourceCode: repeatedScreen,
         files: [
           { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
         ],
       } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/plants.json", "server/index.mjs"] } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/names.json", "src/App.tsx"] } },
       { kind: "tool_use", name: "write", input: {
         sourceCode: "server/check.mjs", files: [{ path: "server/discarded.mjs", content: "export const invalid = true" }],
       } },
@@ -1468,6 +1478,11 @@ export default function App() {
       { kind: "tool_use", name: "write", input: { files: [{ path: "src/theme/index.ts", content: "export const page = 'catalog'" }] } },
       { kind: "tool_use", name: "write", input: { files: [catalogCheck] } },
       { kind: "tool_use", name: "write", input: { files: [handler] } },
+      { kind: "tool_use", name: "write", input: {
+        files: [handler, { path: "server/conflicting.mjs", content: "export const stale = true" }],
+        edits: [{ path: handler.path, before: "{ results: plant }", after: "plant" }],
+      } },
+      { kind: "tool_use", name: "build", input: { summary: "Read the latest plant from the row.", edits: [1] } },
       submitReview(), submitReview("Show plants"), submitReview(),
     )
     try done(try fresh.transport.tool("chat_startThread", { ...catalog, prompt: brief, mode: "Plan" }, ids.make("IdemKey")), "plan a catalog")
@@ -1477,9 +1492,16 @@ export default function App() {
     const catalogState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the submitted catalog")
     try same([catalogState.buildState.error, catalogState.buildState.phase], [undefined, "checking"])
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
-    const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(delivered.json)
+    const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      prompt: Schema.String, tools: Schema.Array(Schema.String),
+    })) }))(delivered.json)
+    const inspections = calls.messages.filter(({ prompt }) => prompt.includes("Use the results above"))
+    try check(inspections.length === 2 && inspections[0]?.prompt.includes("server-catalog") &&
+      !inspections[0]?.prompt.includes("plant-labels") && inspections[1]?.prompt.includes("plant-labels") &&
+      !inspections[1]?.prompt.includes("server-catalog"), "each inspection brings an omitted application module into the prompt")
     const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
     try same(corrections.length, 6)
+    try same(corrections[2]?.prompt.split("export default function App()").length, 2)
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
       corrections[5]?.prompt.includes("@plants/unavailable/database") && corrections[5]?.prompt.includes(handler.path),
       "resolve missing test and service packages before review while accepting built-in Node modules")
@@ -1491,14 +1513,25 @@ export default function App() {
     try check(corrections[0]?.prompt.includes("server/handler.mjs") && corrections[1]?.prompt.includes("server/handler.mjs") &&
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
-    try same(reviews.length, 3)
+    try same(reviews.length, 5)
+    try check(reviews.every(({ tools }) => tools[0] === "build" && tools.includes("write")),
+      "lead with confirmation in review and keep file corrections available")
+    try check(calls.messages.some(({ prompt, tools }) => prompt.includes("Return the complete source of src/App.tsx") && !tools.includes("inspect")) &&
+      reviews[0]?.tools.includes("inspect"), "offer inspection only while more source can be read")
+    try check(reviews[0]?.prompt.includes("D1 first()") && reviews[1]?.prompt.includes("Never put the same path in files and edits") &&
+      reviews[1]?.prompt.includes("build.edits") && !calls.messages.some(({ prompt }) => prompt.includes("server/conflicting.mjs")),
+      "reject a mixed-file edit atomically while retaining the available correction")
+    try check(reviews[2]?.prompt.includes("const plant = await env.DB") && !reviews[2]?.prompt.includes("{ results: plant }"),
+      "a selected correction returns for review before the first commit")
     try check(reviews.every(({ prompt }) => prompt.includes("only a short summary")), "confirm unchanged files without resubmitting them")
-    try check(reviews[0]?.prompt.includes("plant-labels") && !reviews[0]?.prompt.includes("server-catalog") &&
-      reviews[1]?.prompt.includes("server-catalog") && reviews[2]?.prompt.includes("Show plants"),
+    try check(reviews[2]?.prompt.includes("plant-labels") && !reviews[2]?.prompt.includes("server-catalog") &&
+      reviews[3]?.prompt.includes("server-catalog") && reviews[4]?.prompt.includes("Show plants"),
       "a submission confirms only visible modules, and an edited module returns for review")
     const branch = "thread/" + catalog.thread
     const published = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=src/App.tsx`, { headers: repoHeaders }))
     try same(published.text, catalogPage("Show plants").content)
+    const newest = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${handler.path}`, { headers: repoHeaders }))
+    try same(newest.text, handler.content.replace("{ results: plant }", "plant"))
     const sql = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/migrations/0001_schema.sql`, { headers: repoHeaders }))
     try same(sql.text, migration)
     for (const path of ["server/index.mjs", "src/App.tsx", "server/check.mjs"]) {
@@ -1658,6 +1691,86 @@ export default function App() {
     }
     const finalJourney = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
     try same(finalJourney.text, journey)
+    const choose = catalogPage("Load")
+    const filtered = choose.content.replace("  return <main>", "  const [category, setCategory] = useState('')\n  return <main>" +
+      '<select value={category} onChange={e => setCategory(e.target.value)}><option value="">Choose</option>' +
+      '<option value="indoor">Indoor</option><option value="outdoor">Outdoor</option></select>')
+      .replace("<button", "<button disabled={!category}")
+    const click = '  await site.page.getByRole("button", { name: "Load" }).click()'
+    const waiting = ['import assert from "node:assert/strict"', "export default async function check(request, site) {",
+      '  assert.equal((await request("/api/plants")).status, 200)', click, '  await site.page.getByText("Fern").waitFor()', "}"].join("\n")
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Ask which category to load.", files: [{ path: screen.path, content: filtered }, { path: checkPath, content: waiting }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Choose the indoor category before loading the catalog." }, ids.make("IdemKey")), "Add a category")
+    try fresh.cells.deliverAll()
+    const choosing = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Find the disabled action")
+    const chooseKey = choosing.buildState.runKey as InstanceKey
+    const stalled = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: chooseKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { control: 4, disabled: true },
+    }, 41)
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "build", input: { summary: "Try two conflicting selections.", edits: [1, 2] } },
+      { kind: "tool_use", name: "build", input: { summary: "Choose indoor before clicking Load.", edits: [1] } },
+    )
+    try runtime.command({ kind: "signal", signal: { ...stalled, cause: { cell: from, area: "checks", key: chooseKey, seq: 41 } } })
+    try fresh.cells.deliverAll()
+    const picked = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(picked.text, waiting.replace(click, '  await site.page.getByRole("combobox").selectOption("indoor")\n' + click))
+    const untouched = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(untouched.text, filtered)
+    const instructions = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+    const reported = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(instructions.json)
+    const correctionPrompt = reported.messages.at(-1)?.prompt ?? ""
+    try check(correctionPrompt.includes("Stalled step in server/check.mjs at line 4") && correctionPrompt.includes("That whole batch was discarded") &&
+      correctionPrompt.includes("Never force a click"), "retain the failed step when rejecting conflicting choices")
+    const disconnected = filtered.replace(/  return <main>.*?<\/button>/,
+      '  const handleLoad = async () => list(await (await fetch("/api/plants")).json())\n  return <main>')
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Prepare the new catalog controls.", files: [{ path: screen.path, content: disconnected }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Move the category and load action into a form." }, ids.make("IdemKey")), "Group controls")
+    try fresh.cells.deliverAll()
+    const emptyScreen = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Find the empty screen")
+    const emptyKey = emptyScreen.buildState.runKey as InstanceKey
+    const noAction = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: emptyKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+    }, 42)
+    const form = '<form onSubmit={e => { e.preventDefault(); void handleLoad() }}>' +
+      filtered.slice(filtered.indexOf("<select"), filtered.indexOf("<button")) +
+      '<button type="submit" disabled={!category}>Load</button></form>'
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "build", input: { summary: "Replace the page.", form: "<main>" + form + "</main>" } },
+      { kind: "tool_use", name: "build", input: { summary: "Restore the missing category form.", form } },
+    )
+    try runtime.command({ kind: "signal", signal: { ...noAction, cause: { cell: from, area: "checks", key: emptyKey, seq: 42 } } })
+    try fresh.cells.deliverAll()
+    const connected = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(connected.text, disconnected.replace("<main>", "<main>\n" + form))
+    const preservedSteps = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(preservedSteps.text, picked.text)
+
+    const standalone = filtered.replace("  return <main>", '  const [loading, setLoading] = useState(false)\n' +
+      '  const load = async () => { setLoading(true); try { list(await (await fetch("/api/plants")).json()) } finally { setLoading(false) } }\n' +
+      '  return <main>{loading ? (<p>Reading</p>) : (<section>{!plants.length && (<div>Choose a category</div>)}')
+      .replace(/onClick=\{async[^\n]+?\}>/, "onClick={load}>").replace("</main>", "</section>)}</main>")
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Display reading progress.", files: [{ path: screen.path, content: standalone }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Show the loading state beside the controls." }, ids.make("IdemKey")), "Show loading progress")
+    try fresh.cells.deliverAll()
+    const loadingState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Read loading screen")
+    const loadingKey = loadingState.buildState.runKey as InstanceKey
+    const hidden = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: loadingKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+    }, 43)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Keep the category selection visible and protect the initial request.", edits: [1],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...hidden, cause: { cell: from, area: "checks", key: loadingKey, seq: 43 } } })
+    try fresh.cells.deliverAll()
+    const mounted = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(mounted.text, standalone.replace(") : (", ") : null}{(").replace("disabled={!category}", "disabled={loading || (!category)}"))
   }
 })
 
@@ -1749,6 +1862,8 @@ it.live(`Edit an imported application across packages without replacing the fron
         apiChecks: [
           { story: "Add filters", method: "GET", path: "/api/messages", status: 200 },
           { story: "Add filters", method: "GET", path: "/api/messages", status: 400 },
+          { story: "Save filters", method: "POST", path: "/api/filters", status: 201 },
+          { story: "Save filters", method: "POST", path: "/api/filters", status: 422 },
         ] } },
     )
     try done(try transport.tool("chat_steer", { ...address, note: "Add all topic filters and show 30 replies" }, ids.make("IdemKey")), "Request filter modules")
@@ -1887,13 +2002,13 @@ it.live(`Edit an imported application across packages without replacing the fron
     const journeyKey = journey.buildState.runKey as InstanceKey
     const missing = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: journeyKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
-      expectation: 2, diagnostic: "The rejection was missing.",
+      expectation: 2, alsoMissing: [3, 4], diagnostic: "The rejection was missing.",
     }, 35)
     const component = "apps/app/src/Limit.tsx"
     const limit = "export function Limit() { const [total] = useState<Count>(30); return <span>{total}</span> }"
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       summary: "Check a refused limit.", files: [{ path: component, content: limit }, { path: "server/check.mjs", content:
-        'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200); assert.equal((await request("/api/messages?limit=-1")).status, 400) }' }],
+        'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200); assert.equal((await request("/api/messages?limit=-1")).status, 400); assert.equal((await request("/api/filters",{method:"POST",body:"recent"})).status, 201); assert.equal((await request("/api/filters",{method:"POST",body:""})).status, 422) }' }],
     } })
     try runtime.command({ kind: "signal", signal: { ...missing, cause: { cell: from, area: "checks", key: journeyKey, seq: 35 } } })
     try cells.deliverAll()
@@ -1902,9 +2017,12 @@ it.live(`Edit an imported application across packages without replacing the fron
     const outcome = latest.messages.at(-1)?.prompt ?? ""
     try check(outcome.includes("GET /api/messages → HTTP 400") && outcome.includes("Keep all other requests") &&
       !outcome.includes("The topic ID is a number.") && !outcome.includes("D1 .all()"), "the missing API result takes priority over earlier repairs")
+    try check(outcome.includes("POST /api/filters → HTTP 201") && outcome.includes("POST /api/filters → HTTP 422") &&
+      !outcome.includes("GET /api/messages → HTTP 200"), "repair all unobserved outcomes together and exclude the successful result")
     try check((try read("server/check.mjs")).text.includes("limit=-1"), "the correction exercises a refused request")
     const second = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the second preview repair")
     try same([second.buildState.repairs, second.buildState.furthestRepairStage], [2, 4])
+    try same([second.buildState.failedExpectation, second.buildState.alsoMissing], [undefined, undefined])
     const latestKey = second.buildState.runKey as InstanceKey
     const regression = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: latestKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
@@ -1925,6 +2043,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(retried.json)
     const location = prompts.messages.at(-1)?.prompt ?? ""
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
+    try check(location.includes(JSON.stringify({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
@@ -1956,18 +2075,25 @@ it.live(`Edit an imported application across packages without replacing the fron
       diagnostic: "The app asked for a field that does not exist in the database. Request 1 (POST, HTTP 500).",
     }, 38)
     const addition = { path: "migrations/0003_created.sql", content: "ALTER TABLE replies ADD COLUMN created INTEGER;" }
+    const submittedJourney = (try read("server/check.mjs")).text
     try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "build", input: {
+        summary: "Remove assertions instead of correcting the schema.", files: [addition, { path: "server/check.mjs", content: "export default function check() {}" }],
+      } },
       { kind: "tool_use", name: "write", input: { files: [addition], next: "Check the reply fields." } },
-      { kind: "tool_use", name: "build", input: { summary: "The app saves reply times. Add the missing timestamp field.", files: [] } },
+      { kind: "tool_use", name: "build", input: { summary: "The app saves reply times. Add the missing timestamp field." } },
     )
     try runtime.command({ kind: "signal", signal: { ...storage, cause: { cell: from, area: "checks", key: dbKey, seq: 38 } } })
     try cells.deliverAll()
     try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
     try same((try read(addition.path)).text, addition.content)
+    try same((try read("server/check.mjs")).text, submittedJourney)
     try same((try tip(repo, branch))?.parents, [parsed.buildState.sha])
     const dataHistory = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const dataPrompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(dataHistory.json)
     const dataRepair = dataPrompts.messages.at(-2)?.prompt ?? ""
+    try check(dataRepair.includes("Leave tests unchanged") && dataPrompts.messages.at(-1)?.prompt.includes("already saved") === true,
+      "keep the checks during a schema repair and confirm the staged migration")
     try check(dataRepair.includes("Trace the failed request") && dataRepair.includes("0002_author.sql"), "repair a missing database field from the latest schema")
     const migrated = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the migrated revision")
     const rowKey = migrated.buildState.runKey as InstanceKey

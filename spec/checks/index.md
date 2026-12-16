@@ -190,14 +190,22 @@ Losing a build machine's lease interrupts its pending revision. Show a
 retry action and keep the previous published version unchanged.
 For each approved backend story check, observe a response to its expected
 method and path with its expected status. A named path parameter matches
-one segment. Never count an HTML page, a different method, or an unobserved
-request. If a check is missing, identify it by its number in the plan and
-report the expected method and status. For a failed API call, report the
+one concrete segment. After decoding, reject an empty segment, a path
+separator or an unfilled parameter such as `:id`, `{id}` or `${record.id}`.
+Malformed encoding cannot prove a route. Never count an HTML page,
+a different method, or an unobserved request. After a completed journey,
+identify every missing result by its number in the approved plan, in
+plan order. Report the expected method
+and status of the first one and how many more are missing. Keep the
+report bounded to the 128 approved outcomes. Do not infer any remaining
+failures when the journey itself stopped early. For a failed API call, report the
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
 When the check itself cannot run, distinguish a missing import, invalid
-syntax, an undefined name and calling an unsupported method. Include a
+syntax, an undefined name and calling an unsupported method. Recognize
+a browser wrapper reporting an invalid URL when the check uses its
+request client with a relative API path. Keep the URL private. Include a
 line and column only from the actual journey module. Keep an API failure
 ahead of any secondary error in the test. Never report a successful
 response as the cause of a runtime error in the test.
@@ -263,6 +271,10 @@ The journey compares the actual value or verifies the promised privacy
 from the other session. Tell the agent which interaction is missing.
 Tell the agent when the browser never read the saved change. Distinguish
 waiting too long from a single browser action matching several elements.
+If a timed-out browser action found a disabled control, say which
+requirement to check first, such as a missing field or a pending load.
+Only a failed preview with a matching step can direct this repair.
+A timeout without that evidence cannot identify a disabled control.
 Locate the failing step in the journey without copying the selector,
 page content or URL. Never attribute a browser error to a successful
 request. Reserve request context for failed responses and assertions.
@@ -323,6 +335,10 @@ change, an origin credential or a private environment into the check.
 Run the same workflow and validate the same receipt and artifact used
 by hosted verification. A source snapshot or an earlier bundle cannot
 stand in for this run.
+Use the hosted journey report for the command line as well. Keep
+the location of a disabled control and the numbers of all unobserved
+outcomes. Explain the failure in the same language as Build, without
+printing the request URL, private page content or raw server errors.
 
 For an ordinary checkout, check the same commit on a disposable preview
 branch. Upload the verified bytes and open the private page through the
@@ -420,6 +436,14 @@ pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
     else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
+
+pure def concreteSegment(decoded: bool, empty: bool, separator: bool, placeholder: bool): bool =
+  decoded and not(empty) and not(separator) and not(placeholder)
+
+pure def lawRouteNeedsConcreteParameter(decoded: bool, empty: bool, separator: bool, placeholder: bool): bool =
+  (concreteSegment(decoded, empty, separator, placeholder) implies
+    (decoded and not(empty) and not(separator) and not(placeholder))) and
+  concreteSegment(true, false, false, false)
 
 pure def mayProbePreview(method: str, status: int, literal: bool, session: bool): bool =
   method == "GET" and literal and
@@ -637,6 +661,17 @@ was truncated, omit the closing suggestion. Never send a source excerpt
 or arbitrary replacement. A parse
 does not establish correctness. Keep the check failed.
 
+When exploration cannot start because the bundler cannot resolve a
+module or find an export, identify the import in the application.
+Resolve the path against the tracked checkout just as for Types.
+Convert the bundler's zero-based byte column to a one-based source
+column. Return only the file digest, coordinates and the fixed category
+for each location. Keep at most eleven related locations in the same
+file. Ignore untracked dependencies, ambiguous paths and the contents
+of the error. A bundler location belongs to a failed Exploration
+result and a TypeScript location to a failed Types result. Do not mix
+the two kinds in one report or accept closing hints from a bundler.
+
 When Tests fails, identify a failing application test in the checked
 commit. The isolated runner and GitHub Actions may return one path digest,
 one line and a category. Distinguish a failed expectation, a timeout, an
@@ -667,13 +702,32 @@ Count both attempts. Require the full passing report before advancing.
 A repeated browser timeout cannot trigger a source repair. If controls
 keep disappearing after a reload, have the agent check the page's
 loading, empty and error states without hiding a failing assertion.
+If the explorer only reloaded the initial page and found no actions
+before a single click, diagnose the first screen. The agent must check
+how a new visitor starts with an empty account or database. This is
+different from a transient reload after a click. Do not rerun the same
+build automatically for an empty screen.
 
 ```quint
+pure def useCompilerLocation(s: Stage, failed: bool, bundler: bool): bool =
+  failed and (if (bundler) s == Exploration else s == Types)
+
+pure def lawCompilerLocationMatchesStage(s: Stage, failed: bool, bundler: bool): bool =
+  (useCompilerLocation(s, failed, bundler) implies
+    (failed and (s == Types or s == Exploration) and ((s == Exploration) == bundler))) and
+  useCompilerLocation(Types, true, false) and useCompilerLocation(Exploration, true, true)
+
 pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
   failed and s == Tests and located
 
 pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
   useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
+pure def useJourneyStep(s: Stage, failed: bool, located: bool): bool =
+  s == Preview and failed and located
+
+pure def lawJourneyStepNeedsLocation(s: Stage, failed: bool, located: bool): bool =
+  useJourneyStep(s, failed, located) implies (s == Preview and failed and located)
 
 pure def useDatabaseFailure(s: Stage, started: bool, status: int): bool =
   s == Preview and started and status == 500
