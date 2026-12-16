@@ -22,6 +22,12 @@ checked version, which production takes once a thread is
 merged ([Hosting](../hosting/index.md#story-ship-to-production-safely)), is
 a merge whose run on main passed.
 
+A project check summary describes the latest reported run across branches.
+When a person selects a revision or run, report the attempt that selection
+resolves to. Include its run key, Git ref and commit together only when
+the saved push matches the project, attempt and trigger. A passing thread
+check gives no result for main.
+
 If an active build goes quiet for 30 seconds, Chat and Build reopen the
 affected live view to read the current result. Refreshing never submits
 another prompt or reruns checks. Settled results stay subscribed without
@@ -192,7 +198,11 @@ For each approved backend story check, observe a response to its expected
 method and path with its expected status. A named path parameter matches
 one concrete segment. After decoding, reject an empty segment, a path
 separator or an unfilled parameter such as `:id`, `{id}` or `${record.id}`.
-Malformed encoding cannot prove a route. Never count an HTML page,
+Malformed encoding cannot prove a route. Match method and address
+before comparing status. Only consider the matching path with the fewest
+parameters. If distinct paths tie, credit neither. Each response proves
+at most one expectation, even when the same story repeats a request.
+Never count an HTML page,
 a different method, or an unobserved request. After a completed journey,
 identify every missing result by its number in the approved plan, in
 plan order. Report the expected method

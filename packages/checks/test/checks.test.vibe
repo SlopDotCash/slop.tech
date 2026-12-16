@@ -308,6 +308,7 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         const previous = try callReadChecks(cells, org, project, checksRunKey(first.ref, first.sha))
         const active = try callReadChecks(cells, org, project, "main")
         const side = try callReadChecks(cells, org, project, other.ref)
+        try same(active.revision, undefined)
         try same([previous.run.result, active.run.result, active.run.trigger, side.run.result, side.run.trigger],
           ["Cancelled", "Running", "Merge", "Running", "Push"])
         try result(other, try assigned(other))
@@ -406,6 +407,8 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try same((try frame(current)).seq, 1)
         try pass(current, 2, try assigned(current))
         try cells.settle()
+        const threadRun = { runKey: checksRunKey(current.ref, current.sha), ref: current.ref, sha: current.sha }
+        try same((try callReadChecks(cells, org, project)).revision, threadRun)
         try handIn(merged, 8)
         try push(merged)
         try cells.settle()
@@ -415,6 +418,9 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         const main = try callReadChecks(cells, org, project, "main")
         try same([checked.run.result, checked.run.position, checked.run.billed, main.run.trigger, main.run.result, main.run.opened],
           ["Passed", 10, 20, "Merge", "Failed", true])
+        try same(checked.revision, threadRun)
+        try same(main.revision, { runKey: checksRunKey(merged.ref, merged.sha), ref: merged.ref, sha: merged.sha })
+        try same(try callReadChecks(cells, org, project), main)
         const frames = try (runtime.watch("checks", thread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
         try same(receipt?.container, undefined)
@@ -462,6 +468,8 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try cells.settle()
         const retriedMain = try callReadChecks(cells, org, project, view)
         try same([retriedMain.run.result, retriedMain.run.billed], ["Passed", 20])
+        try same(retriedMain.revision, { runKey: attempt, ref: merged.ref, sha: merged.sha })
+        try same(try callReadChecks(cells, org, project, expectedRun), main)
         try same(try frame(merged), replayedMain)
         try rejected(attempt)
         const superseded = commit("9", true)

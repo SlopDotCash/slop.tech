@@ -99,9 +99,11 @@ or forward visitor credentials. A missing dispatcher, bad response or
 different revision keeps the previous preview in place. Retry a
 temporary dispatch failure within the check's existing retry limit.
 Report the failing step without returning tenant headers or bodies.
+Thread numbers start at one. A thread push with number zero must leave
+main and every preview unchanged.
 
 ```quint
-pure val threadValues = Set(1, 2)
+pure val threadValues = Set(0, 1, 2)
 pure val eval_refuse_canPush = { thread: 0 }
 
 pure def canPush(a: App, thread: int): bool = thread > 0
@@ -167,11 +169,12 @@ pure val eval_witness_sometimesRebasedAfterConflict = (
 
 ### Days pass, and a preview was last deployed on a day that has come
 
-A day ends every open request: see "An approval lasts one day".
+A day ends every open request as described in "An approval lasts one day".
+An interval of zero days is refused and keeps open requests intact.
 
 ```quint
 pure val previewDays = 7
-pure val daysValues = Set(1, 7, 31)
+pure val daysValues = Set(0, 1, 7, 31)
 pure val eval_refuse_canElapse = { days: 0 }
 
 pure def canElapse(a: App, days: int): bool = days > 0
@@ -221,6 +224,16 @@ Only the platform assigns resource identities. An app can request a
 binding by name and cannot supply an account, an existing resource ID,
 or the routing database. Reclaim its managed resources on project purge
 after retiring scripts. Verify ownership before deleting data.
+Reusing or deleting an existing database requires its recorded UUID.
+For a bucket, including an empty one, require its recorded creation time.
+Neither a matching name nor a conflict during creation proves ownership.
+If the identity is missing or has changed, leave the resource alone and
+keep the reservation for reconciliation. Once every Worker is gone,
+retry each database and bucket separately. A missing receipt, a failed
+provider request or a partially emptied bucket must not delay cleanup
+of other verified resources, including later pages. Keep the retry
+schedule across restarts. Purge finishes only once the provider confirms
+each resource is absent, including on a retry.
 The Build result identifies a checked backend. Publish shows which
 storage the app uses and explains that preview data stays separate.
 Keep that information with each release, including after a rollback.
@@ -1469,8 +1482,10 @@ with the domain's name
 
 Deleting a project suspends serving at its custom address. The binding
 stays available for restoration during the 30 days in Trash. On permanent
-purge, release only the binding issued to that project and claim. Confirm
-the provider identity before removing it. A new project can then link the
+purge, release only the binding issued to that project and claim. First
+confirm that the dispatch policy has disabled this project at the purge
+sequence or later. If a newer active policy blocks the update, keep the
+claim and retry. Confirm the provider identity before removing it. A new project can then link the
 name with its own verification.
 
 ```quint
@@ -1495,6 +1510,11 @@ pure def comeDue(a: App): App = { ...a, domain: RenewalDue }
 
 pure def canRenewCertificate(a: App): bool = a.domain == RenewalDue
 pure def renewCertificate(a: App): App = { ...a, domain: Serving }
+
+pure val eval_witness_canRenewCertificate = (
+  ("acceptDomainFee", Owner), ("addDomain", "app.example.org", Owner), ("seeRecord", Owner),
+  ("comeDue", Owner), ("renewCertificate", Owner)
+)
 
 pure def leadsToCertificateRenewed(a: App, later: App): bool =
   a.domain == RenewalDue implies (later.domain == Serving or later.domain == NoDomain)

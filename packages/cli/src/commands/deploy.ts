@@ -47,24 +47,29 @@ function guestPacks(dist?: string) {
   if (!dist) return packs;
   const root = path.join(dist, "guest");
   const manifest = path.join(root, "manifest.json");
-  const decoded = Schema.decodeUnknownOption(GuestManifest)(fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf8") : "");
+  const present = fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory() && fs.lstatSync(manifest, { throwIfNoEntry: false })?.isFile();
+  const decoded = Schema.decodeUnknownOption(GuestManifest)(present ? fs.readFileSync(manifest, "utf8") : "");
   if (Option.isNone(decoded)) throw new Error("Missing or invalid guest/manifest.json in the web build.");
-  for (const project of Object.keys(guestBuilds)) {
-    for (const kind of ["workspace", "app", "prototype"]) {
+  for (const [project, build] of Object.entries(guestBuilds)) {
+    if (!fs.lstatSync(path.join(root, project), { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Missing or invalid guest/${project} in the web build.`);
+    }
+    for (const kind of ["workspace", ...Object.keys(build.clients)]) {
       const key = `${project}/${kind}.pack`;
       const file = path.join(root, key);
       const digest = decoded.value[key];
-      const stat = fs.statSync(file, { throwIfNoEntry: false });
-      if (!stat?.isFile() || !stat.size || !digest || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size || stat.size > 25 * 1024 * 1024 || !digest || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) {
         throw new Error(`Missing or invalid guest/${key} in the web build.`);
       }
       packs.set(`/guest/${key}`, { page: `/examples/${project}`, size: stat.size, digest });
     }
   }
+  if (Object.keys(decoded.value).length !== packs.size) throw new Error("Unexpected entry in guest/manifest.json in the web build.");
   return packs;
 }
 
-async function packDigest(response: Response, size: number) {
+async function downloadDigest(response: Response, size?: number) {
   const reader = response.body?.getReader();
   if (!reader) return null;
   if (response.status !== 200) {
@@ -72,17 +77,62 @@ async function packDigest(response: Response, size: number) {
     return null;
   }
   const hash = createHash("sha256");
-  let remaining = size;
+  let bytes = 0;
   while (true) {
     const chunk = await reader.read();
-    if (chunk.done) return remaining === 0 ? hash.digest("hex") : null;
-    remaining -= chunk.value.byteLength;
-    if (remaining < 0) {
+    if (chunk.done) {
+      if (size === undefined) return bytes > 0 ? "present" : null;
+      return bytes === size ? hash.digest("hex") : null;
+    }
+    bytes += chunk.value.byteLength;
+    if (bytes > (size ?? 16 * 1024 * 1024)) {
       await reader.cancel();
       return null;
     }
-    hash.update(chunk.value);
+    if (size !== undefined) hash.update(chunk.value);
   }
+}
+
+async function verifyStudioAssets(url: string, shell: string, dist?: string) {
+  const files = new Set<string>();
+  for (const [tag, asset] of shell.matchAll(/<(?:script|link)\b[^>]*\s(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"[^>]*>/gi)) {
+    if (!/^\/assets\/[a-z0-9_.-]+\.(js|css)$/i.test(asset)) throw new Error("Invalid Studio asset path.");
+    if (/^<script\b/i.test(tag) || /\srel="(?:modulepreload|stylesheet|preload)"/i.test(tag)) files.add(asset);
+  }
+  if (!files.size) throw new Error("No Studio assets in the homepage.");
+  if (dist) {
+    for (const file of fs.readdirSync(path.join(dist, "assets"), { withFileTypes: true })) {
+      if (file.isFile() && /^[a-z0-9_.-]+\.(js|css)$/i.test(file.name)) files.add("/assets/" + file.name);
+    }
+  }
+  const sizes = new Map<string, number>();
+  const checks = [...files].map((file) => {
+    let digest = "present";
+    if (dist) {
+      const source = path.join(dist, file);
+      if (!fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing Studio asset " + file);
+      const data = fs.readFileSync(source);
+      if (!data.length) throw new Error("Empty Studio asset " + file);
+      sizes.set(file, data.length);
+      digest = createHash("sha256").update(data).digest("hex");
+    }
+    const type = file.endsWith(".css") ? /^text\/css(?:;|$)/i : /^(application|text)\/javascript(?:;|$)/i;
+    return { path: new URL(file, url).href, redirect: "manual" as const, expectedHeaders: { "content-type": type }, bodyIncludes: [digest] };
+  });
+  const results: Array<DeploymentReceipt["probes"][number]> = [];
+  for (let i = 0; i < checks.length; i += 8) {
+    const batch = await verifyDeploymentEndpoints(url, checks.slice(i, i + 8), {
+      throwOnFailure: false,
+      fetch: async (input, init) => {
+        const response = await fetch(input, init);
+        const digest = await downloadDigest(response, sizes.get(new URL(response.url).pathname));
+        return new Response(digest, { status: response.status, headers: response.headers });
+      },
+    });
+    results.push(...batch.probes);
+    if (!batch.ok) break;
+  }
+  return results;
 }
 
 async function verifyRelease(url: string, dist?: string): Promise<DeploymentReceipt> {
@@ -115,7 +165,7 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
     fetch: async (input, init) => {
       const response = await fetch(input, init);
       const pack = packs.get(new URL(response.url).pathname);
-      if (pack) return new Response(await packDigest(response, pack.size), { status: response.status });
+      if (pack) return new Response(await downloadDigest(response, pack.size), { status: response.status });
       if (!response.ok || !html.test(response.headers.get("content-type") ?? "")) return response;
       const page = await response.text();
       if (built && response.status === 200 && new URL(response.url).pathname !== "/api/v1/health" && !page.startsWith(built) && studioShell(page)) {
@@ -127,6 +177,7 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
   });
   const shell = built ?? studioShell(pages.get(receipt.probes[0].url) ?? "");
   const assets = receipt.probes.filter((probe) => packs.has(new URL(probe.url).pathname));
+  const startup = shell && receipt.probes[0].ok ? await verifyStudioAssets(url, shell, dist) : [];
   const probes = receipt.probes.filter((probe) => !assets.includes(probe)).map((probe) => {
     const path = new URL(probe.url).pathname;
     if (!probe.ok) {
@@ -143,7 +194,7 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
       const reason = !shell && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
       return { ...probe, ok: false, error: `${reason} at ${path}` };
     }
-    const downloads = assets.filter((item) => packs.get(new URL(item.url).pathname)?.page === path);
+    const downloads = path === "/" ? startup : assets.filter((item) => packs.get(new URL(item.url).pathname)?.page === path);
     const failed = downloads.find((item) => !item.ok);
     if (failed) return { ...failed, url: probe.url, error: `Invalid download at ${new URL(failed.url).pathname}` };
     return {

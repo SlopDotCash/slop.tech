@@ -6,7 +6,7 @@ import { Link } from "../../Link.tsx"
 import { points, usd } from "../../money.ts"
 import { startHref } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
-import { builder, defaultMachine, groups, type Price, prices, trial } from "./catalog.ts"
+import { builder, defaultMachine, groups, hostedGeneration, type Price, prices, trial } from "./catalog.ts"
 import { type Dial, dials, presets, quote, type Usage } from "./estimate.ts"
 
 const card = "flex flex-col gap-5 rounded-lg border border-border bg-card p-6"
@@ -81,7 +81,8 @@ function Plans({ viewer, offer, change }: {
         <p>Points cover generation, compute and hosting. Every {pointUnits / 10} existing credits convert to 10 points. Your paid balance keeps its value. Subscription payments and cash purchases are shown in dollars.</p>
         <p>When a paid plan ends, unexpired subscription and pack points are suspended. Subscribe to a paid plan before they expire to use them again. Legacy balances keep their original terms. New cash deposits only pay for domain registration.</p>
         <p>An Owner or Billing member approves the quote in Billing. Existing per-builder subscriptions continue at {usd(builder.cents, 0)} per builder per month with {points(builder.includedCents)} per builder.</p>
-        <p>GitHub Actions costs 0 points to Slop. GitHub may bill you separately. Slop charges nothing extra for your own agent subscription or API key.</p>
+        <p>GitHub Actions costs 0 points to Slop. GitHub may bill you separately.</p>
+        <p>{hostedGeneration} Your provider bills you separately for work done entirely in your own agent.</p>
       </Disclosure>
     </section>
   )

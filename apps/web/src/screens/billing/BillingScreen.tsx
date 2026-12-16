@@ -29,6 +29,7 @@ import {
 } from "@repo/ui"
 import { BusinessReport, cacheGbBytes, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
+import { hostedGeneration } from "../public/catalog.ts"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
@@ -179,17 +180,17 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
 
   return (
     <Card className="gap-4 p-0">
-      <CardTitle className="px-4 pt-4">{meter.month} usage breakdown</CardTitle>
+      <CardTitle className="px-4 pt-4">{meter.month} spending against the cap</CardTitle>
       {lines.length === 0 ? (
-        <p className="px-4 pb-4 text-sm text-muted-foreground">{meter.spentCents === 0 ? "No usage recorded this month." : "Itemized usage is unavailable for this month."}</p>
+        <p className="px-4 pb-4 text-sm text-muted-foreground">{meter.spentCents === 0 ? "No spending recorded this month." : "Itemized spending is unavailable for this month."}</p>
       ) : (
-        <Table aria-label="Itemized usage table">
+        <Table aria-label="Monthly cap spending">
           <TableHeader>
             <TableRow>
               <TableHead>Line</TableHead>
               <TableHead className="text-right">Base points</TableHead>
               <TableHead className="text-right">{meter.cost?.machineAdjustmentCents ? "Adjustment" : "Markup"}</TableHead>
-              <TableHead className="text-right">Points used</TableHead>
+              <TableHead className="text-right">Cap used</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -823,7 +824,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
         {plan.releasesAt ? <><dt>Next monthly points deposit</dt><dd>{serviceDate.format(plan.releasesAt)}</dd></> : null}
       </dl> : null}
       {plan.nextOffer ? <Alert>Scheduled: {offerLabel(plan.nextOffer)} at {usd(plan.renewalAmount ?? offerPrice(plan.nextOffer))}/{plan.nextOffer.cadence === "year" ? "year" : "month"}{paidThrough ? ` from ${serviceDate.format(paidThrough)}` : " at renewal"}. Your current plan remains in effect until then.</Alert> : null}
-      {plan.adjustment ? <Alert variant="warn">{plan.adjustment === "dispute" ? "A payment is disputed. Its points and paid access may be on hold." : plan.adjustment === "review" ? "A subscription adjustment needs support review." : "A payment was reversed. Its points and paid access have been adjusted."}</Alert> : null}
+      {plan.adjustment ? <Alert variant="warn">{plan.adjustment === "dispute" ? "A payment is disputed. Its points and paid access may be on hold." : plan.adjustment === "review" ? "A subscription adjustment needs support review." : "A payment was reversed. Any unused points from that payment were removed."}</Alert> : null}
       <dl aria-label="Points breakdown" className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
         {plan.current !== undefined ? <><dt>Current points</dt><dd>{points(plan.current)}</dd></> : null}
         {plan.rollover !== undefined ? <><dt>Rollover points</dt><dd>{points(plan.rollover)}</dd></> : null}
@@ -1057,19 +1058,20 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const pilotUsed = registration?.mode === "live" && liveRegistrationUsed(registration.orders)
   const domain = canTopUp && !where.orgFrame?.suspended && registration && registration.mode !== "disabled" &&
     !pilotUsed && canQuoteDomain(registration.wallet, role) ? registration.mode : undefined
-  const legacy = meter.builderPlan && !meter.builderPlan.offer && (meter.builderPlan.renewing > 0 || meter.builderPlan.paidThrough !== undefined || (meter.paidFor ?? 0) > 0 || (meter.builderPlan.quote !== undefined && !meter.builderPlan.quote.offer))
+  const legacySeats = meter.subscriptionIssued === -1 && !meter.builderPlan?.offer && meter.paidFor !== undefined && meter.paidFor > 0 ? meter.paidFor : undefined
+  const legacy = meter.builderPlan && !meter.builderPlan.offer && (meter.builderPlan.renewing > 0 || meter.builderPlan.paidThrough !== undefined || legacySeats !== undefined || (meter.builderPlan.quote !== undefined && !meter.builderPlan.quote.offer))
   const canCaps = active && !where.orgFrame?.suspended && may(role, "caps")
 
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       {canCaps ? <DealKeyNotice where={where} /> : null}
-      <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. Your own model key has no Slop generation charge. Surplus uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
+      <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. {hostedGeneration} Metered Surplus generation uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
       {active ? <p className="text-sm text-muted-foreground">Paid work pauses at zero points or a spending cap. {canTopUp ? "Add points, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add points, raise a reached cap, or pay a declined plan invoice."}</p> : null}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{month} usage</span>
+              <span className="text-xs text-muted-foreground">{month} settled spending</span>
               <strong className="text-3xl font-semibold tracking-tight tabular-nums">{points(spentCents)}</strong>
             </div>
             <div className="flex items-center gap-2">
@@ -1085,6 +1087,9 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           {meter?.domainHoldCents ? <p className="text-xs text-muted-foreground">
             Includes {points(meter.domainHoldCents)} of the spending cap reserved for a pending domain order.
           </p> : null}
+          <p className="text-sm text-muted-foreground">
+            Usage and completed domain registrations count toward the cap. Registrations draw from domain deposits first, then legacy wallet points. They never use trial, subscription or pack points.
+          </p>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             {cost === undefined ? null : (
               <>
@@ -1098,7 +1103,8 @@ export function BillingScreen({ where }: { readonly where: Where }) {
                 )}
               </>
             )}
-            {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{points(meter.cashSpentCents)}</dd></>}
+            {meter.cashSpentCents === undefined ? null : <><dt>Wallet share of spending</dt><dd className="text-right">{points(meter.cashSpentCents)}</dd></>}
+            {meter.walletPaymentCents === undefined ? null : <><dt>Cash value of wallet share</dt><dd className="text-right">{usd(meter.walletPaymentCents)}</dd></>}
           </dl>
         </Card>
 
@@ -1151,7 +1157,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <dd className="text-right">{points(meter.trialCreditCents)}</dd>
             </>}
             {meter.includedCents === undefined ? null : <><dt>Included points remaining</dt><dd className="text-right">{points(meter.includedCents)}</dd></>}
-            {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.builderPlan?.offer || !meter.paidFor ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
+            {meter.planChargedCents === undefined ? null : <><dt>Plan charged{legacySeats === undefined ? "" : ` · ${legacySeats} ${legacySeats === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
           </dl>
           {canTopUp && !where.orgFrame?.suspended && (meter.builderPlan?.paidThrough || meter.builderPlan?.endingAt || (meter.planDeclined && meter.builderPlan?.offer)) ? <ManagePaymentMethod key={JSON.stringify([where.viewer.id, meter.builderPlan.revision, meter.builderPlan.paidThrough, meter.builderPlan.endingAt])} where={where} /> : null}
           {!active ? <p role="status">This wallet is inactive.</p> : meter.planDeclined ? <p role="status">Plan payment declined. Builds are paused.</p> : null}
@@ -1165,20 +1171,19 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           meter.builderPlan.seats.map((seat) => seat.exclusion),
         ])}
           where={where} plan={meter.builderPlan} sequence={meter.sequence} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} />
-      ) : !meter.builderPlan && (meter.paidFor ?? 0) > 0 && meter.builders !== undefined && active ? (
+      ) : !meter.builderPlan && legacySeats !== undefined && meter.builders !== undefined && active ? (
         <Card className="gap-3">
           <CardTitle>Builder plan</CardTitle>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             <dt>Builders on the team</dt><dd className="text-right">{meter.builders}</dd>
-            {meter.paidFor === undefined ? null : <><dt>Seats paid for this term</dt><dd className="text-right">{meter.paidFor}</dd></>}
+            <dt>Seats paid for this term</dt><dd className="text-right">{legacySeats}</dd>
             {meter.billers ? <><dt>Free Billing members</dt><dd className="text-right">{meter.billers}</dd></> : null}
             <dt>Monthly price if all builders subscribe</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
             <dt>Monthly points if all builders subscribe</dt><dd className="text-right">{points(purchasedCredits(planFee(meter.builders)))}</dd>
           </dl>
           <p className="text-sm text-muted-foreground">
             {canTopUp ? "Builder checkout is unavailable right now. Try again later. Domain deposits are separate." :
-              meter.paidFor ? "An Owner or Billing member must approve the prorated price and points for each new builder. Generation starts once payment clears." :
-              "Ask an Owner or Billing member to review and approve a Builder quote. Domain deposits won’t start a subscription."}
+              "An Owner or Billing member must approve the prorated price and points for each new builder. Generation starts once payment clears."}
           </p>
         </Card>
       ) : null}

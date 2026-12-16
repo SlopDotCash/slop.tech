@@ -36,6 +36,12 @@ export async function verifySessionWorker(entry: string, sessions: string, migra
     assert.deepEqual(await (await send("GET", "session", 200, other)).json(), { id: 2 })
     await send("POST", "plants", 401, "", { name: "Fern" })
     await send("POST", "plants", 400, first, { name: "   " })
+    await send("POST", "plants", 400, first, { name: 1 })
+    await send("POST", "plants", 400, first, [])
+    const invalid = await worker.dispatchFetch("https://catalog.invalid/api/plants", {
+      method: "POST", headers: { cookie: first, "content-type": "application/json" }, body: "{",
+    })
+    assert.equal(invalid.status, 400)
     const plant = { name: "Fern", id: 1 }
     assert.deepEqual(await (await send("POST", "plants", 201, first, { name: "Fern", owner: 2 })).json(), plant)
     await send("DELETE", "plants/1", 403, other)

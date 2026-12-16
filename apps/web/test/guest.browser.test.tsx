@@ -95,6 +95,34 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
       }
       await search(term, story)
       await visit(project === "operator" ? "#chat" : "#design", "nav ")
+      if (project === "cash") {
+        await page.getByRole("combobox", { name: "Start screen" }).selectOptions("2")
+        await vi.waitFor(() => assert.ok(host.querySelector('nav a[aria-current="page"][href="#design/app/2"]')))
+        const app = host.querySelector("iframe")
+        assert.ok(app)
+        const fetchPack = globalThis.fetch
+        try {
+          for (const [pack, hash] of [
+            ["components", "#design/components"],
+            ["states", "#design/components/frontend-account-control/frontend-account-control--default"],
+          ] as const) {
+            let downloads = 0
+            globalThis.fetch = (input, init) => fetchPack(
+              input === "/guest/cash/" + pack + ".pack" && ++downloads === 1 ? "/guest/operator/components.pack" : input, init,
+            )
+            await visit(hash)
+            await page.getByRole("button", { name: "Try again" }).click()
+            await vi.waitFor(() => assert.lengthOf(host.querySelectorAll("iframe"), 2), { timeout: 8000 })
+            assert.equal(downloads, 2)
+            assert.strictEqual(host.querySelector("iframe"), app)
+          }
+        } finally {
+          globalThis.fetch = fetchPack
+        }
+        await visit("#design/app/2", "section ")
+        assert.strictEqual(host.querySelector("iframe"), app)
+        history.replaceState(history.state, "", "#design")
+      }
     }
     await visit("#design/components")
     const disconnected = "#design/components/ui-agent-connect-card/ui-agent-connect-card--disconnected"

@@ -44,6 +44,7 @@ const ManagedStorage = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^slop-[a-f0-9-]{36}$/)),
   resource_id: Schema.NullOr(Schema.NonEmptyString),
 })
+const sameStorage = "org_id = ? AND project_id = ? AND account_id = ? AND namespace = ? AND scope = ? AND binding = ? AND name = ? AND resource_id IS ? AND pending_until = ?"
 
 async function tenantStorage(db: D1DatabaseLike, dispatch: DispatchConfig, source: SourceRevision, binding: string | null, signal: AbortSignal, clock: () => number) {
   const { org, project, ref } = source
@@ -156,21 +157,30 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
           const held = await db.prepare("SELECT 1 FROM dispatch_script WHERE org_id = ? AND project_id = ? LIMIT 1").bind(org, project).first()
           if (held) return "unverified"
           await ensureStorage(db)
-          const remaining = await db.prepare("SELECT * FROM dispatch_storage WHERE org_id = ? AND project_id = ? ORDER BY pending_until LIMIT ?")
-            .bind(org, project, scriptPage).all()
+          const remaining = await db.prepare(`SELECT * FROM dispatch_storage WHERE org_id = ? AND project_id = ? AND pending_until <= ?
+            ORDER BY pending_until, binding, name LIMIT ?`).bind(org, project, now, scriptPage).all()
           if (!remaining.success) throw new Error("Could not read application storage")
           const resources = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-            ...ManagedStorage.fields, binding: Schema.String, account_id: Schema.String, namespace: Schema.String, pending_until: Schema.Int,
+            ...ManagedStorage.fields, scope: Schema.String, binding: Schema.String, account_id: Schema.String, namespace: Schema.String, pending_until: Schema.Int,
           })))(remaining.results)
           for (const item of resources) {
-            if (!dispatch || item.account_id !== dispatch.accountId || item.namespace !== dispatch.dispatchNamespace || item.pending_until > now) return 60_000
-            if (item.binding) {
-              if (!(await retireAppBucket(dispatch, item.name, item.resource_id))) return 1
-            } else await retireAppDatabase(dispatch, item.name, item.resource_id)
-            const removed = await db.prepare("DELETE FROM dispatch_storage WHERE org_id = ? AND project_id = ? AND name = ?").bind(org, project, item.name).run()
-            if (!removed.success) throw new Error("Could not retire application storage")
+            const { account_id, namespace, scope, binding, name, resource_id, pending_until } = item
+            const target = [org, project, account_id, namespace, scope, binding, name, resource_id, pending_until]
+            const matches = dispatch && dispatch.accountId === account_id && dispatch.dispatchNamespace === namespace
+            const removed = !matches ? undefined : await (binding
+              ? retireAppBucket(dispatch, name, resource_id)
+              : retireAppDatabase(dispatch, name, resource_id).then(() => true)).catch(() => undefined)
+            const delay = removed === false ? 1 : matches && resource_id ? 10 * 60_000 : ownershipRecheckMs
+            const written = removed
+              ? await db.prepare(`DELETE FROM dispatch_storage WHERE ${sameStorage}`).bind(...target).run()
+              : await db.prepare(`UPDATE dispatch_storage SET pending_until = ? WHERE ${sameStorage}`).bind(now + delay, ...target).run()
+            if (!written.success) throw new Error("Could not update application storage reservation")
+            if (removed === false) break
           }
-          return resources.length === scriptPage ? 1 : 0
+          const schedule = await db.prepare("SELECT MIN(pending_until) AS due FROM dispatch_storage WHERE org_id = ? AND project_id = ?")
+            .bind(org, project).first()
+          const { due } = Schema.decodeUnknownSync(Schema.Struct({ due: Schema.NullOr(Schema.Int) }))(schedule)
+          return due === null ? 0 : Math.max(1, due - now)
         },
         catch: () => ({ retryable: true }),
       })

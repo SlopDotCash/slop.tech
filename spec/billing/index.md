@@ -20,6 +20,13 @@ Each later verified adjustment updates that invoice. The grant is distinct
 from unspent credit. No invoice summary contains Stripe payment, subscription,
 checkout or customer identifiers.
 
+Billing shows the number of paid seats and per-builder prices only for a
+confirmed legacy contract. A workspace subscription covers the team even
+when the viewer cannot see checkout details. If the contract type is
+unknown, show the charge without a seat count or a per-builder estimate.
+A reversed payment removes its unused points. A reversal alone does not
+tell the viewer whether the workspace still has paid access.
+
 During an active Business term, an Owner, Admin or Billing member can
 request a workspace report for the current or an earlier UTC calendar
 month. Turning off renewal keeps reports available through the paid term.
@@ -282,6 +289,12 @@ its provider cost without a debit. Other Surplus generation uses
 MeteredInference and debits provider cost plus 150%, consuming trial credit,
 included credit and paid credit in that order and respecting both caps.
 Machine time and hosting remain separate.
+
+Hosted Studio generation always uses Surplus, including requests made
+through a connected CLI or agent. Connecting a client does not substitute
+a personal model key or transfer an external subscription to Studio.
+Work performed entirely by the external agent does not consume Slop
+generation points. Show the distinction on Pricing and in Billing.
 
 ```quint
 pure def lawOwnInferenceIsFree(w: Wallet, cost: int, inProject: bool): bool =
@@ -683,6 +696,14 @@ pure def sometimesPlanPaidWithBillingMembers(w: Wallet): bool = w.paidFor > 0 an
 The spending meter names the month and distinguishes usage from the
 monthly spending cap. During a trial its label also gives the days left
 and any reported remaining trial points. The cap is never the balance.
+
+The cap counts metered usage and settled domain registrations. Show
+pending domain holds separately. A registration paid from domain deposits
+uses cap space without spending any usable points. A mixed payment can
+also draw on legacy wallet points. Show the wallet's share of cap spend
+in points and its cash value in dollars only when the payment ledger
+confirms the bonus portion. Never infer cash from a fixed conversion or
+assign a registration to a month based on its approval date.
 
 When builds pause, each waiting thread shows how to resume them. An Owner
 or Billing member can raise the cap, buy points or, after a declined plan
@@ -1355,9 +1376,15 @@ agreement each generation must match a paid seat for the current membership.
 Access checks show only the signed-in builder's own coverage for this
 workspace. They reveal no other seats or wallet details. Leaving and
 rejoining requires a new access check. A builder cannot rely on a result from a
-previous membership, another workspace or an expired term. An unavailable
-check can be retried. Sending work still checks eligibility and project
-limits at the time it runs.
+previous membership, another workspace or an expired term. If a current
+member lacks a matching grant, generation remains paused for that person.
+Ask for seat approval only when a paid legacy agreement can add the
+uncovered seat for that exact membership. A stale roster, a disputed or
+reversed payment, and a term with renewal turned off cannot justify a
+new seat request. The list of memberships eligible for approval stays
+inside the service. A Pro or Business member can retry after the roster
+or a disputed payment is resolved. An unavailable check can be retried.
+Sending work still checks eligibility and project limits at the time it runs.
 
 No card is asked for: none is on file, the balance is zero and automatic
 top-up is off. It has one builder, the person who made it, and no plan paid
@@ -1370,6 +1397,7 @@ stays exactly as it starts: nothing is charged, set or paid in.
 ```quint
 pure val trialGrant = 500
 pure val trialLength = 30
+pure def legacyPaidSeats(w: Wallet): bool = w.paidFor > 0 and w.subscriptionIssued == -1
 pure def generationIncluded(w: Wallet): bool =
   w.made and not(w.dormantClosed) and
     ((w.paidThroughMs == 0 and w.trialGranted and w.trialDays > 0 and w.trialCredit > 0) or
@@ -1569,6 +1597,9 @@ When [Identity](../identity/index.md) sends dormancy notice and later closes a
 dormant organization after the notice period, Billing refunds any remaining
 paid balance against the original payments and turns automatic top-up off, leaving trial
 credit and included usage untouched, never before notice was sent.
+A delayed domain order checks only the workspace's own purge record
+before releasing a refund. A member's state or an unverified automatic
+closure is insufficient.
 
 ```quint
 pure def canNoticeDormant(w: Wallet): bool = w.made and not(w.dormantNoticeSent) and not(w.dormantClosed)

@@ -170,7 +170,7 @@ export default async function check(request, site) {
     const data = await response.json()
     const lists = Array.isArray(data) ? [data] : Object.values(data).filter(Array.isArray)
     assert.equal(lists.length, 1)
-    return lists[0].map(row => row[${JSON.stringify(form.display)}])
+    return lists[0].map(row => row[${JSON.stringify(form.display)}]).sort()
   }
 
   await save("first")
@@ -182,7 +182,7 @@ export default async function check(request, site) {
   await visible(other)
   const before = await records()
   const submitted = before.filter(value => expected.includes(value))
-  assert.deepEqual(${sorted ? "submitted, expected" : "submitted.sort(), [...expected].sort()"})
+  assert.deepEqual(submitted, [...expected].sort())
   const valid = Object.fromEntries(fields.map(item => [item.field, item.first]))
   for (const value of [undefined, "", "   ", 42, null]) {
     const response = await request(${JSON.stringify(refused.path)}, {

@@ -452,7 +452,9 @@ export async function streamControlTool(
       state.error = "Remote command did not complete.";
     } else {
       const value = parsed?.kind === "done" ? asRecord(parsed.value) : parsed;
-      if (value) {
+      if (toolName === "checks_readChecks" && value && "stages" in value) {
+        state.error = "This server provides check summaries only. Use `slop status` with the same project and run options.";
+      } else if (value) {
         for (const type of ["stdout", "stderr"]) {
           if (asString(value[type])) handleStreamFrame({ type, data: value[type] }, state, urls, callbacks);
         }

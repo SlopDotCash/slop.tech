@@ -18,6 +18,11 @@ or a Developer,
 a Billing member only reads; a Reviewer reaches only the share link
 ([Review](../review/)).
 
+Only an active project or one still being provisioned accepts changes to
+its PRD and stories. Deleting a project preserves its plan unchanged
+through the restore window. Restoring it allows edits again. A purged
+project cannot receive new sections or stories.
+
 A text edit saves the wording and its version together. The editor sends
 the version it opened. If someone saved a newer version first, the older
 draft stays with its editor for review and leaves the saved wording intact.
@@ -35,7 +40,9 @@ only if neither version changed during review. A stale draft stays open.
 An edit to a conversation plan never sends unsent files from Chat.
 
 Sending a section starts one Chat thread with the saved wording, the
-selected story and the requesting builder. Only Chat generates the change.
+selected story and the requesting builder. If the request omits the thread
+ID, the service assigns one. A malformed ID leaves the story untouched and
+sends nothing to Chat. Only Chat generates the change.
 It checks that the builder still has access and the trial or subscription
 still includes generation when the request runs. If access has expired,
 the saved section and story stay available for review without another
@@ -128,8 +135,13 @@ pure def stepSpecChangeMarksSpecAhead(before: Section, after: Section): bool =
 ### A mark is cleared by bringing the other side up to date
 
 Send to an agent starts a thread that reads the section as it stands while
-the story is PRD ahead. A new request uses a new thread. The link records
-the thread and version it read. Only a merge from that thread returning
+the story is PRD ahead. A new request uses a new thread. Reserve its
+identifier for the project, even across restarts, replacement requests and
+section removal. A different story or section cannot reuse that identifier.
+Retrying the same command returns the first receipt and sends no second
+message. Keep only the identifier after a request is superseded. Carry
+forward the identifiers in older saved links before changing those links.
+The link records the thread and version it read. Only a merge from that thread returning
 that version reconciles the story. A superseded request or a section removed
 and rewritten cannot claim the result. Merging that thread, whether the
 agent or a person in the thread wrote the change, rewrites the story, a new
@@ -242,7 +254,8 @@ pure def sometimesOneStoryLeftBehind(s: Section): bool =
 
 The PRD shows each story under the section it implements, so following a
 link from a section opens its stories, and following one from a story opens
-its section.
+its section. Show a story’s specification path only when the story names
+its source. A section identifier alone cannot locate a file.
 
 A proposed plan has an editable source in the conversation. The full PRD
 shows that text, including each screen, service, state transition, permission,

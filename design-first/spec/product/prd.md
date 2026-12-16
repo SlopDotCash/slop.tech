@@ -53,7 +53,7 @@ Lovable or Bolt. Neither gets them to a finished app they understand.
 | Nothing is ever lost: one Undo takes back any change, on both sides, at once and for free | [Revisions and undo](#revisions-and-undo) |
 | The design becomes a real app at its own address, with the person watching roughly what is happening and operating nothing | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | Sharing costs nothing: anyone added can look and comment, with no seats and no limits | [Sharing and teams](#sharing-and-teams) |
-| A visible credit balance, current provider estimates and exact charges for every paid attempt | [Plans and payments](#plans-and-payments) |
+| A visible point balance, current provider estimates and exact charges for every paid attempt | [Plans and payments](#plans-and-payments) |
 | Rules, states and formal models exist for every app and are seen by nobody who did not ask | [Advanced mode](#advanced-mode) |
 | Every model call is recorded whole, so any result can be explained and any cost measured | [Models and records](#models-and-records) |
 | Leaving is easy: a download of the design, the stories and the app code, and a domain that stays the person's | [Plans and payments](#plans-and-payments), [Preview, publish and domains](#preview-publish-and-domains) |
@@ -73,7 +73,7 @@ Lovable or Bolt. Neither gets them to a finished app they understand.
   or team members, and no feature whose purpose is to make someone upgrade a
   colleague.
 - **Holding work hostage.** Nothing a person made is ever hidden, locked or
-  deleted because a plan ended or credits ran out.
+  deleted because a plan ended or points ran out.
 
 ## People
 
@@ -141,7 +141,7 @@ flowchart LR
 | Place | Shows | Prototype |
 |---|---|---|
 | Home | One prompt box: "What do you want to make?" The prompt survives sign-up. | `#home` |
-| Pricing | The four plans and what one message at each size uses; signed in, the slim top bar and a way back to the project the person came from | `#pricing` |
+| Pricing | Free, Pro and Business, eleven monthly point allowances for each paid plan, monthly or yearly billing, provider rates and app build estimates. Signed-in visitors see the slim top bar and a way back to their project | `#pricing` |
 | Sign in | The sign-in doors; with an invitation, who invited the person and to what | `#signin`, `#signin?invite=<id>`; the provider's account page `#signin?with=google` or `github`; "Check your email" `#signin?step=sent`; the emailed link `#signin?link=<id>` |
 | Privacy | What is recorded, who can read it and how to delete it | `#privacy` |
 | Shared view | A shared design, to click through and comment on; or the way in to a shared app preview | `#shared/design`, `#shared/app` |
@@ -153,7 +153,7 @@ flowchart LR
 | Project: Domain | Connect a domain or buy one, inside the App tab | `#project/app/domain` |
 | Project: Version history | Every change in plain words, each restorable | `#project/history` |
 | Share dialog | Who can see the design and the app preview; opens over any project tab | `?dialog=share` on a `#project/…` route; it opens on App preview from the App tab |
-| Plan and billing | The plan, credits used, reserved and left, receipts (date, what it was for, amount, download), change or cancel; one column as wide as Settings, People and Help | `#billing` |
+| Plan and billing | The plan, points used, reserved and left, receipts (date, what it was for, amount, download), change or cancel; one column as wide as Settings, People and Help | `#billing` |
 | People | Teams and the people in them | `#people` |
 | Settings | Theme, Advanced mode, signed-in devices, download, delete account | `#settings` |
 | Help | Short answers in plain words, and a way to reach a person | `#help` |
@@ -168,7 +168,7 @@ a single browser cannot: a stakeholder opening a link, an email arriving, a
 payment declined.
 
 **The top bar** is on every signed-in page: the logo, which goes to Projects,
-and on the right "N credits left" and the account menu. The account menu holds
+and on the right "N points left" and the account menu. The account menu holds
 the person's name and email, "Show the projects of" with Just me and each of
 their teams (only when they have a team), Plan and billing, People, Settings,
 Help and Sign out.
@@ -180,7 +180,7 @@ avatars of the other people in the project now, Share, and one primary button.
 Share and the primary button wait until the project has a design. The App
 tab holds its own action, so the primary button is hidden there. On Free the
 primary button is an outlined See plans, and it is outlined, not filled,
-whenever the person has insufficient credits for it.
+whenever the person has insufficient points for it.
 
 | The project's state | Primary button | Dot |
 |---|---|---|
@@ -215,14 +215,14 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 
 | # | Journey | Steps | Prototype | Requirements |
 |---|---|---|---|---|
-| 1 | **First design from the home prompt** | On Home, type what the app is for and press Start → sign up; the prompt is kept and never asked for again → the project opens on Design with its first screens and their stories, made as one version → the top bar shows the remaining credits after the provider receipt settles | `#home`, `#signin`, `#project/design` | [Projects](#projects), [Workspace and chat](#workspace-and-chat), [Identity](#identity) |
+| 1 | **First design from the home prompt** | On Home, type what the app is for and press Start → sign up; the prompt is kept and never asked for again → the project opens on Design with its first screens and their stories, made as one version → the top bar shows the remaining points after the provider receipt settles | `#home`, `#signin`, `#project/design` | [Projects](#projects), [Workspace and chat](#workspace-and-chat), [Identity](#identity) |
 | 2 | **Comment on elements and send** | In Design, switch to Comment → click the Book button, choose Comment and type "Make this stand out" → it becomes a chip in the composer → comment on a second element → press Send once: both chips go as one call and come back as one version, and both comments are marked done | `#project/design` | [Design canvas and comments](#design-canvas-and-comments) |
 | 3 | **Direct edit and delete, and the story follows** | Click a heading, choose Edit text and retype it: instant, no call → click the Sign up button and choose Delete → a toast says "Removed the Sign up button and the step 'Create an account'", with Undo → Stories shows the step gone | `#project/design`, `#project/stories` | [Design canvas and comments](#design-canvas-and-comments), [Stories and links](#stories-and-links) |
 | 4 | **Edit a story and the design follows** | In Stories, add the step "Pick a time" to "Book a table" → press "Save and update design · 1 call" → the booking screen gains a time picker linked to the new step; or press "Save only", see "Design not updated yet" on the story, and press "Update design · 1 call" later | `#project/stories`, `#project/design` | [Stories and links](#stories-and-links) |
 | 5 | **Undo, redo and version history** | Press Undo: the last change leaves the design and the stories together → press Redo: it returns → open Version history from the project name → read the changes in plain words → restore "Changed the booking screen" → the restore is itself a version, and Undo takes it back | `#project/design`, `#project/history` | [Revisions and undo](#revisions-and-undo) |
 | 6 | **Keep my projects in order** | On Projects press New project and say what to make; the name comes from it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
 | 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
-| 8 | **Run out of trial credits and choose a plan** | Spend the ten-credit trial → the composer offers See plans; everything stays open, shareable and downloadable → choose Pro for $25 → pay on Stripe's page → return with 100 points and both tiers | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
+| 8 | **Run out of trial credits and choose a plan** | Use up the free trial shown as 33.33 points → the composer offers See plans; everything stays open, shareable and downloadable → choose Pro for $25 → pay on Stripe's page → return with 100 points and both tiers | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
 | 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · Est. 83.33 points" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
 | 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → sign in and save on the preview → press Publish: the app is live at its own address and starts empty → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
 | 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · Est. 16.67 points" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
@@ -291,10 +291,10 @@ Spec areas: `chat`, `web`. Prototype: `#project/design`,
    "Runs after the current change", and can be cancelled until it starts.
 8. A failed send leaves the design unchanged and preserves its message and chips. Any provider usage is charged, including failed and cancelled attempts. Send starts a new paid attempt.
 9. A reply that only asks a question still pays its provider receipt.
-10. Billing shows each attempt's exact credit debit or its pending receipt.
+10. Billing shows how many points each attempt used or marks its receipt as pending.
 11. The size picker offers Surplus Normal and Surplus High with model names and current trusted-market input/output estimates per million tokens. If a trusted market price cannot be verified the picker says so and the request waits.
 12. Free permits Normal. High requires a paid plan.
-13. The top bar shows available credits to two decimals, excluding reservations. Sub-cent remainders remain in the wallet, and the ledger shows finer precision.
+13. The top bar excludes reservations and rounds the available points down to two decimal places. The wallet keeps the remainder and the ledger shows finer precision.
 14. Send has no fixed per-message price. The server reserves a conservative quote before each provider request and settles actual cost.
 15. Another editor's change appears without a reload, and the top bar shows
     the avatars of the other people in the project now, at most three and
@@ -366,7 +366,7 @@ Spec area: `design`. Prototype: `#project/stories`.
 5. Beside it, the quiet "Save only" saves the story for free as one version,
    marks it "Design not updated yet", and leaves "Update design · 1 call" on
    the story until the design has caught up.
-6. With no credits left, "Save only" still works.
+6. With no points left, "Save only" still works.
 7. A chat send may add, change or remove stories and steps along with the
    design, as one version.
 8. Deleting an element removes its links. A step whose every element is gone
@@ -393,7 +393,7 @@ route, `#project/history`.
    direct edit, a story edit, a delete, a restore.
 2. Undo takes back the latest version, design and stories together. Redo
    brings it back.
-3. Undo and Redo are instant, free, make no model call and work with no credits
+3. Undo and Redo are instant, free, make no model call and work with no points
    left.
 4. Undo is per project and shared by its editors: it takes back the project's
    latest change whoever made it, and names whose change it was.
@@ -431,8 +431,8 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 4. A person is invited by email as "Can view" or, under Design, "Can edit".
 5. "Can view" is free forever and includes commenting.
 6. "Can edit" needs the invited person's own paid plan. Without one they view
-   and comment, and see one line saying what a plan adds. Nobody is charged
-   for inviting anyone, or for anything an invited person does.
+   and comment, and see one line saying what a plan adds. Sending an
+   invitation is free. Editors pay for their own sends.
 7. "Anyone with the link" shows the link to copy; the other two show none.
    Choosing "Only me" stops the link, and choosing "Anyone with the link"
    again makes the same link work.
@@ -446,8 +446,8 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
     or see the conversation.
 11. A viewer's comment reaches the project as a chip, and the viewer sees it
     marked done once the change it asked for has landed.
-12. Viewing and commenting never use anyone's credits. A send uses the credits of
-    the person who pressed Send.
+12. Viewing and commenting are free. A send uses the points of the person
+    who pressed Send.
 13. A person who can edit can do everything in the project except delete it,
     change who can edit it, or connect or buy its domain.
 14. A team is a named group of people. Sharing a project with a team gives
@@ -486,14 +486,14 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 [Plans](#plans).
 
 1. The existing personal organization billing wallet pays for its operations; project membership does not permit spending another person's wallet.
-2. Free retains its equivalent 10-credit trial allowance and Normal access.
+2. Free includes Normal access and ten internal credits each month, shown as 33.33 points.
 3. Pro starts at $25 and Business at $50 for 100 points per month. Annual terms charge ten monthly prices for twelve monthly releases. Paid plans include Normal and High, app builds, publishing and domains.
 4. One point spends 0.30 internal credits, or 600,000 half-microcredit units. Only confirmed payments release points. Prorated charges and partial refunds scale the original allocation.
 5. Surplus settles each attempted generation at 2.5 times actual `usage.buyer_cost_micro`. Half-microcredit precision carries sub-cent remainders. Market estimates never determine settlement.
-6. Reserve before work; refuse work on insufficient credits or unresolved receipts. Boat quotes cost times 1.80, with finite leases and cumulative receipts.
-7. Direct edits, Undo, Redo, viewing, commenting and external GitHub Actions have no Slop usage charge. A user-supplied provider key has no Slop generation charge. Failed, stopped and retried provider attempts still settle their actual cost.
+6. Reserve before work; refuse work on insufficient points or unresolved receipts. Boat quotes cost times 1.80, with finite leases and cumulative receipts.
+7. Direct edits, Undo, Redo, viewing, commenting and external GitHub Actions have no Slop usage charge. Failed, stopped and retried provider attempts still settle their actual cost.
 8. Paid points retain their original expiry even across a cancellation and resubscription. A reservation continues to cover its operation across a release or expiry. Legacy balances migrate once at their remaining proportion of the old paid face value.
-9. At zero credits paid work stops; saved work remains readable, shareable and downloadable. Top-ups use confirmed Stripe payments.
+9. Paid work stops when the balance runs out; saved work remains readable, shareable and downloadable. Top-ups use confirmed Stripe payments.
 10. The first subscription is paid on Stripe's hosted Checkout. Changing the
     plan, the card and reading receipts happen in Stripe's Customer Portal,
     opened from Plan and billing.
@@ -572,7 +572,7 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
 1. Before the first build the App tab explains in plain words what Create app
    does, about how long it will take ("about 6 minutes", worked out from
    what this project's build will do) and what it uses, and offers "Create
-   app · Est. 25 credits". On Free it offers See plans instead.
+   app · Est. 83.33 points". On Free it offers See plans instead.
 2. Create app asks for one thing, the app's name, which becomes its address,
    and builds from the design and stories as they are at that moment.
 3. A build shows four stages: Planning, Building, Checking, Preview ready.
@@ -683,7 +683,7 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
 17. With a domain Active, the published app answers on it, and
     `<name>.slop.tech` sends visitors there. Every place that names where the
     app answers, published or not yet, names the domain.
-18. A published app keeps running when credits run out, and after a
+18. A published app keeps running when points run out, and after a
     cancellation for as long as [Plans and payments](#plans-and-payments)
     says.
 19. "Stop publishing" takes the published app offline in one press: the app
@@ -771,7 +771,7 @@ Spec areas: `identity` (who is staff, and the record of what they did),
 `#staff` and the routes under it in [Product map](#product-map). The console
 is outside the customer product and no customer menu leads to it.
 
-1. Staff find a person or a project and see its plan, credits used, builds and
+1. Staff find a person or a project and see its plan, points used, builds and
    their outcome.
 2. Staff open the records and logs of one send or one build by its trace id.
    Each opening is recorded with who, when and why, and the person can see it
@@ -789,11 +789,17 @@ is outside the customer product and no customer menu leads to it.
    and pay; nothing new starts until staff reinstate them, and every
    signed-in page says the account is paused and why.
 7. Staff keep the list of reserved app names.
-8. Staff never send a message, publish or spend credits as a customer.
+8. Staff never send a message, publish or spend points as a customer.
 
 ## Plans
 
-Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/index.md`.
+The workspace prototype shows the shared Pro and Business plans used by
+the production Studio. One subscription covers the workspace's builders.
+This separate Design Studio implementation still keeps an individual
+wallet for each person under [Billing](../billing/index.md). Its
+[prices](../billing/prices.md) use the same point allowances. A workspace
+checkout in the prototype is illustrative. Slop supplies the models through
+Surplus. Neither checkout offers a discount for bringing a model key.
 
 | Monthly points | Pro monthly | Business monthly |
 |---:|---:|---:|
@@ -825,10 +831,11 @@ Indexes, user accounts and in-progress Site copies also occupy the address's dat
 Both tiers use the trusted provider route and a minimum 50 percent discount. They never fall back to each other. Market prices are estimates; actual buyer microdollars determine the charge. Missing receipts are visibly pending and block more paid work until reconciliation. Failed work and system retries are paid attempts. Direct edits and external GitHub Actions are free of Slop usage charges.
 
 Slop native runners use the authenticated host's `native-fixed-v1` contract
-on every platform. Builds cost 1.8 credits for up to 30 minutes. A device
-preview costs 0.45 credits for up to ten minutes including startup. A store
-submission costs 0.45 credits for up to five minutes. These prices apply
-a 1.8 multiplier to host costs of $1, $0.25 and $0.25. Control reserves
+on every platform. Builds cost 6 points (1.8 internal credits) for up to 30
+minutes. A device preview costs 1.5 points (0.45 internal credits) for up to
+ten minutes including startup. A store submission costs the same for up to
+five minutes. The prices apply a 1.8 multiplier to host costs of $1, $0.25
+and $0.25. Control reserves
 the price displayed before dispatch. It charges once when the host accepts
 the attempt, including attempts that later fail or stop early. A refusal
 before work releases the hold. If the response is lost, retry the same
@@ -837,8 +844,8 @@ application, project, platform and attempt. A deliberate retry after a
 confirmed failure starts a new paid operation. Charges stop at each
 operation's fixed price and the host enforces its deadline. Empty and fully
 reserved wallets prevent new paid work. GitHub Actions builds and store
-uploads remain available without Slop credits. A hosted device preview
-still costs credits on either runner.
+uploads remain available without Slop points. A hosted device preview
+still costs points on either runner.
 
 ## Privacy and records
 
@@ -947,8 +954,10 @@ are content-addressed, and that is the cache: Undo, Redo, restore,
 thumbnails and the shared view read stored bytes and never call a model.
 
 **One path for model calls.** The `models` package is the only code that
-calls a model and the only place a call is recorded. A chat send reserves credits for each attempt, streams through the gateway, applies one revision and settles; a
-failure releases the reservation. Build helpers hold no gateway key: their
+calls a model and the only place a call is recorded. A chat send reserves funds for
+each attempt, streams through the gateway and applies one revision on success.
+Each attempt settles actual usage even on failure. Missing receipts keep
+the reservation open. Build helpers hold no gateway key: their
 machines can reach only the proxy, which adds the key, attaches the build's
 trace id and records the call.
 
@@ -973,7 +982,7 @@ models and technical build detail; it does not bring any of this back.
 | Telegram and passkey approvals; the publish approval gate | One person owns a project; nobody is there to be the second approver. Publish is one press with a way back. |
 | Secrets and machines settings | A built app gets what it needs without the person naming it. |
 | A preview per thread | A project has one preview and one published app. |
-| Hidden or fixed per-call billing | Credits, top-ups, spending limits and actual provider charges are part of the product. |
+| Hidden or fixed per-call billing | Points, top-ups, spending limits and actual provider charges are part of the product. |
 | The roles Developer, Billing and Reviewer; organizations with seats | Access is owner, can edit, can view. A team is a list of people and carries no bill. |
 | Postgres and long-running services on Railway | They were a hosting choice with a monthly fee. A built app has storage by default. |
 | The PRD screen with sections linked to stories | Stories linked to elements replace it, in the same place as the design. |
@@ -992,13 +1001,13 @@ proposes the tests that go with them.
 |---|---|---|
 | The model gateway is a marketplace and does not guarantee that a request is served by the model named | A person on High may not be getting GPT-6.3 Astra | Trusted providers only; say on Pricing that models are supplied through a marketplace; spot-check answers against a direct provider before launch |
 | The gateway has no uptime promise, is prepaid, and may drop a model without notice | Sends and builds stop for everyone | Automatic top-up and a low-balance alarm; retain the draft and show any charge confirmed by the provider |
-| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with High | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
+| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, especially the legacy $20 plan with High | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
 | Streaming, tool use and prompt caching on the two models are documented by the gateway and untested by us, from Workers in particular | The chat or the build may need another interface | Authenticated test calls on both tier ids before release 1 |
 | The planner and helpers have been exercised with service emulators. The full paid build path still needs verification against the live gateway | The App tab has nothing real behind it | A spike that builds a one-story app end to end before release 3 is planned in detail |
 | Builds are slow and can fail in ways only a programmer can read | A person waits and then cannot act | Progress, the email, paid repair attempts, "Try again" with a new reservation, and a staff alert on every failed build |
 | A model drops or renames element ids | Links and waiting comments break | The server checks every change: an id that vanished without being named as removed triggers one separately paid repair, and otherwise the change is refused as a failed send |
 | Undo is shared, so one editor's Undo takes back another's change | Surprise between collaborators | Undo names whose change it took back; Redo and Version history lose nothing |
-| Saving a story spends credits | A person spends credits without meaning to | The button states the cost; "Save only" sits beside it |
+| Saving a story spends points | A person spends points without meaning to | The button states the cost; "Save only" sits beside it |
 | Every prompt and output is stored | The product's largest privacy liability | Masking, deletion with the project or account, recorded staff reads, a plain privacy page approved before launch |
 | Each call passes through the marketplace and a provider that slop.tech does not control | A provider could keep content | Trusted providers; the gateway's seller-private setting; no promise of zero retention; ask for a data processing agreement |
 | Apps are served under slop.tech, the same registrable domain as the product | A built app could try to read or set the product's cookies, and a page's own script can set a cookie for slop.tech that every other app receives | Host-only session cookies on the product's own host; dispatch strips cookies and sign-in headers and keeps the cookies an app sets in its replies to its own address; before launch slop.tech goes on the Public Suffix List (private section), or apps move to a separate apps domain |
@@ -1019,13 +1028,13 @@ change.
 | Question | Default in this document |
 |---|---|
 | Who holds a plan: each person, or a team as one shared pool? | Each person. A team carries no bill. |
-| Does the trial value change? | No: ten credits a month, equivalent to the prior ten-call trial. |
+| Does the trial value change? | The trial still provides ten internal credits a month, shown as 33.33 points. The number of messages depends on actual usage. |
 | May Free build an app? | No. Free covers design, stories, sharing and the prototype. |
 | How many points does a payment grant? | The selected plan releases its monthly allocation and each top-up adds 50 points. |
 | What does generation cost? | 2.5 times actual Surplus buyer microdollars; no fixed per-tier debit. |
 | What do builds use? | Each generation receipt at 2.5x and compute receipt at 1.80x; buttons show estimates. |
-| What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
-| How much does a built app keep for its users? | Each address, the preview and the published app, keeps up to 100 MiB on Free, 1 GiB on $25 (and legacy $20), 5 GiB on $100 and 10 GiB on $200, by its owner's plan. |
+| What happens to published apps after a cancellation? | They run to the end of the paid term and then for 30 days with reminders, and are then paused, not deleted. |
+| How much does a built app keep for its users? | Preview and published addresses each get 100 MiB on Free. On paid plans, the owner's monthly list price sets each limit even for yearly billing. Each address gets 1 GiB below $100, 5 GiB from $100 to under $200, and 10 GiB at $200 or more. See [Plans](#plans) for grandfathered limits. |
 
 ### Defaults this document chose
 
@@ -1035,8 +1044,8 @@ Not settled by the owner; chosen so the requirements are complete.
 |---|---|
 | Which tiers are offered? | Surplus Normal and Surplus High. |
 | Do unused points carry over? | Through their expiry dates. Unused trial points expire when the trial refreshes. |
-| Does a reply that only asks a question use credits? | Yes, according to its actual provider receipt. |
-| Does a stopped build use credits? | All provider and machine usage already incurred is paid. |
+| Does a reply that only asks a question use points? | Yes, according to its actual provider receipt. |
+| Does a stopped build use points? | All provider and machine usage already incurred is paid. |
 | How can I sign in? | GitHub, Google, an emailed link or a passkey I already added. |
 | What sign-in does a built app give its own users? | A link sent to their email. |
 | May a viewer of a shared design read its stories? | Yes. |

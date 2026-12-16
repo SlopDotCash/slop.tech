@@ -248,7 +248,7 @@
         "769666b30840"
       ],
       "## Story: Sign in and stay signed in": [
-        "52982c72f9ed"
+        "ada24bec8227"
       ],
       "Story: Sign in and stay signed in / The first sign-in by GitHub, Google or an emailed link makes the account, and every later one signs in to it": [
         "a817a833133a",
@@ -330,10 +330,10 @@
       "Story: Work as a team / Only the control plane confirms a person's role from the verified roster": [
         "7fdc8730b62f",
         "485695d660ae",
-        "b3f819f62b0c"
+        "269f6c0e70e4"
       ],
       "Story: Work as a team / An invited person holds no seat and is not billed until they accept": [
-        "38971fedd693",
+        "b9cfb5f7f4fa",
         "afb2e7b991d6",
         "f6a40a4cd519"
       ],
@@ -350,12 +350,12 @@
       "Story: Work as a team / A member's role can be changed by someone who may give the new role and take the old one": [
         "bf141f415b5c",
         "d73f5b0e4550",
-        "ff7a269b0ba8"
+        "a768b5717a2e"
       ],
       "Story: Work as a team / An open organization always has an owner: its last one cannot leave or be demoted": [
         "163acd472025",
         "5850e2ec9906",
-        "cd02e62e5219"
+        "10d3e71fbc8a"
       ],
       "Story: Work as a team / An organization is named by its maker, and only an Owner renames it": [
         "cb6d5c963749",
@@ -376,14 +376,14 @@
         "04eaf6c8beb3"
       ],
       "Story: Remove someone completely / Only an Owner, an Admin or a Developer has sessions, containers, cloud boxes and cloud-box logins": [
-        "4c4a03083a34",
-        "bc81a1b5552f",
-        "f6a40a4cd519"
+        "b41b19f38aca",
+        "b6007ceead2c",
+        "a9469d9e65b0"
       ],
       "Story: Remove someone completely / Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave": [
         "ccf89dce6efc",
         "49c581802779",
-        "1c3bc5f92373"
+        "73fbf5fc72f7"
       ],
       "Story: Remove someone completely / Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once": [
         "63f20082ba1b",
@@ -399,9 +399,9 @@
         "83c0232649b1"
       ],
       "Story: Close the organization / Only an Owner closes or restores the organization": [
-        "e778f42516c4",
-        "f6b6cda20bd3",
-        "f2aefed0620a"
+        "7f654c0d146b",
+        "44c5b24847af",
+        "0311e6b2fed5"
       ],
       "Story: Close the organization / Closing the organization stops everything it runs": [
         "0bfc2ba15d35",
@@ -409,8 +409,8 @@
         "f6a40a4cd519"
       ],
       "Story: Close the organization / A closed organization is purged after 30 days, with a final invoice and its paid balance refunded": [
-        "9087cfeb5902",
-        "626130bb3f12",
+        "5977e2cb37a6",
+        "491909ea0beb",
         "f6a40a4cd519"
       ],
       "Story: Close the organization / An organization can be purged after 30 days": [
@@ -424,12 +424,12 @@
       "Story: Delete my account / Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers": [
         "b41e9526f5e4",
         "cf8344d48685",
-        "6414b48c7341"
+        "572835c29bfb"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of an open organization": [
         "5ac924261e50",
         "0609483657f4",
-        "1c3bc5f92373"
+        "73fbf5fc72f7"
       ],
       "Story: Delete my account / Deleting an account is recorded in each organization it left": [
         "e3b0c44298fc",
@@ -473,7 +473,7 @@
         "3d4da7b269cb"
       ],
       "Story: Answer a support question / Staff open an organization only in a read-only support view, and every opening is recorded": [
-        "7fe28593170f",
+        "954731219461",
         "7c8815fc6c12",
         "f6a40a4cd519"
       ],
@@ -488,8 +488,8 @@
         "9a139fda8198"
       ],
       "Story: Answer a support question / A dormant organization is closed only after 365 days of inactivity and 30 days of prior notice, then purged with its paid balance refunded": [
-        "efba6e1feb41",
-        "897fc90923bc",
+        "1b006397a45e",
+        "a8e6801aa258",
         "f6a40a4cd519"
       ],
       "## Story: Wire and tool bindings for identity": [
@@ -497,7 +497,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "ad12b094dc9c",
+        "fb5f7a5354a4",
         "678a048cc563"
       ]
     },
@@ -708,7 +708,7 @@
         "eee3b2d56e15"
       ],
       "## Story: Know what everything costs": [
-        "8fdb5e19b741"
+        "e7f4790dde5f"
       ],
       "Story: Know what everything costs / A wallet holds prepaid money, trial credit, the month's spend and its cap": [
         "2eed9f0e3ed2",
@@ -723,20 +723,20 @@
       "Story: Know what everything costs / A machine pays its quoted hourly rate once, taking only the funds available": [
         "769373a5ff55",
         "2c1008f38842",
-        "fac6471472e2"
+        "e20a06dbbc67"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
         "f804e8a43d88",
         "d788e7f5e1f4",
-        "1fa7748f50d5"
+        "9e169f5ef587"
       ],
       "Story: Know what everything costs / A device reading debits only its quoted price and records its provider cost": [
         "25f6355f03a2",
         "84c1a524a776",
-        "1661d0b7d8c3"
+        "9feea6ed5e23"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
-        "372331a43167",
+        "21a7b3f797a2",
         "77796a38e941",
         "7584292c957b"
       ],
@@ -766,7 +766,7 @@
         "7584292c957b"
       ],
       "## Story: Never be surprised by a bill": [
-        "08e0c6c75be0"
+        "50bb5e88abcb"
       ],
       "Story: Never be surprised by a bill / Only an Owner or a Billing member tops up, refunds or changes a cap": [
         "ed40e104e7d7",
@@ -877,14 +877,14 @@
         "bc8583994f94"
       ],
       "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
-        "854ef002896d",
-        "3669d3957de6",
+        "c8af483bfa56",
+        "6ccaadea59c7",
         "7584292c957b"
       ],
       "Story: Try before paying / Free includes ten prompts and two hours of machine builds once": [
         "1467d6b8fa3a",
         "a0510934fa3e",
-        "bd5fa6b8c707"
+        "2b3a27fd675b"
       ],
       "Story: Try before paying / The trial stops when its credit reaches zero or on day 30, whichever comes first": [
         "fd0b2cefd285",
@@ -894,12 +894,12 @@
       "Story: Try before paying / The trial is granted once, never holds more than $5 or lasts more than 30 days, and otherwise only runs down": [
         "58de21832ce3",
         "4bfb38784a7e",
-        "fac6471472e2"
+        "e20a06dbbc67"
       ],
       "Story: Try before paying / A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs": [
         "9368ac4c5b5c",
         "6b68746f7a3e",
-        "bd5fa6b8c707"
+        "2b3a27fd675b"
       ],
       "Story: Try before paying / A builder can use the product on trial credit alone": [
         "e3b0c44298fc",
@@ -915,7 +915,7 @@
         "8416cf47e94a"
       ],
       "Story: Watch each organization's margin / Closing a dormant account happens only after prior notice and refunds the full paid balance": [
-        "c2cd42756224",
+        "4b50e54368e0",
         "333f39328a7e",
         "4e0e37b5af46"
       ],
@@ -1076,7 +1076,7 @@
         "c16c99bd08f0"
       ],
       "Story: Try it on a device I don't own / A run opens a session, using it starts its idle time again, and it ends when the run ends": [
-        "4d165145699b",
+        "919d47327816",
         "9b15f8cd4efd",
         "8a6bb90d2400"
       ],
@@ -1339,7 +1339,7 @@
         "5502b6bcf49c"
       ],
       "Story: Talk to one chat per project / The project chat or the person starts a thread, never an agent, and it starts working with one agent": [
-        "8d4fc68ffecb",
+        "cfea25c45711",
         "e0605a4b04aa",
         "87747c9c7c26"
       ],
@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "51e3321974d5",
+        "5b3d844a72f5",
         "368ca51d403d",
         "39d527e405bc"
       ],
@@ -1605,14 +1605,14 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "1a8e4f3bee39"
+        "34b6abce5a71"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "ac5fc3d4176b",
+        "4b8fd18690fb",
         "b4b51e845809",
         "74a1d395d6ee"
       ],
@@ -2078,8 +2078,8 @@
         "5737ccced01b"
       ],
       "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
-        "310252563792",
-        "08118b148364",
+        "05f940bb6fac",
+        "dd7cb5390606",
         "aeccb9cc8dbd"
       ],
       "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
@@ -2138,7 +2138,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "16370424d8db"
+        "bbc8d2ff691a"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
@@ -2226,7 +2226,7 @@
         "6254e5380e96"
       ],
       "## Story: Connect the agent I already use": [
-        "aa69c2bcd232"
+        "d1e0d07c8f5d"
       ],
       "Story: Connect the agent I already use / The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud": [
         "d5d8f52b8f04",
@@ -2406,8 +2406,8 @@
         "01c6ee728600"
       ],
       "Story: Preview every change / Every push is a new version from its thread, and the newest push is deployed to that thread's preview when its checks pass": [
-        "f3135796511a",
-        "c2446f07c8b8",
+        "597f4e1ca606",
+        "f1899fa73fe8",
         "c112cd34f493"
       ],
       "Story: Preview every change / A pass closes only the request for the branch that passed": [
@@ -2418,17 +2418,17 @@
       "Story: Preview every change / A rebase is a push, and only a rebase clears its thread's Can't merge mark": [
         "ce68510782c2",
         "081b2690096f",
-        "459a028f5357"
+        "39032eb3f827"
       ],
       "Story: Preview every change / Days pass, and a preview was last deployed on a day that has come": [
-        "9d3211c4f1a7",
-        "2797a239b40a",
+        "805b840740c9",
+        "1668154ebf2c",
         "c112cd34f493"
       ],
       "Story: Preview every change / A preview expires seven days after its last deploy, and never sooner": [
         "e3b0c44298fc",
         "d79e0b7a0fc8",
-        "27e4618f0d43"
+        "23fb69a9c416"
       ],
       "Story: Preview every change / Deploying again revives the preview and starts its seven days again": [
         "e3b0c44298fc",
@@ -2436,7 +2436,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "fd7acbb6dd83",
+        "26fe0a5b6192",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2448,7 +2448,7 @@
       "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
         "b27ab470156f",
         "4a2aa28e99ab",
-        "c2c92b07b7a3"
+        "5ebcd310624f"
       ],
       "Story: Preview every change / A member opens a live preview": [
         "e3b0c44298fc",
@@ -2458,7 +2458,7 @@
       "Story: Preview every change / A preview left seven days is expired": [
         "9698f7b1735f",
         "5edee6d55a5a",
-        "3fcf1c0d0452"
+        "8a1104adee09"
       ],
       "Story: Preview every change / A preview nobody deploys to expires": [
         "e3b0c44298fc",
@@ -2468,7 +2468,7 @@
       "Story: Preview every change / Two threads have live previews at once": [
         "e3b0c44298fc",
         "04c3d95e006c",
-        "3fcf1c0d0452"
+        "8a1104adee09"
       ],
       "## Story: Ship to production safely": [
         "3aec3ed1c7d5"
@@ -2741,13 +2741,13 @@
         "c112cd34f493"
       ],
       "Story: Use my own domain / An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee": [
-        "81e7c10d340b",
+        "c9dc3d84a9fd",
         "590283d6954e",
         "a48ae99e414d"
       ],
       "Story: Use my own domain / A certificate that comes due is renewed without anyone asking": [
         "b7b71f135dfd",
-        "6cce9f5f1525",
+        "0934a971a31d",
         "c112cd34f493"
       ],
       "Story: Use my own domain / A domain serves only after its record was seen, and then keeps serving under the name typed until it is removed": [
@@ -2779,10 +2779,10 @@
     },
     "spec/keys/index.md": {
       "@document": [
-        "b7ef1df0d1ee"
+        "638680878fef"
       ],
       "## Story: Redeem a key": [
-        "51a40e8d09ac"
+        "7c8fc690730e"
       ],
       "Story: Redeem a key / A key is a percent key or a free-usage key, with a state, uses left and days left to its end date": [
         "d1fa11319cf0",
@@ -2921,7 +2921,7 @@
         "b5f60a17fc9b"
       ],
       "## Story: Edit the PRD and keep the specs in step": [
-        "2c0b36c650a7"
+        "803f25abaed7"
       ],
       "Story: Edit the PRD and keep the specs in step / A section links to each story that implements it, and each link remembers the versions at which its two ends last agreed": [
         "0e0148187008",
@@ -2948,7 +2948,7 @@
         "8b7079bac79d"
       ],
       "Story: Edit the PRD and keep the specs in step / A mark is cleared by bringing the other side up to date": [
-        "923c55ce4be9",
+        "4185580dedfd",
         "34ec678b2251",
         "381f04d3de5d"
       ],
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "76b2b730db37"
+        "72a24b578660"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "25401ff1bcb1"
+        "ad9ed20ca116"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3162,8 +3162,8 @@
         "f952071a65bb"
       ],
       "Story: Keep my work mine / Closing the organization deletes each of its projects at once, and each is kept 30 days as any deleted project is": [
-        "21e7ede04fe8",
-        "e844a106ce2f",
+        "89d628071bf8",
+        "5142032e4865",
         "efb33f90f2bd"
       ],
       "Story: Keep my work mine / VibeCloud deletes a project whose production stayed stopped for an empty wallet for 30 days, and keeps it 30 days as any deleted project": [
@@ -3172,29 +3172,29 @@
         "efb33f90f2bd"
       ],
       "Story: Keep my work mine / A deleted project's repository, data and mirror setting are kept for 30 days, unchanged until the purge": [
-        "e9c41e2888b2",
-        "100a3fe29009",
-        "9baa2856be02"
+        "f7e4095c5e02",
+        "60644d8b4c99",
+        "3877db774550"
       ],
       "Story: Keep my work mine / An Owner or an Admin restores a deleted project within 30 days, and it comes back whole": [
         "7c930ac7d1f0",
         "1fb9670d8d24",
-        "e8daa0ea6a5f"
+        "3877db774550"
       ],
       "Story: Keep my work mine / Restoring the organization restores each project its closing deleted, whole, and no other": [
         "ac24136ee1e5",
         "ec590ec1a5c4",
-        "fba356a73093"
+        "3918cd88c852"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, and a purged project is gone for ever": [
         "19c1d267088e",
-        "e062c61c4255",
-        "4d6cab22b298"
+        "b0548468dcc9",
+        "3877db774550"
       ],
       "Story: Keep my work mine / A deleted project can come back with its mirror, and one left alone after an export is purged": [
         "e3b0c44298fc",
         "2c25b833696a",
-        "e789749704d9"
+        "858bf19b2d63"
       ],
       "Story: Keep my work mine / A project VibeCloud deleted for an empty wallet can be restored, and waits for a top-up to serve again": [
         "e3b0c44298fc",
@@ -3206,7 +3206,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "2cd38f9a4a1d",
+        "c4a34020c2ec",
         "678a048cc563"
       ]
     },
@@ -3567,62 +3567,62 @@
       "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
         "b81cd326ef3f",
         "22cc2623c836",
-        "7b4ee6c71bf3"
+        "6fcf56a315b1"
       ],
       "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
         "15f4af3f5c54",
         "7c4ae0e614e9",
-        "0ebcac82cab8"
+        "824394c41e5b"
       ],
       "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "46dcdfe8a56b",
         "4bbc0257dc7f",
-        "4901a8d26fea"
+        "ddef0613e44d"
       ],
       "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
         "52613df97af0",
         "20ce4ed4d10d",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "f8d7f23dffa5",
-        "101502db7aa0"
+        "4e55822a71dd"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "891954cadb99"
+        "72dccda0ad66"
       ],
       "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
         "3fec10d673e0",
         "d2766f3fa9fb",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "d301ef169518",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "891954cadb99"
+        "72dccda0ad66"
       ],
       "## Story: Pay once for what was used": [
         "4b0f056bdde4"
@@ -3630,47 +3630,47 @@
       "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
         "a8af5dcfb9fc",
         "d7bb0700dc94",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "6ba4d1e7a9ec",
-        "3c6005b13d0c"
+        "e25166bb5b71"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "7d3f84b15db3"
+        "110f5a5f8a33"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",
         "088aca0256de",
-        "7d3f84b15db3"
+        "110f5a5f8a33"
       ],
       "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
         "6468f694549c",
         "9e4910aea822",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
         "df476ca3291b",
         "fe38d26b3718",
-        "7d3f84b15db3"
+        "110f5a5f8a33"
       ],
       "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
         "7b358824633c",
         "cf70062ec7b4",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ],
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "461b5f9f2ac9"
+        "a3fcb6b1aaaa"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "5ce8a996daff",
-        "bc5486359dfb"
+        "d9d5f4311d4c"
       ]
     }
   },

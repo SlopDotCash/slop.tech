@@ -849,9 +849,19 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     }
   });
 
-  it(`run, exec, status, and logs stream container output and surface forwarded dev URLs (spec/containers/index.md, "Story: Start working in seconds")`, async () => {
+  it(`Show project checks, report unavailable logs, and stream output and forwarded URLs on servers that support them (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/containers/index.md, "Story: Start working in seconds"; spec/checks/index.md, "Story: Check every change")`, async () => {
     const configDir = makeTempDir("run-cfg");
     const cwd = makeTempDir("run-cwd");
+    const org = ids.make("OrgId");
+    const project = ids.make("ProjectId");
+    const key = checksRunKey("refs/heads/main", "a".repeat(40));
+    const checks = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"];
+    const requests: unknown[] = [];
+    let streaming = false;
+    let trigger = "Push";
+    let revision: { runKey: string; ref: string; sha: string } | undefined;
+    let checkResult = "Running";
+    let position = 7;
     const finish = Promise.withResolvers<void>();
     const started = { type: "started", commandId: "build-1" };
     const exit = { type: "exit", exitCode: 0, success: true };
@@ -920,15 +930,20 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         }));
         return;
       }
-      if (tool === "containers_readPool") {
+      if (tool === "checks_readChecks") {
+        requests.push(input);
+        if (streaming) {
+          res.writeHead(200, { "content-type": "application/x-ndjson" }).end(`${JSON.stringify({ type: "stdout", data: "[check] all green\n" })}\n${JSON.stringify({ type: "exit", exitCode: 0 })}\n`);
+          return;
+        }
+        const stages = checks.map((stage, i) => ({
+          stage, index: i + 1, displayName: stage === "Preview" ? "Deploy preview" : stage,
+          status: i < position ? "passed" : i === position && trigger !== "NotArrived" ? checkResult.toLowerCase() : "pending",
+        }));
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
           kind: "done",
-          value: { running: 1, paused: false, org: "acme" },
+          value: { run: { trigger, result: checkResult, position }, revision, nextStage: checks[position] ?? "Preview", stages },
         }));
-        return;
-      }
-      if (tool === "checks_readChecks") {
-        res.writeHead(200, { "content-type": "application/x-ndjson" }).end(`${JSON.stringify({ type: "stdout", data: "[check] all green\n" })}\n${JSON.stringify({ type: "exit", exitCode: 0 })}\n`);
         return;
       }
       res.writeHead(404).end();
@@ -976,13 +991,78 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(execRes.code).toBe(0);
       expect(execRes.stdout).toContain("node v26.13.0");
 
-      const statusRes = await execCli(["status", "--org", "acme", "--json"], { cwd, configDir });
+      const options = { cwd, configDir };
+      const target = ["--org", org, "--project", project];
+      expect((await execCli(["status"], options)).stderr).toContain("--project");
+      const statusRes = await execCli(["status", ...target, "--json"], options);
       expect(statusRes.code).toBe(0);
-      expect((JSON.parse(statusRes.stdout) as { running: number }).running).toBe(1);
-
+      expect(JSON.parse(statusRes.stdout)).toMatchObject({ kind: "checks", org, project, result: "Running", running: 1, nextStage: "Tests" });
+      expect(requests).toEqual([{ org, project }]);
+      checkResult = "Failed";
+      const failed = await execCli(["status", ...target, "--run", key], options);
+      expect(failed.stdout).toContain("Checks: Failed");
+      expect(failed.stdout).toContain("Tests: failed");
+      expect(failed.stdout).toContain("Revision unavailable.");
+      expect(failed.stdout).not.toContain(key);
+      expect(requests.at(-1)).toEqual({ org, project, key });
+      checkResult = "Cancelled";
+      expect((await execCli(["status", ...target], options)).stdout).toContain("Tests: cancelled");
+      checkResult = "Passed";
+      expect((await execCli(["status", ...target], options)).code).toBe(1);
+      position = 10;
+      expect((await execCli(["status", ...target], options)).stdout).toContain("Deploy preview: passed");
+      const ref = `refs/heads/thread/${ids.make("ThreadId")}`;
+      const sha = "b".repeat(40);
+      revision = { runKey: checksRunKey(ref, sha), ref, sha };
+      const latest = await execCli(["status", ...target], options);
+      expect(latest.stdout).toContain("Latest project run (Push)");
+      expect(latest.stdout).toContain(revision.runKey);
+      expect(latest.stdout).not.toContain("main");
+      const latestJson = await execCli(["status", ...target, "--json"], options);
+      expect(JSON.parse(latestJson.stdout)).toMatchObject({ scope: "latest-project", trigger: "Push", result: "Passed", revision });
+      expect((await execCli(["status", ...target, "--run", key], options)).code).toBe(1);
+      revision = { runKey: key, ref, sha };
+      expect((await execCli(["status", ...target], options)).code).toBe(1);
+      revision = { runKey: key, ref: "refs/heads/main", sha: "a".repeat(40) };
+      expect((await execCli(["status", ...target], options)).code).toBe(1);
+      trigger = "Merge";
+      checkResult = "Failed";
+      position = 7;
+      const pinned = await execCli(["status", ...target, "--run", key], options);
+      expect(pinned.stdout).toContain("Pinned run (Merge)");
+      expect(pinned.stdout).toContain(key);
+      expect(pinned.stdout).toContain("Checks: Failed");
+      revision = undefined;
+      position = 0;
+      checkResult = "Running";
+      trigger = "NotArrived";
+      const empty = await execCli(["status", ...target], options);
+      expect(empty.stdout).toBe("No checks reported yet.\n");
+      const none = await execCli(["status", ...target, "--json"], options);
+      expect(JSON.parse(none.stdout)).toMatchObject({ result: "NotArrived", running: 0 });
+      const unavailable = await execCli(["logs", ...target, "--run", key, "--tail", "50"], options);
+      expect(unavailable).toMatchObject({ code: 1, stdout: "" });
+      expect(unavailable.stderr).toContain("slop status");
+      expect(requests.at(-1)).toEqual({ org, project, key, tail: 50 });
+      const logsJson = await execCli(["logs", ...target, "--json"], options);
+      expect(logsJson.code).toBe(1);
+      const failure: unknown = JSON.parse(logsJson.stdout);
+      expect(failure).toMatchObject({ ok: false });
+      expect(failure).toHaveProperty("error", expect.stringContaining("slop status"));
+      saveSession({
+        controlUrl: server.url, accessToken: "vc_run_tok", tokenType: "Bearer",
+        computer: { name: "Laptop", id: ids.make("ComputerId"), pairedAt: "2026-12-16T12:00:00Z", target: { org, project, thread: ids.make("ThreadId") } },
+      }, configDir);
+      const previous = requests.length;
+      for (const args of [["status", "--org", ids.make("OrgId")], ["status", "--run"], ["logs", "--tail", "0"], ["logs", "--container", "wrong"]]) {
+        expect((await execCli(args, options)).code).toBe(1);
+      }
+      expect(requests).toHaveLength(previous);
+      streaming = true;
       const logsRes = await execCli(["logs", "--tail", "50"], { cwd, configDir });
       expect(logsRes.code).toBe(0);
       expect(logsRes.stdout).toContain("[check] all green");
+      expect(requests.at(-1)).toEqual({ org, project, tail: 50 });
     } finally {
       finish.resolve();
       await server.close();

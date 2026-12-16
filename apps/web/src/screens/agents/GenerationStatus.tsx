@@ -28,7 +28,7 @@ export function GenerationStatus({ where, compact, whenCovered }: { readonly whe
     included: "Surplus generation uses your shared points.",
     approvalRequired: owner ? "Review and approve your builder seat in Billing." : "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A paid subscription is required to generate apps.",
-    paused: "Generation is paused for this workspace.",
+    paused: "Generation is paused for you in this workspace. Check your access or try again later.",
   }
   const covered = status === "trial" || status === "included"
   const review = !covered && status !== "checking"

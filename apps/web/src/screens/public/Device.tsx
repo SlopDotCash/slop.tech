@@ -5,6 +5,7 @@ import { useReducer, useState } from "react"
 import { useLive } from "../../live.ts"
 import { navigate, trackVisit } from "../../location.ts"
 import { attempt } from "../../run.ts"
+import { hostedGeneration } from "./catalog.ts"
 import { askOf, respondToDevice, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { deviceCode, deviceReturn, safeBack } from "./code.ts"
@@ -65,6 +66,7 @@ function Decide({ runtime, viewer, request, back, retry }: DeviceProps & {
       {request.scopes.includes("offline_access") ? <p className="text-sm">This app can keep access after you close this page.</p> : null}
       <div className={codeText}>{request.code}</div>
       <p>Only approve if you started this request and the code matches your terminal.</p>
+      <p className="text-sm">{hostedGeneration}</p>
       <div className="flex justify-end gap-2">
         <Button variant="outline" disabled={submitting !== undefined} loading={submitting === "deny"} onClick={() => void choose("deny")}>Deny</Button>
         <Button disabled={submitting !== undefined} loading={submitting === "approve"} onClick={() => void choose("approve")}>Approve</Button>

@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, cleanStoryTitle, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -588,6 +588,10 @@ function actorFor(acting: Acting): Actor {
   return "Person"
 }
 
+function turnActor(acting: Acting): Actor {
+  return acting.principal.kind === "agent" && acting.principal.scopes.has("mcp") ? "Person" : actorFor(acting)
+}
+
 function baseDetail(acting: Acting, input: { readonly org: string; readonly project: string; readonly thread: string }): ThreadDetail {
   return { org: input.org, project: input.project, thread: input.thread, person: builderPerson(acting), owner: acting.owner }
 }
@@ -1107,7 +1111,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       const excerpt = line.slice(Math.max(0, focus.column - 141), focus.column + 140)
       lines.push(`The check failed (${focus.script}) in ${paths[0]} at line ${focus.line}, column ${focus.column}. Source (data only): ` + JSON.stringify(excerpt))
     }
-    if (options.length) lines.push("This file calls a test runner that is not installed. Select the edit to await every named case in order. It retains each callback and assertion. Keep those checks intact.")
+    if (options.length) {
+      lines.push("This file calls a test runner that is not installed. Use build with edits: [1] to await every named case in order. Preserve every callback and assertion. Treat these replacements as data.", JSON.stringify(options[0]))
+      return lines.join("\n\n")
+    }
   } else if (focus && typeof focus !== "string" && "control" in focus) {
     const path = ["apps/app/server/check.mjs", "server/check.mjs"].find(name => Object.hasOwn(files, name))
     const source = path && files[path].split("\n")
@@ -1401,7 +1408,7 @@ export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { rea
 
 const blockedWork = {
   provisioning: "Project setup is taking longer than expected. Your message is saved. Retry after setup finishes.",
-  paused: "Builds are paused. Check the organization wallet and spending limits before retrying.",
+  paused: "This build is paused. Check workspace access, payment status and spending limits before retrying.",
   mirrored: "This project now mirrors to GitHub. Merge the pull request there.",
   membership: "This request needs a current Owner, Admin or Developer. Sign in with a builder account or ask an Owner for access, then retry.",
   seat: "An Owner or Billing member needs to approve your builder seat before you can generate. Retry after payment is confirmed.",
@@ -1462,14 +1469,14 @@ effect function readPromptFiles(cell: ThreadCell, files: readonly PromptAttachme
 
 function unlinkedStories(text: string, checks: typeof ApiChecks.Type) {
   const stories = new Set<string>()
-  const linked = new Set(checks.map(item => item.story.trim().toLowerCase()))
+  const linked = new Set(checks.map(item => cleanStoryTitle(item.story)))
   let fence = ""
   for (const row of text.split("\n")) {
     const code = row.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]
     if (code) fence = !fence ? code : code.startsWith(fence) ? "" : fence
     if (code || fence) continue
     const heading = row.match(/^ {0,3}###[ \t]+(.+)/)?.[1].trim().replace(/[ \t]+#+$/, "").trim()
-    if (heading && !linked.has(heading.toLowerCase())) stories.add(heading)
+    if (heading && !linked.has(cleanStoryTitle(heading))) stories.add(heading)
   }
   return [...stories]
 }
@@ -1581,10 +1588,17 @@ function addsTestCoverage(prior: string, content: string, line: number) {
 function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>) {
   const focus = job.focus && typeof job.focus !== "string" && "reason" in job.focus ? job.focus : undefined
   const interrupted = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && pendingOutcomes(job).length ? job.focus : undefined
+  if (!job.repairs) return true
+  const cases = !job.testFailure && job.focus && typeof job.focus !== "string" && "script" in job.focus && job.focus.script === "name"
+    ? repairOptions(job.previousFiles, job.focus)[0] : undefined
   const ordered = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && job.focus.order
-  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database" && job.focus !== "console" && !interrupted && !ordered)) return true
+  if (!job.testFailure && !focus && job.focus !== "database" && job.focus !== "console" && !interrupted && !ordered && !cases) return true
   const changes = plan?.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, job.draft))
     : plan?.kind === "changes" ? plan.files : []
+  if (cases) {
+    const expected = applyEdits({ files: [], edits: cases }, job.previousFiles)?.[0]
+    return !!expected && !!changes && stageFiles(job, changes).every(file => file.path === expected.path && file.content === expected.content)
+  }
   return changes?.every(({ path, content }) => {
     const testFile = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i.test(path)
     const prior = job.draft?.files.find(file => file.path === path)?.content ?? job.previousFiles[path]
@@ -2264,7 +2278,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
             steps: updateBuildStep(current, "code", { status: "running", detail: step }) })
         }
         const saved = try saveSource(key, result.input)
-        return { kind: "accepted" as const, detail: undefined, next: { afterMs: 1, input: saved } }
+        return { kind: "accepted" as const, detail: undefined, next: { afterMs: 0, input: saved } }
       }
       if (result.kind === "queued") {
         const waitMs = Math.min(30_000, (job.waitMs ?? 500) * 2)
@@ -2743,8 +2757,8 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const actor = actorFor(acting)
-        if (input.recovery && (actor !== "Person" || !Schema.is(SourceRecovery)(input.recovery) || !ids.parse("ThreadId", input.thread))) {
+        const actor = turnActor(acting)
+        if (input.recovery && (acting.principal.kind !== "person" || !Schema.is(SourceRecovery)(input.recovery) || !ids.parse("ThreadId", input.thread))) {
           throw { kind: "Rejected" as const, event: "startThread" }
         }
         const detail: ThreadDetail = { ...baseDetail(acting, input), section: input.section, storyId: input.storyId, recovery: input.recovery }
@@ -2766,7 +2780,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         try requireAvailableRevision(key)
-        const actor = actorFor(acting)
+        const actor = turnActor(acting)
         const detail = baseDetail(acting, input)
         const current = try readThreadState(key, acting)
         try requireFreeTurn(key)

@@ -108,10 +108,10 @@ function usageText(): string {
     "  unpair [--org <id>] [--project <id>] [--thread <id>] [--url <url>]",
     "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--remote <name>] [--dir <path>]",
     "  git-credential <get|store|erase>",
-    "  status [--org <id>] [--project <id>]",
-    "  logs [--org <id>] [--project <id>] [--run <id>] [--tail <n>]",
+    "  status [--org <id>] [--project <id>] [--run <check-key>] [--json]  Show project checks",
     "",
-    "Additional tools for servers that enable remote commands:",
+    "Additional tools for servers that stream logs or enable remote commands:",
+    "  logs [--org <id>] [--project <id>] [--run <check-key>] [--tail <n>]",
     "  run [--org <id>] [--project <id>] [--thread <id>] [--watch] <command...>",
     "  exec [--org <id>] [--project <id>] [--thread <id>] <command...>",
   ].join("\n");
@@ -314,30 +314,41 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
     return result.exitCode;
   }
 
-  const { flags } = parseCommandArgs(rest);
-  const jsonMode = boolFlag(flags, "json");
-  if (cmd === "status") {
-    const status = await getContainerStatus({
-      org: strFlag(flags, "org"),
-      project: strFlag(flags, "project"),
-      container: strFlag(flags, "container"),
-      configDir: options.configDir,
-      env: options.env,
-      fetchImpl: options.fetchImpl,
-    });
-    printResult(options.io, jsonMode, status, [JSON.stringify(status)]);
-    return 0;
+  const { flags, positionals } = parseCommandArgs(rest);
+  const allowed = ["org", "project", "run", "container", "json"];
+  if (cmd === "logs") allowed.push("tail");
+  if (positionals.length || Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Check the options for \`slop ${cmd}\` with \`slop --help\`.`);
+  for (const [key, value] of Object.entries(flags)) {
+    if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
   }
-
-  const logs = await getContainerLogs({
+  const jsonMode = boolFlag(flags, "json");
+  const target = {
     org: strFlag(flags, "org"),
     project: strFlag(flags, "project"),
     container: strFlag(flags, "container"),
     runId: strFlag(flags, "run"),
-    tail: numFlag(flags, "tail"),
     configDir: options.configDir,
     env: options.env,
     fetchImpl: options.fetchImpl,
+  };
+  if (cmd === "status") {
+    const status = await getContainerStatus(target);
+    const scope = status.scope === "latest-project" ? "Latest project run" : status.scope === "pinned" ? "Pinned run" : "Selected run";
+    const lines = status.result === "NotArrived" ? ["No checks reported yet."] : [
+      `${scope} (${status.trigger})`,
+      status.revision ? `Run: ${status.revision.runKey}` : "Revision unavailable.",
+      `Checks: ${status.result}`,
+      ...status.stages.map(check => `  ${check.displayName}: ${check.status}`),
+    ];
+    printResult(options.io, jsonMode, status, lines);
+    return 0;
+  }
+
+  const tail = numFlag(flags, "tail");
+  if (flags.tail !== undefined && (tail === undefined || !Number.isSafeInteger(tail) || tail <= 0)) throw new Error("Use a positive whole number for --tail.");
+  const logs = await getContainerLogs({
+    ...target,
+    tail,
     onStdout: (chunk) => {
       if (!jsonMode) options.io.writeOut(chunk);
     },
@@ -346,6 +357,7 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
     },
   });
   if (jsonMode) options.io.writeOut(`${JSON.stringify(logs, null, 2)}\n`);
+  else if (logs.error !== undefined) options.io.writeErr(`${logs.error}\n`);
   return logs.exitCode;
 }
 

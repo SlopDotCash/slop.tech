@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
-import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
+import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
@@ -286,7 +286,8 @@ function readStoryPlan(input: unknown): ParsedCodePlan | undefined {
   const draft = Option.getOrUndefined(Schema.decodeUnknownOption(StoryPlan)(input, strict))
   if (!draft) return
   const stories = draft.sections.flatMap(section => section.stories)
-  const titles = new Set(stories.map(item => item.title.trim().toLowerCase()))
+  const titles = new Set(stories.map(item => cleanStoryTitle(item.title).toLowerCase()))
+  if (titles.has("")) return
   const lines: string[] = []
   for (const section of draft.sections) {
     lines.push("## " + section.heading.trim())

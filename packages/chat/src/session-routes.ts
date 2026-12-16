@@ -24,11 +24,14 @@ export interface SessionRoute {
 export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = []) {
   if (!firstWorker) return
   const names = [...new Set(checks.map(check => check.method + " " + check.path))]
-  const shapes = names.map(name => name.replace(/:[A-Za-z]\w*/g, ":"))
-  const distinct = new Set(shapes).size === names.length && names.every(name => {
-    const params = name.match(/:[A-Za-z]\w*/g) ?? []
-    return new Set(params).size === params.length
+  const patterns = names.map(name => {
+    const parts = name.split("/")
+    return { parts, params: parts.filter(part => part.startsWith(":")) }
   })
+  const distinct = patterns.every(({ parts, params }, i) =>
+    new Set(params).size === params.length && !patterns.some((other, j) =>
+      j < i && other.parts.length === parts.length && other.params.length === params.length &&
+      parts.every((part, k) => part === other.parts[k] || part.startsWith(":") || other.parts[k].startsWith(":"))))
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   if (!offerSessionRoutes(firstWorker, shared, restricted, names.length, distinct)) return
   return names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({

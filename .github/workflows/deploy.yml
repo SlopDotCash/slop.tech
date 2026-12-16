@@ -77,10 +77,16 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Identify the Studio inputs used by CI
+        id: store
+        shell: bash
+        run: |
+          tree=$(git ls-files --stage -z -- . ':(exclude)design-first/**' | git hash-object --stdin)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         with:
           path: ${{ env.TURBO_CACHE_DIR }}
-          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ env.DEPLOY_SHA }}
+          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ steps.store.outputs.tree }}
       - run: pnpm all build
       - name: Confirm staging still serves this revision and all three examples
         if: env.DEPLOY_STAGE == 'production'

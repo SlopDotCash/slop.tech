@@ -3,7 +3,7 @@ import {
   CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
 import type {
-  BuildOwner, CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, ThreadId, ToolError,
+  BuildOwner, CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SqlDriver, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
@@ -97,13 +97,27 @@ effect function readSection(key: InstanceKey) {
   return { ...sectionSnapshotOf(row?.state ?? Prd.initial), body: row?.body ?? "", title: row?.title ?? key, handoffs: row?.handoffs ?? [] }
 }
 
+function indexHandoffs(store: SqlDriver) {
+  const [indexed] = store.rows("select 1 from row where area = 'prd' and kind = 'thread' and id = ''")
+  if (!indexed) {
+    store.run(`insert or ignore into row (area, kind, id, body)
+      select 'prd', 'thread', json_extract(h.value, '$.thread'), '{}'
+      from row t, json_each(t.body, '$.handoffs') h
+      where t.area = 'prd' and t.kind = 'text' and json_type(h.value, '$.thread') = 'text'`)
+    store.run("insert or ignore into row (area, kind, id, body) values ('prd', 'thread', '', '{}')")
+  }
+}
+
 const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
   load: baseLens.load,
   write: (key, accepted, detail) => effect {
     try baseLens.write(key, accepted, undefined)
     const store = try CellStore
-    if (!accepted.written) store.run("delete from row where area = 'prd' and kind = 'text' and id = ?", key)
-    else if (detail?.text) store.run(
+    if (detail?.sent) store.run("insert into row (area, kind, id, body) values ('prd', 'thread', ?, '{}')", detail.sent.thread)
+    if (!accepted.written) {
+      indexHandoffs(store)
+      store.run("delete from row where area = 'prd' and kind = 'text' and id = ?", key)
+    } else if (detail?.text) store.run(
       "insert into row (area, kind, id, body) values ('prd', 'text', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
       key, JSON.stringify(detail.text),
     )
@@ -123,7 +137,7 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
         stories: state.stories.map((story) => {
           const active = handoffs.find((sent) => sent.id === story && sent.version === state.prdVersion && Prd.canCatchUpStory(state, story))
           return {
-            ...versioned(story), spec: id, title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
+            ...versioned(story), title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
             ...(active ? { thread: active.thread } : {}),
           }
         }),
@@ -252,10 +266,15 @@ const prdTools = bindTools(
     sendToAgent: {
       at: sectionAt,
       run: (acting, input, send) => effect {
+        const thread = input.thread === undefined ? ids.make("ThreadId") : ids.parse("ThreadId", input.thread)
+        if (!thread) throw { kind: "NotAnInput", issues: "Provide a valid thread ID or omit it to start a new thread." } satisfies ToolError
         const key = input.section as InstanceKey
         const current = try readSection(key)
-        const thread = ids.parse("ThreadId", input.thread) ?? ids.make("ThreadId")
-        if (current.handoffs.some((sent) => sent.thread === thread)) {
+        const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+        if (!store) throw { kind: "Rejected", event: "sendToAgent" } satisfies ToolError
+        indexHandoffs(store)
+        const [used] = store.rows("select 1 from row where area = 'prd' and kind = 'thread' and id = ?", thread)
+        if (used) {
           throw { kind: "NotAnInput", issues: "This thread already has a request. Start a new thread for the updated section." } satisfies ToolError
         }
         const sent = { id: input.id, thread, version: current.state.prdVersion }

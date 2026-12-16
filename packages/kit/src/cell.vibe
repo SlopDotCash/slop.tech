@@ -575,6 +575,7 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): CellRe
       return c.includeAcceptance ? { ...restored, acceptance: { at: done.at, via: saved.value.via } } : restored
     }
   }
+  if (c.refuseNew) return try fail(c.refuseNew)
   const approval = bound.instance.stepUp === "Passkey" ? try stepUp(r, c, key, asked) : undefined
   if (approval !== undefined && approval.kind === "refused") return approval
   const store = try CellStore
@@ -706,7 +707,7 @@ effect function measure(clock: NonNullable<AnyHost["clock"]>, area: string, key:
         }
       }
       return count
-    }, event, store)
+    }, event, store, key)
     if (plan.next !== undefined) next = Math.min(next, plan.next)
     return { events: plan.events, cursors, until, ending, next: Number.isFinite(next) ? next : undefined }
   }
@@ -906,7 +907,7 @@ effect function onJobDone(r: Run, c: Extract<Command, { kind: "jobDone" }>) {
         : (step(r, host, target.key, event, by, cause, detail, false) |> Effect.map(%, () => undefined)) catch (error) => error
       if (why !== undefined) try note("refused", `${row.id}:${i}`, { job: target.job, event: typeOf(raw), why })
     }
-    if (next && Number.isSafeInteger(next.afterMs) && next.afterMs > 0) {
+    if (next && Number.isSafeInteger(next.afterMs) && next.afterMs >= 0) {
       try run("update outbox set target = ?, due = ?, attempts = 0 where id = ?", toJson({ ...target, input: next.input }), r.now + next.afterMs, row.id)
       return ack
     }

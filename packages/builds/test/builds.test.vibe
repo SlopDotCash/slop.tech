@@ -5,10 +5,10 @@ import {
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type SqlDriver, type WireInstance, type UsageReading, type UsageSink,
 } from "@vc/kit"
 import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
-import { makeP8Key, playServiceAccount, startTwins } from "@vc/twins"
+import { makeP8Key, playServiceAccount, startTwins, Twins } from "@vc/twins"
 import * as oracle from "../gen/builds.ts"
 import type { Event, StoreTarget } from "../gen/builds.ts"
-import { buildsWithSource, buildsVault, nativeArtifact, clearBuildsWebhookSecrets, hmacSha256Hex, makeBuildsProviders, type NativeBuildConfig } from "../src/index.ts"
+import { buildsWithSource, buildsVault, nativeArtifact, clearBuildsWebhookSecrets, deviceHostConfigured, hmacSha256Hex, makeBuildsProviders, type NativeBuildConfig } from "../src/index.ts"
 import { personActing } from "./builds.auth.ts"
 import { driver } from "./drivers/builds.ts"
 
@@ -248,10 +248,15 @@ const native: NativeBuildConfig = {
 }
 const builds = buildsWithSource(native)
 
-function meteredBuilds(admit?: NativeBuildConfig["admit"]) {
+effect function meteredBuilds(admit?: NativeBuildConfig["admit"]) {
+  const { endpoints } = try Twins
   const readings: UsageReading[] = []
   const usage: UsageSink = (reading) => Effect.sync(() => { readings.push(reading) })
-  return { area: buildsWithSource({ ...native, usage, admit }), readings }
+  const area = buildsWithSource({
+    ...native, usage, admit,
+    deviceConfigured: (target) => deviceHostConfigured(endpoints, twinWebhookSecrets.RUNNERS_API_TOKEN, target),
+  })
+  return { area, readings }
 }
 
 function fileFor(org: OrgId, project: ProjectId, purpose: "preview" | "store", key = "") {
@@ -273,7 +278,7 @@ const twinWebhookSecrets = {
 it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey submission, rejection/release, and TestFlight testers (spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Manage store testers")`, () => effect {
   buildsVault.reset()
   provide startTwins(["appstore", "runners", "clock"]) {
-    const { area, readings } = meteredBuilds()
+    const { area, readings } = try meteredBuilds()
     const cells = try inCells([area], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -363,7 +368,7 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
   buildsVault.reset()
   provide startTwins(["play", "runners", "clock"]) {
     let admit: NonNullable<NativeBuildConfig["admit"]> = () => Effect.succeed(true)
-    const { area: android, readings } = meteredBuilds((...args) => admit(...args))
+    const { area: android, readings } = try meteredBuilds((...args) => admit(...args))
     const cells = try inCells([android, billingStub, identityStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -525,7 +530,10 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     try same(state.build, "Built")
   }
   provide startTwins(["devices", "runners", "clock"]) {
-    const cells = try inCells([builds, billingStub], { secrets: twinWebhookSecrets })
+    const token = twinWebhookSecrets.RUNNERS_API_TOKEN
+    let hosts = { runners: "", devices: "" }
+    const area = buildsWithSource({ ...native, deviceConfigured: (target) => deviceHostConfigured(hosts, token, target) })
+    const cells = try inCells([area, billingStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const acting = personActing(org)
@@ -534,6 +542,25 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const orgRef: CellRef = { kind: "org", org }
 
     try windowsBuild(cells, acting, project)
+    const info = try transport.tool("builds_readTarget", { org, project }, ids.make("IdemKey"))
+    const disabled = try Schema.decodeUnknownEffect(Schema.Struct({
+      deviceConfigured: Schema.Boolean, deviceAvailable: Schema.Boolean,
+    }))(info.kind === "done" ? info.value : undefined)
+    try same(disabled, { deviceConfigured: false, deviceAvailable: false })
+    const blocked = try Effect.result(transport.tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey")))
+    try same(Result.isFailure(blocked) ? blocked.failure.kind : blocked.success.kind, "NotAnInput")
+    const unchanged = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
+    try same([unchanged.device, unchanged.opened, unchanged.billed], ["NoDevice", 0, 0])
+
+    hosts = { runners: JSON.stringify({ windows: cells.endpoints.runners, linux: cells.endpoints.runners }), devices: "" }
+    try same([
+      deviceHostConfigured(hosts, token, "Windows"), deviceHostConfigured(hosts, token, "Ios"),
+      deviceHostConfigured(hosts, token, "Web"), deviceHostConfigured(hosts, token, "WebApp"),
+      deviceHostConfigured(cells.endpoints, " ", "Web"),
+      deviceHostConfigured({ ...hosts, devices: "http://device.example" }, token, "Web"),
+    ], [true, false, false, false, false, false])
+    hosts = cells.endpoints
+    try same(deviceHostConfigured(hosts, token, "Web"), true)
     try transport.tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
     const sessionId = buildsVault.view(org, project, "").activeDeviceSessionId ?? ""
     const firstLive = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
@@ -622,7 +649,8 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     }
   }
   provide startTwins(["clock", "runners"]) {
-    const cells = try inCells([builds, billingStub], { secrets: twinWebhookSecrets })
+    const { area } = try meteredBuilds()
+    const cells = try inCells([area, billingStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const acting = personActing(org)
@@ -694,7 +722,7 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
 it.live(`Signed desktop builds pin verified packages through preview, store approval and direct download (spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Submitting for review waits for a person's approval")`, () => effect {
   buildsVault.reset()
   provide startTwins(["runners", "devices", "r2", "clock"]) {
-    const { area, readings } = meteredBuilds()
+    const { area, readings } = try meteredBuilds()
     const projects = new Map<ProjectId, SqlDriver>()
     const cells = try inCells([area], {
       secrets: twinWebhookSecrets,

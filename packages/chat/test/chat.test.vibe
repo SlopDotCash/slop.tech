@@ -5,6 +5,7 @@ import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, 
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { verifySessionWorker } from "./session-worker.fixture.ts"
+import { sessionRoutes } from "../src/session-routes.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   ChatProviders,
@@ -1820,9 +1821,14 @@ export default function App() {
       runKey: caseKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
       focus: { script: "name", line: 3, column: 3 },
     }, 44)
-    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Run both cases in sequence without relying on a test framework.", edits: [1],
-    } })
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "write", input: {
+        files: [{ path: checkPath, content: cases.slice(0, cases.indexOf('  it("Indoor plants appear"')) + "}" }],
+      } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Run both cases in sequence without relying on a test framework.", edits: [1],
+      } },
+    )
     try runtime.command({ kind: "signal", signal: { ...absent, cause: { cell: from, area: "checks", key: caseKey, seq: 44 } } })
     try fresh.cells.deliverAll()
     const repaired = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
@@ -1831,6 +1837,8 @@ export default function App() {
     const promptsAfterRepair = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const caseReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(promptsAfterRepair.json)
     const offer = caseReview.messages.at(-1)?.prompt ?? ""
+    try check(offer.includes("That whole batch was discarded") && offer.includes("Indoor plants appear"),
+      "a failed standalone check cannot be repaired by dropping a named case")
     try check(offer.includes("server/check.mjs at line 3, column 3") && !offer.includes("const handleLoad"),
       "start with the failed standalone check and keep unrelated code available through inspect")
   }
@@ -1841,8 +1849,9 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     const worker = "server/index.mjs"
     const submitReview = { kind: "tool_use", name: "build", input: { summary: "Check the catalog." } }
     const garden = try editorSession()
+    try garden.cells.freezeClock(garden.cells.clockNow())
     const planText = [
-      "## Shared plants", "### List plants", "Show all saved plants.", "### Add a plant", "Reject blank names.",
+      "## Shared plants", "### Story: [List plants](#plants)", "Show all saved plants.", "### Add a plant", "Reject blank names.",
       "### Join", "Keep each member signed in.", "### Delete my plant", "Only I can delete my entries.",
       "### Sign out", "Forget only my session.", "### Mobile layout", "Use one column.", "```", "### Example heading", "```",
     ].join("\n")
@@ -1868,6 +1877,14 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     try garden.cells.deliverAll()
     const proposal = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", review, ids.make("IdemKey")), "review all actions together")
     try same([proposal.buildState.requirements, proposal.buildState.apiChecks], [planText, [...firstChecks, ...addedChecks]])
+    const checkedRoutes = proposal.buildState.apiChecks ?? []
+    const more = (path: string) => sessionRoutes(true, true, [...checkedRoutes, {
+      story: "Delete a reserved plant", method: "DELETE", path, status: 403,
+    }])
+    try same(more("/api/:group/current"), undefined)
+    try same(more("/api/plants/:plant"), undefined)
+    const ordered = more("/api/plants/current")?.filter(route => route.name.startsWith("DELETE "))
+    try same(ordered?.map(route => route.name), ["DELETE /api/plants/current", "DELETE /api/plants/:id"])
     try same(try head(garden.repo, "thread/" + review.thread), undefined)
     const handlers = {
       "POST /api/leave": { access: "member", javascriptBody: "return signOut()" },
@@ -1875,7 +1892,7 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
 return signIn(row.id, row)` },
       "GET /api/session": { access: "member", javascriptBody: `return json({ id: userId })` },
       "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name\\nFROM plants ORDER BY id"))` },
-      "POST /api/plants": { access: "member", javascriptBody: `if (!body.name?.trim()) return empty(400)
+      "POST /api/plants": { access: "member", javascriptBody: `if (typeof body.name !== "string" || !body.name.trim()) return empty(400)
 return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id, name", body.name.trim(), userId), 201)` },
       "DELETE /api/plants/:id": { access: "member", javascriptBody: `const removed = await run("DELETE FROM plants WHERE id = ? AND owner = ?", params.id, userId)
 return empty(removed.changes ? 204 : 403)` },
@@ -1968,6 +1985,12 @@ export default async function check(request, site) {
     const planFor = (title: string) => ({ kind: "tool_use" as const, name: "plan", input: {
       dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories: [listing, { ...addition, title }, deleteOwn] }],
     } })
+    const ambiguous = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm, planFor("Story: `List plants`"), planFor("Story:"))
+    try done(try garden.transport.tool("chat_startThread", { ...ambiguous, prompt: "Plan the shared catalog.", mode: "Plan" }, ids.make("IdemKey")), "try duplicate and empty display titles")
+    try garden.cells.deliverAll()
+    const invalid = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", ambiguous, ids.make("IdemKey")), "reject both malformed drafts")
+    try same([invalid.buildState.phase, invalid.buildState.planBase, try head(garden.repo, "thread/" + ambiguous.thread)], ["failed", undefined, undefined])
     try scriptReplies(garden.endpoints.llm, planFor("list plants"), planFor("Add a plant"))
     try done(try garden.transport.tool("chat_startThread", { ...draft, prompt: "Save and list plants together and delete only my own.", mode: "Plan" }, ids.make("IdemKey")), "draft by story")
     try garden.cells.deliverAll()
@@ -2004,6 +2027,7 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     const submitReview = { kind: "tool_use", name: "build", input: { summary: "Check the catalog." } }
     const garden = try editorSession()
+    try garden.cells.freezeClock(garden.cells.clockNow())
     const catalog = "Save a plant in the shared catalog."
     const insert = "INSERT INTO plants(name) VALUES (?)"
     const schemaPath = "server/migrations/0001_schema.sql"
@@ -2186,11 +2210,17 @@ export default function App() {
               checked.text.includes("later.status, 409") && checked.text.includes("await records(), before") &&
               checked.text.includes("await page.reload()") && checked.text.includes("await visible(page)"),
               "race two visitors and verify the winner after a later conflict")
-          } else try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
-            checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&
-            checked.text.includes("await records(), before") && checked.text.includes("assert.equal(lists.length, 1)") &&
-            checked.text.includes("response.status(), 201") &&
-            checked.text.includes("response.status, 400"), "stage the two values, both browsers and planned checks for ordinary review")
+          } else {
+            try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
+              checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&
+              checked.text.includes("await records(), before") && checked.text.includes("assert.equal(lists.length, 1)") &&
+              checked.text.includes("response.status(), 201") &&
+              checked.text.includes("response.status, 400"), "stage the two values, both browsers and planned checks for ordinary review")
+            try check(checked.text.includes("one.or(two).allTextContents()") &&
+              checked.text.includes('lists[0].map(row => row["name"]).sort()') &&
+              checked.text.includes("assert.deepEqual(submitted, [...expected].sort())"),
+              "require the requested order in the browser and verify both saved values independently of API order")
+          }
         }
         if (visitor || relative) {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
@@ -2230,6 +2260,7 @@ export default function App() {
 it.live(`Edit an imported application across packages without replacing the frontend (${storyChat}; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport } = try editorSession()
+    try cells.freezeClock(cells.clockNow())
     const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() => sendHttp("GET", repo, { headers: repoHeaders }))).json)
     const access = try Effect.tryPromise(() => sendHttp("POST", repo.slice(0, repo.lastIndexOf("/repos/")) + "/tokens", {
       headers: repoHeaders, body: { repo: repository.result.name, scope: "write", ttl: 300 },

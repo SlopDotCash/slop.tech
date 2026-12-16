@@ -496,7 +496,8 @@ const JOURNEYS = [
     await w.route("pricing");
     await w.see("100 points a month", "Your plan", "0 points left", "Back to Yoga Studio", "What each message uses");
     await w.gone("messages a month");
-    await w.see("One point covers $0.30 in usage", "actual buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Generation with your own key has no Slop charge");
+    await w.see("One point covers $0.30 in usage", "actual buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Slop supplies the models through Surplus.");
+    await w.gone("Generation with your own key");
     await w.press("Choose Pro");
     await w.route("checkout?for=plan&plan=pro-100-month");
     await w.see("$25", "a month", "100 points released monthly. All builders included.", "This page stands in for Stripe's.");

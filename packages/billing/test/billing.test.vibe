@@ -7,6 +7,7 @@ import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/crypto.ts"
 import {
   StripeBilling,
+  BuilderGrants,
   BuilderPlanSchema,
   InvoiceSummary,
   SupportUsage,
@@ -502,7 +503,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try env.settle()
       const live = try env.at(orgCell)
       const frames = try (live.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-      return try Schema.decodeUnknownEffect(BuilderPlanSchema)(frames[0]?.rows?.find(Schema.is(BuilderPlanSchema)))
+      const rows = frames[0]?.rows
+      const plan = try Schema.decodeUnknownEffect(BuilderPlanSchema)(rows?.find(Schema.is(BuilderPlanSchema)))
+      return { ...plan, awaitingApproval: rows?.find(Schema.is(BuilderGrants))?.awaitingApproval }
     }
     effect function confirmPlan(tool: "billing_approvePlan" | "billing_stopRenewal", input: unknown) {
       const live = try env.at(orgCell)
@@ -837,6 +840,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           [3750, 1250, addition.invoice])
         assert.deepStrictEqual([heldPlan.adjustment, heldPlan.seats.map((seat) => seat.covered)], ["dispute", [true, true, true, false]])
         assert.deepStrictEqual([heldPlan.renewing, heldPlan.seats[3]?.exclusion], [3, "disputed"])
+        assert.deepStrictEqual(heldPlan.awaitingApproval, [])
         assert.deepStrictEqual(disputedWallet, { ...upgraded, included: 11250, heldIncluded: 1875 })
       })
       try dispute({ dispute: challenged.id, status: "won" }, "charge.dispute.closed", "evt_challenge_won")
@@ -1012,6 +1016,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const reversalWallet = try wallet(orgCell, owner)
       try Effect.try(() => {
         assert.deepStrictEqual([reversed.adjustment, reversed.seats.map((seat) => seat.covered)], ["reversed", [true, true, false]])
+        assert.deepStrictEqual(reversed.awaitingApproval, [])
         assert.deepStrictEqual(reversalWallet, { ...beforeStop, included: 7500 })
       })
       const refunded = try Effect.result(stripe.retrievePlanInvoice(pending.invoice))

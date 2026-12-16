@@ -2,7 +2,7 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
+import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, cashBasisWallet, dayLine, providerCostOf } from "@vc/billing"
 import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, RevisionActivity, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
 import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
@@ -91,9 +91,11 @@ export schema MeterFrame {
   readonly freeSecondsUsed?: number
   readonly includedCents?: number
   readonly cashSpentCents?: number
+  readonly walletPaymentCents?: number
   readonly cost?: { readonly providerCents: number; readonly markupCents: number; readonly machineAdjustmentCents: number }
   readonly planChargedCents?: number
   readonly paidFor?: number
+  readonly subscriptionIssued?: number
   readonly builders?: number
   readonly billers?: number
   readonly buildsPaused?: boolean
@@ -457,7 +459,7 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
   }
 }
 
-function walletCosts(raw: Record<string, unknown>, spent: number) {
+function walletCosts(raw: Record<string, unknown>, spent: number, rows?: ReadonlyArray<unknown>) {
   const markupCents = raw.markupSpent
   if (typeof markupCents !== "number" || !Number.isSafeInteger(markupCents) || markupCents < 0 || markupCents > spent) return {}
   if (!("machinePaid" in raw || "machineProviderMilli" in raw)) {
@@ -465,15 +467,20 @@ function walletCosts(raw: Record<string, unknown>, spent: number) {
   }
   const parsed = Schema.decodeUnknownOption(BillingSchemas.Wallet)(raw)
   if (Option.isNone(parsed)) return {}
-  const { machinePaid, machineProviderMilli } = parsed.value
+  const { machinePaid, machineProviderMilli, cashSpent } = parsed.value
   if (machinePaid < 0 || machineProviderMilli < 0 || machinePaid > spent - markupCents) return {}
+  const ledgers = rows?.filter((row) => isRecord(row) && row.kind === "walletRefunds")
+  const bonus = ledgers?.length === 1 && isRecord(ledgers[0]) ? ledgers[0].cashBonusSpent : undefined
+  const payment = typeof bonus === "number" && Number.isSafeInteger(bonus) && bonus >= 0 && bonus <= cashSpent && cashSpent <= spent
+    ? { walletPaymentCents: cashBasisWallet(parsed.value, [{ kind: "walletRefunds", cashBonusSpent: bonus }]).cashSpent }
+    : {}
   const providerCents = providerCostOf(parsed.value)
   const machineProvider = dayLine(machineProviderMilli)
   const machineAdjustmentCents = machinePaid - machineProvider
   const lines = []
-  if (spent > machinePaid) lines.push({ line: "Other usage", providerCents: providerCents - machineProvider, markupCents })
+  if (spent > machinePaid) lines.push({ line: "Other charges, including any domain registrations", providerCents: providerCents - machineProvider, markupCents })
   if (machinePaid || machineProvider) lines.push({ line: "Compute, models and devices", providerCents: machineProvider, markupCents: machineAdjustmentCents })
-  return { cost: { providerCents, markupCents, machineAdjustmentCents }, lines }
+  return { cost: { providerCents, markupCents, machineAdjustmentCents }, lines, ...payment }
 }
 
 export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: ReadonlyArray<unknown>, sequence?: number): unknown {
@@ -500,7 +507,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     const businessReports = rows?.find(Schema.is(BusinessReports))
     const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan") ?? (raw.builderPlan === undefined ? [] : [raw.builderPlan])
     const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
-    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, businessReports, sequence }
+    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, walletPaymentCents: undefined, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, businessReports, sequence }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
       const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
       const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
@@ -526,9 +533,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
           ? { freePromptsUsed: raw.freePromptsUsed, freeSecondsUsed: raw.freeSecondsUsed } : {}),
         ...(typeof raw.included === "number" ? { includedCents: raw.included } : {}),
         ...(typeof raw.cashSpent === "number" ? { cashSpentCents: raw.cashSpent } : {}),
-        ...walletCosts(raw, raw.spent),
+        ...walletCosts(raw, raw.spent, rows),
         ...(typeof raw.planCharged === "number" ? { planChargedCents: raw.planCharged } : {}),
         ...(typeof raw.paidFor === "number" ? { paidFor: raw.paidFor } : {}),
+        ...(typeof raw.subscriptionIssued === "number" ? { subscriptionIssued: raw.subscriptionIssued } : {}),
         ...(typeof raw.builders === "number" ? { builders: raw.builders } : {}),
         ...(typeof raw.billers === "number" ? { billers: raw.billers } : {}),
         ...(typeof raw.buildsPaused === "boolean" ? { buildsPaused: raw.buildsPaused } : {}),

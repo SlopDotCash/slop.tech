@@ -10,6 +10,7 @@ import {
   identity,
   identityMachine,
   identityProvidersLayer,
+  type Event,
   type Org,
 } from "../src/index.ts"
 import { driver } from "./drivers/identity.ts"
@@ -26,7 +27,7 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId, passke
   return { principal, org, role }
 }
 
-it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate/dormancy work end-to-end, Passkey step-up gates closeOrganization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Sign in, work as a team, remove/close/suspend/support: magic link emails through Email twin, Turnstile and OAuth twins verify via endpoints, invite/accept/role/remove/export/suspend/reinstate work end-to-end, dormancy is modeled and unverified closure stays disabled, Passkey step-up gates closeOrganization, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const twins = try Twins
     const env = try inCells([identity], {
@@ -195,11 +196,47 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
         |> Effect.provideService(%, Clock, env.clock)
     )
 
+    const day = 86_400_000
+    const shared = "" as InstanceKey
+    try env.advance(365 * day)
+    try rt.command({ kind: "alarm", now: env.clockNow() as Instant })
+    const beforeRestart = Option.getOrUndefined(try Stream.runHead(rt.watch("identity", shared, owner)))
+    const afterYear = try identityMachine.decodeState(beforeRestart?.state)
+    const founderAfterYear = try identityMachine.decodeState(Option.getOrUndefined(try Stream.runHead(rt.watch("identity", founding.key, owner)))?.state)
+    try env.crash(orgCell)
+    const restarted = try env.at(orgCell)
+    try env.advance(30 * day)
+    try restarted.command({ kind: "alarm", now: env.clockNow() as Instant })
+    const afterGap = try identityMachine.decodeState(Option.getOrUndefined(try Stream.runHead(restarted.watch("identity", shared, owner)))?.state)
+    const founderAfterGap = try identityMachine.decodeState(Option.getOrUndefined(try Stream.runHead(restarted.watch("identity", founding.key, owner)))?.state)
+
     try promise(() => Promise.resolve(driver.reset()))
     const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "GitHub" }, "Owner")))
     const d2 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "invite", role: "Billing", forMe: true }, "Owner")))
     const d3 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "acceptInvite" }, "Invited")))
     const obs = try promise(() => Promise.resolve(driver.observe("org-a")))
+    const signedUp = try promise(() => Promise.resolve(driver.dispatch("org-b", { type: "signIn", door: "GitHub" }, "Owner")))
+    const deleted = try promise(() => Promise.resolve(driver.dispatch("org-b", { type: "deleteAccount" }, "Owner")))
+    const tombstone = try promise(() => Promise.resolve(driver.observe("org-b")))
+    const refusedLink = try promise(() => Promise.resolve(driver.dispatch("org-b", { type: "sendLink" }, "Owner")))
+    const afterLink = try promise(() => Promise.resolve(driver.observe("org-b")))
+    const stopped = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "suspend" }, "Staff")))
+    const paused = try promise(() => Promise.resolve(driver.observe("org-a")))
+    const refusedAging = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "ageDormant", days: 365 }, "Owner")))
+    const afterAging = try promise(() => Promise.resolve(driver.observe("org-a")))
+    const wakeWorkspace = (event: Event) => promise(() => Promise.resolve(driver.dispatch("org-c", event, "Owner")))
+    const wakeSequence = [
+      try promise(() => Promise.resolve(driver.dispatch("org-c", { type: "foundOrganization" }, "Staff"))),
+      try wakeWorkspace({ type: "ageDormant", days: 365 }),
+      try wakeWorkspace({ type: "sendDormancyNotice" }),
+      try wakeWorkspace({ type: "ageDormant", days: 30 }),
+      try wakeWorkspace({ type: "start", resource: "CloudBox" }),
+      try wakeWorkspace({ type: "ageDormant", days: 1 }),
+      try wakeWorkspace({ type: "closeDormant" }),
+      try wakeWorkspace({ type: "stop", resource: "CloudBox" }),
+      try wakeWorkspace({ type: "closeDormant" }),
+    ]
+    const awake = try promise(() => Promise.resolve(driver.observe("org-c")))
 
     try Effect.try(() => {
       assert.deepStrictEqual(
@@ -231,6 +268,15 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       assert.strictEqual(s2sStale.status, 401)
       assert.deepStrictEqual([d1, d2, d3], ["accepted", "accepted", "accepted"])
       assert.strictEqual(obs.billers, 1)
+      assert.deepStrictEqual([signedUp, deleted, refusedLink], ["accepted", "accepted", "refused"])
+      assert.deepStrictEqual(afterLink, tombstone)
+      assert.deepStrictEqual([stopped, refusedAging], ["accepted", "refused"])
+      assert.deepStrictEqual(afterAging, paused)
+      assert.deepStrictEqual(wakeSequence, ["accepted", "accepted", "accepted", "accepted", "accepted", "refused", "refused", "accepted", "refused"])
+      assert.deepStrictEqual([awake.phase, awake.dormantDays, awake.dormancyNoticed, awake.noticeDays], ["Active", 0, false, 0])
+      for (const snapshot of [afterYear, founderAfterYear, afterGap, founderAfterGap]) {
+        assert.deepStrictEqual([snapshot.phase, snapshot.dormantDays, snapshot.dormancyNoticed, snapshot.closedDormant], ["Active", 0, false, false])
+      }
     })
   }
 })

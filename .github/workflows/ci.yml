@@ -32,10 +32,15 @@ jobs:
       - &root_store
         name: Check generation exclusions and locate pnpm store
         id: store
+        shell: bash
         run: |
           jq -e '.spec.exclude | index("product") != null' vibestack.json
-          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+          tree=$(git ls-files --stage -z -- . ':(exclude)design-first/**' | git hash-object --stdin)
+          {
+            echo "tree=$tree"
+            echo "path=$(pnpm store path --silent)"
+            echo "arch=$(node -p 'process.arch')"
+          } >> "$GITHUB_OUTPUT"
       - &root_packages
         uses: actions/cache/restore@v6
         id: packages
@@ -58,7 +63,7 @@ jobs:
         id: verification
         with:
           path: .spec-cache/action-*.json.zst
-          key: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-${{ github.sha }}
+          key: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-${{ steps.store.outputs.tree }}
           restore-keys: |
             verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
             verification-${{ runner.os }}-${{ runner.arch }}-
@@ -70,7 +75,7 @@ jobs:
             .spec-cache/simulate-*.json.zst
             .spec-cache/types-*.json.zst
             .spec-cache/traces-*.json.zst
-          key: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-${{ github.sha }}
+          key: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-${{ steps.store.outputs.tree }}
           restore-keys: |
             stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-
             stages-root-${{ runner.os }}-${{ runner.arch }}-
@@ -78,17 +83,18 @@ jobs:
         id: workspace
         with:
           path: ${{ env.TURBO_CACHE_DIR }}
-          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ github.sha }}
+          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ steps.store.outputs.tree }}
           restore-keys: |
             workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-
       - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
-      - run: pnpm verify --frozen --timings
       - name: Rebuild Studio and check the committed pages
         run: |
-          test -s apps/web/dist/index.html
           git ls-files --error-unmatch prototype/index.html prototype/artifact.html
+          pnpm all gen
           pnpm exec node prototype/build.mjs
           git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
+      - run: pnpm verify --frozen --timings
+      - run: test -s apps/web/dist/index.html
       - name: Run deployment tests against the verified build
         run: pnpm test:deploy --only
       - name: Retain the verified public build for release checks

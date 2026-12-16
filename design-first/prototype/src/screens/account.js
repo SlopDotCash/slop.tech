@@ -413,7 +413,7 @@
 
   /* Help. */
   const ANSWERS = [
-    ["call", "What is a point?", () => "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 monthly points. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions and generation with your own key have no Slop charge. This prototype shows illustrative usage receipts."],
+    ["call", "What is a point?", () => "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 monthly points. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions have no Slop charge. Slop supplies the models through Surplus. This prototype shows illustrative usage receipts."],
     ["out", "What happens when my points run out?", () => `Paid work stops until points renew on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and existing artifacts remain available. Monthly points last two cycles; annual points last until one month after the term; top-ups last 12 months.`],
     ["change", "How do I change one part of my design?", () => "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
     ["story", "What is a story?", () => "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],

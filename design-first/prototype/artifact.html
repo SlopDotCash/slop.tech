@@ -3401,7 +3401,7 @@ const VC_SEED = VC.model.seed();
 
   /* Help. */
   const ANSWERS = [
-    ["call", "What is a point?", () => "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 monthly points. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions and generation with your own key have no Slop charge. This prototype shows illustrative usage receipts."],
+    ["call", "What is a point?", () => "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 monthly points. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions have no Slop charge. Slop supplies the models through Surplus. This prototype shows illustrative usage receipts."],
     ["out", "What happens when my points run out?", () => `Paid work stops until points renew on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and existing artifacts remain available. Monthly points last two cycles; annual points last until one month after the term; top-ups last 12 months.`],
     ["change", "How do I change one part of my design?", () => "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
     ["story", "What is a story?", () => "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],
@@ -3852,10 +3852,10 @@ const VC_SEED = VC.model.seed();
   });
 
   /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
-  const NEVER = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation with your own key"];
+  const NEVER = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions"];
   const ANSWERS = [
     ["How are points priced?", "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 points per workspace each month. All builders are included. Annual billing costs ten monthly prices, paid now, for twelve monthly releases. The existing Free trial allowance is unchanged."],
-    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Generation with your own key has no Slop charge. Failed, stopped and repair attempts still use points."],
+    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Slop supplies the models through Surplus. Failed, stopped and repair attempts still use points."],
     ["What does compute cost?", "Slop Boat and native compute use provider cost × 1.80, on every operating system. External GitHub Actions have no Slop charge."],
     ["What if points run out?", "Paid work stops. Existing designs and artifacts remain available."],
     ["Do points carry over?", "Monthly points expire two billing cycles after issue. Annual points expire one month after the annual term. Top-ups last twelve months. Unexpired paid points are suspended when your plan ends and resume when you subscribe again. Prior paid balances are honored."],

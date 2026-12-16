@@ -433,7 +433,8 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(unmatchedEmits.length, 0, `unmatched emits: ${unmatchedEmits.join(", ")}`)
       assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
       assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
-      assert.strictEqual(emitMap.size, 87, `expected 87 matched wire pairs, got ${emitMap.size}`)
+      assert.strictEqual(emitMap.size, 88, `expected 88 matched wire pairs, got ${emitMap.size}`)
+      assert.deepStrictEqual(emitMap.get("identityOrgPurgedProjects"), { from: "identity", to: "projects", area: "identity" })
       for (const wire of ["checksPassSwarm", "checksFailSwarm", "checksReopenSwarm", "checksFinalSwarm"]) {
         assert.deepStrictEqual(emitMap.get(wire), { from: "checks", to: "swarm", area: "checks" })
       }

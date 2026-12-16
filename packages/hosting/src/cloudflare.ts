@@ -191,13 +191,9 @@ async function findDatabase(config: DispatchConfig, name: string, signal?: Abort
 
 export async function provisionAppDatabase(config: DispatchConfig, name: string, signal: AbortSignal, expected?: string | null): Promise<string> {
   const existing = await findDatabase(config, name, signal);
-  if (expected && existing?.uuid !== expected) throw new Error("Application database changed");
+  if (existing?.uuid !== (expected ?? undefined)) throw new Error("Application database identity unverified");
   if (existing) return existing.uuid;
   const response = await storageRequest(config, databases(config), { method: "POST", body: JSON.stringify({ name }), signal });
-  if (response.status === 400 || response.status === 409) {
-    const concurrent = await findDatabase(config, name, signal);
-    if (concurrent) return concurrent.uuid;
-  }
   const created = Schema.decodeUnknownSync(TenantDatabase)(await parseEnvelope<unknown>(response, "create app database"));
   if (created.name !== name) throw new Error("Unexpected application database");
   return created.uuid;
@@ -206,9 +202,10 @@ export async function provisionAppDatabase(config: DispatchConfig, name: string,
 export async function retireAppDatabase(config: DispatchConfig, name: string, id: string | null): Promise<void> {
   const current = await findDatabase(config, name);
   if (!current) return;
-  if (id !== null && id !== current.uuid) throw new Error("Database identity changed");
+  if (id !== current.uuid) throw new Error("Database identity unverified");
   const response = await storageRequest(config, `${databases(config)}/${current.uuid}`, { method: "DELETE" });
   if (response.status !== 404) await parseEnvelope<unknown>(response, "delete app database");
+  if (await findDatabase(config, name)) throw new Error("Application database is still present");
 }
 
 export async function appBookmark(config: DispatchConfig, database: string): Promise<string> {
@@ -234,13 +231,9 @@ async function findBucket(config: DispatchConfig, name: string, signal?: AbortSi
 
 export async function provisionAppBucket(config: DispatchConfig, name: string, signal: AbortSignal, expected?: string | null): Promise<string> {
   const existing = await findBucket(config, name, signal);
-  if (expected && existing !== expected) throw new Error("Application storage changed");
+  if (existing !== (expected ?? undefined)) throw new Error("Application bucket identity unverified");
   if (existing) return existing;
   const response = await storageRequest(config, buckets(config), { method: "POST", body: JSON.stringify({ name }), signal });
-  if (response.status === 409) {
-    const concurrent = await findBucket(config, name, signal);
-    if (concurrent) return concurrent;
-  }
   const created = Schema.decodeUnknownSync(TenantBucket)(await parseEnvelope<unknown>(response, "create app storage"));
   if (created.name !== name) throw new Error("Unexpected bucket");
   return created.creation_date;
@@ -249,11 +242,10 @@ export async function provisionAppBucket(config: DispatchConfig, name: string, s
 export async function retireAppBucket(config: DispatchConfig, name: string, created: string | null): Promise<boolean> {
   const current = await findBucket(config, name);
   if (!current) return true;
-  if (created !== null && current !== created) throw new Error("Bucket identity changed");
+  if (current !== created) throw new Error("Bucket identity unverified");
   const url = `${buckets(config)}/${encodeURIComponent(name)}`;
   const list = await storageRequest(config, `${url}/objects?per_page=8`);
   const objects = Schema.decodeUnknownSync(ObjectKeys)(await parseEnvelope<unknown>(list, "list app files"));
-  if (created === null && objects.length) throw new Error("Unconfirmed bucket contains files");
   for (const { key } of objects.slice(0, 8)) {
     const encoded = encodeURIComponent(key);
     if (encoded === "." || encoded === "..") throw new Error("Unexpected object key");

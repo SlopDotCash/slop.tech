@@ -6,6 +6,12 @@ import { fingerprint } from "./store.ts"
 import { AdditionalExpectations, coordinate, ServerProbe } from "@repo/check-report"
 
 export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "@repo/check-report"
+
+/** @throws {never} */
+export function cleanStoryTitle(title: string) {
+  return title.trim().replace(/^Story:\s*/, "").replaceAll("`", "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim()
+}
+
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),

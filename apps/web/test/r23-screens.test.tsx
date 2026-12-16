@@ -166,6 +166,7 @@ function makeServer(options: ServerOptions = {}) {
               ],
             },
             { spec: "payments", story: "s5", title: "Extend a booking", drift: "spec", specVersion: 2, rules: [] },
+            { story: "1", title: "Story 1", drift: "prd", specVersion: 1, rules: [] },
           ],
         },
         {
@@ -392,7 +393,7 @@ function makeServer(options: ServerOptions = {}) {
           : { org, project, key, activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }
         const current = nativeTarget(key, target, state, metadata)
         if (key === "windows") current.storeFile.version = windows.version
-        return jsonResponse({ kind: "done", seq: 1, value: { ...current, deviceAvailable: true } })
+        return jsonResponse({ kind: "done", seq: 1, value: { ...current, deviceConfigured: true, deviceAvailable: true } })
       }
 
       if (tool === "hosting_readHosting") {
@@ -582,6 +583,7 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
 
   const update = mountApp("/tidewater/harbor/prd/deposits?story=s5")
   await update.shows("Extend a booking")
+  await update.shows("spec/payments/index.md · s5")
   await update.shows("No rule results")
   assert.isNull(document.querySelector('ul[aria-label="Rules of Extend a booking"]'))
   assert.isNull(document.querySelector('[aria-label="0 proved, 0 tested, 0 failing, 0 unchecked"]'))
@@ -593,6 +595,14 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   const target = { org: "tidewater", project: "harbor", section: "deposits", id: 5, expectedVersion: 7, expectedSpecVersion: 2 }
   await waitForUi(() => assert.deepEqual(update.server.toolCalls.find((c) => c.tool === "prd_catchUpPrd")?.input, { ...target, body }))
   await update.close()
+
+  const unlinked = mountApp("/tidewater/harbor/prd/deposits?story=1")
+  await unlinked.shows("Story 1")
+  await unlinked.shows("No rule results")
+  assert.notInclude(unlinked.text(), "spec/")
+  clickByText("Update story")
+  await waitForUi(() => assert.isTrue(unlinked.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 1)))
+  await unlinked.close()
 })
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
@@ -918,6 +928,11 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   access.reply.kind = "approvalRequired"
   refresh()
   await page.shows("Ask an Owner or Billing member to approve your builder seat.")
+  assert.isNull(document.querySelector('a[href$="/billing"]'))
+  access.reply.kind = "paused"
+  refresh()
+  await page.shows("Generation is paused for you in this workspace.")
+  assert.notInclude(page.text(), "approve your builder seat")
   assert.isNull(document.querySelector('a[href$="/billing"]'))
   access.reply.kind = "included"
   access.reply.through = Date.now() + 60_000
