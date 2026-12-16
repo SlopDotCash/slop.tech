@@ -7,7 +7,7 @@ const verify = workflow.findIndex((line) => line.trimStart().startsWith("async f
 const pack = workflow.findIndex((line) => line.trimStart().startsWith("async function packageApplication("));
 export const applicationWorkspaceSource = workflow.slice(workspace, tools).map((line) => line.slice(10)).join("\n");
 export const applicationToolSource = workflow.slice(workspace, verify).map((line) => line.slice(10)).join("\n");
-export const applicationVerificationSource = workflow.slice(verify, pack).map((line) => line.slice(10)).join("\n");
+export const applicationVerificationSource = applicationWorkspaceSource + "\n" + workflow.slice(verify, pack).map((line) => line.slice(10)).join("\n");
 export const applicationPackSource = applicationWorkspaceSource + "\n" + workflow.slice(pack, workflow.indexOf("          SLOP_CHECK")).map((line) => line.slice(10)).join("\n");
 export { checks, checksForRevision, leasedChecks, ChecksRunner, ChecksRunnerError, makeChecksRunner, summarizeRun } from "./checks.vibe";
 export type { ActionsBinding, ExternalChecks, ChecksDetailRow, ChecksStageDetail, ChecksSummary, StageStatus } from "./checks.vibe";
