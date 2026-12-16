@@ -1038,6 +1038,11 @@ volunteers produce one winner, and that a visitor, the wrong member
 or a stale request cannot finish it. Verify the state, owner and
 assignee after reload. Replies, votes and personal selections must
 survive both transitions. An entry without a workflow needs no badge.
+After a conflict, fetch the current list. If the same person can still
+see the entry, explain the change beside it. When somebody else took it,
+show their name there and remove the stale control. Clear that notice
+on refresh or another action. A missing item or changed account needs
+a message the person can see even without the original row.
 Keep the visible actions on one entry distinct. A vote or its undo
 must not say that the entry was taken or finished. Have the agent
 correct ambiguous labels before writing the screen. A negative request
@@ -1541,6 +1546,14 @@ pure def lawCheckDistinctEntryChanges(claim: bool, finish: bool, otherWrites: in
   entryChangesCovered(true, true, false, false, 2) and
   not(entryChangesCovered(true, true, false, false, 1)) and
   not(entryChangesCovered(false, false, true, false, 0))
+
+pure def showEntryConflict(sameMember: bool, present: bool, conflict: bool): bool =
+  sameMember and present and conflict
+
+pure def lawConflictBelongsToCurrentItem(sameMember: bool, present: bool, conflict: bool): bool =
+  (showEntryConflict(sameMember, present, conflict) implies (sameMember and present and conflict)) and
+  showEntryConflict(true, true, true) and not(showEntryConflict(false, true, true)) and
+  not(showEntryConflict(true, false, true))
 
 pure def entryControlsReady(buttons: int, distinct: int, misleading: bool): bool =
   buttons > 0 and buttons == distinct and not(misleading)

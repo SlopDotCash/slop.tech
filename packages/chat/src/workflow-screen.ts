@@ -57,6 +57,7 @@ const entryControl = `function Responses({ row, member, locked, save }: {
 export function workflowScreen(config: string, personal = false, linked = false, showStatus = false) {
   return `import { useEffect, useState } from "react"
 ${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
+type Target = { collection: number, id: number, claim: boolean }
 type Route = { method: string, path: string }
 type Form = Record<string, string>
 ${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
@@ -109,11 +110,13 @@ ${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useStat
   const [busy, setBusy] = useState(true)
   const [stale, setStale] = useState(false)
   const [error, setError] = useState("")
+  const [conflict, setConflict] = useState<Target | null>(null)
 ${personal ? `  const [members, setMembers] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
   const [savingFile, setSavingFile] = useState(false)
 ` : ""}
-  async function read(signal?: AbortSignal, message = signal ? notice : "") {
+  async function read(signal?: AbortSignal, message = signal ? notice : "", target?: Target) {
+    setConflict(null)
     try {
       const [user, lists${personal ? ", names" : ""}] = await Promise.all([session(), Promise.all(plan.collections.map(list))${personal ? ", directory(plan.file)" : ""}])
       if (signal?.aborted) return
@@ -122,7 +125,9 @@ ${personal ? `  const [members, setMembers] = useState<string[]>([])
       setMember(user.name)
 ${personal ? "      setMembers(names)\n      setRevision(count => count + 1)\n" : ""}      setItems(lists)
       setStale(false)
-      setError(message)
+      const current = target && tag === user.tag && lists[target.collection]?.some(row => row.id === target.id)
+      if (current) setConflict(target)
+      setError(current ? "" : message)
 ${linked ? "      return true\n" : ""}    } catch {
       if (signal?.aborted) return
       setStale(true)
@@ -138,9 +143,10 @@ ${linked ? "      return true\n" : ""}    } catch {
     return () => controller.abort()
   }, [])
 
-  async function save(route: Route, body?: Form, index?: number) {
+  async function save(route: Route & { target?: Target }, body?: Form, index?: number) {
     if (busy || stale${personal ? " || savingFile" : ""}) return
     setBusy(true)
+    setConflict(null)
     setError("")
     try {
       const response = await fetch(route.path, { method: route.method,
@@ -151,7 +157,8 @@ ${linked ? "      return true\n" : ""}    } catch {
         if (route === plan.join && response.status === 409) setError("That name is taken. Try another.")
         else if (response.status === 400) setError("Check the fields and try again.")
         else if (response.status === 401 || response.status === 403 || response.status === 404 || response.status === 409) {
-          await read(undefined, response.status === 401 ? "Join again to continue." : ${linked ? 'response.status === 404 ? "That entry is missing. Choose another." : ' : ""}"This changed. You’re seeing the latest version.")
+          await read(undefined, response.status === 401 ? "Join again to continue." : ${linked ? 'response.status === 404 ? "That entry is missing. Choose another." : ' : ""}"This changed. You’re seeing the latest version.",
+            response.status === 409 ? route.target : undefined)
         } else setError("Couldn’t save. Please try again.")
         return
       }
@@ -228,16 +235,22 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
             {rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-4 py-5">
               <div className="grid min-w-0 flex-1 basis-56 gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
-${linked && !showStatus ? "" : '                  <span data-status="" className="rounded-md bg-orange-100 px-2 py-1 text-xs font-medium text-orange-950">{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
+${linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
                   {row.assignee && <span>Assigned to <span data-assignee="">{row.assignee}</span></span>}
                 </div>
                 {collection.fields.map(({key, label}, j) => j === 0
                   ? <h3 key={key} className="text-lg font-semibold leading-snug">{row.values[key]}</h3>
                   : <p key={key} className="text-sm"><span className="text-stone-500">{label}</span> {row.values[key]}</p>)}
+                {conflict?.collection === i && conflict.id === row.id && <p role="alert" className="text-sm font-medium text-orange-900">
+                  {conflict.claim && row.assignee && row.assignee !== member
+                    ? row.assignee + " already took this."
+                    : "This changed. You’re seeing the latest version."}
+                </p>}
               </div>
               {collection.transitions.map((step, j) => allowed(step, row, member) &&
                 <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
-                  onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)) })}>{step.button}</button>)}
+                  onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
+                    target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}
 ${linked ? '              <Responses key={JSON.stringify(member)} member={member} row={row} locked={busy || stale} save={save} />\n' : ""}            </li>)}
           </ul>
         </section>

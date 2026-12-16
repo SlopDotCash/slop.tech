@@ -337,10 +337,28 @@ ${linked ? entryBrowserChecks : ""}      let assigned = false
         const control = browser => row(browser).locator("[data-step='" + index + "']")
         assert.equal(await control(other).count(), 0)
         assert.equal(await control(actor).textContent(), step.button)
-        await control(actor).click()
+${linked ? `        const delayed = step.actor === "claim" ? await site.open() : null
+        if (delayed) {
+          await delayed.setViewportSize({ width: 320, height: 720 })
+          await join(delayed, "Noor")
+          await control(delayed).waitFor()
+        }
+` : ""}        await control(actor).click()
         await row(actor).locator("[data-status]").filter({hasText: step.to}).waitFor()
         await control(actor).waitFor({state: "detached"})
-        await other.reload()
+${linked ? `        if (delayed) {
+          await control(delayed).click()
+          const notice = row(delayed).getByRole("alert")
+          await notice.waitFor()
+          assert.equal(await notice.textContent(), "Rue already took this.")
+          assert.equal(await row(delayed).locator("[data-assignee]").textContent(), "Rue")
+          assert.equal(await control(delayed).count(), 0)
+          assert.ok(await delayed.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+          await delayed.getByRole("button", { name: "Refresh", exact: true }).click()
+          await notice.waitFor({state: "detached"})
+          await delayed.close()
+        }
+` : ""}        await other.reload()
         await row(other).waitFor()
         assert.equal(await row(other).locator("[data-status]").textContent(), step.to)
         assert.equal(await row(other).locator("[data-owner]").textContent(), "Ari")
