@@ -2157,12 +2157,13 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
       'const saved = await site.page.request.post("/api/plants", { data, headers: { Accept: "application/json" } }); assert.equal(saved.status(), 201)'
     const expectedFetch = 'assert.equal((await request("/api/plants")).status, 200); ' +
       'const saved = await request("/api/plants", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(data) }); assert.equal(saved.status, 201)'
-    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "form", "claim", "text", "row"]) {
+    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "form", "readBack", "claim", "text", "row"]) {
       const claim = scenario === "claim"
-      const structured = scenario === "form" || claim
+      const structured = scenario === "form" || scenario === "readBack" || claim
       const story = claim ? "Save the first plant for a single planter. Do not replace it." : catalog
       const checks = [{ method: "GET", status: 200 }, { method: "POST", status: 201 }, { method: "POST", status: 400 },
         ...(claim ? [{ method: "POST", status: 409 }] : [])].map(outcome => ({ ...outcome, path: "/api/plants", story }))
+      if (scenario === "readBack") checks.push({ method: "GET", status: 200, path: "/api/plants", story: "See the same plants after reloading." })
       const inspect = scenario === "row"
       const automatic = scenario === "observe" || scenario === "unknown"
       const visitor = automatic || scenario === "visitor" || scenario === "mixed"
@@ -2358,6 +2359,7 @@ export default function App() {
         const saved = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${worker}`, { headers: repoHeaders }))
         try same(saved.text, returningRow)
         if (structured) {
+          try same(state.buildState.apiChecks, checks)
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
           if (claim) {
             try check(state.messages.some(turn => turn.text === "I prepared the changes for checks.") &&

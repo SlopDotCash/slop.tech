@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import type { ApiChecks } from "@vc/kit"
 import { Option, Schema } from "effect"
-import { offerClaimJourney, offerFormJourney } from "../gen/chat.ts"
+import { formRouteCount, offerClaimJourney, offerFormJourney } from "../gen/chat.ts"
 
 const control = Schema.NonEmptyString.check(Schema.isMaxLength(160))
 const key = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/))
@@ -48,15 +48,18 @@ type Checks = typeof ApiChecks.Type
 
 /** @throws {never} */
 export function formContract(fresh: boolean, shared: boolean, checks: Checks = [], single = false) {
-  const read = checks.find(item => item.method === "GET" && item.status === 200)
+  const reads = checks.filter(item => item.method === "GET")
+  const [read, other] = reads
+  const count = formRouteCount(checks.length, reads.length, read?.path === other?.path && read?.status === other?.status, read?.story !== other?.story)
+  if (read?.status !== 200) return
   const saved = checks.find(item => item.method === "POST" && item.status < 300)
   const refused = checks.find(item => item.method === "POST" && (item.status === 400 || item.status === 422))
   const concrete = checks.every(item => !item.path.includes(":")) && saved?.path === refused?.path
   const conflict = checks.find(item => item.method === "POST" && item.status === 409 && item.path === saved?.path)
-  if (offerFormJourney(fresh, shared, concrete, checks.length, !!read, !!saved, !!refused) && read && saved && refused) {
+  if (offerFormJourney(fresh, shared, concrete, count, true, !!saved, !!refused) && saved && refused) {
     return { read, saved, refused, single }
   }
-  if (offerClaimJourney(fresh, shared, concrete, checks.length, !!read, !!saved, !!refused, !!conflict, single) && read && saved && refused && conflict) {
+  if (offerClaimJourney(fresh, shared, concrete, count, true, !!saved, !!refused, !!conflict, single) && saved && refused && conflict) {
     return { read, saved, refused, single, conflict }
   }
 }

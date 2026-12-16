@@ -543,9 +543,14 @@ that delegate to a helper module or a second recovery without progress.
 When drafting the browser journey, identify the form controls that have
 simple, distinct IDs in the staged screens. Use them as suggestions.
 The browser must still find those controls and exercise the form.
-For a new shared list with one successful read, one write and a
+For a new shared list with one successful read route, one write and a
 validation refusal, the agent can specify the form, two sets of
 input values, the field to read back and the expected display order.
+Two stories can require the same list read. Use the same form journey
+for that pair only when their read path and success status match. The
+journey reads the records independently before and after the refused
+change. Keep both expectations in the approved plan. Each needs its own
+response. Keep other reads and repeated writes in the full editor.
 Use this only with concrete API paths, a JSON list and a required text
 field. When the staged screens have exactly one input, omit the extra
 fields from the tool. Read an array response directly or the only list
@@ -1291,6 +1296,14 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
+
+pure def formRouteCount(outcomes: int, reads: int, sameRead: bool, differentStories: bool): int =
+  if (outcomes >= 2 and reads == 2 and sameRead and differentStories) outcomes - 1 else outcomes
+
+pure def lawPairOnlyIdenticalReads(outcomes: int, reads: int, sameRead: bool, differentStories: bool): bool =
+  (formRouteCount(outcomes, reads, sameRead, differentStories) != outcomes implies
+    (reads == 2 and sameRead and differentStories and formRouteCount(outcomes, reads, sameRead, differentStories) == outcomes - 1)) and
+  formRouteCount(4, 2, true, true) == 3 and formRouteCount(4, 2, true, false) == 4 and formRouteCount(4, 2, false, true) == 4
 
 pure def offerFormJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused
