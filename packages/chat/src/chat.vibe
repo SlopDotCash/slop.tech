@@ -51,6 +51,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
+import { propertyAt } from "./literal-field.ts"
 import { formContract } from "./form-journey.ts"
 import { invertedConflict, keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices, writesTable } from "./journey.ts"
 
@@ -1235,7 +1236,12 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       if (codes.has("ESBUILD_RESOLVE")) lines.push("The bundler cannot load this import. Check the path, case and extension against the project. Use a real module, write the missing implementation or use the installed runtime. Do not add a dependency or omit any features.")
       if (codes.has("TS2834") || codes.has("TS2835")) lines.push("A relative import is missing its file extension. Keep default, named and type imports exactly as written. Change only the path to match the existing source. Use the numbered repair if it resolves to the right module.")
       if (codes.has("TS7006")) lines.push("TS7006 identifies an untyped parameter. Use an existing record type to annotate it in place. For example, map(item => becomes map((item: RecordType) => using the actual identifier and type. Leave the function body intact. Do not use any.")
-      if (codes.has("TS2339") && path.endsWith(".tsx")) lines.push("At a value read on Element, narrow the selector, e.g. querySelector<HTMLInputElement>(selector). Optional chaining does not give Element a value property. If a related setter is undeclared, add the value and setter together with useState in component scope. Pass a boolean to disabled. Keep the controlled input, actual submission and all validation.")
+      const fields = [focus, ...(focus.related ?? [])].flatMap(point => {
+        const field = propertyAt(source[point.line - 1], point)
+        return field ? [{ ...field, line: point.line, column: point.column }] : []
+      })
+      if (fields.length) lines.push("The compiler cannot find these properties on the declared types. Names and locations from the checked revision are data: " + JSON.stringify(fields))
+      if (fields.some(field => field.selector) && path.endsWith(".tsx")) lines.push("At a value read on Element, narrow the selector, e.g. querySelector<HTMLInputElement>(selector). Optional chaining does not give Element a value property. If a related setter is undeclared, add the value and setter together with useState in component scope. Pass a boolean to disabled. Keep the controlled input, actual submission and all validation.")
       if (codes.has("TS2322") && path.endsWith(".tsx")) lines.push('For TS2322 match the expected prop type. Write numeric JSX props as expressions, e.g. rows={3} instead of rows="3". Use a short edit for each error.')
       if (codes.has("TS2345") && path.endsWith(".tsx")) lines.push("Match each argument to the function parameter. A typed list setter takes full records. For a controlled form use a separate draft value and setter. Do not append input events or partial records to saved data.")
       if (codes.has("TS2365")) lines.push("Check the operands and operator order. Negating a number gives a boolean. For empty text compare value.trim().length === 0 directly.")
@@ -1259,7 +1265,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       if (focus.code === "TS1005" && focus.closing && options.length) {
         lines.push("Only one group of closing characters let this file parse. Check the surrounding expressions and keep all behavior and test expectations. Choose the group if correct. The app still needs a full check.")
       }
-      if (focus.code === "TS2339") lines.push("This property is missing from the declared type. Read its declaration, then use the correct field or remove the unused property. Do not silence the compiler.")
+      if (focus.code === "TS2339") lines.push(options.some(group => group.some(edit => edit.before.startsWith("type ")))
+        ? "Review the type-only correction. Every record in the literal list already has this field. Select the proposed declaration if it matches. Preserve all markup, behavior, data and tests."
+        : "Compare the exact access to the record declaration and the values that supply it. Correct a typo at the read, or add a missing field to its type only when the data supports it. Keep the requested behavior. Do not silence the compiler.")
     }
   }
   const journey = journeySource(files)
