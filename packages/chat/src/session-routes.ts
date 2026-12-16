@@ -4,7 +4,7 @@ import { parse } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -224,7 +224,8 @@ async function session(db, request) {
     if (key) await db.prepare("DELETE FROM _app_sessions WHERE digest = ?").bind(key).run()
     return new Response(null, { status: 204, headers: headers("") })
   }
-  return { userId: actor?.member ?? null, signIn, signOut }
+  const version = async () => actor ? '"app-view-' + await hash("view:" + key) + '"' : '"app-view-out"'
+  return { userId: actor?.member ?? null, signIn, signOut, version }
 }
 
 function database(db) {
@@ -244,6 +245,8 @@ function database(db) {
 }
 
 export function service(handlers) {
+  const reads = Object.keys(handlers).filter(name => name.startsWith("GET ") && handlers[name].member && !handlers[name].file && !name.includes(":"))
+  const recovery = reads.length === 1 ? reads[0] : null
   return { async fetch(request, env) {
     const url = new URL(request.url)
     const segments = url.pathname.split("/")
@@ -254,6 +257,10 @@ export function service(handlers) {
       if (!params) continue
       const account = await session(env.DB, request)
       if (handler.member && account.userId === null) return json({ error: "Sign in first" }, 401)
+      const condition = request.headers.get("if-match")
+      if (condition?.startsWith('"app-view-') && condition !== await account.version()) {
+        return json({ error: "Your session changed.", next: "${sessionViewAction(true, false, true, true)}" }, 412)
+      }
       if (handler.file) return handler.file(request, env.UPLOADS, account.userId, params)
       let body = {}
       if (request.body) {
@@ -266,7 +273,9 @@ export function service(handlers) {
         }
       }
       try {
-        return await handler.handle({ ...database(env.DB), ...account, body, params, query: url.searchParams, json, empty })
+        const result = await handler.handle({ ...database(env.DB), ...account, body, params, query: url.searchParams, json, empty })
+        if (route === recovery && result.ok && !result.headers.has("etag")) result.headers.set("etag", await account.version())
+        return result
       } catch (error) {
         if (handler.conflict && /UNIQUE constraint failed:/i.test(error.message)) return json({ error: "Already in use" }, 409)
         throw error

@@ -1003,6 +1003,26 @@ test a second member and confirm that removing one leaves the other.
 Keep the reply draft on a failed submission or while a newer draft is
 being typed. Someone viewing a missing entry should know what happened.
 
+A generated member screen must not submit under a different account
+if another tab changes the session. Read an opaque view tag with the
+signed-in account. Send the expected tag with edits, sign-out and
+private file reads and changes. A tab showing the join form expects
+an anonymous session. Check the cookie independently. The tag gives
+no access, identifies no person and cannot be used to log in. It
+must not contain the cookie or its stored digest. A changed tag
+stops the operation before it can read a file, change data or end
+the wrong session. Existing clients that do not send a tag still
+follow the account and permissions on the request.
+
+On an account change cancel the previous view, drop unfinished text
+and file choices and revoke any private download. Notify other tabs
+on this origin without sending any account or file data. Recover
+the current account on a stale submission and explain that the
+action did not go through. Never retry a write under a new name.
+Refresh a restored page before reusing its controls. Test a stale
+write, a stale sign-out and a stale private file action against the
+running service. A valid action from the new member still works.
+
 When one approved action unambiguously admits members, one recovers
 the session and one lists the directory, and the only other non-file
 action is an optional sign-out, reuse those exact routes. Ask the
@@ -1410,6 +1430,20 @@ pure def lawFileVocabularyRequiresIntent(fresh: bool, personal: bool, files: boo
   (offerFileVocabulary(fresh, personal, files, transfer) implies
     (fresh and personal and files and transfer)) and
   offerFileVocabulary(true, true, true, true) and not(offerFileVocabulary(true, false, true, true))
+
+pure def sessionViewAction(attached: bool, matches: bool, privateAction: bool, signedIn: bool): str =
+  if (privateAction and not(signedIn)) "join"
+  else if (attached and not(matches)) "refresh"
+  else "continue"
+
+pure def lawKeepActionsWithVisibleAccount(attached: bool, matches: bool, privateAction: bool, signedIn: bool): bool =
+  ((sessionViewAction(attached, matches, privateAction, signedIn) == "continue") implies
+    ((attached implies matches) and (privateAction implies signedIn))) and
+  sessionViewAction(true, false, false, true) == "refresh" and
+  sessionViewAction(true, false, true, true) == "refresh" and
+  sessionViewAction(true, true, true, false) == "join" and
+  sessionViewAction(true, true, true, true) == "continue" and
+  sessionViewAction(false, false, true, true) == "continue"
 
 pure def entryStoryReady(standard: bool, actions: int, requirements: bool, custom: bool): bool =
   if (standard) actions > 0 and not(requirements) and not(custom)

@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
+import { sessionView } from "./session-view.ts"
 
 const entryTypes = `type Reply = { id: number, author: string, text: string }
 type Actions = {
@@ -81,13 +82,13 @@ ${linked ? entryRows : ""}    return { id: row.id, status: row.status, owner: ro
   })
 }
 
-async function session(): Promise<string | null> {
+async function session() {
   const response = await fetch(plan.session.path)
-  if (response.status === 401) return null
+  if (response.status === 401) return { name: null, tag: version(response) }
   if (!response.ok) throw Error("Session failed")
   const member: unknown = await response.json()
   if (!member || typeof member !== "object" || !("name" in member) || typeof member.name !== "string") throw Error("Missing name")
-  return member.name
+  return { name: member.name, tag: version(response) }
 }
 
 function allowed(step: Change, row: Entry, user: string | null) {
@@ -101,8 +102,7 @@ const button = "rounded-lg bg-stone-950 px-4 py-2.5 text-sm font-semibold text-w
 const input = "block w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-base font-normal focus:outline-2 focus:outline-orange-600"
 const link = "text-sm font-medium text-stone-600 underline-offset-4 hover:underline disabled:opacity-40"
 
-${linked ? entryControl : ""}export default function App() {
-  const [member, setMember] = useState<string | null>(null)
+${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useState<string | null>(null)
   const [name, setName] = useState("")
   const [drafts, setDrafts] = useState<Record<number, Form>>({})
   const [items, setItems] = useState<Entry[][]>([])
@@ -113,14 +113,16 @@ ${personal ? `  const [members, setMembers] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
   const [savingFile, setSavingFile] = useState(false)
 ` : ""}
-  async function read(signal?: AbortSignal, notice = "") {
+  async function read(signal?: AbortSignal, message = signal ? notice : "") {
     try {
       const [user, lists${personal ? ", names" : ""}] = await Promise.all([session(), Promise.all(plan.collections.map(list))${personal ? ", directory(plan.file)" : ""}])
       if (signal?.aborted) return
-      setMember(user)
+      if (tag && user.tag !== tag) setDrafts({})
+      setTag(user.tag)
+      setMember(user.name)
 ${personal ? "      setMembers(names)\n      setRevision(count => count + 1)\n" : ""}      setItems(lists)
       setStale(false)
-      setError(notice)
+      setError(message)
 ${linked ? "      return true\n" : ""}    } catch {
       if (signal?.aborted) return
       setStale(true)
@@ -142,7 +144,9 @@ ${linked ? "      return true\n" : ""}    } catch {
     setError("")
     try {
       const response = await fetch(route.path, { method: route.method,
-        ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) })
+        headers: { "If-Match": tag, ...(body ? { "Content-Type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined })
+      if (response.status === 412) { switched(); return }
       if (!response.ok) {
         if (route === plan.join && response.status === 409) setError("That name is taken. Try another.")
         else if (response.status === 400) setError("Check the fields and try again.")
@@ -151,6 +155,7 @@ ${linked ? "      return true\n" : ""}    } catch {
         } else setError("Couldn’t save. Please try again.")
         return
       }
+      if (route === plan.join || route === plan.leave) changes?.postMessage(null)
       if (route === plan.join) setName(current => current.trim() === body?.[plan.nameField] ? "" : current)
       if (route === plan.leave) { setDrafts({}); setName(""); setMember(null) }
       if (index !== undefined && body) setDrafts(all => {
@@ -190,8 +195,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
 ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
 ` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. A name alone can’t restore it.</p>}
-      {member && !stale && <PersonalFile key={revision} actions={plan.file} busy={busy || stale} block={setSavingFile} expired={() => {
-        setMember(null); setError("Your session ended.")
+      {member && !stale && <PersonalFile key={revision} actions={plan.file} tag={tag} switched={switched} busy={busy || stale} block={setSavingFile} expired={() => {
+        reset("Your session ended.")
       }} />}
       {plan.file.directory && <section className="mt-9" aria-labelledby="directory-title">
         <h2 className="mb-3 text-xl font-semibold tracking-tight" id="directory-title">{plan.file.directoryTitle}</h2>

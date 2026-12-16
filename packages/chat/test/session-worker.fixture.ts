@@ -33,8 +33,30 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
     const first = await join("Zoe")
     assert.equal((await send("file", "PUT", first, "Zoe's drawing")).status, 204)
     const second = await join("Amy")
+    const tagged = async (cookie: string) => {
+      const session = await send("session", "GET", cookie)
+      const tag = session.headers.get("etag") ?? ""
+      assert.match(tag, /^"app-view-[0-9a-f]{64}"$/)
+      assert.isFalse(tag.includes(cookie.split("=")[1]))
+      return tag
+    }
+    const expected = await tagged(first)
+    const now = await tagged(second)
+    assert.equal(await tagged(first), expected)
+    assert.notEqual(now, expected)
+    const guarded = (path: string, method: string, tag: string, body?: string, cookie = second) =>
+      worker.dispatchFetch("https://catalog.invalid/api/" + path, { method, headers: { cookie, "if-match": tag }, body })
+    assert.equal((await guarded("file", "GET", expected, undefined, "")).status, 401)
+    assert.equal((await guarded("file", "GET", expected)).status, 412)
+    assert.equal((await guarded("file", "PUT", expected, "Old drawing")).status, 412)
+    assert.equal((await guarded("file", "DELETE", expected)).status, 412)
+    assert.equal((await guarded("session", "DELETE", expected)).status, 412)
+    assert.equal((await guarded("members", "POST", '"app-view-out"', JSON.stringify({ name: "New account" }))).status, 412)
     assert.equal((await send("file", "GET", second)).status, 404)
     assert.equal((await send("file", "DELETE", second)).status, 404)
+    assert.equal((await guarded("file", "PUT", now, "Amy's drawing")).status, 204)
+    assert.equal((await guarded("file", "DELETE", expected)).status, 412)
+    assert.equal(await (await guarded("file", "GET", now)).text(), "Amy's drawing")
     assert.equal(await (await send("file", "GET", first)).text(), "Zoe's drawing")
     assert.deepEqual(await (await send("members")).json(), [{ name: "Amy" }, { name: "Zoe" }])
     assert.equal((await send("session", "DELETE", first)).status, 204)
@@ -61,6 +83,13 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     }
     const me = await join("Ari")
     const other = await join("Rue")
+    const oldTab = (await send("GET", "session", me)).headers.get("etag") ?? ""
+    const unsubmitted = await worker.dispatchFetch("https://catalog.invalid/api/entries", {
+      method: "POST", headers: { cookie: other, "if-match": oldTab, "content-type": "application/json" },
+      body: JSON.stringify({ text: "Unsent" }),
+    })
+    assert.equal(unsubmitted.status, 412)
+    assert.deepEqual(await (await send("GET", "entries")).json(), [])
     const forged = { author: "Ari", member: 1, userId: 1, entry: 2, text: "  When? " }
     assert.equal((await send("POST", "entries", "", forged)).status, 401)
     assert.equal((await send("POST", "entries", me, { text: "   " })).status, 400)

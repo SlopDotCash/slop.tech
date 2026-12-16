@@ -354,7 +354,15 @@ ${linked ? '      assert.equal(await row(page).locator("[data-owner]").textConte
     }
   }
 ${personal ? fileBrowserChecks : ""}  if (plan.leave) {
+    const sibling = await page.context().newPage()
+    await sibling.goto(page.url())
+    await sibling.locator("[data-account]").waitFor()
+    assert.equal(await sibling.locator("[data-account]").textContent(), "Ari")
+    if (plan.collections.length) await sibling.locator("#field-0-0").fill("An unfinished draft")
     await page.locator("#leave").click()
+    await sibling.locator("#join").waitFor()
+    assert.equal(await sibling.locator("[data-account], #field-0-0, #download, #file").count(), 0)
+    await sibling.close()
     await page.locator("#join").waitFor()
     await page.reload()
     await page.locator("#join").fill("New visitor")

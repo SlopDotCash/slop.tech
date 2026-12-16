@@ -613,6 +613,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   and that a name alone cannot recover an expired session. Write these
   requirements from the same selected actions the service will check.
   Leave edited requirements intact. Exercise the feed at phone width.
+  If another tab changes accounts, discard unfinished member drafts and
+  private file previews. Never submit an old draft, upload or sign-out
+  request on behalf of a new account. Explain a refused change.
   When people reply or vote, keep each reply with its entry. Show the
   count and the current member’s choice. Confirm that double submission
   cannot create an extra vote and that one person cannot undo another
