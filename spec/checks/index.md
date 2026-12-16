@@ -341,8 +341,12 @@ just the uploaded page. Keep the full isolated journey mandatory.
 To reproduce a check on a trusted checkout, run
 `pnpm cli app-check --directory <checkout> --json` on an isolated builder
 with Node 26, pnpm, Git and Chromium's system dependencies. Use the
-committed revision in an independent repository. Never copy an uncommitted
-change, an origin credential or a private environment into the check.
+committed revision in an independent repository. Give the checkout,
+tool install and browser setup a short private directory outside the
+invoking workspace. A nested temporary directory may inherit dependency
+settings or exceed the browser socket path limit before tests start.
+Never copy an uncommitted change, an origin credential or a private
+environment into the check.
 Run the same workflow and validate the same receipt and artifact used
 by hosted verification. A source snapshot or an earlier bundle cannot
 stand in for this run.

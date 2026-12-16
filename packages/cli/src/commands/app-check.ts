@@ -301,7 +301,7 @@ export const appCheckCommand = defineCommand({
       return { ok: false, message: "Use --case discussion or a trusted --directory with optional --case feed or --case cash." };
     }
     const project: Project = scenario === "discussion" ? { kind: scenario } : { kind: scenario, directory: flags.directory ?? "" };
-    const scratch = mkdtempSync(join(tmpdir(), "slop-verify-"));
+    const scratch = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "slop-verify-"));
     let stage = "Reading the committed source";
     let result: CommandResult;
     try {
