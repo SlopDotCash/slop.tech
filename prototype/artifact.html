@@ -502,7 +502,7 @@ Error generating stack: `+e.message+`
 
 `),n=t.pop()??``,r=[];for(let e of t){if(!e.trim())continue;let t=`message`,n=[];for(let r of e.split(`
 `))r.startsWith(`:`)||(r.startsWith(`event:`)?t=r.slice(6).trim():r.startsWith(`data:`)&&n.push(r.slice(5).trimStart()));n.length>0&&r.push({event:t,data:n.join(`
-`)})}return{events:r,rest:n}}function C8(e,{state:t,rows:n}){return!v8(t)||t.paused===!0||t.stopped===!0?!1:e===`checks`?t.result===`Running`&&t.trigger!==`NotArrived`:e===`chat`?t.stage===`Working`||t.merging===!0||t.stage===`Review`&&!t.checksPassed&&!t.checksFailed&&!t.cantMerge&&!t.starterLeft&&!t.setAside&&!t.merged:e===`hosting`&&n?.some(e=>v8(e)&&e.kind===`hosting_detail`&&Array.isArray(e.previews)&&e.previews.some(e=>v8(e)&&e.state===`Building`))===!0}function w8(e,t){let n=(e.baseUrl??``).replace(/\/+$/,``),r=e.fetch??p4,i=e.initialBackoffMs??250,a=e.maxBackoffMs??8e3,o=e.maxAttempts??1/0,s=new Map(t.map(e=>[`${S1(e.cell)}/${e.area}/${e.key}`,e])),c=s.size===1?s.keys().next().value:void 0,l=`${n}/api/v1/watch?${[...s.keys()].map(e=>`sub=`+encodeURIComponent(e)).join(`&`)}`;return MX(n=>P(function*(){let u=yield*i8(),d=!1,f,p=yield*ng(P(function*(){let p=0,m=!1;for(;!d;){f=new AbortController;let h=f.signal,g=yield*r1(yield*N(()=>ih({try:()=>r(l,{method:`GET`,credentials:`include`,headers:{accept:`text/event-stream`,...u.headers},signal:h}),catch:()=>`network`})),()=>N(()=>`network`));if(g===`network`){if(d)break;if(p+=1,h8((yield*r1(yield*N(()=>ph(()=>g4())),()=>N(()=>!1)))?`offline`:`reconnecting`),p>o){yield*Xg(n,{kind:`Forbidden`});break}let e=Math.min(a,i*2**Math.min(p-1,6));yield*Fh(go(e));continue}if(g.ok||f.abort(),g.status===400||g.status===401||g.status===403||g.status===404){g.status===401&&(yield*u.recheck),yield*Xg(n,{kind:`Forbidden`});break}let _=yield*r1(yield*N(()=>ph(()=>g.ok?x4(g):void 0)),()=>N(()=>{}));if(_===void 0){if(d)break;if(p+=1,h8(`reconnecting`),p>o){yield*Xg(n,{kind:`Forbidden`});break}let e=Math.min(a,i*2**Math.min(p-1,6));yield*Fh(go(e));continue}p=0,h8(`connected`);let v=new TextDecoder,y=``,b=!1,ee=!1;for(;!d;){let t=ih({try:()=>_.read(),catch:()=>`dropped`}),r=m?Ph(t,{duration:`30 seconds`,orElse:()=>M(`refresh`)}):t,i=yield*r1(yield*N(()=>r),()=>N(()=>`dropped`));if(i===`refresh`){f.abort();break}if(i===`dropped`||i.done)break;y+=v.decode(i.value,{stream:!0});let a=S8(y);y=a.rest;for(let t of a.events){let r=yield*r1(yield*N(()=>ph(()=>JSON.parse(t.data))),()=>N(()=>{})),i=v8(r)&&typeof r.sub==`string`?r.sub:c,a=i===void 0?void 0:s.get(i);if(i===void 0||!a)continue;if(t.event===`forbidden`){if(c!==void 0){b=!0,yield*Xg(n,{kind:`Forbidden`});break}yield*Jg(n,{kind:`missing`,target:a})}if(t.event===`list_invalidated`&&_8(`list:${i}`),t.event!==`frame`)continue;let o=v8(r)&&x8(r.frame)?r.frame:x8(r)?r:void 0;o===void 0?yield*Jg(n,{kind:`broken`,target:a}):(ee=!0,m=c!==void 0&&C8(a.area,o),yield*Jg(n,{kind:`frame`,target:a,frame:o}),e.onFrame?.(i,o),_8(`watch:${i}`))}if(b)break}if(ee&&!d&&!b&&!h.aborted)for(let e of t)yield*Jg(n,{kind:`disconnected`,target:e});if(yield*r1(yield*N(()=>ih({try:()=>_.cancel(),catch:()=>void 0})),()=>N(()=>{})),d||b)break;if(h.aborted)continue;if(p+=1,h8(`reconnecting`),p>o)break;let te=Math.min(a,i*2**Math.min(p-1,6));yield*Fh(go(te))}}));yield*Gh(()=>P(function*(){d=!0,f?.abort(),yield*Tg(p)}))}))}function T8(e={}){let t=(e.baseUrl??``).replace(/\/+$/,``),n=e.fetch??p4,r=e.onStepUp??m4;return hp(sp(u8,e),sp(j1,{tool:(e,i,a)=>P(function*(){let o=yield*f8,s=yield*d8,c=yield*r1(yield*N(()=>ph(()=>h4())),()=>N(()=>{})),l={"content-type":`application/json`,"idempotency-key":a,accept:`application/json`};s&&(l[`x-slop-person`]=s),c&&(l[`x-csrf-token`]=c),o.kind===`approved`&&(l[`x-vibecloud-ask`]=o.ask);let u=yield*ih({try:()=>n(`${t}/api/v1/tools/${encodeURIComponent(e)}`,{method:`POST`,credentials:`include`,headers:l,body:JSON.stringify(i??{})}),catch:()=>({kind:`Rejected`,event:e})}),d=b8(yield*r1(yield*N(()=>ih({try:()=>u.json(),catch:()=>void 0})),()=>N(()=>{})),e,u.status);if(o.kind===`redirect`&&d.kind===`refused`&&d.why.kind===`NeedsBrowser`){let e=d.why.url;yield*r1(yield*N(()=>ph(()=>r(e))),()=>N(()=>{}))}return d.kind===`done`&&_8(`tool:${e}`),d}),watchMany:t=>w8(e,t),watch:(t,n,r)=>VX(YX(w8(e,[{cell:t,area:n,key:r}]),e=>e.kind===`frame`),e=>e.frame)}))}T8(),eY();var E8=L({name:H,role:R([`Owner`,`Admin`,`Developer`,`Billing`]),phase:R([`Active`,`Deleted`,`Purged`]),suspended:W,daysDeleted:U}),D8=L({id:H,name:H,settingUp:V(U),running:U,waiting:U});L({projects:G(D8)});var O8=L({stopped:W,leftMinutes:U}),k8=L({kind:I(`walletRefunds`),organizationActive:V(W),refundableCents:U,latest:V(L({amount:U,status:R([`pending`,`succeeded`,`review`])}))}),A8=L({mode:R([`sandbox`,`live`,`disabled`]),wallet:X0.Wallet,orders:G(c4)});L({receipts:V(G(Y2)),sequence:V(U),spentCents:U,capCents:U,balanceCents:V(U),domainCash:V(U),domainHoldCents:V(U),trialCreditCents:V(U),freePromptsUsed:V(U),freeSecondsUsed:V(U),includedCents:V(U),cashSpentCents:V(U),walletPaymentCents:V(U),cost:V(L({providerCents:U,markupCents:U,machineAdjustmentCents:U})),planChargedCents:V(U),paidFor:V(U),subscriptionIssued:V(U),builders:V(U),billers:V(U),buildsPaused:V(W),planDeclined:V(W),made:V(W),dormantClosed:V(W),lines:V(G(L({line:H,providerCents:U,markupCents:U}))),projectCaps:V(G(L({id:H,name:H,spentCents:U,capCents:U}))),invoices:V(G(T2)),refunds:V(k8),builderPlan:V(h2),businessReports:V(O2),registration:V(A8),month:H,trialDaysLeft:V(U),stop:V(O8)});var j8=L({...J1.fields,project:q,requestedAt:fW.check(cW(0))}),M8=L({id:H,title:H,project:V(H),release:V(j8),minutesAgo:U});L({waiting:G(M8)});var N8=L({thread:H,title:H,harness:H,where:H,minutes:U});L({running:G(N8)});var P8=L({id:H,project:H,title:H,workerGoal:V(H),state:R([`unstarted`,`working`,`waiting`,`review`,`done`]),need:V(R([`NoNeed`,`Question`,`Approval`,`Retry`])),mode:V(R([`Plan`,`Build`])),updatedAt:V(U)});L({threads:G(P8)});var F8=L({spec:H,story:H}),I8=L({id:H,title:H,links:G(F8)});L({sections:G(I8)}),L({name:H,phase:R([`Absent`,`Provisioning`,`Active`,`Deleted`,`Purged`]),provisioned:U,retryAt:V(U),running:U,waiting:U,mirrored:V(W),githubRepo:V(H),prompt:V(H),importRepo:V(H),importError:V(H),importRevision:V(L({ref:H,sha:H})),createdAt:V(U)});var L8=L({access:V(r0),name:H,label:V(H),state:R([`ok`,`run`,`fail`,`wait`,`off`]),secs:V(U),cached:V(W),log:V(H)});L({runKey:V(H),container:V(H),external:V(W),thread:V(H),trigger:R([`NotArrived`,`Push`,`Merge`]),position:U,result:R([`Running`,`Passed`,`Failed`,`Cancelled`]),reused:U,billed:U,shows:H,opened:W,stages:G(L8),checkLog:V(H),previewUrl:V(H),sha:V(H)});var R8=L({thread:U,threadId:V(H),scriptName:V(H),sha:V(H),previewUrl:V(H),lastGood:V(L({sha:H,previewUrl:H})),state:R([`Live`,`Lapsed`,`Building`,`Failed`,`NeedsLink`]),updatedAt:V(U)});L({pushed:U,checkedMain:V(W),production:U,paused:W,stopped:W,previews:G(R8)}),L({activity:V(m0),phase:R([`Cold`,`Provisioning`,`Ready`,`Busy`,`Hibernated`,`Destroyed`]),restored:W,runs:U,stopped:W,sandboxId:V(H),currentCommand:V(H),lastOutput:V(H),updatedAt:V(U)}),L({driver:R([`Nobody`,`Local`,`Cloud`]),machineAway:W,turn:W,asleepDevice:V(H)}),class extends l1(`Forbidden`){static{u1(this,`Forbidden`,!0)}},class extends l1(`WatchFailed`){static{u1(this,`WatchFailed`,!0)}},i1(`@vc/web/src/frames#Lists`),dU(E8),eY();var z8=e=>_0[e].name,B8=R([`unstarted`,`working`,`waiting`,`review`,`done`]),V8=R([`NoNeed`,`Question`,`Approval`,`Retry`]),H8=L({id:H,name:H,mimeType:H,kind:R([`Image`,`Html`,`Pdf`,`Markdown`,`Text`]),bytes:U,content:V(H),sha256:V(H.check(vV(/^[a-f0-9]{64}$/))),encoding:V(R([`utf8`,`base64`]))});L({access:V(r0),name:H,label:V(H),state:R([`ok`,`run`,`fail`,`wait`,`off`]),secs:V(U),cached:V(W),log:V(H)});var U8=L({id:H,label:H,status:R([`pending`,`running`,`done`,`failed`]),checkedApi:V(H),startedAt:V(U),finishedAt:V(U)}),W8=L({apiChecks:V(B1),failedExpectation:V(N1),alsoMissing:V(P1),requirements:V(H),listing:V(V1),phase:R([`idle`,`provisioning`,`container`,`writing`,`checking`,`previewing`,`ready`,`waiting`,`failed`,`done`]),currentStep:H,steps:G(U8),containerId:V(H),sandboxId:V(H),branch:V(H),runKey:V(H),developing:V(W),developError:V(H),repairable:V(W),mergeError:V(H),sha:V(H),threadSha:V(H1.fields.sha),previewUrl:V(H),error:V(H),updatedAt:V(U)}),G8=L({id:H,clientId:V(H),from:R([`user`,`agent`,`system`]),tier:V(g0),kind:V(R([`message`,`ack`,`progress`,`question`,`summary`,`error`])),failedCheck:V(I(!0)),text:H,mode:V(R([`plan`,`build`])),attachments:V(G(H8)),createdAt:V(U),previewUrl:V(H)}),K8=L({seq:U,action:R([`startThread`,`steer`,`answer`,`addToGoal`,`applyCheckpoint`]),mode:R([`Plan`,`Build`,`plan`,`build`]),tier:V(g0),text:V(H),attachments:G(H8)}),q8=L({id:H,title:H,workerGoal:V(H),state:B8,need:V(V8),mode:V(R([`plan`,`build`])),harness:V(H),where:V(H),conflict:V(W),asleepDevice:V(H),previewUrl:V(H),messages:V(G(G8)),turns:V(G(K8)),draftAttachments:V(G(H8)),unstarted:V(W),checksPassed:V(W),checksFailed:V(W),agents:V(U),subagents:V(U),commands:V(U),failures:V(U),steers:V(U),stopped:V(W),applyingCheckpoint:V(I(!0)),savedBuild:V(L({turnId:V(q),checkpoint:V(I(!0))})),requiresFreshInstruction:V(W),restarted:V(W),paused:V(W),starterLeft:V(W),merging:V(W),merged:V(W),setAside:V(W),buildState:V(W8),containerId:V(H),sandboxId:V(H),error:V(H)}),J8=L({id:H,title:H,done:U,total:U,running:W});BB([L({phase:R([`Draft`,`Running`,`Stopped`]),checked:W}),L({phase:I(`Done`),checked:I(!0)})]),L({autoMerge:V(W),goal:V(J8),threads:G(q8)});var Y8=`The build machine could not complete the checks. Retry the build before changing the app.`,X8=[{label:`Desktop`,width:`w-full`},{label:`Tablet`,width:`w-3xl max-w-none`},{label:`Mobile`,width:`w-[375px] max-w-full`}],Z8=({x:e,y:t,width:n,height:r,viewport:i})=>`${i} preview (${n} × ${r}) · ${e}% from the left, ${t}% from the top`,Q8=e=>e?.split(`
+`)})}return{events:r,rest:n}}function C8(e,{state:t,rows:n}){return!v8(t)||t.paused===!0||t.stopped===!0?!1:e===`checks`?t.result===`Running`&&t.trigger!==`NotArrived`:e===`chat`?t.stage===`Working`||t.merging===!0||t.stage===`Review`&&!t.checksPassed&&!t.checksFailed&&!t.cantMerge&&!t.starterLeft&&!t.setAside&&!t.merged:e===`hosting`&&n?.some(e=>v8(e)&&e.kind===`hosting_detail`&&Array.isArray(e.previews)&&e.previews.some(e=>v8(e)&&e.state===`Building`))===!0}function w8(e,t){let n=(e.baseUrl??``).replace(/\/+$/,``),r=e.fetch??p4,i=e.initialBackoffMs??250,a=e.maxBackoffMs??8e3,o=e.maxAttempts??1/0,s=new Map(t.map(e=>[`${S1(e.cell)}/${e.area}/${e.key}`,e])),c=s.size===1?s.keys().next().value:void 0,l=`${n}/api/v1/watch?${[...s.keys()].map(e=>`sub=`+encodeURIComponent(e)).join(`&`)}`;return MX(n=>P(function*(){let u=yield*i8(),d=!1,f,p=yield*ng(P(function*(){let p=0,m=!1;for(;!d;){f=new AbortController;let h=f.signal,g=yield*r1(yield*N(()=>ih({try:()=>r(l,{method:`GET`,credentials:`include`,headers:{accept:`text/event-stream`,...u.headers},signal:h}),catch:()=>`network`})),()=>N(()=>`network`));if(g===`network`){if(d)break;if(p+=1,h8((yield*r1(yield*N(()=>ph(()=>g4())),()=>N(()=>!1)))?`offline`:`reconnecting`),p>o){yield*Xg(n,{kind:`Forbidden`});break}let e=Math.min(a,i*2**Math.min(p-1,6));yield*Fh(go(e));continue}if(g.ok||f.abort(),g.status===400||g.status===401||g.status===403||g.status===404){g.status===401&&(yield*u.recheck),yield*Xg(n,{kind:`Forbidden`});break}let _=yield*r1(yield*N(()=>ph(()=>g.ok?x4(g):void 0)),()=>N(()=>{}));if(_===void 0){if(d)break;if(p+=1,h8(`reconnecting`),p>o){yield*Xg(n,{kind:`Forbidden`});break}let e=Math.min(a,i*2**Math.min(p-1,6));yield*Fh(go(e));continue}p=0,h8(`connected`);let v=new TextDecoder,y=``,b=!1,ee=!1;for(;!d;){let t=ih({try:()=>_.read(),catch:()=>`dropped`}),r=m?Ph(t,{duration:`30 seconds`,orElse:()=>M(`refresh`)}):t,i=yield*r1(yield*N(()=>r),()=>N(()=>`dropped`));if(i===`refresh`){f.abort();break}if(i===`dropped`||i.done)break;y+=v.decode(i.value,{stream:!0});let a=S8(y);y=a.rest;for(let t of a.events){let r=yield*r1(yield*N(()=>ph(()=>JSON.parse(t.data))),()=>N(()=>{})),i=v8(r)&&typeof r.sub==`string`?r.sub:c,a=i===void 0?void 0:s.get(i);if(i===void 0||!a)continue;if(t.event===`forbidden`){if(c!==void 0){b=!0,yield*Xg(n,{kind:`Forbidden`});break}yield*Jg(n,{kind:`missing`,target:a})}if(t.event===`list_invalidated`&&_8(`list:${i}`),t.event!==`frame`)continue;let o=v8(r)&&x8(r.frame)?r.frame:x8(r)?r:void 0;o===void 0?yield*Jg(n,{kind:`broken`,target:a}):(ee=!0,m=c!==void 0&&C8(a.area,o),yield*Jg(n,{kind:`frame`,target:a,frame:o}),e.onFrame?.(i,o),_8(`watch:${i}`))}if(b)break}if(ee&&!d&&!b&&!h.aborted)for(let e of t)yield*Jg(n,{kind:`disconnected`,target:e});if(yield*r1(yield*N(()=>ih({try:()=>_.cancel(),catch:()=>void 0})),()=>N(()=>{})),d||b)break;if(h.aborted)continue;if(p+=1,h8(`reconnecting`),p>o)break;let te=Math.min(a,i*2**Math.min(p-1,6));yield*Fh(go(te))}}));yield*Gh(()=>P(function*(){d=!0,f?.abort(),yield*Tg(p)}))}))}function T8(e={}){let t=(e.baseUrl??``).replace(/\/+$/,``),n=e.fetch??p4,r=e.onStepUp??m4;return hp(sp(u8,e),sp(j1,{tool:(e,i,a)=>P(function*(){let o=yield*f8,s=yield*d8,c=yield*r1(yield*N(()=>ph(()=>h4())),()=>N(()=>{})),l={"content-type":`application/json`,"idempotency-key":a,accept:`application/json`};s&&(l[`x-slop-person`]=s),c&&(l[`x-csrf-token`]=c),o.kind===`approved`&&(l[`x-vibecloud-ask`]=o.ask);let u=yield*ih({try:()=>n(`${t}/api/v1/tools/${encodeURIComponent(e)}`,{method:`POST`,credentials:`include`,headers:l,body:JSON.stringify(i??{})}),catch:()=>({kind:`Rejected`,event:e})}),d=b8(yield*r1(yield*N(()=>ih({try:()=>u.json(),catch:()=>void 0})),()=>N(()=>{})),e,u.status);if(o.kind===`redirect`&&d.kind===`refused`&&d.why.kind===`NeedsBrowser`){let e=d.why.url;yield*r1(yield*N(()=>ph(()=>r(e))),()=>N(()=>{}))}return d.kind===`done`&&_8(`tool:${e}`),d}),watchMany:t=>w8(e,t),watch:(t,n,r)=>VX(YX(w8(e,[{cell:t,area:n,key:r}]),e=>e.kind===`frame`),e=>e.frame)}))}T8(),eY();var E8=L({name:H,role:R([`Owner`,`Admin`,`Developer`,`Billing`]),phase:R([`Active`,`Deleted`,`Purged`]),suspended:W,daysDeleted:U}),D8=L({id:H,name:H,settingUp:V(U),running:U,waiting:U});L({projects:G(D8)});var O8=L({stopped:W,leftMinutes:U}),k8=L({kind:I(`walletRefunds`),organizationActive:V(W),refundableCents:U,latest:V(L({amount:U,status:R([`pending`,`succeeded`,`review`])}))}),A8=L({mode:R([`sandbox`,`live`,`disabled`]),wallet:X0.Wallet,orders:G(c4)});L({receipts:V(G(Y2)),sequence:V(U),spentCents:U,capCents:U,balanceCents:V(U),domainCash:V(U),domainHoldCents:V(U),trialCreditCents:V(U),freePromptsUsed:V(U),freeSecondsUsed:V(U),includedCents:V(U),cashSpentCents:V(U),walletPaymentCents:V(U),cost:V(L({providerCents:U,markupCents:U,machineAdjustmentCents:U})),planChargedCents:V(U),paidFor:V(U),subscriptionIssued:V(U),builders:V(U),billers:V(U),buildsPaused:V(W),planDeclined:V(W),made:V(W),dormantClosed:V(W),lines:V(G(L({line:H,providerCents:U,markupCents:U}))),projectCaps:V(G(L({id:H,name:H,spentCents:U,capCents:U}))),invoices:V(G(T2)),refunds:V(k8),builderPlan:V(h2),businessReports:V(O2),registration:V(A8),month:H,trialDaysLeft:V(U),stop:V(O8)});var j8=L({...J1.fields,project:q,requestedAt:fW.check(cW(0))}),M8=L({id:H,title:H,project:V(H),release:V(j8),minutesAgo:U});L({waiting:G(M8)});var N8=L({thread:H,title:H,harness:H,where:H,minutes:U});L({running:G(N8)});var P8=L({id:H,project:H,title:H,workerGoal:V(H),state:R([`unstarted`,`working`,`waiting`,`review`,`done`]),need:V(R([`NoNeed`,`Question`,`Approval`,`Retry`])),mode:V(R([`Plan`,`Build`])),updatedAt:V(U)});L({threads:G(P8)});var F8=L({spec:H,story:H}),I8=L({id:H,title:H,links:G(F8)});L({sections:G(I8)}),L({name:H,phase:R([`Absent`,`Provisioning`,`Active`,`Deleted`,`Purged`]),provisioned:U,retryAt:V(U),running:U,waiting:U,mirrored:V(W),githubRepo:V(H),prompt:V(H),importRepo:V(H),importError:V(H),importRevision:V(L({ref:H,sha:H})),createdAt:V(U)});var L8=L({access:V(r0),name:H,label:V(H),state:R([`ok`,`run`,`fail`,`wait`,`off`]),secs:V(U),cached:V(W),log:V(H)});L({runKey:V(H),checkedApi:V(H),container:V(H),external:V(W),thread:V(H),trigger:R([`NotArrived`,`Push`,`Merge`]),position:U,result:R([`Running`,`Passed`,`Failed`,`Cancelled`]),reused:U,billed:U,shows:H,opened:W,stages:G(L8),checkLog:V(H),previewUrl:V(H),sha:V(H)});var R8=L({thread:U,threadId:V(H),scriptName:V(H),sha:V(H),previewUrl:V(H),lastGood:V(L({sha:H,previewUrl:H})),state:R([`Live`,`Lapsed`,`Building`,`Failed`,`NeedsLink`]),updatedAt:V(U)});L({pushed:U,checkedMain:V(W),production:U,paused:W,stopped:W,previews:G(R8)}),L({activity:V(m0),phase:R([`Cold`,`Provisioning`,`Ready`,`Busy`,`Hibernated`,`Destroyed`]),restored:W,runs:U,stopped:W,sandboxId:V(H),currentCommand:V(H),lastOutput:V(H),updatedAt:V(U)}),L({driver:R([`Nobody`,`Local`,`Cloud`]),machineAway:W,turn:W,asleepDevice:V(H)}),class extends l1(`Forbidden`){static{u1(this,`Forbidden`,!0)}},class extends l1(`WatchFailed`){static{u1(this,`WatchFailed`,!0)}},i1(`@vc/web/src/frames#Lists`),dU(E8),eY();var z8=e=>_0[e].name,B8=R([`unstarted`,`working`,`waiting`,`review`,`done`]),V8=R([`NoNeed`,`Question`,`Approval`,`Retry`]),H8=L({id:H,name:H,mimeType:H,kind:R([`Image`,`Html`,`Pdf`,`Markdown`,`Text`]),bytes:U,content:V(H),sha256:V(H.check(vV(/^[a-f0-9]{64}$/))),encoding:V(R([`utf8`,`base64`]))});L({access:V(r0),name:H,label:V(H),state:R([`ok`,`run`,`fail`,`wait`,`off`]),secs:V(U),cached:V(W),log:V(H)});var U8=L({id:H,label:H,status:R([`pending`,`running`,`done`,`failed`]),checkedApi:V(H),startedAt:V(U),finishedAt:V(U)}),W8=L({apiChecks:V(B1),failedExpectation:V(N1),alsoMissing:V(P1),requirements:V(H),listing:V(V1),phase:R([`idle`,`provisioning`,`container`,`writing`,`checking`,`previewing`,`ready`,`waiting`,`failed`,`done`]),currentStep:H,steps:G(U8),containerId:V(H),sandboxId:V(H),branch:V(H),runKey:V(H),developing:V(W),developError:V(H),repairable:V(W),mergeError:V(H),sha:V(H),threadSha:V(H1.fields.sha),previewUrl:V(H),error:V(H),updatedAt:V(U)}),G8=L({id:H,clientId:V(H),from:R([`user`,`agent`,`system`]),tier:V(g0),kind:V(R([`message`,`ack`,`progress`,`question`,`summary`,`error`])),failedCheck:V(I(!0)),text:H,mode:V(R([`plan`,`build`])),attachments:V(G(H8)),createdAt:V(U),previewUrl:V(H)}),K8=L({seq:U,action:R([`startThread`,`steer`,`answer`,`addToGoal`,`applyCheckpoint`]),mode:R([`Plan`,`Build`,`plan`,`build`]),tier:V(g0),text:V(H),attachments:G(H8)}),q8=L({id:H,title:H,workerGoal:V(H),state:B8,need:V(V8),mode:V(R([`plan`,`build`])),harness:V(H),where:V(H),conflict:V(W),asleepDevice:V(H),previewUrl:V(H),messages:V(G(G8)),turns:V(G(K8)),draftAttachments:V(G(H8)),unstarted:V(W),checksPassed:V(W),checksFailed:V(W),agents:V(U),subagents:V(U),commands:V(U),failures:V(U),steers:V(U),stopped:V(W),applyingCheckpoint:V(I(!0)),savedBuild:V(L({turnId:V(q),checkpoint:V(I(!0))})),requiresFreshInstruction:V(W),restarted:V(W),paused:V(W),starterLeft:V(W),merging:V(W),merged:V(W),setAside:V(W),buildState:V(W8),containerId:V(H),sandboxId:V(H),error:V(H)}),J8=L({id:H,title:H,done:U,total:U,running:W});BB([L({phase:R([`Draft`,`Running`,`Stopped`]),checked:W}),L({phase:I(`Done`),checked:I(!0)})]),L({autoMerge:V(W),goal:V(J8),threads:G(q8)});var Y8=`The build machine could not complete the checks. Retry the build before changing the app.`,X8=[{label:`Desktop`,width:`w-full`},{label:`Tablet`,width:`w-3xl max-w-none`},{label:`Mobile`,width:`w-[375px] max-w-full`}],Z8=({x:e,y:t,width:n,height:r,viewport:i})=>`${i} preview (${n} × ${r}) · ${e}% from the left, ${t}% from the top`,Q8=e=>e?.split(`
 `).filter(e=>!e.includes(Y8)).join(`
 `).trim()||void 0,$8=e=>({name:e.name,...e.access&&{access:e.access},...e.label===void 0?{}:{label:e.label},state:e.state,...e.secs===void 0?{}:{secs:e.secs},...e.cached===void 0?{}:{cached:e.cached},log:Q8(e.log)}),e5={Checkout:`Preparing the source`,Install:`Installing dependencies`,Generate:`Generating modules`,Verify:`Checking the app`,Models:`Checking the app model`,Simulation:`Simulating user actions`,Types:`Checking the code`,Proofs:`Verifying the rules`,Tests:`Running app tests`,Stories:`Checking user journeys`,Browser:`Testing in a browser`,Review:`Checking the requirements`,Replay:`Replaying user journeys`,Package:`Building the preview`,Report:`Collecting results`},t5=(e,t)=>{let n=e?.result===`Running`&&e.position===0&&e.runKey,r=n?e.external?`Running GitHub Actions`:e.container?t?.runKey===n?e5[t.step]:`Starting the build`:void 0:void 0,i=r?[]:e?.stages.map($8)??[],a=i.filter(e=>e.state===`ok`).length,o=i.find(e=>e.state===`run`),s=i.find(e=>e.state===`fail`),c=i.filter(e=>typeof e.log==`string`&&e.log.trim()!==``).map(e=>`[${e.label??e.name}]\n${e.log}`).join(`
 
@@ -6222,6 +6222,8 @@ slop-studio[view="showcase"] { position: relative; }
 .prd-sec > .prd-text.empty { color: var(--muted-foreground); }
 .prd-sec > .prd-note { grid-area: note; margin-top: 0.75rem; }
 .prd-sec > .prd-stories { grid-area: stories; margin-top: 1.25rem; }
+.prd-story-body > p, .prd-sec > .prd-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.prd-story-title h3 { overflow-wrap: anywhere; }
 .prd-sec > form { grid-area: head; }
 .prd-sec[aria-current="true"] { box-shadow: inset 2px 0 0 var(--brand); padding-left: 1rem; margin-left: -1rem; }
 .prd-pencil { opacity: 0; color: var(--muted-foreground); }
@@ -6285,8 +6287,17 @@ slop-studio[view="showcase"] { position: relative; }
   const loose = (s) => s.specs.flatMap((spec) => spec.stories.map((story, at) => ({ spec, story, at })))
     .filter(({ spec, story }) => !s.prd.some((p) => p.stories.some(([id, title]) => id === spec.id && title === story.title)));
   const merged = (t) => t.state === "done" && /^Merged/.test(t.summary);
-  const threadOf = (s, sec) => s.threads.find((t) => t.prd === sec.id && THREAD[t.state]);
-  const incoming = (s, sec) => linked(s, sec).filter(({ link }) => SPEC_AHEAD.includes(markOf(link))).flatMap(({ story }) => story.rules.map((r) => r.title)).filter((title) => !sec.body.includes(title));
+  const threadOf = (s, sec, key) => s.threads.find((t) => t.prd === sec.id && THREAD[t.state] && (!key || !t.prdTarget || t.prdTarget === key));
+  const retire = (s, sec, thread) => {
+    if (!thread) return;
+    delete thread.prd;
+    for (const { spec, story } of linked(s, sec)) {
+      if (spec.thread === thread.id) delete spec.thread;
+      if (story.thread === thread.id) delete story.thread;
+      story.rules = story.rules.filter((r) => r.thread !== thread.id);
+    }
+  };
+  const incoming = (s, sec) => linked(s, sec).filter(({ link }) => SPEC_AHEAD.includes(markOf(link))).flatMap(({ story }) => story.manual ? [story.as] : story.rules.map((r) => r.title)).filter((title) => !sec.body.includes(title));
   const keyOf = (spec, story) => `${spec.id}:${story.title}`;
 
   const checks = (s, r) => !!r.checking;
@@ -6403,7 +6414,7 @@ slop-studio[view="showcase"] { position: relative; }
     const titles = Map.groupBy(links, ({ story }) => Studio.cleanStoryTitle(story.title).trim());
     return ({ story }) => {
       const matches = titles.get(Studio.cleanStoryTitle(story || "").trim());
-      return matches?.length === 1 ? matches[0] : undefined;
+      return matches?.length === 1 && !matches[0].story.manual ? matches[0] : undefined;
     };
   };
   VC.failedCheckLink = (s, t, run) => {
@@ -6435,15 +6446,23 @@ slop-studio[view="showcase"] { position: relative; }
       }).join("")}
     </ul></div>`;
   };
-  const story = (s, { spec, story: st, at }, checks, scope) => {
+  const story = (s, sec, { spec, story: st, at, link }, checks, scope) => {
     const key = keyOf(spec, st);
+    const data = { key, id: sec.id };
+    const editable = VC.may("build") && !s.ui.prdEdit;
+    const thread = threadOf(s, sec, key);
     const active = s.ui.prdStory === st.title;
     const selected = s.ui.prdDiagram === key;
     return `<li class="prd-story"${active ? ' aria-current="true"' : ""}>
-      <div class="prd-story-head"><div class="prd-story-title"><h3 class="grow">${esc(st.title)}</h3>${count(s, st.rules)}</div>${VC.may("build") ? storyMenu(key, st.title) : ""}</div>
+      <div class="prd-story-head"><div class="prd-story-title"><h3 class="grow">${esc(st.title)}</h3>${count(s, st.rules)}</div>${editable ? storyMenu(key, st.title) : ""}</div>
       <div class="prd-story-body">${st.as ? `<p class="quiet">${esc(st.as)}</p>` : ""}${rules(s, spec, st, at)}
         ${backendChecks(checks.get(st))}
-        <div class="row wrap">${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build" + scope, kind: "ghost", size: "sm" })}</div>
+        <div class="row wrap">
+          ${editable ? ui.btn("Edit story", "prd-story-edit", { kind: "ghost", size: "sm", data }) : ""}
+          ${editable && PRD_AHEAD.includes(markOf(link)) ? (thread ? ui.btn("Open thread", null, { go: "chat/" + thread.id, size: "sm" }) : "") +
+            ui.btn(thread ? "Replace request" : "Update story", "prd-start", { title: thread ? "Only the new request will be able to update this story" : "Send to an agent", size: "sm", data }) : ""}
+          ${editable && SPEC_AHEAD.includes(markOf(link)) ? ui.btn("Add to PRD", "prd-edit", { size: "sm", data }) : ""}
+          ${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build" + scope, kind: "ghost", size: "sm" })}</div>
         ${selected ? diagram(spec) : ""}
       </div>
     </li>`;
@@ -6452,7 +6471,7 @@ slop-studio[view="showcase"] { position: relative; }
   const staleOf = (n) => `${n === 1 ? "Story" : `${n} stories`} out of date`;
   const note = (s, sec) => {
     const t = threadOf(s, sec);
-    const act = (html) => (VC.may("build") ? html : "");
+    const act = (html) => (VC.may("build") && !s.ui.prdEdit ? html : "");
     const n = prdAhead(sec).length;
     const stale = staleOf(n);
     if (t) {
@@ -6469,19 +6488,22 @@ slop-studio[view="showcase"] { position: relative; }
       const both = n > 0;
       return `<div class="prd-note">${both ? `<span class="row">${ui.dot("wait", stale)}<span>${stale}</span></span>` : ""}<span class="row">${ui.dot("wait", "PRD out of date")}<span>PRD out of date</span></span>
         ${adds.length ? `<ul aria-label="In the stories, not in the PRD">${adds.map((x) => `<li>${ui.icon("plus", 12)}<span>${esc(x)}</span></li>`).join("")}</ul>` : ""}
-        ${act(`<div class="row wrap">${both ? ui.btn("Send to an agent", "prd-start", { size: "sm", data: { id: sec.id } }) : ""}${ui.btn("Add to the PRD", "prd-add-to", { size: "sm", data: { id: sec.id } })}</div>`)}</div>`;
+        ${both ? act(ui.btn("Send to an agent", "prd-start", { size: "sm", data: { id: sec.id } })) : ""}</div>`;
     }
     if (VC.pendingPlan?.(s)) return "";
-    if (!linked(s, sec).length && !sec.fresh) return `<div class="prd-note"><span class="row">${ui.dot("off", "no story")}<span>No story yet</span></span>${act(ui.btn("Write the story", "prd-start", { size: "sm", data: { id: sec.id } }))}</div>`;
+    if (!linked(s, sec).length && !sec.fresh) return `<div class="prd-note"><span class="row">${ui.dot("off", "no story")}<span>No story yet</span></span>${act(ui.btn("Write the story", "prd-story-edit", { size: "sm", data: { id: sec.id } }) + ui.btn("Send to an agent", "prd-start", { kind: "ghost", size: "sm", data: { id: sec.id } }))}</div>`;
     return "";
   };
 
   const editor = (s, sec) => {
     const d = s.ui.prdDraft || sec;
+    const changed = stale(s, d, sec);
     return `<form class="stack" data-submit="prd-save" data-id="${sec.id}">
+      ${d.key ? `<p>Revise this section for “${esc(d.story)}” or confirm it already describes the story.</p>` : ""}
+      ${changed ? staleMessage : ""}
       <label class="sr" for="prd-title">Section title</label><input class="input" id="prd-title" data-model="ui.prdDraft.title" value="${esc(d.title)}" placeholder="Title" style="font-weight:600;font-size:1rem">
       <label class="sr" for="prd-body">Section text</label><textarea class="textarea" id="prd-body" rows="5" data-model="ui.prdDraft.body">${esc(d.body)}</textarea>
-      <div class="row"><button type="submit" class="btn primary sm"><span>Save</span></button>${ui.btn("Cancel", "prd-cancel", { kind: "ghost", size: "sm" })}
+      <div class="row wrap"><button type="submit" class="btn primary sm"${changed ? " disabled" : ""}><span>${d.key && sec.body === d.body && sec.title === d.title ? "Confirm wording" : "Save"}</span></button>${ui.btn("Cancel", "prd-cancel", { kind: "ghost", size: "sm" })}
         ${sec.fresh ? "" : `<span class="right">${ui.btn("Remove section", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "prd-remove", arg: sec.id } })}</span>`}</div>
     </form>`;
   };
@@ -6490,10 +6512,10 @@ slop-studio[view="showcase"] { position: relative; }
     const editing = s.ui.prdEdit === sec.id;
     const stories = linked(s, sec);
     return `<section class="prd-row prd-sec" id="prd-${sec.id}" aria-labelledby="prd-h-${sec.id}"${routed === sec.id ? ' aria-current="true"' : ""}>
-      ${editing ? editor(s, sec) : `<div class="prd-title"><h2 id="prd-h-${sec.id}">${esc(sec.title)}</h2>${VC.may("build") ? ui.btn("", "prd-edit", { kind: "ghost icon sm prd-pencil", icon: "pencil", label: `Edit ${sec.title}`, data: { id: sec.id } }) : ""}</div>
+      ${editing ? editor(s, sec) : `<div class="prd-title wrap"><h2 id="prd-h-${sec.id}">${esc(sec.title)}</h2>${VC.may("build") ? ui.btn("", "prd-edit", { kind: "ghost icon sm prd-pencil", icon: "pencil", label: `Edit ${sec.title}`, data: { id: sec.id } }) : ""}${stories.length && VC.may("build") && !s.ui.prdEdit ? ui.btn("Add story", "prd-story-edit", { kind: "ghost", size: "sm", data: { id: sec.id } }) : ""}</div>
         <p class="prd-text${sec.body ? "" : " empty"}"${VC.may("build") ? ` data-act="prd-edit" data-id="${sec.id}"` : ' style="cursor:auto"'}>${esc(sec.body)}</p>`}
-      ${note(s, sec)}
-      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x, checks, scope)).join("")}</ul>` : ""}
+      ${editing ? "" : note(s, sec)}
+      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, sec, x, checks, scope)).join("")}</ul>` : ""}
     </section>`;
   };
 
@@ -6506,7 +6528,7 @@ slop-studio[view="showcase"] { position: relative; }
         const key = keyOf(spec, st);
         const gone = (s.prdRemoved || []).find((p) => p.stories.some(([id, title]) => id === spec.id && title === st.title));
         return `<li class="prd-story"><div class="prd-story-head"><span class="clip grow">${esc(st.title)}</span>${count(s, st.rules)}
-          ${VC.may("build") ? `<span class="prd-acts">${ui.btn("Write the section", gone ? "prd-restore" : "prd-add", { kind: "", size: "sm", data: gone ? { id: gone.id } : { key } })}
+          ${VC.may("build") && !s.ui.prdEdit ? `<span class="prd-acts">${ui.btn("Write the section", "prd-restore", { kind: "", size: "sm", data: { id: gone?.id || "", key } })}
           ${ui.btn("Remove", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "prd-remove-story", arg: key } })}</span>` : ""}</div></li>`;
       }).join("")}</ul></div></section>`;
   };
@@ -6544,6 +6566,16 @@ slop-studio[view="showcase"] { position: relative; }
   });
 
   const sectionOf = (s, id) => s.prd.find((x) => x.id === id);
+  const staleMessage = '<p class="small tone-wait" role="alert">The saved version changed or is unavailable. Copy your draft before reopening it.</p>';
+  const stale = (s, d, sec) => {
+    if (d.project !== s.here || !sec || d.version !== (sec.version || 0)) return true;
+    if (!d.key) return false;
+    return !linked(s, sec).some(({ spec, story }) => keyOf(spec, story) === d.key && (story.version || 1) === d.specVersion);
+  };
+  const draft = (s, sec, key) => {
+    const story = key && storyOf(s, key)?.story;
+    return { id: sec.id, project: s.here, version: sec.version || 0, key, story: story?.title, specVersion: story?.version || 1 };
+  };
 
   VC.on("prd-jump", (el) => { VC.state.ui.reveal = `prd-${el.dataset.id}`; });
   VC.on("prd-diagram", (el) => { const ui = VC.state.ui; ui.prdDiagram = ui.prdDiagram === el.dataset.key ? null : el.dataset.key; });
@@ -6557,7 +6589,7 @@ slop-studio[view="showcase"] { position: relative; }
     if (u.prdEdit === el.dataset.id) return;
     if (u.prdEdit) close(VC.state);
     const sec = sectionOf(VC.state, el.dataset.id);
-    Object.assign(u, { prdEdit: sec.id, prdDraft: { title: sec.title, body: sec.body }, focus: el.tagName === "P" ? "prd-body" : "prd-title" });
+    Object.assign(u, { prdEdit: sec.id, prdDraft: { ...draft(VC.state, sec, el.dataset.key), title: sec.title, body: sec.body }, focus: el.tagName === "P" ? "prd-body" : "prd-title" });
   });
   const close = (s) => {
     s.prd = s.prd.filter((x) => !(x.fresh && x.id === s.ui.prdEdit));
@@ -6565,33 +6597,33 @@ slop-studio[view="showcase"] { position: relative; }
   };
   VC.on("prd-cancel", () => close(VC.state));
   let added = 0;
-  VC.on("prd-add", (el) => {
+  VC.on("prd-add", () => {
     const s = VC.state;
     if (!VC.may("build")) return;
     if (s.ui.prdEdit) close(s);
-    const x = el.dataset.key && storyOf(s, el.dataset.key);
-    const sec = { id: `added-${++added}`, title: x ? x.story.title : "", stories: x ? [[x.spec.id, x.story.title, "prd"]] : [], body: "", fresh: true };
+    const sec = { id: `added-${++added}`, title: "", stories: [], body: "", fresh: true };
     s.prd.push(sec);
-    Object.assign(s.ui, { prdEdit: sec.id, prdDraft: { title: sec.title, body: "" }, focus: "prd-title" });
+    Object.assign(s.ui, { prdEdit: sec.id, prdDraft: { ...draft(s, sec), title: "", body: "" }, focus: "prd-title" });
   });
   VC.on("prd-save", (el) => {
     const s = VC.state;
     const sec = sectionOf(s, el.dataset.id);
     const d = s.ui.prdDraft;
+    if (!VC.may("build") || stale(s, d, sec)) return;
     const title = d.title.trim();
     if (!title) { VC.toast("Give the section a title"); s.ui.focus = "prd-title"; return; }
     const body = d.body.trim();
-    const ahead = sec.stories.length > 0 && (title !== sec.title || body !== sec.body);
-    if (ahead) {
+    if (title !== sec.title || body !== sec.body) {
       sec.was ??= sec.body;
       sec.version = (sec.version || 0) + 1;
       sec.stories.forEach((l) => { l[2] = SPEC_AHEAD.includes(markOf(l)) ? "both" : "prd"; });
     }
+    if (d.key) linked(s, sec).find(({ spec, story }) => keyOf(spec, story) === d.key).link[2] = "ok";
     Object.assign(sec, { title, body });
     if (s.design.screen && sec.id === "overview" && s.design.versions.length) s.design.screen.panels[0].rows[0][0] = body || title;
     delete sec.fresh;
     Object.assign(s.ui, { prdEdit: null, prdDraft: null });
-    VC.toast(ahead ? `Saved. ${staleOf(sec.stories.length)}` : "Saved");
+    VC.toast(prdAhead(sec).length ? `Saved. ${staleOf(prdAhead(sec).length)}` : "Saved");
   });
 
   VC.on("prd-start", (el) => {
@@ -6599,10 +6631,14 @@ slop-studio[view="showcase"] { position: relative; }
     const sec = sectionOf(s, el.dataset.id);
     if (!VC.may("build")) return;
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
-    const title = sec.stories.length ? `Update the story: ${sec.title}` : `Write the story: ${sec.title}`;
+    const target = el.dataset.key;
+    const prior = threadOf(s, sec, target);
+    const title = target ? `Update ${storyOf(s, target).story.title}` : sec.stories.length ? `Update the story: ${sec.title}` : `Write the story: ${sec.title}`;
     const opening = sec.stories.length ? `Reading "${sec.title}" in the PRD and rewriting the rules it changes.` : `Writing a story and its rules from "${sec.title}" in the PRD.`;
-    const t = VC.startThread(s, { title, branch: `prd-${sec.id}`, summary: opening, messages: [{ from: "agent", text: opening }], prd: sec.id, prdVersion: sec.version || 0 });
+    const t = VC.startThread(s, { title, branch: target ? undefined : `prd-${sec.id}`, summary: opening, messages: [{ from: "agent", text: opening }], prd: sec.id, prdTarget: target, prdVersion: sec.version || 0 });
     if (!t) return;
+    retire(s, sec, prior);
+    if (target) VC.go("chat/" + t.id);
     VC.toast("Sent to an agent");
   });
 
@@ -6636,10 +6672,12 @@ slop-studio[view="showcase"] { position: relative; }
     const { title, kind } = draft || { title: fresh, kind: kindOf(fresh) };
     const mine = wordsOf(fresh);
     const score = ({ story: st }) => shared(mine, [st.title, st.as, ...st.rules.map((r) => r.title)].join(" ")) + shared(mine, st.title);
-    const ahead = linked(s, sec).filter(({ link }) => PRD_AHEAD.includes(markOf(link)));
+    const ahead = linked(s, sec).filter(({ link, spec, story }) => PRD_AHEAD.includes(markOf(link)) && (!t.prdTarget || keyOf(spec, story) === t.prdTarget));
+    if (t.prdTarget && !ahead.length) return "The story changed. Review the current version.";
     const best = (ahead.length ? ahead : linked(s, sec)).reduce((b, x) => (!b || score(x) > score(b) ? x : b), null);
     t.rewrote = ahead.map(({ link }) => link[1]);
     if (!best) return "Rules rewritten to match the PRD.";
+    if (best.story.manual) return `Review the wording for ${best.story.title} against the updated section.`;
     if (!best.story.rules.some((r) => r.title === title)) best.story.rules.push({ title, kind, state: "off", checking: true, thread: t.id, quint: quintOf(best.story, title, kind) });
     const others = ahead.filter((x) => x !== best).map(({ story: st }) => st.title);
     return `Rule added to ${best.story.title}: ${title}.${others.length ? ` Rewrote ${others.join(", ")}.` : ""}`;
@@ -6712,34 +6750,99 @@ slop-studio[view="showcase"] { position: relative; }
     settle(VC.state);
   });
 
-  VC.on("prd-add-to", (el) => {
-    const s = VC.state;
-    const sec = sectionOf(s, el.dataset.id);
-    const adds = incoming(s, sec);
-    sec.body = [sec.body, ...adds.map((x) => `${x}.`)].join(" ").trim();
-    sec.stories.forEach((l) => { l[2] = { spec: "ok", both: "prd", ok: adds.length ? "prd" : "ok", prd: "prd" }[markOf(l)]; });
-    VC.toast(adds.length === 1 ? "1 rule added to the PRD" : `${adds.length} rules added to the PRD`);
-  });
-
-  VC.on("prd-restore", (el) => {
-    const s = VC.state;
-    const sec = (s.prdRemoved || []).find((p) => p.id === el.dataset.id);
-    if (!sec || !VC.may("build")) return;
-    s.prdRemoved = s.prdRemoved.filter((p) => p !== sec);
-    sec.version = (sec.version || 0) + 1;
-    sec.stories.forEach((l) => { l[2] = SPEC_AHEAD.includes(markOf(l)) ? "both" : "prd"; });
-    s.prd.push(sec);
-    s.specs.forEach((f) => { if (sec.stories.some(([id]) => id === f.id) && !f.prd.includes(sec.id)) f.prd.push(sec.id); });
-    s.ui.reveal = `prd-${sec.id}`;
-    VC.toast(`${sec.title} is back. ${staleOf(sec.stories.length)}`);
-  });
-
   const storyOf = (s, key) => {
     const [id, title] = String(key).split(/:(.*)/s);
     const spec = s.specs.find((f) => f.id === id);
     const st = spec && spec.stories.find((x) => x.title === title);
     return st && { spec, story: st };
   };
+  const removed = (s, id) => s.prdRemoved?.find((sec) => sec.id === id);
+  const orphans = (s, d) => loose(s).filter(({ spec, story }) => d.id
+    ? removed(s, d.id)?.stories.some(([file, title]) => file === spec.id && title === story.title)
+    : keyOf(spec, story) === d.key);
+  const outdated = (s, d) => d.kind === "Story" ? stale(s, d, sectionOf(s, d.id))
+    : d.project !== s.here || !!sectionOf(s, d.id) || d.version !== removed(s, d.id)?.version ||
+      !orphans(s, d).some(({ spec, story }) => keyOf(spec, story) === d.key);
+  const begin = (s, entry) => {
+    if (!VC.may("build") || s.ui.prdEdit) return;
+    Object.assign(s.ui, { prdEntry: entry, dialog: "prd-entry", focus: "prd-entry-title" });
+  };
+  VC.on("prd-story-edit", ({ dataset: { id, key } }) => {
+    const s = VC.state;
+    const sec = sectionOf(s, id);
+    const st = key && storyOf(s, key)?.story;
+    begin(s, { ...draft(s, sec, key), kind: "Story", section: sec.title, title: st?.title || "", body: st?.as || "" });
+  });
+  VC.on("prd-restore", ({ dataset: { id, key } }) => {
+    const s = VC.state;
+    begin(s, { id, key, project: s.here, version: removed(s, id)?.version, kind: "Section", title: "", body: "" });
+  });
+  const canSave = (s, d) => {
+    if (!VC.may("build") || outdated(s, d) || !d.title.trim() || !d.body.trim()) return false;
+    const st = d.kind === "Story" && d.key && storyOf(s, d.key)?.story;
+    return !st || st.title !== d.title.trim() || st.as !== d.body.trim();
+  };
+  VC.dialog("prd-entry", {
+    get title() {
+      const d = VC.state.ui.prdEntry;
+      return d.kind === "Section" ? "Write the section" : `${d.key ? "Edit" : "Write"} a story for “${d.section}”`;
+    },
+    render: (s) => {
+      const d = s.ui.prdEntry;
+      return `<form class="stack" data-submit="prd-entry-save">
+        <label for="prd-entry-title">${d.kind} title</label>
+        <input required maxlength="160" id="prd-entry-title" class="input" data-model="ui.prdEntry.title" data-model-live value="${esc(d.title)}">
+        <label for="prd-entry-body">${d.kind} text</label>
+        <textarea required maxlength="12000" id="prd-entry-body" class="textarea" rows="6" data-model="ui.prdEntry.body" data-model-live>${esc(d.body)}</textarea>
+        ${outdated(s, d) ? staleMessage : d.kind === "Story" && d.key && threadOf(s, sectionOf(s, d.id), d.key) ? '<p role="status">Saving this edit will prevent the open Chat thread from updating this story.</p>' : ""}
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}
+          <button type="submit" class="btn primary"${canSave(s, d) ? "" : " disabled"}>Save ${d.kind.toLowerCase()}</button>
+        </div>
+      </form>`;
+    },
+  });
+  VC.on("prd-entry-save", () => {
+    const s = VC.state;
+    const d = s.ui.prdEntry;
+    if (!canSave(s, d)) return;
+    const title = d.title.trim(), body = d.body.trim();
+    if (d.kind === "Section") {
+      const id = d.id || `added-${++added}`;
+      const stories = orphans(s, d).map(({ spec, story }) => {
+        if (!spec.prd.includes(id)) spec.prd.push(id);
+        return [spec.id, story.title, "prd"];
+      });
+      s.prdRemoved = (s.prdRemoved || []).filter((p) => p.id !== id);
+      s.prd.push({ id, title, body, version: (d.version || 0) + 1, stories });
+      s.ui.reveal = `prd-${id}`;
+    } else {
+      const sec = sectionOf(s, d.id);
+      const current = d.key && storyOf(s, d.key);
+      let spec = current?.spec || s.specs.find((f) => f.id === sec.id);
+      if (!spec) {
+        spec = { id: sec.id, title: sec.title, prd: [sec.id], stories: [] };
+        s.specs.push(spec);
+      }
+      if (spec.stories.some((st) => st !== current?.story && st.title === title)) { VC.toast("Choose a different story title"); return; }
+      if (current) {
+        retire(s, sec, threadOf(s, sec, d.key));
+        for (const p of [...s.prd, ...(s.prdRemoved || [])]) {
+          for (const link of p.stories) if (link[0] === spec.id && link[1] === current.story.title) {
+            link[1] = title;
+            link[2] = PRD_AHEAD.includes(markOf(link)) ? "both" : "spec";
+          }
+        }
+        Object.assign(current.story, { title, as: body, version: d.specVersion + 1, manual: true });
+        current.story.rules.forEach((r) => Object.assign(r, { state: "off", checking: false }));
+      } else {
+        spec.stories.push({ title, as: body, version: 1, manual: true, rules: [] });
+        sec.stories.push([spec.id, title, "ok"]);
+      }
+      s.ui.prdStory = title;
+    }
+    Object.assign(s.ui, { dialog: null, prdEntry: null });
+    VC.toast(`Saved ${title}`);
+  });
   const confirmRow = (button, act, data, what) => `<div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.btn(button, act, { kind: "destructive", data })}</div>`;
   const names = (list) => `<ul class="stack tight">${list.map((x) => `<li class="row">${ui.dot("off", "")}<span class="clip">${esc(x)}</span></li>`).join("")}</ul>`;
 
@@ -6758,7 +6861,7 @@ slop-studio[view="showcase"] { position: relative; }
     const x = storyOf(s, el.dataset.key);
     if (!x) return;
     x.spec.stories.splice(x.spec.stories.indexOf(x.story), 1);
-    s.prd.forEach((p) => {
+    [...s.prd, ...(s.prdRemoved || [])].forEach((p) => {
       p.stories = p.stories.filter(([id, title]) => id !== x.spec.id || title !== x.story.title);
     });
     if (!x.spec.stories.length) s.specs.splice(s.specs.indexOf(x.spec), 1);

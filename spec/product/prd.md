@@ -378,8 +378,11 @@ Spec: [prd](../prd/). Prototype: `#prd` (`#specs` opens it).
   Either is cleared by an agent or a person bringing the other side up to
   date, never by dismissing it.
 - A section with no story says "No story yet", and offers "Write the story".
+  Builders can write and edit the title and text of each story. A newer
+  story edit takes precedence over a pending agent request.
 - Removing a story removes its links; removing a section leaves its stories
-  marked as having no PRD section.
+  marked as having no PRD section. “Write the section” brings all of those
+  stories back together while preserving their wording and showing drift.
 - Under each section the PRD shows its stories, their rules, the Quint behind
   a rule on demand, and one state per rule: proved, tested (held on simulated
   runs), failing, or not checked.

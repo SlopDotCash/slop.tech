@@ -3629,6 +3629,19 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       try expectStatus(synced, 200, "j4 readPrd synced")
       const confirmed = try Schema.decodeUnknownEffect(Schema.Struct({ body: Schema.String, standings: Schema.Array(Schema.Struct({ standing: Schema.String })) }))(synced.json.value)
       try check(confirmed.body === body && confirmed.standings[0]?.standing === "InStep", "confirmation keeps the reviewed wording and updates the story reference")
+      const billing = ids.make("PersonId")
+      try env.seatMember(org, billing, "Billing")
+      const reader = `session:${billing}`
+      const planRef = { kind: "project" as const, org, project }
+      const checkout = { org, project, section: "checkout" }
+      const change = { ...checkout, title: "See arrival", body: "Confirm delivery before paying.", expectedVersion: reviewed.state.prdVersion + 1 }
+      try expectStatus(try env.apiTool("prd_writeStory", `session:${owner}`, change), 200, "j4 author an additional story")
+      try expectStatus(try env.apiTool("prd_readPrd", reader, checkout), 200, "Billing may read the project plan")
+      const readOnly = try env.watchRows(planRef, "prd", reader)
+      try same(readOnly, try env.watchRows(planRef, "prd", `session:${owner}`))
+      try expectStatus(try env.apiTool("prd_writeStory", reader, change), 403, "Billing cannot add stories")
+      try expectStatus(try env.apiTool("prd_editSpec", reader, { ...change, id: 2, expectedSpecVersion: 1 }), 403, "Billing cannot edit stories")
+      try expectStatus(try env.watchCell({ kind: "thread", org, project, thread }, "chat", reader, thread), 403, "Billing cannot watch private Chat")
       try env.apiPasskeyTool("projects_remove", owner, { org, project })
       try env.stack.advanceClock(30 * dayMs)
       const projectRef: CellRef = { kind: "project", org, project }

@@ -62,6 +62,7 @@ import {
   modelName,
   projectThreads,
   backendStatus,
+  backendWatch,
   planReady,
   projectStateOf,
   reconcileMessages,
@@ -839,7 +840,8 @@ function useThreadWorkspace(where: Where) {
   const source = revisionSource(active, selectedThread, projectLive)
   const mainChecks = revisionChecks(where.org, projectId, source)
   const followBranch = build && canBuild && followsBranch(active)
-  const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? checksOf(where.org, projectId, threadId, active, followBranch) : undefined, "missing")
+  const pendingChecks = build && active.state === "waiting" ? backendWatch(where.org, projectId, threadId, active) : undefined
+  const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? pendingChecks ?? checksOf(where.org, projectId, threadId, active, followBranch) : undefined, "missing")
   const checksLive = currentChecks(active, valueOf(checkFrame), source, followBranch)
   const revision = followBranch ? checksLive?.sha : active.buildState?.sha ?? source?.sha
   const branchChanged = followBranch && revision !== active.buildState?.sha
@@ -939,14 +941,17 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const reviewingPlan = !branchChanged && planReady(active)
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
-  const { failed: unmet, verified, showFailure } = backendStatus(backend ? active : undefined, workspace.chatLive, checkFrame)
-  const problem = branchChanged ? undefined : workspace.setupProblem ?? projectLive?.importError ?? (backend && active.checksFailed && !showFailure ? undefined : failure)
+  const failedRevision = !workspace.stale && workspace.projectActive && canBuild && checks.result === "Failed" ? source : undefined
+  const main = canBuild && active.merged && backend ? source : failedRevision
+  const headFrame = useFrame(where.runtime, revisionChecks(where.org, projectId, main, "branch"), "missing")
+  const { failed: unmet, verified, showFailure } = backendStatus(backend ? active : undefined, workspace.chatLive, active.merged ? headFrame : checkFrame, checkFrame)
+  const staleFailure = backend && !showFailure && (active.checksFailed || active.buildState?.failedExpectation)
+  const problem = branchChanged ? undefined : workspace.setupProblem ?? projectLive?.importError ?? (staleFailure ? undefined : failure)
   const storyFor = unmet.length && active.buildState?.requirements ? storyIndex(outline(active.buildState.requirements)) : undefined
   const first = unmet[0] && storyFor?.(unmet[0].story)
   const linked = first && unmet.every(check => storyFor?.(check.story) === first) ? first : undefined
   const failed = checks.stages.find(step => step.state === "fail")
-  const failedRevision = !workspace.stale && workspace.projectActive && canBuild && checks.result === "Failed" ? source : undefined
-  const head = valueOf(useFrame(where.runtime, revisionChecks(where.org, projectId, failedRevision, "branch"), "missing"))
+  const head = valueOf(headFrame)
   const currentRun = failedRevision && head?.result === "Failed" && head.sha === failedRevision.sha &&
     head.runKey === valueOf(checkFrame)?.runKey ? head : undefined
   const retryRun = currentRun?.opened ? currentRun.runKey : undefined

@@ -904,6 +904,12 @@ pure def lawARuleNotReachedKeepsItsLastState(r: Run, named: bool, hasProof: bool
 
 ### The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread
 
+Keep the digest of a verified backend journey with the run that passed
+it. A merged plan can only reuse results from its own completed main
+run with a matching digest. A later attempt, another head or different
+requirements invalidate the displayed success. No API result is a
+proof of a specification rule.
+
 What a run on a thread's branch finds shows in Build for that thread,
 beside the stories and rules the thread has not merged. It
 never sets the state the PRD shows. The PRD shows each section's stories

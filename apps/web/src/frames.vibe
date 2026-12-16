@@ -205,6 +205,7 @@ export schema CheckStageRow {
 
 export schema ChecksCellFrame {
   readonly runKey?: string
+  readonly checkedApi?: string
   readonly container?: string
   readonly external?: boolean
   readonly thread?: string
@@ -605,6 +606,8 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       external: raw.external === true,
       ...(typeof detailRec?.container === "string" ? { container: detailRec.container } : {}),
       ...(typeof detailRec?.runKey === "string" && (result !== "Passed" || complete) ? { runKey: detailRec.runKey } : {}),
+      ...(complete && result === "Passed" && trigger === "Merge" && typeof detailRec?.checkedApi === "string" &&
+        /^[a-f0-9]{64}$/.test(detailRec.checkedApi) ? { checkedApi: detailRec.checkedApi } : {}),
       ...(typeof detailRec?.thread === "string" ? { thread: detailRec.thread } : {}),
       trigger,
       position: num(raw.position),

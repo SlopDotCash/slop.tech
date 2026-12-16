@@ -570,6 +570,7 @@ interface ThreadDetail extends ThreadLink {
   readonly tier?: SurplusTier
   readonly queuedAt?: number
   readonly prdPrompt?: string
+  readonly mergedRequirements?: string
   readonly reviewPrompt?: string
   readonly org?: string
   readonly project?: string
@@ -2661,6 +2662,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       try recordMerge(key, current, outcome)
       const detail: ThreadDetail = {
         source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link,
+        mergedRequirements: source && job.link?.section ? current.requirements : undefined,
         worker: try readWorker(key),
       }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
@@ -3329,11 +3331,12 @@ const chatEmits = [
     (_after, _before, detail, key) => detail?.source?.ref === "refs/heads/main" ? undefined : { thread: threadNumberOf(key as string) },
     (_msg, from) => ({ cell: projectOf(from), key: "" as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number; readonly version?: number }>(
+  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number; readonly version?: number; readonly requirements?: string }>(
     Chat.emitChatMergePrd.instance,
     (_after, _before, detail) => (
       detail?.section !== undefined && detail?.storyId !== undefined
-        ? { section: detail.section, id: detail.storyId, ...(detail.prdVersion === undefined ? {} : { version: detail.prdVersion }) }
+        ? { section: detail.section, id: detail.storyId, ...(detail.prdVersion === undefined ? {} : { version: detail.prdVersion }),
+          ...(detail.mergedRequirements ? { requirements: detail.mergedRequirements } : {}) }
         : undefined
     ),
     (msg, from) => ({ cell: projectOf(from), key: msg.section as InstanceKey }),
@@ -3532,6 +3535,7 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
       const link = try readRowJson<ThreadLink>("link", key)
       return [{ event: { type: "mergeThread" as const }, detail: {
         source, reviewedSha: expected, ...link, worker: try readWorker(key),
+        mergedRequirements: link?.section ? current.requirements : undefined,
       } satisfies ThreadDetail }]
     },
     sender: () => Effect.succeed("Person" as Actor),
