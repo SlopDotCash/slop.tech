@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Button } from "@repo/ui"
-import { Stream } from "effect"
+import { type ManagedRuntime, Stream } from "effect"
 import { lazy, Suspense, useReducer, useState } from "react"
 import { verifySignInDraft } from "./drafts.vibe"
 import { Link } from "./Link.tsx"
@@ -14,7 +14,9 @@ import { Gallery, GalleryLink, OpeningExample } from "./screens/public/Showcase.
 import { identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
 
-function ReloadPage({ runtime }: { readonly runtime: AppRuntime }) {
+type ReloadProps = { readonly runtime: ManagedRuntime.ManagedRuntime<never, never> }
+
+function ReloadPage({ runtime }: ReloadProps) {
   const [checking, setChecking] = useState(false)
   const [problem, setProblem] = useState<string>()
   const reload = async (button: HTMLButtonElement) => {
@@ -35,7 +37,7 @@ function ReloadPage({ runtime }: { readonly runtime: AppRuntime }) {
   )
 }
 
-function PageUnavailable({ runtime }: { readonly runtime: AppRuntime }) {
+function PageUnavailable({ runtime }: ReloadProps) {
   const { route } = useHere()
   return (
     <div className="flex flex-wrap items-center justify-center gap-4 p-8">
