@@ -6,7 +6,7 @@ import { parseState as parseChat } from "../../gen/chat.ts"
 import { puzzleMs } from "../../gen/hosting.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
 import { partsNeeded } from "../../gen/projects.ts"
-import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
+import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, type TwinClock, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
 import { type DomainKept, domainTools, freshDomainToken, makeDomainTwin } from "./domainTwin.ts"
 import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
@@ -267,6 +267,24 @@ function providerTwin(signIn: (email: string) => void) {
   }
 }
 
+function makeSetupTwin(kept: Kept, { next, now, tell }: TwinClock, ready: ReturnType<typeof makeChatTwin>["ready"], changed: () => void, byHand = false) {
+  const projectFrame = (p: TwinProject) => frameEvent(next(), { name: p.name, phase: p.phase, provisioned: p.provisioned ?? 0 })
+
+  const advanceSetup = (project: string) => {
+    const p = kept.projects.find((each) => each.project === project)
+    if (p === undefined || p.phase !== "Provisioning") return false
+    const provisioned = byHand ? (p.provisioned ?? 0) + 1 : partsNeeded
+    const updated: TwinProject = { ...p, provisioned, phase: provisioned === partsNeeded ? "Active" : "Provisioning", changedAt: now() }
+    kept.projects = kept.projects.map((each) => each === p ? updated : each)
+    tell(projectSub(p, "projects", project), projectFrame(updated))
+    if (updated.phase === "Active") ready(updated, true)
+    changed()
+    return true
+  }
+
+  return { projectFrame, advanceSetup }
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
@@ -351,19 +369,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const person = () => (kept.signedIn ? kept.person : undefined)
 
-  const projectFrame = (p: TwinProject) => frameEvent(next(), { name: p.name, phase: p.phase, provisioned: p.provisioned ?? 0 })
-
-  const advanceSetup = (project: string) => {
-    const p = projectAt({ project })
-    if (p === undefined || p.phase !== "Provisioning") return false
-    const provisioned = options.setupByHand ? (p.provisioned ?? 0) + 1 : partsNeeded
-    const updated: TwinProject = { ...p, provisioned, phase: provisioned === partsNeeded ? "Active" : "Provisioning", changedAt: now() }
-    kept.projects = kept.projects.map((each) => each === p ? updated : each)
-    tell(projectSub(p, "projects", project), projectFrame(updated))
-    if (updated.phase === "Active") chat.ready(updated, true)
-    changed()
-    return true
-  }
+  const { advanceSetup, projectFrame } = makeSetupTwin(kept, clock, chat.ready, changed, options.setupByHand)
 
   const projectTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const project = text(input.project)
