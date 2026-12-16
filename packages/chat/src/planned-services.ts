@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { bindEntryActions, entryActionsFit, entryChangesFit, entryChangesCovered, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { bindEntryActions, entryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -31,7 +31,8 @@ const fileNames = Object.keys(files) as (keyof typeof files)[]
 const publicActions = ["membership", "listEntries", "createEntry", "addReply", "setMark", "removeMark"] as const
 const entryNames = [...publicActions, "claimEntry", "completeByAuthor", "completeByAssignee"] as const
 const names = [...new Set([...fileNames, ...entryNames, "joinAndResume" as const])]
-type Board = { readonly claim: boolean; readonly completion: "none" | "author" | "assignee" | "either" }
+type Interaction = "addReply" | "setMark" | "removeMark"
+type Board = { readonly required: readonly Interaction[]; readonly claim: boolean; readonly completion: "none" | "author" | "assignee" | "either" }
 export type ServiceVocabulary = "files" | Board
 
 const description = "Use only the relevant standard service actions. The platform supplies their checks."
@@ -65,6 +66,8 @@ export const entryNamesSchema = {
 export function entryRequirements(selected: typeof EntryServices.Type, all: readonly string[], entry: string, mark: string) {
   const replies = all.includes("addReply")
   const marks = all.includes("setMark")
+  const preserved = replies && marks ? " Earlier replies and choices stay attached." :
+    replies ? " The replies stay attached." : " The count and my choice stay visible."
   const wording: Record<typeof EntryServices.Type[number], string> = {
     membership: "I choose an unused display name. I stay signed in on this browser for up to seven days, including after a refresh. Signing out ends access. My public contributions keep my name. A name alone cannot restore access.",
     listEntries: "Anyone can read the latest updates first, even on a phone. Each " + entry + " shows its author" +
@@ -76,17 +79,19 @@ export function entryRequirements(selected: typeof EntryServices.Type, all: read
     setMark: "Each member gets at most one " + mark + " per " + entry + ". Retrying leaves the count unchanged. I see an explanation if the " + entry + " is missing.",
     removeMark: "I can undo my own " + mark + ". Trying again does not change anyone else’s choice.",
     claimEntry: "As a member I can take an open " + entry + " by someone else. If we volunteer together only one of us gets it. I see who took it, even if my copy was out of date.",
-    completeByAuthor: "Only the author can mark a taken " + entry + " done. Everyone sees the result. Earlier replies and choices stay attached.",
-    completeByAssignee: "Only the member who took a " + entry + " can mark it done. Everyone sees the result. Earlier replies and choices stay attached.",
+    completeByAuthor: "Only the author can mark a taken " + entry + " done. Everyone sees the result." + preserved,
+    completeByAssignee: "Only the member who took a " + entry + " can mark it done. Everyone sees the result." + preserved,
   }
   return [...new Set(selected)].map(key => wording[key]).join(" ")
 }
 
+/** @throws {never} */
 export function entriesGuide(board: Board) {
+  const required = board.required.length ? " Include " + board.required.join(", ") + " for the requested interactions. Check each action separately." : ""
   const work = !board.claim ? "" : " Use claimEntry to take an open entry by another author. Simultaneous claims have one winner." +
     (board.completion === "none" ? "" : " Finish a taken entry with " + boardActions(board).filter(name => name.startsWith("complete")).join(" or ") + " according to the requested permission.") +
     " Keep each change separate. createEntry and listEntries never take or finish work. For different permissions or extra state changes use explicit custom apiChecks."
-  return "Use services for member-created public text entries with replies or one mark per person. membership lets me join with a unique display name, stay signed in after a reload in the same browser for up to seven days, and sign out. These are one story. listEntries shows newest first, with authors, replies, counts and my own mark. createEntry adds an entry. addReply adds text under one entry. setMark marks an entry once for this member including safe retries. removeMark removes only my mark. These services handle blank, duplicate, signed-out and missing cases. For each requested action write a title and services. The platform writes the exact requirements. For custom actions or visual requirements write a title, requirements and apiChecks instead. Cover each requested behavior once. Include a separate story for mobile use when requested. Keep titles and prose short and free from internal names. End with a singular noun for an entry such as post and a singular noun for a mark such as like or vote. Use choice if there are no marks." + work
+  return "Use services for member-created public text entries with replies or one mark per person. membership lets me join with a unique display name, stay signed in after a reload in the same browser for up to seven days, and sign out. These are one story. listEntries shows newest first, with authors, replies, counts and my own mark. createEntry adds an entry. addReply adds text under one entry. setMark marks an entry once for this member including safe retries. removeMark removes only my mark. These services handle blank, duplicate, signed-out and missing cases. For each requested action write a title and services. The platform writes the exact requirements. For custom actions or visual requirements write a title, requirements and apiChecks instead. Cover each requested behavior once. Include a separate story for mobile use when requested. Keep titles and prose short and free from internal names. End with a singular noun for an entry such as post and a singular noun for a mark such as like or vote. Use choice if there are no marks." + work + required
 }
 export const servicesGuide = "Use services for common actions. For a membership based on a unique display name, use joinMember to join, resumeSession on reload and signOut to leave. listMembers is a public alphabetical directory. For one private original file per member, use saveMyFile to upload and replace (up to 8 MiB), readMyFile to retrieve and deleteMyFile to remove. These service actions automatically cover all successful requests and all invalid, empty, oversized, missing, duplicate and signed-out outcomes. Use each applicable action. Put refusal behavior in the action’s own story. Never create an extra story for a refusal. Use an empty array for apiChecks for every standard action. Use method/path/status entries only for custom actions. Do not invent extra features. Write each requirement as one short sentence about the person using the app. Put all internal names only in services. State these exact effects for the actions you select. Everyone can see all registered names alphabetically at all times. I can join once with a unique display name. I can return in the same browser for up to seven days. Signing out ends access. My name stays listed and the file is not deleted. Knowing my name does not restore access. I can upload or replace my private file (1 byte to 8 MiB), download its exact contents or see that it is missing. I can delete only my own file. Use custom actions when a verified identity or returning login is required."
 
@@ -100,12 +105,18 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     /\b(members?|join|display names?|sign(?:ed)? (?:in|out))\b/i.test(brief),
     /\b(repl(?:y|ies)|comments?|votes?|upvotes?|likes|liked|unlike|stars|favorites|favourites|bookmarks)\b/i.test(brief),
     /\b(passwords?|passkeys?|private (?:chat|messages?|conversation)|direct messages?|oauth|single sign[- ]on)\b/i.test(brief))) {
-    const clauses = brief.split(/[.!?;\n]+/).filter(line => !/\b(no|without|never|don.t|cannot|can.t|must not|do not)\s+(?:let \w+ |allow \w+ )?(?:claim|volunteer|take|complete|finish)\b/i.test(line))
+    const clauses = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b/i)
+      .map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+[^,]*/gi, ""))
+    const required: Interaction[] = []
+    if (clauses.some(line => /\b(?:reply|comment)(?! (?:count|total|history))\b/i.test(line))) required.push("addReply")
+    const undo = clauses.some(line => /\b(?:(?:undo|remove|withdraw|retract)\b.{0,22}\b(?:upvotes?|votes?|likes?|stars?|favou?rites?|bookmarks?)|unvote|unlike|unstar|unfavou?rite|unbookmark|(?:upvote|vote|like|star|favou?rite|bookmark)\b.{0,18}\bundo)\b/i.test(line))
+    if (undo || clauses.some(line => /\b(?:upvote|vote)(?! (?:count|total|history))\b/i.test(line))) required.push("setMark")
+    if (undo) required.push("removeMark")
     const claim = clauses.some(line => /\b(claim(?:s|ing)?\s+(?:an?|the|one|it|open|work|tasks?|requests?|jobs?|bount(?:y|ies))|volunteer (?:to|for)|take (?:an? )?open)\b/i.test(line))
-    const finish = claim && clauses.find(line => /\b(?:finish(?:es|ing)?|complet(?:e|es|ing|ion)|mark\b.{0,55}\bdone)\b/i.test(line))
+    const finish = claim && clauses.find(line => /\b(?:(?:finish(?:es|ing)?|complet(?:e|es|ing|ion))\b(?! (?:app|application|site|project|website|board)\b)|mark\b.{0,55}\bdone)\b/i.test(line))
     const author = finish && /\b(?:author|owner|creator|poster|requester|who (?:created|posted))\b/i.test(finish)
     const assigned = finish && /\b(?:assignee|claimant|winner|who (?:took|claimed|volunteered))\b/i.test(finish)
-    return { claim, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
+    return { claim, required, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
 }
 
@@ -128,11 +139,13 @@ export function servicePlanFits(vocabulary: ServiceVocabulary | undefined, share
   if (!choices.every(key => offered.has(key))) return false
   const named = expand(choices)
   if (board) {
-    const standard = new Set(Object.values(entries).map(([method, path]) => method + " " + path))
-    const mutations = new Set(custom.filter(row => row.status >= 200 && row.status < 300 && row.method !== "GET")
-      .map(row => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\{(\w+)\}/g, ":$1")).filter(route => !standard.has(route)))
-    if (!entryPlan(named) || !entryChangesCovered(board.claim, board.completion !== "none", named.has("claimEntry"),
-      named.has("completeByAuthor") || named.has("completeByAssignee"), mutations.size)) return false
+    const writes = new Set(custom.filter(row => row.status >= 200 && row.status < 300 && row.method !== "GET")
+      .map(row => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\/(?:\{\w+\}|:\w+)(?=\/|$)/g, "/:id")))
+    const covered = new Set<string>(named)
+    for (const [key, [method, path]] of Object.entries(entries)) if (writes.delete(method + " " + path)) covered.add(key)
+    if (!entryPlan(named) || !coverEntryWrites(board.claim, board.completion !== "none", covered.has("claimEntry"),
+      covered.has("completeByAuthor") || covered.has("completeByAssignee"), board.required.length,
+      board.required.filter(key => covered.has(key)).length, writes.size)) return false
   }
   return standardServicesFit(!!vocabulary, shared, named.size, named.has("saveMyFile"), named.has("readMyFile"), named.has("deleteMyFile")) &&
     memberServiceCoversSession(choices.includes("membership"), named.has("joinMember"), named.has("resumeSession"), named.has("signOut"))

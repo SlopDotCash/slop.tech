@@ -66,7 +66,7 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
   }
 }
 
-export async function verifyEntries(entry: string, sessions: string, migration: string) {
+export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee") {
   const worker = sessionWorker(entry, sessions)
   try {
     const db = await worker.getD1Database("DB")
@@ -106,11 +106,12 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     const apply = (cookie: string) => send("PUT", "entries/1/mark", cookie, forged)
     const reactions = await Promise.all([apply(other), apply(other)])
     assert.deepEqual(reactions.map(item => item.status), [204, 204])
-    async function read(cookie: string, count: number, marked: boolean) {
+    const initial = completion ? "Open" : "Posted"
+    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null) {
       const list = await send("GET", "entries", cookie)
       assert.deepEqual(await list.json(), [
-        { id: 2, owner: "Rue", status: "Posted", text: "Watering", assignee: null, replies: [], count: 0, marked: false },
-        { id: 1, owner: "Ari", status: "Posted", text: "Seed swap", assignee: null, count, marked,
+        { id: 2, owner: "Rue", status: initial, text: "Watering", assignee: null, replies: [], count: 0, marked: false },
+        { id: 1, owner: "Ari", status, text: "Seed swap", assignee, count, marked,
           replies: [{ id: 1, author: "Rue", text: "When?" }, { id: 2, author: "Ari", text: "Saturday" }] },
       ])
     }
@@ -122,9 +123,41 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     for (let n = 0; n < 2; n++) assert.equal((await send("DELETE", "entries/1/mark", other, forged)).status, 204)
     await read(other, 1, false)
     await read(me, 1, true)
+    let finalStatus = initial
+    let winnerName: string | null = null
+    if (completion) {
+      const finish = completion === "author" ? "complete" : "finish"
+      const attempt = (action: string, cookie: string, id = "1") => send("POST", "entries/" + id + "/" + action, cookie, forged)
+      for (const action of ["claim", finish]) {
+        assert.equal((await attempt(action, "")).status, 401)
+        assert.equal((await attempt(action, other, "3")).status, 404)
+        assert.equal((await attempt(action, other, "01")).status, 404)
+      }
+      assert.equal((await attempt("claim", me)).status, 403)
+      assert.equal((await attempt(finish, me)).status, completion === "author" ? 409 : 403)
+      const third = await join("Max")
+      const race = await Promise.all([attempt("claim", other), attempt("claim", third)])
+      assert.deepEqual(race.map(item => item.status).sort(), [200, 409])
+      const rueWon = race[0].status === 200
+      winnerName = rueWon ? "Rue" : "Max"
+      const winner = rueWon ? other : third
+      const loser = rueWon ? third : other
+      const allowed = completion === "author" ? me : winner
+      assert.equal((await attempt("claim", winner)).status, 409)
+      assert.equal((await attempt(finish, loser)).status, 403)
+      assert.equal((await attempt(finish, completion === "author" ? winner : me)).status, 403)
+      await read(me, 1, true, "Taken", winnerName)
+      await read(loser, 1, false, "Taken", winnerName)
+      assert.equal((await attempt(finish, allowed)).status, 200)
+      assert.equal((await attempt(finish, allowed)).status, 409)
+      assert.equal((await attempt("claim", loser)).status, 409)
+      finalStatus = "Done"
+      await read(me, 1, true, finalStatus, winnerName)
+      await read("", 1, false, finalStatus, winnerName)
+    }
     assert.equal((await send("DELETE", "session", me)).status, 204)
     assert.equal((await apply(me)).status, 401)
-    await read(me, 1, false)
+    await read(me, 1, false, finalStatus, winnerName)
   } finally {
     await worker.dispose()
   }

@@ -1024,6 +1024,11 @@ review the proposed actions before offering the plan. A second story
 that also reads the list or creates a post does not check a state
 change. Require a distinct operation for each requested change. Give
 the agent the missing actions and allow it to correct the proposal.
+Treat an explicit request to reply, vote or undo a vote as a separate
+write each time. A retry is the same action. A vote never proves its
+removal. A second status on the same operation is not an extra write.
+When a plan uses custom operations, reserve a separate successful change
+for each uncovered action before counting assignment or completion.
 Only offer a standard action when requested and unambiguous. Do not
 invent a permission from a story title or turn an edited plan back
 into a new proposal. A custom action keeps its own wording and tests.
@@ -1532,6 +1537,19 @@ pure def lawCheckDistinctEntryChanges(claim: bool, finish: bool, otherWrites: in
   entryChangesCovered(true, true, false, false, 2) and
   not(entryChangesCovered(true, true, false, false, 1)) and
   not(entryChangesCovered(false, false, true, false, 0))
+
+pure def coverEntryWrites(wantClaim: bool, wantFinish: bool, claim: bool, finish: bool,
+    interactions: int, addressed: int, otherWrites: int): bool =
+  addressed >= 0 and addressed <= interactions and otherWrites >= 0 and
+    entryChangesCovered(wantClaim, wantFinish, claim, finish, otherWrites - (interactions - addressed))
+
+pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWrites: int): bool =
+  (coverEntryWrites(true, true, true, false, interactions, addressed, otherWrites) implies
+    (addressed <= interactions and otherWrites > 0 and addressed + otherWrites > interactions)) and
+  coverEntryWrites(true, true, true, true, 3, 3, 0) and
+  coverEntryWrites(true, true, false, false, 3, 1, 4) and
+  not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
+  not(coverEntryWrites(false, false, false, false, 3, 1, 1))
 
 pure def bindEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
   first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered

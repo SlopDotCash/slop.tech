@@ -632,6 +632,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   work each need a separate check. A successful post or list cannot
   stand in for either change. Race two volunteers and verify who can
   finish the work. Keep replies and votes through those changes.
+  Before showing the plan, check separately for each requested reply,
+  vote and undo. Let the agent repair a missing operation automatically.
   When people reply or vote, keep each reply with its entry. Show the
   count and the current member’s choice. Confirm that double submission
   cannot create an extra vote and that one person cannot undo another

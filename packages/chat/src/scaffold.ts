@@ -360,6 +360,7 @@ function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined
     if (!vocabulary) return
     if (typeof vocabulary === "object") return {
       kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
+        (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
         (vocabulary.claim ? " Taking work needs claimEntry." : "") +
         (vocabulary.completion === "none" ? "" : " For completion use the offered action matching who may finish. A read or new post cannot prove a change.") +
         " For other behavior give distinct custom apiChecks.",
