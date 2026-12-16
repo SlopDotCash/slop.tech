@@ -447,6 +447,14 @@ an existing outcome or write files. If it misses a story, give it one
 more attempt. Never present an incomplete review for approval.
 The designer sees the combined plan and approves it once. A review
 does not count as running a check.
+When a new shared app already has a successful read and write but
+no refusal, ask only which write can fail and how. Offer the numbered
+successful writes from the draft. Append only distinct client errors
+to their original stories and routes. Reject a missing choice, an
+unknown number, extra instructions, duplicate errors or overflow.
+Allow one correction before stopping. Continue the separate review of
+any unlinked stories. Never replace a proposed or approved plan in
+this step.
 Every proposed server plan needs an expected successful read. Include
 the read the page makes to display saved changes, even when a separate
 feed or detail view also reads them. For shared
@@ -535,9 +543,14 @@ that delegate to a helper module or a second recovery without progress.
 When drafting the browser journey, identify the form controls that have
 simple, distinct IDs in the staged screens. Use them as suggestions.
 The browser must still find those controls and exercise the form.
-For a new shared list with one successful read, one write and a
+For a new shared list with one successful read route, one write and a
 validation refusal, the agent can specify the form, two sets of
 input values, the field to read back and the expected display order.
+Two stories can require the same list read. Use the same form journey
+for that pair only when their read path and success status match. The
+journey reads the records independently before and after the refused
+change. Keep both expectations in the approved plan. Each needs its own
+response. Keep other reads and repeated writes in the full editor.
 Use this only with concrete API paths, a JSON list and a required text
 field. When the staged screens have exactly one input, omit the extra
 fields from the tool. Read an array response directly or the only list
@@ -548,7 +561,13 @@ replace existing checks. Use only the methods, paths and statuses from
 the approved plan. Use distinct submitted values. Serialize every
 model-supplied string as data. Exercise the controls twice. Confirm
 both responses, the visible result after each save, a reload and a
-separate browser. Compare the displayed order when requested. The API
+separate browser. For a single text field on an ordinary list, hold the
+first outgoing write in the browser. Check that a second submit is
+blocked while it is pending. If the input is still editable, type the
+second value before releasing the request. The first save must preserve
+it. Release the original request through the real server and keep the
+other checks, including invalid data, unchanged. Never fake its response.
+Compare the displayed order when requested. The API
 may return the same values in a different order. Check the values and
 their counts independently of display order. Use a custom journey if
 the API itself promises an order. Test missing, empty, blank and non-text input directly
@@ -566,6 +585,13 @@ responses, check the accepted name on screen, reload both pages and
 check the one saved result. A later attempt must leave the winner
 unchanged. Keep the full check editor for duplicate names, sign-in,
 more controls or other behavior.
+When this journey asks for a list and the approved read returns an
+empty object or one row instead, offer a paired repair to the Worker
+during review and at that list assertion. Require a single matching
+GET branch for the exact path, a single-row database read and both
+successful returns. Keep the saved fields, writes, status codes and
+checks intact. The agent can select the repair or edit the Worker.
+Do not apply the suggestion to detail reads or unrelated checks.
 When a missing visitor needs a correction, the agent can select one
 of up to six short values the first visitor enters and then waits to
 see as text in the submitted journey. Exclude unconfirmed input, earlier
@@ -600,8 +626,11 @@ last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
 
-While writing the first server app, parse the new JavaScript Worker
-and the new browser check before staging their first batches. Never
+While writing the first server app, parse the new JavaScript Worker,
+React entry screen and browser check before staging their first batches.
+Parse the React screen as TypeScript with JSX. Show nearby lines around
+the parser's first error so the agent can trace opening and closing
+tags, expressions and list renderers. Keep the server and schema. Never
 execute the source to do this. On a syntax error discard that batch
 and give the agent the module, line, column and nearby source as data.
 Keep prior batches, including the approved outcomes, and request the
@@ -610,6 +639,12 @@ file, a staged edit or a previous retry without progress. Leave the
 compiler and application checks authoritative, including when this
 early parser does not recognize the syntax. When the error is inside
 a browser selector, show a valid selector with a distinct quote style.
+For the first journey entry only, a simple attribute selector sometimes
+uses the same quote for the string and its value. If the original module
+does not parse, change just the outer quotes. Require the entire result
+to parse and every change to be the exact first argument of a browser
+selector call. Preserve the selector, steps and assertions. Never change
+a valid module, unrelated text, staged checks or a submitted revision.
 
 A Worker passes all the values for a prepared D1 query in one bind
 call. A second call on the same result can lose the first value. In the
@@ -834,11 +869,35 @@ For example, show the current reservation after a conflict, keep input
 available where retrying can help and let the visitor see why the
 request was refused. Fix the underlying error. Never disable console
 reporting, remove an assertion, or hide a failed operation.
+When one place can be claimed, offer a focused screen repair after
+such an error. Require the planned conflict, the matching write and
+list read, a visible error message and an unconditional success refresh.
+Handle the expected status before the exceptional path and read the
+saved result again. Keep the visitor’s input, let them retry after a
+validation error and guard a second submit while the first is pending.
+Keep the catch path for unexpected failures. Offer the changes together
+only when the matching handler and state are unambiguous. Leave the
+server and every check alone and run the application again.
 
 Keep the main controls on screen while a new read is pending. When
 the explorer repeatedly loses all actions on reload, start with the
 page. Preserve the request and its outcome. Make loading feedback
 local to the data and protect unsaved input from late responses.
+For a public shared list, a loading or error message can hide the whole
+form. If the form already guards submission during the read and each
+rendered list starts empty, offer to keep that form mounted beside the
+messages. Only split a parsed loading branch, with an optional error
+branch, around one form. The result must parse. Preserve the handlers,
+messages, disabled state, read and all checks. Never move an action
+out of an account or permission check.
+When a single public form clears the submitted text unconditionally,
+the agent can review a focused repair to keep edits made during the
+save. Match one controlled field, its setter, a submit handler and
+one approved write. Preserve validation and error handling. Guard both
+the handler and the submit button until the request finishes. Compare
+the current text with the value submitted before clearing it and release
+the guard on failure too. Recheck the parsed result. Leave other forms
+to the agent and never change a test to allow repeated saves.
 
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
@@ -882,6 +941,21 @@ For a compiler failure with a matching file in the checked source,
 show that file first with its diagnostic. Keep the other paths available
 for inspection. Do not narrow an explicit read or a staged review.
 
+When a TypeScript screen reads the value of an element through a
+literal selector, a generic Element does not declare that property.
+A compiler location on that exact value can identify a selector for
+an input, textarea or select. Offer the matching DOM type argument
+without changing the selector, value read or validation. In the same
+file a controlled text field may be missing its state. If the compiler
+points to the undeclared setter in its change handler, confirm the
+matching value, React hook and component scope before offering the
+declaration. Do not trim the draft while typing if submission already
+trims it. When a related error points to a disabled attribute receiving
+a string or null, preserve its truth value with an explicit Boolean.
+Use one reviewable group of edits and recheck the entire application.
+Leave ambiguous selectors, unrelated components, tests
+and unmatched locations alone.
+
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
 the related locations in this file. Include a bounded excerpt for each
@@ -900,8 +974,13 @@ a mount effect that defines and calls the loader. Offer to move the
 declaration just before the effect only when the effect has no arguments
 or dependencies, has no other work or cleanup and the original and
 changed blocks parse. Preserve both calls and the body verbatim. Never
-suggest a change in a test or from a different file. Let the agent
-select it and check the whole revision again.
+suggest a change in a test or from a different file. If TypeScript
+between the effect and an isolated call prevents parsing the entire
+block, parse the complete mount effect and the exact statement at
+the reported location separately. Require both to be in the same
+component. Include related loader and form errors together when the
+edits do not conflict. Let the agent select the changes and check
+the whole revision again.
 For a syntax error with a verified closing character, offer the agent
 one group of exact replacements in the matching, fully read source.
 Use only the reported columns. Replace only another closing character,
@@ -951,8 +1030,22 @@ named segments. Prefer the path with fewer parameters. When two paths
 for the same method can match the same address with equally many
 parameters, do not offer the generated router. No handler may be
 missing, added or ambiguous. Offer
-this for a single batch of two to twelve operations. Parse each handler
-before staging. If an otherwise invalid quoted SQL literal spans lines,
+this for a single batch of two to twelve operations. When an approved
+service needs more, split it into modules automatically. Keep the
+route order stable. Take eight at a time while more than twelve
+remain so the last module also fits a single response. The first
+response includes the service entry, session support and first module.
+Keep each later module and the application migration outstanding. Use
+the approved plan and the exact staged entry to identify the next
+group. Never resume a different service or repeat a finished group.
+Request every handler in that group and no others. Discard a partial
+group and allow the usual single retry. Keep the earlier files private.
+Finish all groups before asking for the application schema. Include
+every group's SQL in the schema review or make the relevant modules
+available for inspection. The designer approves one plan. Review,
+compile and exercise the complete service as one revision.
+
+Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
 for the app schema. Match every table and column used by the handlers.
@@ -978,6 +1071,36 @@ the previous session on sign-in and revoke it on sign-out. Keep sessions
 separate for each visitor. Review the generated routing, session, schema
 and handler files in the same revision as the interface and check them
 through the actual Worker and browser before preview.
+
+While connecting a new service to its first screen, show the builder
+the approved stories, the original request and the actual handlers.
+Keep unrelated infrastructure out of this step. The builder can
+always write a custom interface and journey. For a public collection
+where people join under a unique display name, contribute text and
+remove their own entries, the builder can instead bind the exact
+request and response fields and choose the labels. Offer that choice
+only for a complete, unambiguous match to the approved API. Do not
+guess paths, add a route, drop an outcome or replace an existing check.
+Write a normal editable React screen and browser check together. Treat
+all labels, property names and paths as data. Reject ambiguous columns.
+Use the session read on initial load and after a change. Show public
+entries to guests, present the action to join and keep the author's
+controls on their own entries. Use the server for authorization. Keep
+drafts through errors, permit a retry and read saved data back. A
+slow list or session request must not prevent typing. Block a second
+submission during a write and clear only the submitted draft. Preserve
+new typing when the response arrives.
+
+Verify a guest, two independent members and an attempted change to
+another member’s record. Use the real controls to join and contribute,
+wait for the saved entry in the list before reloading to verify identity,
+and open a separate browser to verify public visibility. Text still in
+the editor cannot stand in for the saved entry. Check the actual author
+on the entry, reject invalid data and confirm
+that refused writes have not changed storage. Exercise owner removal
+through the screen and read the result back. Review both files before
+submission. The ordinary checks and browser run decide the outcome.
+
 Keep sign-in usable in a private preview. Use same-origin requests so
 the browser can present preview access to Dispatch. Use the app's own
 token or declare a secure host cookie for the app session. For imports,
@@ -1099,6 +1222,22 @@ pure def lawAccountForEveryStory(stories: int, answered: int, sameStories: bool,
     (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128)) and
   storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2))
 
+pure def reviewMissingRefusal(fresh: bool, shared: bool, reviewed: bool, readOk: bool, changed: bool, refused: bool): bool =
+  fresh and shared and not(reviewed) and readOk and changed and not(refused)
+
+pure def lawReviewOnlyMissingRefusal(fresh: bool, shared: bool, reviewed: bool, readOk: bool, changed: bool, refused: bool): bool =
+  (reviewMissingRefusal(fresh, shared, reviewed, readOk, changed, refused) implies
+    (fresh and shared and not(reviewed) and readOk and changed and not(refused))) and
+  reviewMissingRefusal(true, true, false, true, true, false) and not(reviewMissingRefusal(true, true, false, true, true, true))
+
+pure def acceptRefusals(original: int, extra: int, matched: bool, distinct: bool): bool =
+  original > 0 and extra > 0 and original + extra <= 128 and matched and distinct
+
+pure def lawRefusalsKeepWrites(original: int, extra: int, matched: bool, distinct: bool): bool =
+  (acceptRefusals(original, extra, matched, distinct) implies
+    (original > 0 and extra > 0 and original + extra <= 128 and matched and distinct)) and
+  acceptRefusals(127, 1, true, true) and not(acceptRefusals(128, 1, true, true)) and not(acceptRefusals(2, 1, false, true))
+
 pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
   saved or correcting or shared
 
@@ -1182,6 +1321,14 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
 
+pure def formRouteCount(outcomes: int, reads: int, sameRead: bool, differentStories: bool): int =
+  if (outcomes >= 2 and reads == 2 and sameRead and differentStories) outcomes - 1 else outcomes
+
+pure def lawPairOnlyIdenticalReads(outcomes: int, reads: int, sameRead: bool, differentStories: bool): bool =
+  (formRouteCount(outcomes, reads, sameRead, differentStories) != outcomes implies
+    (reads == 2 and sameRead and differentStories and formRouteCount(outcomes, reads, sameRead, differentStories) == outcomes - 1)) and
+  formRouteCount(4, 2, true, true) == 3 and formRouteCount(4, 2, true, false) == 4 and formRouteCount(4, 2, false, true) == 4
+
 pure def offerFormJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused
 
@@ -1203,6 +1350,16 @@ pure def lawClaimNeedsConflict(fresh: bool, shared: bool, concrete: bool, outcom
     (fresh and shared and concrete and outcomes == 4 and readOk and writeOk and refused and conflict and single)) and
   offerClaimJourney(true, true, true, 4, true, true, true, true, true) and
   not(offerClaimJourney(true, true, true, 4, true, true, true, false, true))
+
+pure def offerClaimList(planned: bool, journeyRequiresList: bool, matchingReads: int, singleRead: bool, pairedReturns: bool): bool =
+  planned and journeyRequiresList and matchingReads == 1 and singleRead and pairedReturns
+
+pure def lawOnlyClaimLists(planned: bool, journeyRequiresList: bool, matchingReads: int, singleRead: bool, pairedReturns: bool): bool =
+  (offerClaimList(planned, journeyRequiresList, matchingReads, singleRead, pairedReturns) implies
+    (planned and journeyRequiresList and matchingReads == 1 and singleRead and pairedReturns)) and
+  offerClaimList(true, true, 1, true, true) and
+  not(offerClaimList(true, true, 2, true, true)) and
+  not(offerClaimList(true, false, 1, true, true))
 
 pure def lawFormJourneyNeedsPlan(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   (offerFormJourney(fresh, shared, concrete, outcomes, readOk, writeOk, refused) implies
@@ -1232,6 +1389,23 @@ pure def lawSessionRoutesUsePlan(firstWorker: bool, shared: bool, restricted: bo
     (firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct)) and
   offerSessionRoutes(true, true, true, 4, true) and not(offerSessionRoutes(false, true, true, 4, true))
 
+pure def sessionBatchWidth(left: int): int =
+  if (left > 12) 8 else left
+
+pure def lawHandlerGroupsFit(left: int): bool =
+  (left >= 2 implies (2 <= sessionBatchWidth(left) and sessionBatchWidth(left) <= 12 and
+    (left == sessionBatchWidth(left) or left - sessionBatchWidth(left) >= 2))) and
+  sessionBatchWidth(12) == 12 and sessionBatchWidth(13) == 8 and sessionBatchWidth(5) == 5
+
+pure def resumeHandlerGroup(fresh: bool, sameEntry: bool, samePlan: bool, done: int, groups: int): bool =
+  fresh and sameEntry and samePlan and 0 < done and done < groups
+
+pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bool, done: int, groups: int): bool =
+  (resumeHandlerGroup(fresh, sameEntry, samePlan, done, groups) implies
+    (fresh and sameEntry and samePlan and 0 < done and done < groups)) and
+  resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
+  not(resumeHandlerGroup(true, true, true, 2, 2))
+
 pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
   2 <= planned and planned <= 12 and planned == provided and matches and parses
 
@@ -1239,6 +1413,25 @@ pure def lawRequireAllHandlers(planned: int, provided: int, matches: bool, parse
   (sessionHandlersComplete(planned, provided, matches, parses) implies
     (2 <= planned and planned <= 12 and planned == provided and matches and parses)) and
   sessionHandlersComplete(3, 3, true, true) and not(sessionHandlersComplete(3, 2, true, true))
+
+pure def suggestFieldRepair(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
+  screen and located and distinct and (typedRead or matchedState)
+
+pure def lawFieldRepairNeedsLocation(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
+  (suggestFieldRepair(screen, located, distinct, typedRead, matchedState) implies
+    (screen and located and distinct and (typedRead or matchedState))) and
+  suggestFieldRepair(true, true, true, true, false) and suggestFieldRepair(true, true, true, false, true) and
+  not(suggestFieldRepair(true, false, true, true, true)) and not(suggestFieldRepair(true, true, false, true, true))
+
+pure def offerClaimRecovery(consoleFailure: bool, expectsConflict: bool, submits: int, refreshes: bool, visibleError: bool, hasGuard: bool): bool =
+  consoleFailure and expectsConflict and submits == 1 and refreshes and visibleError and hasGuard
+
+pure def lawRecoverOnlyExpectedConflicts(consoleFailure: bool, expectsConflict: bool, submits: int, refreshes: bool, visibleError: bool, hasGuard: bool): bool =
+  (offerClaimRecovery(consoleFailure, expectsConflict, submits, refreshes, visibleError, hasGuard) implies
+    (consoleFailure and expectsConflict and submits == 1 and refreshes and visibleError and hasGuard)) and
+  offerClaimRecovery(true, true, 1, true, true, true) and
+  not(offerClaimRecovery(true, false, 1, true, true, true)) and
+  not(offerClaimRecovery(true, true, 2, true, true, true))
 
 pure def offerSharedLoader(code: str, screen: bool, sameCall: bool, isolated: bool, parses: bool): bool =
   (code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses
@@ -1334,6 +1527,15 @@ pure def lawRouteEditsKeepDistinctMethods(path: str, cases: int, paths: int, pai
     (path == "server/index.mjs" and 1 < cases and cases <= 12 and paths < cases and cases == pairs)) and
   offerMethodRoutes("server/index.mjs", 2, 1, 2) and not(offerMethodRoutes("server/index.mjs", 2, 1, 1))
 
+pure def offerMemberScreen(fresh: bool, server: bool, routes: int, mapped: int, complete: bool): bool =
+  fresh and server and routes == 5 and mapped == routes and complete
+
+pure def lawMemberScreenCoversService(fresh: bool, server: bool, routes: int, mapped: int, complete: bool): bool =
+  (offerMemberScreen(fresh, server, routes, mapped, complete) implies
+    (fresh and server and routes == mapped and complete)) and
+  offerMemberScreen(true, true, 5, 5, true) and not(offerMemberScreen(true, true, 6, 5, true)) and
+  not(offerMemberScreen(false, true, 5, 5, true)) and not(offerMemberScreen(true, true, 5, 5, false))
+
 pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   not(staged) and not(retrying) and
     ((part == AppBackend and path == "server/index.mjs") or
@@ -1345,6 +1547,48 @@ pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: b
   inspectNewModule(AppBackend, "server/index.mjs", false, false) and
   inspectNewModule(AppJourney, "server/check.mjs", false, false) and
   not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
+
+pure def checkNextDraft(single: bool, conflict: bool): bool = single and not(conflict)
+
+pure def lawHoldOrdinarySave(single: bool, conflict: bool): bool =
+  (checkNextDraft(single, conflict) iff (single and not(conflict)))
+
+pure def protectSubmittedDraft(covered: bool, inputs: int, writes: int, controlled: bool, guarded: bool, parsed: bool): bool =
+  covered and inputs == 1 and writes == 1 and controlled and not(guarded) and parsed
+
+pure def lawPreserveNewTyping(covered: bool, inputs: int, writes: int, controlled: bool, guarded: bool, parsed: bool): bool =
+  (protectSubmittedDraft(covered, inputs, writes, controlled, guarded, parsed) implies
+    (covered and inputs == 1 and writes == 1 and controlled and not(guarded) and parsed)) and
+  protectSubmittedDraft(true, 1, 1, true, false, true) and not(protectSubmittedDraft(true, 1, 2, true, false, true)) and
+  not(protectSubmittedDraft(true, 1, 1, true, true, true))
+
+pure def offerMountedForm(publicList: bool, forms: int, guarded: bool, initialized: bool, parsed: bool): bool =
+  publicList and forms == 1 and guarded and initialized and parsed
+
+pure def lawKeepGuardedForm(publicList: bool, forms: int, guarded: bool, initialized: bool, parsed: bool): bool =
+  (offerMountedForm(publicList, forms, guarded, initialized, parsed) implies
+    (publicList and forms == 1 and guarded and initialized and parsed)) and
+  offerMountedForm(true, 1, true, true, true) and not(offerMountedForm(false, 1, true, true, true)) and
+  not(offerMountedForm(true, 1, false, true, true)) and not(offerMountedForm(true, 2, true, true, true))
+
+pure def inspectNewScreen(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  part == AppInterface and path == "src/App.tsx" and not(staged) and not(retrying)
+
+pure def lawCheckFreshScreenOnce(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  (inspectNewScreen(part, path, staged, retrying) implies
+    (part == AppInterface and path == "src/App.tsx" and not(staged) and not(retrying))) and
+  inspectNewScreen(AppInterface, "src/App.tsx", false, false) and
+  not(inspectNewScreen(AppInterface, "src/App.tsx", false, true)) and
+  not(inspectNewScreen(AppInterface, "src/App.tsx", true, false))
+
+pure def quoteNewSelectors(firstEntry: bool, broken: bool, found: int, confirmed: int): bool =
+  firstEntry and broken and found > 0 and found == confirmed
+
+pure def lawOnlyQuoteSelectorArguments(firstEntry: bool, broken: bool, found: int, confirmed: int): bool =
+  (quoteNewSelectors(firstEntry, broken, found, confirmed) implies
+    (firstEntry and broken and found > 0 and found == confirmed)) and
+  quoteNewSelectors(true, true, 4, 4) and not(quoteNewSelectors(true, true, 2, 1)) and
+  not(quoteNewSelectors(false, true, 1, 1)) and not(quoteNewSelectors(true, false, 1, 1))
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6

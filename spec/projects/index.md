@@ -56,6 +56,14 @@ In Build, separate the downloadable web preview from a full application
 check. Show the latter only for a matching project, repository and source
 commit. Include the run link and its receipt in the exported record.
 Identify an adapted import, its private preview and simulated connections.
+Open the count in Build to see which actions were checked. Group the
+observed responses under their plan titles. Describe each checked
+action in plain language. Name expected denials and
+show the method, route and status. Keep repeat counts. Link each group
+to a related story from the same imported revision. From that story,
+return to just its checks or to the complete result. Do not mark the
+whole story as proved. An example without a matching application run
+has no backend report.
 Use the packer revision and verification time of that example. Never
 carry a failure description from another commit into this one. List
 a deployment that timed out separately from successful source checks.

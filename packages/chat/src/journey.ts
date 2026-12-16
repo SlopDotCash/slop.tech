@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { parse as parseScreen } from "@babel/parser"
+import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
+import { protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -240,6 +241,140 @@ export function draftWorker(path: string, source: string) {
 
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+
+function claimWrite(statement: Statement, path: string) {
+  if (statement.type !== "VariableDeclaration" || statement.kind !== "const" || statement.declarations.length !== 1) return
+  const { id, init } = statement.declarations[0]
+  if (id.type !== "Identifier" || init?.type !== "AwaitExpression" || init.argument.type !== "CallExpression") return
+  const { callee, arguments: [url, options] } = init.argument
+  if (callee.type !== "Identifier" || callee.name !== "fetch" || literalSql(url) !== path || options?.type !== "ObjectExpression") return
+  if (literalSql(fields(options)?.get("method")) === "POST") return id.name
+}
+
+function throwsRefusal(statement: Statement, response: string) {
+  if (statement.type !== "IfStatement" || statement.alternate || statement.test.type !== "UnaryExpression" || statement.test.operator !== "!") return false
+  const value = statement.test.argument
+  const failure = statement.consequent
+  return value.type === "MemberExpression" && !value.computed && value.object.type === "Identifier" && value.object.name === response &&
+    value.property.type === "Identifier" && value.property.name === "ok" &&
+    (failure.type === "ThrowStatement" || (failure.type === "BlockStatement" && failure.body.length === 1 && failure.body[0].type === "ThrowStatement"))
+}
+
+/** @throws {never} */
+export function claimRecovery(source: string, route: string) {
+  const attempts = [...source.matchAll(/^([ \t]+)try\s*\{\s*const\s+\w+\s*=\s*await\s+fetch\(/gm)]
+  const found = []
+  for (const attempt of attempts) {
+    const start = attempt.index + attempt[1].length
+    const prefix = "async () => {"
+    try {
+      const callback = parseExpressionAt(prefix + source.slice(start, start + 8192), 0, moduleOptions)
+      if (callback.type !== "ArrowFunctionExpression" || callback.body.type !== "BlockStatement") continue
+      const action = callback.body.body[0]
+      if (action?.type !== "TryStatement" || !action.handler || action.finalizer) continue
+      const body = action.block.body
+      if (body.length < 3) continue
+      const name = claimWrite(body[0], route)
+      const refresh = body.at(-1)
+      const call = refresh?.type === "ExpressionStatement" && refresh.expression.type === "AwaitExpression" ? refresh.expression.argument : undefined
+      if (!name || !throwsRefusal(body[1], name) || call?.type !== "CallExpression" || call.arguments.length || call.callee.type !== "Identifier") continue
+      const offset = start - prefix.length
+      const before = source.slice(start, offset + action.end)
+      const handler = source.slice(offset + action.handler.start, offset + action.handler.end)
+      if (before.length > 2048 || !handler.includes("console.error(") || !handler.includes("setError(") || /\b(?:409|setLoading)\b/.test(before)) continue
+      const boundary = offset + body[1].start
+      const indent = source.slice(source.lastIndexOf("\n", boundary) + 1, boundary)
+      if (!/^[ \t]+$/.test(indent)) continue
+      const loader = call.callee.name
+      const insert = [
+        "if (" + name + ".status === 409) {",
+        '  setError("Already claimed.")',
+        "  await " + loader + "()",
+        "  return",
+        "}",
+        "",
+      ].join("\n" + indent)
+      const after = "setLoading(true)\n" + attempt[1] + source.slice(start, boundary) + insert +
+        source.slice(boundary, offset + action.end) + " finally {\n" + attempt[1] + "  setLoading(false)\n" + attempt[1] + "}"
+      parse("async function submit() { " + after + " }", moduleOptions)
+      found.push({ before, after, loader, start })
+    } catch {
+      continue
+    }
+  }
+  if (found.length === 1) return found[0]
+}
+
+function jsonSuccess(statement: Statement) {
+  const result = statement.type === "BlockStatement" && statement.body.length === 1 ? statement.body[0] : statement
+  const value = result.type === "ReturnStatement" ? result.argument : undefined
+  if (value?.type !== "CallExpression" && value?.type !== "NewExpression") return
+  const target = value.type === "NewExpression" ? value.callee : receiver(value, "json")
+  const [body, options] = value.arguments
+  if (target?.type !== "Identifier" || target.name !== "Response" || !body || body.type === "SpreadElement") return
+  if (options) {
+    const init = options.type === "ObjectExpression" && fields(options)
+    if (!init) return
+    const status = init.get("status")
+    if (status && (status.type !== "Literal" || status.value !== 200)) return
+  }
+  return value.type === "NewExpression" ? serialized(body) : body
+}
+
+function selectsOne(statement: Statement, previous?: Statement) {
+  if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return
+  const { id, init } = statement.declarations[0]
+  if (id.type !== "Identifier" || init?.type !== "AwaitExpression" ||
+    init.argument.type !== "CallExpression" || init.argument.arguments.length) return
+  const query = receiver(init.argument, "first")
+  if (query?.type !== "CallExpression" || !databaseStatement(query)) return
+  const arg = query.arguments[0]
+  const binding = previous?.type === "VariableDeclaration" && previous.kind === "const" && previous.declarations.length === 1
+    ? previous.declarations[0] : undefined
+  const sql = arg?.type === "Identifier" && binding?.id.type === "Identifier" && binding.id.name === arg.name
+    ? literalSql(binding.init) : literalSql(arg)
+  if (sql && /^\s*SELECT\s+[^;]+;?\s*$/i.test(sql)) return id.name
+}
+
+/** @throws {never} */
+export function claimListEdit(path: string, source: string, read: string | undefined, journey: string | undefined, line?: number) {
+  if (!read || !journey || !journey.includes("await Promise.all(pages.map(submit))")) return
+  const expected = "assert.equal(lists.length, 1)"
+  const requiresList = journey.includes("const response = await request(" + JSON.stringify(read) + ")") &&
+    journey.includes("assert.deepEqual(await records(), [])") && journey.includes("before.map(item => item[display]), [winner]") &&
+    (line === undefined ? journey.includes(expected) : journey.split("\n")[line - 1]?.trim() === expected)
+  const worker = draftWorker(path, source)
+  if (!worker || worker.close !== undefined) return
+  const branches: Statement[][] = []
+  for (const node of syntaxNodes(worker.program)) {
+    if (node.type !== "IfStatement" || node.test.type !== "LogicalExpression" || node.test.operator !== "&&" ||
+      node.consequent.type !== "BlockStatement") continue
+    const tests = [node.test.left, node.test.right].flatMap(test => test.type === "BinaryExpression" && test.operator === "==="
+      ? [{ field: source.slice(test.left.start, test.left.end), value: literalSql(test.right) }] : [])
+    if (!tests.some(t => t.field === "request.method" && t.value === "GET") ||
+      !tests.some(t => (t.field === "pathname" || t.field === "url.pathname") && t.value === read)) continue
+    const body = node.consequent.body
+    branches.push(body.length === 1 && body[0].type === "TryStatement" ? body[0].block.body : body)
+  }
+  const body = branches[0]
+  if (!body || body.length < 3) return
+  const index = body.length - 3
+  const row = selectsOne(body[index], body[index - 1])
+  const branch = body[index + 1]
+  const last = body[index + 2]
+  if (branch.type !== "IfStatement" || branch.alternate || branch.test.type !== "UnaryExpression" ||
+    branch.test.operator !== "!" || branch.test.argument.type !== "Identifier" || branch.test.argument.name !== row) return
+  const empty = jsonSuccess(branch.consequent)
+  const saved = jsonSuccess(last)
+  const paired = empty?.type === "ObjectExpression" && !empty.properties.length && saved?.type === "Identifier" && saved.name === row
+  if (!offerClaimList(!!read, requiresList, branches.length, !!row, paired) || !paired) return
+  const before = source.slice(branch.start, last.end)
+  if (before.length > 2048 || source.indexOf(before) !== source.lastIndexOf(before)) return
+  const after = source.slice(branch.start, empty.start) + "[]" + source.slice(empty.end, saved.start) +
+    "[" + row + "]" + source.slice(saved.end, last.end)
+  const changed = draftWorker(path, source.slice(0, branch.start) + after + source.slice(last.end))
+  if (changed && changed.close === undefined) return [{ path, before, after }]
+}
 
 function returnedInsert(statement: Statement) {
   if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return
@@ -511,9 +646,25 @@ export function sharedLoader(path: string, source: string, focus: { code: string
   if (!start) return
   const end = source.indexOf("\n" + start[1] + "return", offset)
   if (end < 0 || end - start.index > 32000) return
-  const part = source.slice(start.index, end)
+  let part = source.slice(start.index, end)
+  let calledAt = offset - start.index
   try {
-    const program = parse(part, moduleOptions)
+    let program: Program
+    try {
+      program = parse(part, moduleOptions)
+    } catch {
+      const statement = rows[line - 1]
+      if (!path.endsWith(".tsx") || !/^\s*(?:(?:await|void)\s+)?[A-Za-z_$][\w$]*\(\);?\s*$/.test(statement)) return
+      const mount = parseExpressionAt(part, start[1].length, moduleOptions)
+      const between = part.slice(mount.end, calledAt - column + 1)
+      if (!/^;?\s*\n/.test(between) || /^(?:}|\s*(?:export\b|function\s+[A-Z]))/m.test(between)) return
+      const effect = part.slice(0, mount.end)
+      const isolated = parse(statement, moduleOptions)
+      if (isolated.body.length !== 1) return
+      calledAt = effect.length + 2 + column - 1
+      part = effect + ";\n" + statement
+      program = parse(part, moduleOptions)
+    }
     const first = program.body[0]
     if (first?.type !== "ExpressionStatement" || first.expression.type !== "CallExpression") return
     const [effect, deps] = first.expression.arguments
@@ -526,7 +677,7 @@ export function sharedLoader(path: string, source: string, focus: { code: string
     if (id.type !== "Identifier" || init?.type !== "ArrowFunctionExpression" || !init.async || init.params.length ||
       call.type !== "CallExpression" || call.callee.type !== "Identifier" || call.callee.name !== id.name || call.arguments.length) return
     const same = syntaxNodes(program).some(node => node.type === "CallExpression" && !node.arguments.length &&
-      node.callee.type === "Identifier" && node.callee.name === id.name && node.start > first.end && start.index + node.callee.start === offset)
+      node.callee.type === "Identifier" && node.callee.name === id.name && node.start > first.end && node.callee.start === calledAt)
     const before = part.slice(first.start, declaration.end)
     if (before.length > 4096 || source.indexOf(before) !== source.lastIndexOf(before)) return
     const after = part.slice(declaration.start, declaration.end) + "\n\n" + start[1] + part.slice(first.start, declaration.start).trimEnd()
@@ -573,7 +724,57 @@ export function standaloneCases(path: string, source: string, kind: string, line
 }
 
 /** @throws {never} */
+export function quoteSelectors(firstEntry: boolean, source: string) {
+  if (!firstEntry || !source.includes("[")) return source
+  try {
+    parse(source, moduleOptions)
+    return source
+  } catch {
+    const selectors = new Map<number, string>()
+    const candidate = source.replace(/(["'])([a-zA-Z][\w-]*\[[\w-]+=\1[\w -]+\1\])\1/g,
+      (_all, quote: string, value: string, offset: number) => {
+        selectors.set(offset, value)
+        const outer = quote === "'" ? '"' : "'"
+        return outer + value + outer
+      })
+    if (!selectors.size) return source
+    try {
+      const program = parse(candidate, moduleOptions)
+      let confirmed = 0
+      for (const node of syntaxNodes(program)) {
+        if (node.type !== "CallExpression" || !["locator", "click", "fill", "waitForSelector", "selectOption"].some(method => receiver(node, method))) continue
+        const arg = node.arguments[0]
+        if (arg?.type === "Literal" && typeof arg.value === "string" && selectors.get(arg.start) === arg.value) confirmed++
+      }
+      return quoteNewSelectors(firstEntry, true, selectors.size, confirmed) ? candidate : source
+    } catch {
+      return source
+    }
+  }
+}
+
+/** @throws {never} */
 export function moduleIssue(path: string, source: string) {
+  if (path === "src/App.tsx") {
+    try {
+      parseScreen(source, { sourceType: "module", plugins: ["typescript", "jsx"] })
+    } catch (error) {
+      const location = error instanceof SyntaxError && /\((\d+):(\d+)\)$/.exec(error.message)
+      if (!location) return undefined
+      const line = Number(location[1])
+      const offset = Number(location[2])
+      const lines = source.split("\n")
+      const nearby = lines.slice(Math.max(0, line - 7), line + 6).map((text, i) => {
+        const at = i + Math.max(1, line - 6)
+        const start = at === line ? Math.max(0, offset - 160) : 0
+        return at + " " + text.slice(start, start + 320)
+      })
+      const diagnostic = "Invalid TSX in " + path + " at line " + line + ", column " + (offset + 1) +
+        ". Parser message and nearby source (data): " + JSON.stringify([error.message.slice(0, 200), ...nearby])
+      return { kind: "syntax" as const, diagnostic }
+    }
+    return undefined
+  }
   try {
     const program = parse(source, moduleOptions)
     if (source.includes("bind") || source.includes("switch")) return workerIssue(program, path, source)
@@ -590,6 +791,122 @@ export function moduleIssue(path: string, source: string) {
     return { kind: "syntax" as const, diagnostic }
   }
   return undefined
+}
+
+/** @throws {never} */
+export function protectDraft(source: string, path: string, covered: boolean) {
+  if (!covered || !source.includes("useState") || /\b(?:savingDraft|setSavingDraft)\b/.test(source)) return
+  const forms = [...source.matchAll(/<form\b[^>]*\bonSubmit=\{(\w+)\}[^>]*>/g)]
+  const fields = [...source.matchAll(/<(?:input|textarea|select)\b[^>]*>/g)]
+  const buttons = source.match(/<button\b[^>]*>/g)
+  if (forms.length !== 1 || fields.length !== 1 || buttons?.length !== 1) return
+  const value = /\bvalue=\{(\w+)\}/.exec(fields[0][0])?.[1]
+  const disabled = /\bdisabled=\{([^{}\n]+)\}/.exec(buttons[0])
+  if (!value || !disabled || !/\btype=["']submit["']/.test(buttons[0]) || !disabled[1].includes(value)) return
+  try {
+    const body = parseScreen(source, { sourceType: "module", plugins: ["jsx", "typescript"] }).program.body
+    const entry = body.find(item => item.type === "ExportDefaultDeclaration")?.declaration
+    if (entry?.type !== "FunctionDeclaration") return
+    const declarations = entry.body.body.flatMap(line => line.type === "VariableDeclaration" ? [line] : [])
+    const field = declarations.find(line => line.declarations.length === 1 && line.declarations[0].id.type === "ArrayPattern" &&
+      line.declarations[0].id.elements[0]?.type === "Identifier" && line.declarations[0].id.elements[0].name === value)
+    const init = field?.declarations[0]
+    const setter = init?.id.type === "ArrayPattern" && init.id.elements[1]
+    if (!field || !setter || setter.type !== "Identifier" || init?.init?.type !== "CallExpression" ||
+      init.init.callee.type !== "Identifier" || init.init.callee.name !== "useState" ||
+      init.init.arguments[0]?.type !== "StringLiteral" || init.init.arguments[0].value !== "") return
+    const handler = declarations.flatMap(line => line.declarations)
+      .find(node => node.id.type === "Identifier" && node.id.name === forms[0][1])?.init
+    if (handler?.type !== "ArrowFunctionExpression" || !handler.async || handler.body.type !== "BlockStatement") return
+    const action = handler.body.body.at(-1)
+    if (action?.type !== "TryStatement" || !action.handler || action.finalizer || action.start == null || action.end == null) return
+    const block = action.block.body
+    const clear = block.find(node => node.type === "ExpressionStatement" && node.expression.type === "CallExpression" &&
+      node.expression.callee.type === "Identifier" && node.expression.callee.name === setter.name && node.expression.arguments.length === 1 &&
+      node.expression.arguments[0].type === "StringLiteral" && node.expression.arguments[0].value === "")
+    if (clear?.start == null || clear.end == null || field.start == null || field.end == null || handler.start == null) return
+    const before = source.slice(action.start, action.end)
+    const start = source.slice(handler.start, action.start)
+    const saving = source.slice(action.start, clear.start)
+    const calls = [...saving.matchAll(/\bawait\s+fetch\(\s*(["'])([^'"]+)\1\s*,\s*\{/g)]
+    if (!start.includes(".preventDefault()") || calls.length !== 1 || calls[0][2] !== path || !saving.includes("JSON.stringify(") ||
+      !saving.includes(value) || !/\bmethod:\s*['"]POST['"]/.test(saving) || before.length > 4096) return
+    const guarded = /\b(?:saving|posting|pending|submitting|busy|isSubmitting|isSaving|isPending|isPosting)\b/i.test(disabled[1])
+    const declaration = source.slice(field.start, field.end)
+    const indent = source.slice(0, action.start).split("\n").at(-1) ?? ""
+    if (indent.trim()) return
+    const first = "if (savingDraft) return\n" + indent + "setSavingDraft(true)\n" + indent
+    const current = value === "current" ? "stored" : "current"
+    const reset = setter.name + "(" + current + " => " + current + " === " + value + " ? '' : " + current + ");"
+    const last = " finally {\n" + indent + "  setSavingDraft(false)\n" + indent + "}"
+    const replacements: Array<[string, string]> = [
+      [declaration, declaration + "\n  const [savingDraft, setSavingDraft] = useState(false)"],
+      [before, first + saving + reset + source.slice(clear.end, action.end) + last],
+      [disabled[0], "disabled={savingDraft || (" + disabled[1] + ")}"],
+    ]
+    let next = source
+    for (const [from, to] of replacements) {
+      if (!next.includes(from) || next.indexOf(from) !== next.lastIndexOf(from)) return
+      next = next.replace(from, () => to)
+    }
+    const parsed = parseScreen(next, { sourceType: "module", plugins: ["jsx", "typescript"] })
+    const writes = source.match(/\bmethod:\s*['"]POST['"]/g)?.length ?? 0
+    const controlled = fields[0][0].includes("onChange=") && new RegExp("\\b" + value + "\\b").test(saving)
+    if (protectSubmittedDraft(covered, fields.length, writes, controlled, guarded, !parsed.errors?.length)) return replacements
+  } catch {
+    return undefined
+  }
+}
+
+/** @throws {never} */
+export function keepFormVisible(source: string, publicList: boolean): [string, string] | undefined {
+  if (!publicList || !source.includes("<form")) return
+  try {
+    const app = parseScreen(source, { sourceType: "module", plugins: ["jsx", "typescript"] }).program.body
+      .find(item => item.type === "ExportDefaultDeclaration")?.declaration
+    if (app?.type !== "FunctionDeclaration") return
+    const last = app.body.body.at(-1)
+    if (last?.type !== "ReturnStatement" || last.argument?.type !== "JSXElement") return
+    const states = new Set<string>()
+    const lists = new Set<string>()
+    for (const line of app.body.body) {
+      if (line.type !== "VariableDeclaration") continue
+      for (const { id, init } of line.declarations) {
+        if (id.type !== "ArrayPattern" || id.elements[0]?.type !== "Identifier" || init?.type !== "CallExpression" ||
+          init.callee.type !== "Identifier" || init.callee.name !== "useState") continue
+        const value = init.arguments[0]
+        if (value?.type === "BooleanLiteral") states.add(id.elements[0].name)
+        if (value?.type === "ArrayExpression" && !value.elements.length) lists.add(id.elements[0].name)
+      }
+    }
+    for (const node of last.argument.children) {
+      if (node.type !== "JSXExpressionContainer" || node.expression.type !== "ConditionalExpression") continue
+      const { test, alternate } = node.expression
+      if (test.type !== "Identifier" || !/^(?:is)?[Ll]oading$/.test(test.name) || !states.has(test.name)) continue
+      if (alternate.type === "ConditionalExpression" && (alternate.test.type !== "Identifier" ||
+          !/^(?:error|loadError)$/.test(alternate.test.name))) continue
+      const branch = alternate.type === "ConditionalExpression" ? alternate : node.expression
+      const view = branch.alternate
+      if (view.type !== "JSXElement" || view.start == null || view.end == null || branch.consequent.end == null) continue
+      const form = source.slice(view.start, view.end)
+      const submits = form.match(/<button\b[^>]*>/g)
+      if (!/<form\s/.test(form) || !/<(?:input|textarea|select)\b/.test(form) || submits?.length !== 1) continue
+      const [button] = submits
+      const guard = /\bdisabled=\{\s*(?:savingDraft\s*\|\|\s*\()?(\w+)\s*(?:\}|\|\|)/.exec(button)
+      const guarded = /\btype=["']submit["']/.test(button) && guard?.[1] === test.name
+      const rows = [...form.matchAll(/\{(\w+)\.map\s*\(/g)]
+      const initialized = rows.length > 0 && rows.length === form.split(".map(").length - 1 && rows.every(row => lists.has(row[1]))
+      const boundary = source.slice(branch.consequent.end, view.start)
+      if (!/^\s*\)\s*:\s*\(\s*$/.test(boundary)) continue
+      const before = source.slice(branch.consequent.end, view.openingElement.end ?? view.start)
+      const after = before.replace(":", ": null}{")
+      if (source.indexOf(before) !== branch.consequent.end || source.lastIndexOf(before) !== branch.consequent.end) continue
+      const result = parseScreen(source.replace(before, () => after), { sourceType: "module", plugins: ["jsx", "typescript"] })
+      if (offerMountedForm(publicList, source.match(/<form\b/g)?.length ?? 0, guarded, initialized, !result.errors?.length)) return [before, after]
+    }
+  } catch {
+    return undefined
+  }
 }
 
 /** @throws {never} */
