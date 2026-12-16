@@ -1,0 +1,23 @@
+name: Verify public discussion import
+on:
+  push:
+    branches: [codex/slop-record-fullstack-discussion-af]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 265
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm gen
+      - name: Create, repair, check and open the app through Chat
+        run: pnpm cli app-check --case discussion --json
