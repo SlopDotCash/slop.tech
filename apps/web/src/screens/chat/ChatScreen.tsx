@@ -923,9 +923,9 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
   const unmet = backend && !active.merged ? failedOutcomes(active) : []
-  const first = unmet[0]
-  const linked = first && active.buildState?.requirements && unmet.every(check => check.story === first.story)
-    ? storyIndex(outline(active.buildState.requirements))(first.story) : undefined
+  const storyFor = unmet.length && active.buildState?.requirements ? storyIndex(outline(active.buildState.requirements)) : undefined
+  const first = unmet[0] && storyFor?.(unmet[0].story)
+  const linked = first && unmet.every(check => storyFor?.(check.story) === first) ? first : undefined
   const failed = checks.stages.find(step => step.state === "fail")
   const failedRevision = !workspace.stale && workspace.projectActive && canBuild && checks.result === "Failed" ? source : undefined
   const head = valueOf(useFrame(where.runtime, revisionChecks(where.org, projectId, failedRevision, "branch"), "missing"))

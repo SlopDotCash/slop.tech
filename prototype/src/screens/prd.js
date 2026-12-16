@@ -196,22 +196,33 @@
     items: [...extra, { label: "Remove story", act: "open-dialog", data: { name: "prd-remove-story", arg: key }, danger: true }],
   });
 
-  VC.failedStoryRoute = (s, title) => {
-    const matches = s.prd.flatMap((sec) => linked(s, sec).filter(({ story }) => story.title.trim() === title.trim()).map(() => sec.id));
-    return matches.length === 1 ? "prd/" + matches[0] + "?story=" + encodeURIComponent(title) : "prd";
+  const plannedChecks = (t, run) => (t?.apiChecks || []).map(([result, request, story = t.checkStory], i) => ({
+    story, result, request, failed: run?.state === "fail" && (run.failedExpectation === i + 1 || run.alsoMissing?.includes(i + 1)),
+  }));
+  const resolveStory = (s) => {
+    const links = s.prd.flatMap((sec) => linked(s, sec).map(({ story }) => ({ section: sec.id, story })));
+    const titles = Map.groupBy(links, ({ story }) => Studio.cleanStoryTitle(story.title).trim());
+    return ({ story }) => {
+      const matches = titles.get(Studio.cleanStoryTitle(story || "").trim());
+      return matches?.length === 1 ? matches[0] : undefined;
+    };
   };
-  const checksByStory = (s) => {
-    const stories = Map.groupBy(s.prd.flatMap((sec) => linked(s, sec)), ({ story }) => story.title.trim());
-    const expected = s.threads.flatMap((t) => {
-      const latest = s.runs.find((run) => !run.cancelled && run.thread === t.id);
-      return (t.apiChecks || []).map(([result, request], i) => ({
-        story: t.checkStory, result, request, failed: latest?.state === "fail" && (latest.failedExpectation === i + 1 || latest.alsoMissing?.includes(i + 1)),
-      }));
-    });
-    return Map.groupBy(expected, (check) => {
-      const matches = stories.get(check.story.trim());
-      return matches?.length === 1 ? matches[0].story : undefined;
-    });
+  VC.failedCheckLink = (s, t, run) => {
+    const missed = plannedChecks(t, run).filter((check) => check.failed);
+    if (!missed.length) return;
+    const targets = missed.map(resolveStory(s));
+    const first = targets[0];
+    const scope = "run=" + encodeURIComponent(run.id);
+    const go = first && targets.every((target) => target === first)
+      ? "prd/" + first.section + "?story=" + encodeURIComponent(first.story.title) + "&" + scope : "prd?" + scope;
+    return { count: missed.length, go };
+  };
+  const latestRun = (s, thread) => s.runs.find((run) => !run.cancelled && run.thread === thread);
+  const checksByStory = (s, selected) => {
+    const lookup = resolveStory(s);
+    const threads = selected ? s.threads.filter((t) => t.id === selected.thread) : s.threads;
+    const expected = threads.flatMap((t) => plannedChecks(t, latestRun(s, t.id)));
+    return Map.groupBy(expected, (check) => lookup(check)?.story);
   };
   const backendChecks = (expected, unassigned = false) => {
     if (!expected) return "";
@@ -220,11 +231,12 @@
     return `<div class="small"><b>Expected backend checks</b><ul class="quiet">
       ${Array.from(outcomes.values(), (rows) => {
         const [{ story, result, request }] = rows;
-        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}${rows.some((row) => row.failed) ? "<b>Needs attention</b>" : ""}</li>`;
+        const missed = rows.filter((row) => row.failed).length;
+        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}${missed ? `<b>Needs attention${rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</b>` : ""}</li>`;
       }).join("")}
     </ul></div>`;
   };
-  const story = (s, { spec, story: st, at }, checks) => {
+  const story = (s, { spec, story: st, at }, checks, scope) => {
     const key = keyOf(spec, st);
     const active = s.ui.prdStory === st.title;
     const selected = s.ui.prdDiagram === key;
@@ -232,7 +244,7 @@
       <div class="prd-story-head"><div class="prd-story-title"><h3 class="grow">${esc(st.title)}</h3>${count(s, st.rules)}</div>${VC.may("build") ? storyMenu(key, st.title) : ""}</div>
       <div class="prd-story-body">${st.as ? `<p class="quiet">${esc(st.as)}</p>` : ""}${rules(s, spec, st, at)}
         ${backendChecks(checks.get(st))}
-        <div class="row wrap">${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build", kind: "ghost", size: "sm" })}</div>
+        <div class="row wrap">${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build" + scope, kind: "ghost", size: "sm" })}</div>
         ${selected ? diagram(spec) : ""}
       </div>
     </li>`;
@@ -275,14 +287,14 @@
     </form>`;
   };
 
-  const section = (s, sec, routed, checks) => {
+  const section = (s, sec, routed, checks, scope) => {
     const editing = s.ui.prdEdit === sec.id;
     const stories = linked(s, sec);
     return `<section class="prd-row prd-sec" id="prd-${sec.id}" aria-labelledby="prd-h-${sec.id}"${routed === sec.id ? ' aria-current="true"' : ""}>
       ${editing ? editor(s, sec) : `<div class="prd-title"><h2 id="prd-h-${sec.id}">${esc(sec.title)}</h2>${VC.may("build") ? ui.btn("", "prd-edit", { kind: "ghost icon sm prd-pencil", icon: "pencil", label: `Edit ${sec.title}`, data: { id: sec.id } }) : ""}</div>
         <p class="prd-text${sec.body ? "" : " empty"}"${VC.may("build") ? ` data-act="prd-edit" data-id="${sec.id}"` : ' style="cursor:auto"'}>${esc(sec.body)}</p>`}
       ${note(s, sec)}
-      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x, checks)).join("")}</ul>` : ""}
+      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x, checks, scope)).join("")}</ul>` : ""}
     </section>`;
   };
 
@@ -306,23 +318,26 @@
       Object.assign(s.ui, { prdRule: r.params.rule || null });
       if (!r.seg) { s.ui.prdStory = null; return; }
       s.ui.prdSection = r.seg;
-      if (r.params.story) s.ui.prdStory = r.params.story;
+      if (r.params.story || r.params.run) s.ui.prdStory = r.params.story || null;
       s.ui.reveal = null;
     },
     render: (s) => {
-      const routed = VC.route().seg;
+      const { seg: routed, params } = VC.route();
+      const selected = s.runs.find((run) => run.id === params.run);
+      const current = selected && latestRun(s, selected.thread);
+      const scope = current ? "?run=" + encodeURIComponent(current.id) : "";
       const late = s.prd.filter(behind);
       const jump = late.length && !routed ? `<button type="button" class="plain link small prd-jump" data-act="prd-jump" data-id="${late[0].id}">${ui.plural(late.length, "section")} out of date ↓</button>` : "";
       const index = [["prd", "Full PRD"], ...s.prd.map((sec) => ["prd/" + sec.id, sec.title || "New section"])];
       const list = routed ? s.prd.filter((sec) => sec.id === routed || sec.fresh) : s.prd;
-      const checks = checksByStory(s);
+      const checks = checksByStory(s, selected);
       const approve = VC.pendingPlan?.(s) && VC.may("build") && !s.ui.prdEdit;
       return `<div class="page prd-page">
-        <nav class="prd-index" aria-label="PRD sections">${index.map(([go, text]) => `<a href="#${go}" data-go="${go}"${go === (routed ? "prd/" + routed : "prd") ? ' aria-current="page"' : ""}>${esc(text)}</a>`).join("")}</nav>
+        <nav class="prd-index" aria-label="PRD sections">${index.map(([go, text]) => `<a href="#${go}${scope}" data-go="${go}${scope}"${go === (routed ? "prd/" + routed : "prd") ? ' aria-current="page"' : ""}>${esc(text)}</a>`).join("")}</nav>
         <article class="prd-paper"><div class="row wrap prd-head"><h1 class="grow prd-stage">Product requirements</h1>${approve ? ui.modelPicker(VC.chatDraft(s, "root").fields.tier, "bottom") + ui.btn("Approve plan & build", "approve-plan", { kind: "primary" }) : ui.btn("View design", null, { go: "design", size: "sm" })}</div>
         ${s.prd.length ? "" : `<p class="prd-row quiet">No PRD yet. Add a section, or describe the app in Chat and the agent drafts it.</p>`}
       <div class="prd-row prd-head"><div>${jump}${VC.may("build") ? ui.btn("Add section", "prd-add", { kind: "ghost", size: "sm", icon: "plus" }) : ui.readOnly()}</div></div>
-        ${list.map((sec) => section(s, sec, routed, checks)).join("")}
+        ${list.map((sec) => section(s, sec, routed, checks, scope)).join("")}
         ${!routed && checks.has(undefined) ? `<section class="prd-row">${backendChecks(checks.get(undefined), true)}</section>` : ""}
         ${routed ? "" : unlinked(s)}</article>
       </div>`;

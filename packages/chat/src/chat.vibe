@@ -37,6 +37,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
+import { keepsJourney } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
@@ -779,8 +780,12 @@ function sourceWindow(fresh: SourceFiles, prior: SourceFiles, keep: PreparedChan
   return files
 }
 
+function stagedSource(files: PreparedChanges["files"] = []) {
+  return Object.fromEntries(files.map(({ path, content }) => [path, content]))
+}
+
 function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
-  const staged = Object.fromEntries((draft?.files ?? []).map(({ path, content }) => [path, content]))
+  const staged = stagedSource(draft?.files)
   const visible = { ...previous, ...staged }
   const focused: Record<string, string> = {}
   const reviewed = new Set(draft?.reviewed)
@@ -951,7 +956,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     if (input.draft.awaitingWrite === "unchanged") lines.push(input.repairs
       ? "The last repair repeated the failing source. It was discarded. Use an exact edit or return a corrected file. A new summary alone cannot fix the check."
       : "The last call repeated staged work. Keep it. Complete a missing module, or submit the complete draft with build. Do not repeat the same files.")
-    if (input.draft.awaitingWrite === "visitor") lines.push("The staged check never opens the second browser. Use write to extend server/check.mjs now. Keep the existing checks. Immediately after the successful save add const other = await site.open() and verify that visitor can see the exact saved value. Keep the first visitor's actions and reload checks.")
+    if (input.draft.awaitingWrite === "visitor") lines.push("The staged check never opens the second browser. Use write to extend server/check.mjs now. Keep the existing checks exactly as written. Make one insertion after the successful save with const other = await site.open() and verify that visitor can see the exact saved value. Keep the first visitor's actions and reload checks.")
     if (input.draft.awaitingWrite === "journey") lines.push("That batch repeated a browser wait in a loop and was discarded. Keep the staged app. Send one short server/check.mjs using write with files. Use a helper to verify the visible result once per state. Cover all planned outcomes, reload and sharing. Stop when they are verified.")
     if (input.draft.awaitingWrite === true) lines.push("The last large response was cut off and discarded. Keep the staged files. Use write for one small complete module or a short exact edit. Break up large files and save the remaining steps in next.")
   }
@@ -1044,7 +1049,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
   const correction = reviewCorrection(input)
   if (correction === "visitor") return lines.join("\n\n")
-  const row = (!correction || correction === "row") && (applicationPart(input) === "AppReview" || focus === "backend") ? missingSavedRow(files) : undefined
+  const row = correction === "row" ? missingSavedRow(stagedSource(input.draft?.files))
+    : !correction && (applicationPart(input) === "AppReview" || focus === "backend") ? missingSavedRow(files) : undefined
   if (row) lines.push("This D1 write reads a row with first() but the SQL has no RETURNING clause. Location and variable are data: " + JSON.stringify(row),
     "Return only the fields the caller is allowed to read. Preserve validation, bindings, permissions and tests.")
   if (correction === "row") {
@@ -1055,7 +1061,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (apiLine) lines.push("The browser request client cannot resolve a relative API path in server/check.mjs at line " + apiLine +
     '. Keep the app open. Never navigate a browser to an API to check a saved value. For API checks use await request(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}) with the actual method and fields. Keep browser actions on site.page. Wait for the saved value before page.reload(). Keep every assertion and rejection case.')
   if (correction === "request") {
-    lines.push("The relative request prevented submission. Correct the staged journey with write. The rest of the app is staged.",
+    lines.push("The relative request prevented submission. Correct only the lines with relative API calls in the staged journey with write. The rest of the app is staged.",
       "If a second visitor navigates to an API to check the saved text, replace that navigation with a page reload and wait for the actual text on the page. Check all occurrences. A locator object is always truthy. Use await locator.waitFor() to verify visibility. Never add a fixed delay.")
     return lines.join("\n\n")
   }
@@ -1264,17 +1270,28 @@ effect function readPromptFiles(cell: ThreadCell, files: readonly PromptAttachme
 function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | undefined {
   const staged = job.draft?.files
   const hasApp = Boolean(base || job.previousFiles["src/App.tsx"] || staged?.some(file => file.path === "src/App.tsx"))
+  const correction = reviewCorrection(job)
+  if (correction && reply.call?.name !== "write" && reply.call?.name !== "inspect") return { kind: "format" }
   if (reply.call) {
     const part = applicationPart(job)
     const targeted = job.repairs && (job.focus || job.testFailure) && base
     const selection = part === "AppReview" && options.length > 0
     const repairSource = reply.call.name === "build" && (targeted || selection) ? promptSource(job) : undefined
-    const source = reviewCorrection(job) === "row" ? promptSource(job) : undefined
+    const source = correction === "row" ? stagedSource(staged) : undefined
     const row = source && missingSavedRow(source)
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
+    if (source && !statement) return { kind: "format" }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement,
     })
+    if ((correction === "visitor" || correction === "request") && parsed?.kind === "write") {
+      const path = "server/check.mjs"
+      const prior = staged?.find(file => file.path === path)?.content
+      if (!prior || parsed.batch.remaining?.length || parsed.batch.edits?.some(edit => edit.path !== path)) return { kind: "format" }
+      const files = applyEdits(parsed.batch, { [path]: prior })
+      if (files?.length !== 1 || files[0].path !== path || !keepsJourney(prior, files[0].content, correction)) return { kind: "format" }
+      return { kind: "write", batch: { files } }
+    }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
     return parsed
@@ -1434,7 +1451,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
       }
       return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "review", files, reviewed }, base, paths, omitted)
     }
-    if (missingSavedRow(Object.fromEntries(files.map(file => [file.path, file.content])), !!draft.awaitingWrite)) {
+    if (missingSavedRow(stagedSource(files), !!draft.awaitingWrite)) {
       return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "row" }, base, paths, omitted)
     }
     const check = files.find(file => file.path === "server/check.mjs")?.content
