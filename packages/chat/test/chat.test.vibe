@@ -1690,7 +1690,7 @@ export default function App() {
       const request = messages.messages.at(-1)?.prompt ?? ""
       try check(request.includes("That whole batch was discarded"), "reject an unavailable or repeated suggestion atomically")
       if (seq === 38) try check(request.includes("Response.json(plants)") && request.includes("plants.map") &&
-        request.includes("submit handler") && request.includes("server query"), "compare the page and server ordering in one repair")
+        request.includes("submit handler") && request.includes("server query") && request.includes("Tests are read-only"), "compare the page and server ordering in one repair")
       else try check(request.includes("assertion failed in server/check.mjs at line 5") && request.includes("rendered control") &&
         request.includes("rows={3}"), "identify the failing control separately from the previous list check")
     }
@@ -1891,11 +1891,13 @@ export default { async fetch(request, env) {
         : scenario === "visitor"
         ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
         : claim ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
+          .replace('  if (request.method === "GET")', '  switch (new URL(request.url).pathname) {\n    case "/api/plants": { break\n    } default: return new Response(null, {status:404})\n  }\n  if (request.method === "GET")')
           .replace("!name || known.has(name)", 'typeof name !== "string" || !name.trim()')
           .replace(insert, "INSERT INTO plants(id,name) VALUES (1, ?) ON CONFLICT(id) DO NOTHING")
           .replace("return Response.json(plant,", "if (!plant) return new Response(null, { status: 409 })\n  return Response.json(plant,")
         : structured ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
           .replace("!name ||", 'typeof name !== "string" || !name.trim() ||') : savedRow
+      const incomplete = claim ? returningRow.replace("} default:", "default:") : returningRow.slice(0, -1)
       const checkSource = automatic
         ? `export default async function check(request, site) {
   const submit = async () => {
@@ -1920,7 +1922,7 @@ export default { async fetch(request, env) {
       try scriptReplies(garden.endpoints.llm,
         { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: story, apiChecks: checks } },
         ...(structured ? [{
-          kind: "tool_use", name: "write", input: { sourceCode: returningRow.slice(0, -1), initialSql: claim ? schema : null },
+          kind: "tool_use", name: "write", input: { sourceCode: incomplete, initialSql: claim ? schema : null },
         }] : []),
         ...(scenario === "observe" ? [{
           kind: "tool_use", name: "write", input: { files: [
@@ -1941,7 +1943,7 @@ export default { async fetch(request, env) {
           ] },
         }] : []),
         { kind: "tool_use", name: "write", input: { files: [
-          { path: worker, content: scenario === "observe" ? routeSource : structured ? returningRow.slice(0, -1) : visitor || relative ? returningRow : source },
+          { path: worker, content: scenario === "observe" ? routeSource : structured ? incomplete : visitor || relative ? returningRow : source },
           ...(scenario === "request" || (structured && !claim) ? [] : [{ path: schemaPath, content: schema }]),
           { path: "src/App.tsx", content: structured ? `import { useEffect, useState } from "react"
 export default function App() {
@@ -1963,7 +1965,7 @@ export default function App() {
             selector: "#name", field: "name", display: "name", ...(claim ? { button: "Save" } : { button: "button", order: "oldest" }),
             first: 'Fern "Lady"', second: "Water Lily",
           } },
-          { kind: "tool_use", name: "build", input: { summary: "Close the Worker export.", edits: [1] } },
+          { kind: "tool_use", name: "build", input: { summary: claim ? "Close the API case." : "Close the Worker export.", edits: [1] } },
         ] : []),
         ...(scenario === "request" ? [
           { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
@@ -1971,7 +1973,7 @@ export default function App() {
         ...(scenario === "observe" ? [
           { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
         ] : []),
-        structured ? { kind: "tool_use", name: "build", input: { summary: "Rechecked the whole form.", edits: null } } : submitReview,
+        structured ? { kind: "tool_use", name: "build", input: { summary: claim ? "Tests confirm concurrent submissions work as expected." : "Rechecked the whole form.", edits: null } } : submitReview,
         ...(relative ? [
           { kind: "tool_use", name: "write", input: { files: [], edits: [
             { path: checkPath, before: assertion, after: scenario === "request" ? expectedFetch : 'await request("/api/plants")' },
@@ -2010,6 +2012,8 @@ export default function App() {
         if (structured) {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
           if (claim) {
+            try check(state.messages.some(turn => turn.text === "I prepared the changes for checks.") &&
+              !state.messages.some(turn => turn.text.includes("Tests confirm")), "save the repair without promising a result before checking it")
             try check(checked.text.includes('getByRole("button", { name: "Save", exact: true })') &&
               checked.text.includes("await Promise.all(pages.map(submit))") && checked.text.includes("await site.open()") &&
               checked.text.includes("sort(), [201, 409]") && checked.text.includes("response.status, 400") &&

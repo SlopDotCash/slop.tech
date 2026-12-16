@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerDirectCases, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -204,17 +204,34 @@ function databaseStatement(node: Expression | undefined) {
 /** @throws {never} */
 export function draftWorker(path: string, source: string) {
   try {
-    return { program: parse(source, moduleOptions), close: false }
+    return { program: parse(source, moduleOptions), close: undefined }
   } catch (error) {
     if (!(error instanceof SyntaxError)) return
+    const at = "pos" in error && typeof error.pos === "number" ? error.pos : -1
     try {
+      if (at > 0 && /^(?:case\b|default\s*:)/.test(source.slice(at))) {
+        const program = parse(source.slice(0, at) + "}" + source.slice(at), moduleOptions)
+        for (const node of syntaxNodes(program)) {
+          if (node.type !== "SwitchStatement") continue
+          const index = node.cases.findIndex(label => label.start === at + 1)
+          if (index < 1) continue
+          const previous = node.cases[index - 1]
+          const label = previous.test
+          const block = previous.consequent.at(-1)
+          const api = label?.type === "Literal" && typeof label.value === "string" && /^\/api(?:\/|$)/.test(label.value)
+          if (block?.type === "BlockStatement" && offerCaseClosure(path, at, node.cases[index].start, block.end, api)) {
+            return { program, close: at }
+          }
+        }
+        return
+      }
       const program = parse(source + "}", moduleOptions)
       const last = program.body.at(-1)
       const entry = last?.type === "ExportDefaultDeclaration" && last.declaration
       const closes = !!entry && entry.type === "ObjectExpression" && entry.end === source.length + 1 &&
         entry.properties.some(field => field.type === "Property" && !field.computed && field.key.type === "Identifier" &&
           field.key.name === "fetch" && field.value.type === "FunctionExpression")
-      if (offerWorkerEnd(path, true, closes)) return { program, close: true }
+      if (offerWorkerEnd(path, true, closes)) return { program, close: source.length }
     } catch {
       return undefined
     }

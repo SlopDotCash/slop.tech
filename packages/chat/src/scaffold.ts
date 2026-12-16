@@ -537,16 +537,23 @@ function anchoredChanges(path: string, code: string, lines: readonly string[], r
   return [result]
 }
 
+function workerClosure(path: string, source: string, location?: { readonly line: number; readonly column: number }) {
+  const offset = draftWorker(path, source)?.close
+  if (offset === undefined) return
+  const lines = source.split("\n")
+  const index = source.slice(0, offset).split("\n").length - 1
+  const column = offset - (source.lastIndexOf("\n", offset - 1) + 1)
+  if (location && (offset === source.length || location.line !== index + 1 || location.column !== column + 1)) return
+  const row = lines[index]
+  const after = row.slice(0, column) + (offset === source.length ? "}" : "} ") + row.slice(column)
+  return anchoredChanges(path, source, lines, new Map([[index, after]]))
+}
+
 /** @throws {never} */
 export function reviewWorker(files: Readonly<Record<string, string>>) {
   const path = "server/index.mjs"
-  const source = files[path]
-  if (source && draftWorker(path, source)?.close) {
-    const lines = source.split("\n")
-    const last = lines.length - 1
-    return anchoredChanges(path, source, lines, new Map([[last, lines[last] + "}"]]))
-  }
-  return repairOptions(files, "backend")
+  const closure = files[path] && workerClosure(path, files[path])
+  return closure || repairOptions(files, "backend")
 }
 
 function loadingAction(code: string): Array<[string, string]> | undefined {
@@ -563,7 +570,12 @@ function loadingAction(code: string): Array<[string, string]> | undefined {
 }
 
 export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
-  if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
+  if (typeof focus !== "string" && "code" in focus) {
+    if (focus.code === "TS1128" && matched === "server/index.mjs" && Object.hasOwn(files, matched)) {
+      return workerClosure(matched, files[matched], focus) ?? []
+    }
+    return closingRepair(files, matched, focus)
+  }
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   const modules = Object.entries(files).filter(([path]) => !checks.test(path))
   if (typeof focus !== "string" && "script" in focus) {

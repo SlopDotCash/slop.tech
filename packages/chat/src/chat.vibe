@@ -947,7 +947,7 @@ function reviewCorrection(job: CoordinateJobInput) {
   return (issue === "visitor" || issue === "row" || issue === "request") && applicationPart(job) === "AppReview" ? issue : undefined
 }
 
-const reviewSuggestions = "If the final Worker brace is missing, select the closing edit to complete the export. Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
+const reviewSuggestions = "If the Worker is missing a closing brace, select the edit that closes the previous switch case or the export. Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
 
 function offeredRepairs(job: CoordinateJobInput) {
   if (reviewCorrection(job)) return []
@@ -957,7 +957,7 @@ function offeredRepairs(job: CoordinateJobInput) {
   const focus = job.focus
   if (!job.repairs || !focus || job.draft?.files.length) return []
   const files = promptSource(job)
-  const matched = typeof focus !== "string" && "closing" in focus && focus.closing
+  const matched = typeof focus !== "string" && "code" in focus && (focus.closing || focus.code === "TS1128")
     ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
   return repairOptions(files, focus, matched)
 }
@@ -1123,7 +1123,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         }
       }
     }
-    if (order) lines.push("The list contains the expected items in the wrong order. Check the submit handler AND the server query. For newest first, prepend the saved item with [item, ...prev] and break timestamp ties on the server, e.g. ORDER BY created_at DESC, id DESC for increasing numeric IDs. For oldest first reverse these. If reloading the list, set state from the parsed response. A fetch alone does not update state. Keep filters, pagination and assertions intact.")
+    if (order) lines.push("The list contains the expected items in the wrong order. Tests are read-only. Check the submit handler AND the server query. For newest first, prepend the saved item with [item, ...prev] and break timestamp ties on the server, e.g. ORDER BY created_at DESC, id DESC for increasing numeric IDs. For oldest first reverse these. If reloading the list, set state from the parsed response. A fetch alone does not update state. Keep filters, pagination and assertions intact.")
     else if (expected) lines.push(
       `The failing status check matches ${expected.method} ${expected.path} → HTTP ${expected.status}. Compare the actual payload with the approved requirement before changing the handler. Preserve the expected status. If the test sent valid data for a rejection, fix the input. For a limit of N characters use "x".repeat(N) for success and "x".repeat(N + 1) for rejection. A number written as text is only a few characters.`,
       expected.status === 400 || expected.status === 422
@@ -1174,6 +1174,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         if (name === "trim") lines.push("Use text.trim() on a string. There is no global trim function.")
         if (path.endsWith(".tsx")) lines.push('Import the hooks in use, e.g. import { useEffect, useState } from "react". Define state types from the API. For a controlled input declare the value and setter together with useState.')
       }
+      if (focus.code === "TS1128" && options.length) lines.push("The previous case block needs a closing brace. The suggested insertion parsed successfully. Select the edit without retyping the whole handler.")
       if (focus.code === "TS1005" && focus.closing && options.length) {
         lines.push("Only one group of closing characters let this file parse. Check the surrounding expressions and keep all behavior and test expectations. Choose the group if correct. The app still needs a full check.")
       }
@@ -1259,7 +1260,7 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
   if (part === "AppBackend") lines.push(
     "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required. Leave the browser journey for its own batch.",
     "Parse JSON into a distinct variable, e.g. const payload = await request.json(). Use payload.field or destructure from payload. Avoid redeclaring the request body as one of its own fields. Keep statements on separate lines.",
-    'Start with export default { async fetch(request, env) { and use env.DB directly for D1. No database client, no vibelang-runtime imports. Match both new URL(request.url).pathname and request.method in each if. Always return a Response. Reject malformed data and unknown routes. Validate text with typeof value !== "string" || !value.trim(). Enforce length limits on the server.',
+    'Start with export default { async fetch(request, env) { and use env.DB directly for D1. No database client, no vibelang-runtime imports. Use separate if statements for method and path, e.g. if (request.method === "GET" && pathname === "/api/items") { ... }. Avoid switch statements. Always return a Response. Reject malformed data and unknown routes. Validate text with typeof value !== "string" || !value.trim(). Enforce length limits on the server.',
     "D1 uses one .bind(first, second) per statement. For a list use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For an insert use RETURNING with permitted columns and .bind(value).first() for the new row. Never unpack that row as a list. For ordered records break ties with a stable ID.",
     "If concurrent requests must not claim the same item, guarantee this with a unique constraint and an atomic insert. Return the approved rejection to the loser without changing the saved row.")
   if ((part === "AppBackend" || part === "AppReview") && input.apiChecks?.some(check => check.status === 409)) {
@@ -1501,7 +1502,8 @@ function addsTestCoverage(prior: string, content: string, line: number) {
 function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>) {
   const focus = job.focus && typeof job.focus !== "string" && "reason" in job.focus ? job.focus : undefined
   const interrupted = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && pendingOutcomes(job).length ? job.focus : undefined
-  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database" && !interrupted)) return true
+  const ordered = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && job.focus.order
+  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database" && !interrupted && !ordered)) return true
   const changes = plan?.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, job.draft))
     : plan?.kind === "changes" ? plan.files : []
   return changes?.every(({ path, content }) => {
@@ -1662,7 +1664,7 @@ function projectPlan(source?: Pick<ThreadBuildState, "requirements" | "server" |
 }
 
 function pendingSummary(summary: string) {
-  const tests = /\b(?:checks?|tests?|build|verification|suite|typecheck|lint|preview)\b[^.!?\n]{0,64}\b(?:pass(?:ed|ing|es)?|green|verified|succeed(?:ed|s)?|successful(?:ly)?|ready|ok|complete)\b/i
+  const tests = /\b(?:checks?|tests?|build|verification|suite|typecheck|lint|preview)\b[^.!?\n]{0,64}\b(?:pass(?:ed|ing|es)?|green|verified|confirm(?:s|ed)?|prov(?:e|es|ed)|succeed(?:ed|s)?|successful(?:ly)?|ready|ok|complete)\b/i
   const claim = /\b(?:(?:passed|passing|ran|verified|validated)\b[^.!?\n]{0,48}\b(?:tests?|checks?|suite|build|app)|deployed|published|shipped|app is live|ready (?:to|for) (?:ship|launch|release|production|deploy)|(?:no|zero|0) (?:errors?|failures?))\b/i
   return tests.test(summary) || claim.test(summary) ? "I prepared the changes for checks." : summary
 }

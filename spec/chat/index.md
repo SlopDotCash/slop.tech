@@ -405,7 +405,8 @@ through implementation and automatic repairs. A new approved plan can
 replace them. Save the plan and the expectations with the source.
 Before checks finish, describe the edits. If the model claims that tests,
 verification or publication already succeeded, use a factual submission
-message instead. Record the passed backend checks only on a successful
+message instead. This includes a summary saying the tests confirm or
+prove a behavior. Record the passed backend checks only on a successful
 server build of the submitted plan. Require a matching digest for the
 revision, requirements and every expected response in order. Discard
 evidence for a local checkpoint or a different submission.
@@ -464,7 +465,12 @@ A repeated draft can still lack the last brace of the exported Worker.
 When the original fails to parse but appending one brace closes the
 default export containing fetch, use that parse to identify missing
 tables. Offer the single insertion in the review of a new Worker.
-Only the agent can select the edit. Keep the same full checks.
+A Worker can also lack a closing brace just before the next case of
+a switch. Only suggest that brace when the parser stops on a label
+and the single insertion gives a complete parse in which the previous
+API case ends in the newly closed block. During a compiler repair,
+match the file and coordinates to the failed revision. Keep every
+handler. Only the agent can select the edit. Run the same checks.
 The running app must still pass its data checks.
 For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
@@ -777,7 +783,8 @@ field the assertion actually names. Keep useful metadata on screen.
 When only the order of the records differs, show the page and the server query
 together. Check how the page updates and how the query breaks ties.
 Compare both with the approved behavior
-before editing. Preserve every acceptance condition.
+before editing. Keep the ordering check read-only during automatic
+repair. Preserve every acceptance condition.
 
 Keep the main controls on screen while a new read is pending. When
 the explorer repeatedly loses all actions on reload, start with the
@@ -1199,6 +1206,15 @@ pure def lawOnlyCloseWorkerExport(path: str, failedParse: bool, closesWorker: bo
   (offerWorkerEnd(path, failedParse, closesWorker) implies
     (path == "server/index.mjs" and failedParse and closesWorker)) and
   offerWorkerEnd("server/index.mjs", true, true) and not(offerWorkerEnd("server/index.mjs", false, true))
+
+pure def offerCaseClosure(path: str, failedAt: int, nextLabel: int, blockEnd: int, apiCase: bool): bool =
+  path == "server/index.mjs" and apiCase and failedAt > 0 and nextLabel == failedAt + 1 and blockEnd == nextLabel
+
+pure def lawCloseOnlyPreviousCase(path: str, failedAt: int, nextLabel: int, blockEnd: int, apiCase: bool): bool =
+  (offerCaseClosure(path, failedAt, nextLabel, blockEnd, apiCase) implies
+    (path == "server/index.mjs" and apiCase and failedAt > 0 and blockEnd == failedAt + 1 and nextLabel == blockEnd)) and
+  offerCaseClosure("server/index.mjs", 7, 8, 8, true) and
+  not(offerCaseClosure("server/index.mjs", 7, 8, 6, true))
 
 pure def needsInitialSchema(part: ApplicationPart, pending: bool, writesD1: bool, supplied: bool): bool =
   part == AppBackend and not(pending) and writesD1 and not(supplied)
