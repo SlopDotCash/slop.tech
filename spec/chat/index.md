@@ -1203,6 +1203,23 @@ For a compiler failure with a matching file in the checked source,
 show that file first with its diagnostic. Keep the other paths available
 for inspection. Do not narrow an explicit read or a staged review.
 
+For a missing property, identify the access at the reported column in
+the checked file. A selector hint only applies to a value read on an
+actual selector. Do not infer a control from a filename.
+
+A record read in a map may refer to a field that exists in the data
+but was left out of its local type. Offer the missing primitive field
+as a reviewable type-only correction when the map parameter, typed
+list and single local record declaration are unambiguous. Require a
+nonempty literal list and the same required primitive on every record.
+Do not guess for runtime data, optional fields, mixed values, spreads,
+index signatures or a shadowed binding. Trace a separate data constant
+only to its typed list. Do not rely on a literal if that data is used
+elsewhere or the list is changed, indexed or handed to another function.
+Do not change a value, markup,
+test or public contract. Require the corrected source to parse and
+rerun the normal checks on the reviewed child revision.
+
 When a TypeScript screen reads the value of an element through a
 literal selector, a generic Element does not declare that property.
 A compiler location on that exact value can identify a selector for
@@ -2035,6 +2052,21 @@ pure def lawSubmitReadUsesNamedControl(code: str, sameField: bool, oneForm: bool
   offerSubmitRead("TS2551", true, true, 1, true) and
   not(offerSubmitRead("TS2339", true, true, 2, true)) and
   not(offerSubmitRead("TS2345", true, true, 1, false))
+
+pure def offerLiteralField(exact: bool, bound: bool, declarations: int, absent: bool,
+    records: int, provided: int, primitives: int): bool =
+  exact and bound and declarations == 1 and absent and
+  records > 0 and records == provided and primitives == 1
+
+pure def lawOnlyDeclareObservedFields(exact: bool, bound: bool, declarations: int, absent: bool,
+    records: int, provided: int, primitives: int): bool =
+  (offerLiteralField(exact, bound, declarations, absent, records, provided, primitives) implies
+    (exact and bound and declarations == 1 and absent and records > 0 and
+      provided == records and primitives == 1)) and
+  offerLiteralField(true, true, 1, true, 2, 2, 1) and
+  not(offerLiteralField(true, true, 1, true, 2, 1, 1)) and
+  not(offerLiteralField(true, true, 1, true, 2, 2, 2)) and
+  not(offerLiteralField(true, false, 1, true, 2, 2, 1))
 
 pure def suggestFieldRepair(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
   screen and located and distinct and (typedRead or matchedState)
