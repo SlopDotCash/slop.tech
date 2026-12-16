@@ -4,7 +4,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRep
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyEntries, verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -2208,6 +2208,58 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const lockerEntry = (try lockerFile(worker)).text
     const lockerTables = (try lockerFile("server/migrations/0001_schema.sql")).text
     try Effect.tryPromise(() => verifyPrivateDirectory(lockerEntry, sessions, sessionTables + "\n" + lockerTables, storage))
+    const square = { ...review, thread: ids.make("ThreadId") }
+    const interactions = [
+      { title: "Member", requirements: "I join with my unique name, return and sign out.", services: ["joinAndResume", "signOut"] },
+      { title: "Read", requirements: "Anyone can see the newest posts first.", services: ["listEntries"] },
+      { title: "Post", requirements: "I can post a short message.", services: ["createEntry"] },
+      { title: "Discuss", requirements: "I can reply to a post.", services: ["addReply"] },
+      { title: "Vote", requirements: "I can vote once and remove my own vote.", services: ["setMark", "removeMark"] },
+      { title: "Retry", requirements: "Sending the same vote again keeps one vote.", services: ["setMark", "listEntries"] },
+    ]
+    const squarePlan = ["## Seed swap", ...interactions.flatMap(item => ["### " + item.title, item.requirements])].join("\n\n")
+    const squareChecks = [
+      ...accept("Member", "POST", "/api/members", 201, 400, 409), ...accept("Member", "GET", "/api/session", 200, 401),
+      ...accept("Member", "DELETE", "/api/session", 204, 401), ...accept("Read", "GET", "/api/entries", 200),
+      ...accept("Post", "POST", "/api/entries", 201, 400, 401), ...accept("Discuss", "POST", "/api/entries/:id/replies", 201, 400, 401, 404),
+      ...accept("Vote", "PUT", "/api/entries/:id/mark", 204, 401, 404), ...accept("Vote", "DELETE", "/api/entries/:id/mark", 204, 401, 404),
+      ...accept("Retry", "PUT", "/api/entries/:id/mark", 204, 401, 404), ...accept("Retry", "GET", "/api/entries", 200),
+    ]
+    const words = {
+      title: "Seed swap", nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out",
+      entryLabel: "An update", submit: "Post", empty: "No posts yet.", replyLabel: "Your reply", replyButton: "Reply",
+      markButton: "Vote", countLabel: "Votes", undoButton: "Remove vote",
+    }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Seed swap", stories: [
+        ...interactions.slice(0, 4), { ...interactions[4], services: ["removeMark"] },
+      ] }] } },
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Seed swap", stories: interactions }] } },
+      { kind: "tool_use", name: "workflow", input: { ...words, replyButton: "" } },
+      { kind: "tool_use", name: "workflow", input: words }, submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", {
+      ...square, mode: "Plan", prompt: "Let members join the public seed swap board to post, reply and vote once. Let me remove my vote.",
+    }, ids.make("IdemKey")), "plan public posts with member actions")
+    try garden.cells.deliverAll()
+    const choices = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", square, ids.make("IdemKey")), "review member actions")
+    try same([choices.buildState.requirements, choices.buildState.apiChecks], [squarePlan, squareChecks])
+    try done(try garden.transport.tool("chat_answer", { ...square, answer: "Build it", approvePlan: true, expectedPlan: squarePlan,
+      expectedChecks: squareChecks }, ids.make("IdemKey")), "approve the post, reply and vote journeys")
+    try garden.cells.deliverAll()
+    const readyToPost = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", square, ids.make("IdemKey")), "review the discussion")
+    try same([readyToPost.buildState.error, readyToPost.buildState.phase, readyToPost.buildState.apiChecks], [undefined, "checking", squareChecks])
+    const squareFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + square.thread + "&path=" + path, { headers: repoHeaders }))
+    const squareJourney = (try squareFile("server/check.mjs")).text
+    try check(squareJourney.includes('"PUT /api/entries/:id/mark 204":1') && squareJourney.includes("await Promise.all([apply(), apply()])"),
+      "check a separate vote for every approved repeated action and a simultaneous retry")
+    const squareView = (try squareFile("src/App.tsx")).text
+    try check(squareView.includes("Remove vote") && squareView.includes("aria-pressed") && squareView.includes("Your reply"),
+      "keep the entry and its controls together")
+    const squareEntry = (try squareFile(worker)).text
+    const squareTables = (try squareFile("server/migrations/0001_schema.sql")).text
+    try Effect.tryPromise(() => verifyEntries(squareEntry, sessions, sessionTables + "\n" + squareTables))
     const club = { ...review, thread: ids.make("ThreadId") }
     const clubPlan = planText.split("### Sign out")[0].trim()
     const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),
