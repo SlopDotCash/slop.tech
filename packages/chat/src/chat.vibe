@@ -11,7 +11,7 @@ import type {
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
-import { fileVocabulary } from "./planned-services.ts"
+import { serviceVocabulary } from "./planned-services.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { memberContract } from "./member-screen.ts"
@@ -1637,7 +1637,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     if (source && !statement) return { kind: "format" }
     const byStory = Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined)
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
-      routes: plannedRoutes(job), member: serviceScreen(job)?.member, byStory, fileActions: fileVocabulary(byStory, job.history),
+      routes: plannedRoutes(job), member: serviceScreen(job)?.member, byStory, vocabulary: serviceVocabulary(byStory, job.history),
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
@@ -1917,7 +1917,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
     storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : [...actionGroups(job.apiChecks).keys()] : undefined,
-    routes: plannedRoutes(job), byStory, fileActions: fileVocabulary(byStory, job.history),
+    routes: plannedRoutes(job), byStory, vocabulary: serviceVocabulary(byStory, job.history),
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }

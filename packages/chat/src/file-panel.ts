@@ -16,7 +16,7 @@ export type FileActions = {
 }
 type Stored = { bytes: Blob, image: boolean, name: string }
 type Current = Stored | "reading" | "missing" | "failed"
-type Properties = { actions: FileActions, busy: boolean, block: (value: boolean) => void, expired: () => void }
+type Properties = { actions: FileActions, tag: string, switched: () => void, busy: boolean, block: (value: boolean) => void, expired: () => void }
 
 export async function directory(actions: FileActions): Promise<string[]> {
   if (!actions.directory) return []
@@ -41,7 +41,7 @@ async function original(response: Response): Promise<Stored> {
   return { bytes: file, image: !!kind, name: "original." + (kind || (prefix.startsWith("%PDF-") ? "pdf" : "bin")) }
 }
 
-export default function PersonalFile({ actions, busy, block, expired }: Properties) {
+export default function PersonalFile({ actions, tag, switched, busy, block, expired }: Properties) {
   const [current, setCurrent] = useState<Current>("reading")
   const [url, setUrl] = useState("")
   const [choice, setChoice] = useState<File | null>(null)
@@ -53,7 +53,8 @@ export default function PersonalFile({ actions, busy, block, expired }: Properti
     const controller = new AbortController()
     async function load() {
       try {
-        const response = await fetch(actions.read.path, { signal: controller.signal })
+        const response = await fetch(actions.read.path, { signal: controller.signal, headers: { "If-Match": tag } })
+        if (response.status === 412 && !controller.signal.aborted) { switched(); return }
         if (response.status === 401 && !controller.signal.aborted) { expired(); return }
         const result = response.ok ? await original(response) : response.status === 404 ? "missing" : "failed"
         if (!controller.signal.aborted) setCurrent(result)
@@ -63,7 +64,7 @@ export default function PersonalFile({ actions, busy, block, expired }: Properti
     }
     void load()
     return () => controller.abort()
-  }, [actions])
+  }, [actions, tag])
 
   useEffect(() => {
     if (typeof current !== "object") { setUrl(""); return }
@@ -84,7 +85,8 @@ export default function PersonalFile({ actions, busy, block, expired }: Properti
     block(true)
     try {
       const response = await fetch(route.path, { method: route.method,
-        ...(body ? { headers: { "Content-Type": "application/octet-stream" }, body } : {}) })
+        headers: { "If-Match": tag, ...(body ? { "Content-Type": "application/octet-stream" } : {}) }, body })
+      if (response.status === 412) { switched(); return }
       if (response.status === 401) { expired(); return }
       if (!response.ok && !(response.status === 404 && !body)) {
         setError(response.status === 413 ? "Choose a file up to 8 MiB." : "Couldn’t save this change. Try again.")
@@ -95,7 +97,8 @@ export default function PersonalFile({ actions, busy, block, expired }: Properti
       setGeneration(n => n + 1)
       if (!body) { setCurrent("missing"); return }
       setCurrent("reading")
-      const result = await fetch(actions.read.path)
+      const result = await fetch(actions.read.path, { headers: { "If-Match": tag } })
+      if (result.status === 412) { switched(); return }
       if (result.status === 401) { expired(); return }
       setCurrent(result.ok ? await original(result) : "failed")
     } catch {

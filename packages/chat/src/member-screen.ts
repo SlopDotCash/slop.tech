@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
+import { sessionView } from "./session-view.ts"
 import type { ApiChecks } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { offerMemberScreen } from "../gen/chat.ts"
@@ -98,14 +99,13 @@ async function read() {
   const items: Item[] = data.map(row => ({
     id: value(row, view.key), author: value(row, view.author), text: value(row, view.text)
   }))
-  return { user, items }
+  return { user, items, tag: version(account) }
 }
 
 const action = "shrink-0 rounded-full bg-stone-950 px-5 py-2.5 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-40"
 const field = "w-full min-w-0 rounded-xl border border-stone-300 bg-white px-4 py-3 focus:outline-2 focus:outline-orange-600"
 
-export default function App() {
-  const [account, setAccount] = useState<string | null>(null)
+${sessionView}  const [account, setAccount] = useState<string | null>(null)
   const [items, setItems] = useState<Item[]>([])
   const [name, setName] = useState("")
   const [message, setMessage] = useState("")
@@ -119,7 +119,10 @@ export default function App() {
     try {
       const saved = await read()
       if (signal?.aborted) return
+      if (tag && tag !== saved.tag) setMessage("")
+      setTag(saved.tag)
       setAccount(saved.user)
+      if (signal && notice) setError(notice)
       setItems(saved.items)
       setStale(false)
     } catch {
@@ -143,14 +146,16 @@ export default function App() {
     setError("")
     try {
       const response = await fetch(path, payload ? {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
-      } : { method: "DELETE" })
+        method: "POST", headers: { "If-Match": tag, "Content-Type": "application/json" }, body: JSON.stringify(payload)
+      } : { method: "DELETE", headers: { "If-Match": tag } })
+      if (response.status === 412) { switched(); return }
       if (!response.ok) {
         if (response.status === 401 || response.status === 403 || response.status === 404) await refresh()
         setError(response.status === 409 ? "That name is already taken." :
           response.status === 401 ? "Join again to continue." : "Couldn’t save that change. Try again.")
         return
       }
+      if (path === view.join) changes?.postMessage(null)
       if (path === view.join) setName(current => current.trim() === payload?.[view.joinField] ? "" : current)
       if (path === view.save) setMessage(current => current.trim() === payload?.[view.messageField] ? "" : current)
       await refresh()

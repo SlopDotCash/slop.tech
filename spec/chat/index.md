@@ -952,6 +952,77 @@ review. Identify the storage choice and any missing file pair. Never
 silently turn an offline product into a hosted one.
 Keep the original request format available for other products.
 
+For a new request about shared text entries with member replies or
+per-person marks, let the agent describe those actions directly. A
+member can join with a unique display name, resume in the same browser
+and optionally sign out. The public list shows the newest entries
+first. Each entry has its own text and author. Replies belong to their
+entry and appear in posting order with the names of the people who
+wrote them. A mark, such as a vote, belongs to the pair of entry and
+member. A repeated request must not add a second mark. When removal
+is planned, it clears only the caller's mark and is safe to retry.
+Show each total publicly. Indicate the current person's own choice
+without listing who else marked the entry.
+
+For a new standard membership story keep joining, resuming and
+signing out together. Include all three before asking for approval.
+Derive the text of new standard entry stories from the chosen actions
+and the agent’s short names for the item and choice. Describe the
+session limit, what stays public after sign-out, what a retry does,
+and how a missing item is handled. Use the same actions to generate
+the checks. Never guess a server effect from a story title. Keep the
+agent’s own prose for custom outcomes and interface details. Never
+rewrite a prior plan or edits made by the designer this way. When
+custom actions require a different account model, keep their own
+checks and wording.
+
+On the screen, show the session limit and the consequence of signing
+out where the visitor chooses a name. Provide an unambiguous sign-out
+action. Check the signed-in and visitor views at phone width. The
+buttons, names, replies and long text must fit without horizontal
+scrolling. Let a person type while their reply is being saved. Do
+not let a different member see the previous member’s unsent text.
+
+Keep the public read and member creation together. Require joining
+and session recovery for writes. Never remove a mark without the
+ability to add one. Do not turn private conversation, external login
+or a unique assignment into a public collection. Only offer a direct
+implementation when the proposed actions cover the exact approved
+requests and outcomes. Keep custom requests and the option to write
+an original implementation. A standard operation and a custom one
+can appear in the same plan. Ask for visible wording only when every
+binding is unambiguous. Use the same approved addresses in the browser,
+the Worker and the checks. Omit unused controls and storage tables.
+
+Reject blank text, signed-out changes and missing parent entries. Derive
+the author and the member making a choice from the session. Store no
+change for a missing parent. Verify separate entries, an attempted
+identity override and the state seen after a reload by an unrelated
+visitor. When marks are planned, race repeated requests from one member,
+test a second member and confirm that removing one leaves the other.
+Keep the reply draft on a failed submission or while a newer draft is
+being typed. Someone viewing a missing entry should know what happened.
+
+A generated member screen must not submit under a different account
+if another tab changes the session. Read an opaque view tag with the
+signed-in account. Send the expected tag with edits, sign-out and
+private file reads and changes. A tab showing the join form expects
+an anonymous session. Check the cookie independently. The tag gives
+no access, identifies no person and cannot be used to log in. It
+must not contain the cookie or its stored digest. A changed tag
+stops the operation before it can read a file, change data or end
+the wrong session. Existing clients that do not send a tag still
+follow the account and permissions on the request.
+
+On an account change cancel the previous view, drop unfinished text
+and file choices and revoke any private download. Notify other tabs
+on this origin without sending any account or file data. Recover
+the current account on a stale submission and explain that the
+action did not go through. Never retry a write under a new name.
+Refresh a restored page before reusing its controls. Test a stale
+write, a stale sign-out and a stale private file action against the
+running service. A valid action from the new member still works.
+
 When one approved action unambiguously admits members, one recovers
 the session and one lists the directory, and the only other non-file
 action is an optional sign-out, reuse those exact routes. Ask the
@@ -1359,6 +1430,63 @@ pure def lawFileVocabularyRequiresIntent(fresh: bool, personal: bool, files: boo
   (offerFileVocabulary(fresh, personal, files, transfer) implies
     (fresh and personal and files and transfer)) and
   offerFileVocabulary(true, true, true, true) and not(offerFileVocabulary(true, false, true, true))
+
+pure def sessionViewAction(attached: bool, matches: bool, privateAction: bool, signedIn: bool): str =
+  if (privateAction and not(signedIn)) "join"
+  else if (attached and not(matches)) "refresh"
+  else "continue"
+
+pure def lawKeepActionsWithVisibleAccount(attached: bool, matches: bool, privateAction: bool, signedIn: bool): bool =
+  ((sessionViewAction(attached, matches, privateAction, signedIn) == "continue") implies
+    ((attached implies matches) and (privateAction implies signedIn))) and
+  sessionViewAction(true, false, false, true) == "refresh" and
+  sessionViewAction(true, false, true, true) == "refresh" and
+  sessionViewAction(true, true, true, false) == "join" and
+  sessionViewAction(true, true, true, true) == "continue" and
+  sessionViewAction(false, false, true, true) == "continue"
+
+pure def entryStoryReady(standard: bool, actions: int, requirements: bool, custom: bool): bool =
+  if (standard) actions > 0 and not(requirements) and not(custom)
+  else requirements and custom
+
+pure def lawPreserveEntryStoryIntent(standard: bool, actions: int, requirements: bool, custom: bool): bool =
+  (entryStoryReady(standard, actions, requirements, custom) implies
+    (if (standard) actions > 0 and not(requirements) and not(custom) else requirements and custom)) and
+  entryStoryReady(true, 2, false, false) and entryStoryReady(false, 0, true, true) and
+  not(entryStoryReady(true, 1, true, false)) and not(entryStoryReady(true, 1, false, true))
+
+pure def memberServiceCoversSession(combined: bool, join: bool, resume: bool, leave: bool): bool =
+  not(combined) or (join and resume and leave)
+
+pure def lawMembershipKeepsSignOut(combined: bool, join: bool, resume: bool, leave: bool): bool =
+  ((combined and memberServiceCoversSession(combined, join, resume, leave)) implies (join and resume and leave)) and
+  memberServiceCoversSession(true, true, true, true) and not(memberServiceCoversSession(true, true, true, false))
+
+pure def offerEntryVocabulary(fresh: bool, publicText: bool, member: bool, linked: bool, privateOnly: bool): bool =
+  fresh and publicText and member and linked and not(privateOnly)
+
+pure def lawOfferPublicEntriesByIntent(fresh: bool, publicText: bool, member: bool, linked: bool, privateOnly: bool): bool =
+  (offerEntryVocabulary(fresh, publicText, member, linked, privateOnly) implies
+    (fresh and publicText and member and linked and not(privateOnly))) and
+  offerEntryVocabulary(true, true, true, true, false) and not(offerEntryVocabulary(true, true, true, true, true))
+
+pure def entryActionsFit(active: bool, join: bool, resume: bool, list: bool, create: bool, reply: bool, mark: bool, remove: bool): bool =
+  not(active) or (join and resume and list and create and (reply or mark) and (remove implies mark))
+
+pure def lawKeepEntryRelationships(active: bool, join: bool, resume: bool, list: bool, create: bool, reply: bool, mark: bool, remove: bool): bool =
+  ((active and entryActionsFit(active, join, resume, list, create, reply, mark, remove)) implies
+    (join and resume and list and create and (reply or mark) and (remove implies mark))) and
+  entryActionsFit(true, true, true, true, true, true, false, false) and
+  entryActionsFit(true, true, true, true, true, false, true, true) and
+  not(entryActionsFit(true, true, true, true, true, true, false, true))
+
+pure def bindEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
+  first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered
+
+pure def lawBindOnlyExactEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
+  (bindEntryActions(first, complete, supplied, matched, expected, covered) implies
+    (first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered)) and
+  bindEntryActions(true, true, 8, 8, 26, 26) and not(bindEntryActions(true, true, 8, 8, 26, 25))
 
 pure def standardServicesFit(offered: bool, shared: bool, named: int, writes: bool, reads: bool, removes: bool): bool =
   named == 0 or (offered and shared and writes == reads and (removes implies writes))

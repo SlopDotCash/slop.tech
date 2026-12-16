@@ -1,6 +1,8 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
 import { extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
+import { entryBindings } from "./planned-services.ts"
+import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
 import { workflowScreen } from "./workflow-screen.ts"
@@ -39,6 +41,38 @@ const WithFile = Schema.Struct({
     directoryTitle: label,
   }),
 })
+
+type EntryActions = NonNullable<ReturnType<typeof entryBindings>>
+
+function linkedActions(batch: SessionBatch) {
+  return entryBindings(!batch.index && !batch.modules.length, batch.checks)
+}
+
+function entryLabels(actions: EntryActions) {
+  const fields: Record<string, typeof label> = {
+    title: label, nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
+    ...(actions.leave ? { leaveButton: label.annotate({ description: "Explicit session action such as Sign out. Never use Leave or Exit alone." }) } : {}),
+    ...(actions.reply ? { replyLabel: label, replyButton: label } : {}),
+    ...(actions.mark ? { markButton: label, countLabel: label.annotate({ description: "Short name for the total, such as Likes or Votes." }) } : {}),
+    ...(actions.remove ? { undoButton: label } : {}),
+  }
+  return Schema.Struct(fields)
+}
+
+function entryForm(actions: EntryActions, input: unknown) {
+  const words = Option.getOrUndefined(Schema.decodeUnknownOption(entryLabels(actions))(input, strict))
+  if (!words) return
+  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, ...labels } = words
+  return {
+    title, nameLabel, joinButton, leaveButton: leaveButton ?? "", nameField: "name",
+    join: actions.join, session: actions.session, leave: actions.leave,
+    collections: [{
+      title, submit, empty, list: actions.list, create: actions.create, initial: "Posted",
+      fields: [{ key: "text", label: entryLabel }], transitions: [],
+    }],
+    linked: { actions, labels },
+  }
+}
 
 const FileLabels = Schema.Struct({
   title: label, nameLabel: label, joinButton: label, leaveButton: label, directoryTitle: label,
@@ -85,7 +119,8 @@ function fileForm(batch: SessionBatch, input: unknown) {
 }
 
 /** @throws {never} */
-export function fileWorkflowGuide(batch: SessionBatch) {
+export function specializedGuide(batch: SessionBatch) {
+  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Choose only concise, natural labels for the requested controls. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
   const file = fileBindings(batch)
   if (!file) return ""
   if (directoryActions(batch)) return "Use workflow to implement this member directory and personal file in full. The approved methods, database, sign-in, storage and checks are already bound. Return only visible titles and short button labels in plain language. Do not put code or URLs in the labels. Use write only for different requirements.\n"
@@ -97,6 +132,11 @@ export function fileWorkflowGuide(batch: SessionBatch) {
 
 /** @throws {never} */
 export function workflowTool(batch: SessionBatch) {
+  const actions = linkedActions(batch)
+  if (actions) return {
+    name: "workflow", description: "Implement member posts and all approved interactions. Provide only the visible labels.",
+    input_schema: Schema.toJsonSchemaDocument(entryLabels(actions), strict).schema,
+  }
   const file = fileBindings(batch)
   if (directoryActions(batch)) return {
     name: "workflow", description: "Implement the approved member and file operations. Choose the visible labels. No route declarations.",
@@ -125,7 +165,7 @@ export function canDescribeWorkflow(batch: SessionBatch) {
   const names = batch.routes.map(route => route.name)
   const concrete = names.filter(name => !name.includes(":"))
   const actions = names.filter(name => /^(?:PATCH|PUT|POST) [^:]+:\w+(?:\/[^:]+)?$/.test(name))
-  return !!fileBindings(batch) || offerWorkflow(!batch.index && !batch.modules.length && !!batch.checks, concrete.length + actions.length === names.length,
+  return !!linkedActions(batch) || !!fileBindings(batch) || offerWorkflow(!batch.index && !batch.modules.length && !!batch.checks, concrete.length + actions.length === names.length,
     concrete.filter(name => name.startsWith("GET ")).length, concrete.filter(name => name.startsWith("POST ")).length, actions.length)
 }
 
@@ -160,7 +200,7 @@ function formValid(form: Form) {
     distinct(controls) && form.transitions.every(edge => edge.from !== edge.to)
 }
 
-function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type) {
+function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type | NonNullable<ReturnType<typeof entryForm>>) {
   const names: string[] = []
   let matches = true, reached = 0, actions = 0
   function bind(name: string, methods: readonly string[], successes: readonly number[], failures: readonly number[], dynamic = false) {
@@ -175,6 +215,18 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
   const join = bind(form.join, ["POST"], [200, 201], [400, 409])
   const session = bind(form.session, ["GET"], [200], [401])
   const leave = form.leave ? bind(form.leave, ["POST", "DELETE"], [204], [401]) : null
+  const entry = "linked" in form ? form.linked : undefined
+  const links = entry ? {
+    ...entry.labels,
+    reply: entry.actions.reply ? bind(entry.actions.reply, ["POST"], [201], [400, 401, 404], true) : null,
+    mark: entry.actions.mark ? bind(entry.actions.mark, ["PUT"], [204], [401, 404], true) : null,
+    remove: entry.actions.remove ? bind(entry.actions.remove, ["DELETE"], [204], [401, 404], true) : null,
+  } : undefined
+  if (links) {
+    const count = [links.reply, links.mark, links.remove].filter(Boolean).length
+    actions += count
+    reached += count
+  }
   const bindings = fileBindings(batch)
   const file = bindings && "file" in form ? {
     ...form.file,
@@ -208,14 +260,16 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
       (!leave && missing.some(name => name.startsWith("DELETE ")) ? " For sign-out set leave to the approved method and path." : "")
     return "Match every approved METHOD /api/path and outcome once. Use routes for any unsupported operations."
   }
-  return { ...form, join, session, leave, collections, file }
+  return { ...form, join, session, leave, collections, file, linked: undefined, links }
 }
 
 /** @throws {never} */
 export function workflowFiles(batch: SessionBatch, input: unknown) {
   if (!canDescribeWorkflow(batch)) return
-  const form = fileBindings(batch) ? fileForm(batch, input)
+  const entries = linkedActions(batch)
+  const form = entries ? entryForm(entries, input) : fileBindings(batch) ? fileForm(batch, input)
     : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
+  if (!form && entries) return "Provide short visible labels for every requested field and button. Omit routes and code."
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
   const plan = compile(batch, form)
   if (typeof plan === "string") return plan
@@ -231,11 +285,11 @@ export function workflowFiles(batch: SessionBatch, input: unknown) {
     if (extra) repeats[key] = extra
   }
   return [
-    ...sessionFiles(service(config, !!file), [], !!file),
-    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records : "") },
+    ...sessionFiles(service(config, !!file, entries), [], !!file),
+    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records : "") + entryStorage(entries) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries) },
   ]
 }
 
@@ -245,7 +299,8 @@ const records = `CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT N
 CREATE INDEX records_by_collection ON records(collection, id DESC);
 `
 
-function service(config: string, personal: boolean) {
+function service(config: string, personal: boolean, entries?: EntryActions) {
+  const linked = entryProjection(entries)
   return `import { service } from "./session.mjs"
 ${personal ? 'import { personal } from "./personal.mjs"\n' : ""}
 
@@ -277,13 +332,13 @@ register(plan.session, true, async ({ userId, one, json }) => {
 })
 if (plan.leave) register(plan.leave, true, async ({ signOut }) => signOut())
 ${personal ? fileRegistration : ""}
-const projection = "SELECT r.id, r.status, r.fields, m.name AS owner, a.name AS assignee FROM records r JOIN members m ON m.id = r.owner LEFT JOIN members a ON a.id = r.assignee WHERE r.collection = ?"
-const item = row => ({ ...JSON.parse(row.fields), id: row.id, owner: row.owner, assignee: row.assignee, status: row.status })
+const projection = "SELECT r.id, r.status, r.fields, m.name AS owner, a.name AS assignee${linked.columns} FROM records r JOIN members m ON m.id = r.owner LEFT JOIN members a ON a.id = r.assignee WHERE r.collection = ?"
+const item = row => ({ ...JSON.parse(row.fields), id: row.id, owner: row.owner, assignee: row.assignee, status: row.status${linked.values} })
 
 for (const collection of plan.collections) {
   const key = collection.list.path
-  register(collection.list, false, async ({ all, json }) => {
-    const rows = await all(projection + " ORDER BY r.id DESC", key)
+  register(collection.list, false, async ({ all, json${entries?.mark ? ", userId" : ""} }) => {
+    const rows = await all(projection + " ORDER BY r.id DESC", ${entries?.mark ? "userId, " : ""}key)
     return json(rows.map(item))
   })
   register(collection.create, true, async ({ body, userId, one, json }) => {
@@ -295,9 +350,9 @@ for (const collection of plan.collections) {
     }
     const saved = await one("INSERT INTO records(collection, owner, status, fields) VALUES (?, ?, ?, ?) RETURNING id",
       key, userId, collection.initial, JSON.stringify(values))
-    return json(item(await one(projection + " AND r.id = ?", key, saved.id)), collection.create.status)
+    return json(item(await one(projection + " AND r.id = ?", ${entries?.mark ? "userId, " : ""}key, saved.id)), collection.create.status)
   })
-  for (const step of collection.transitions) {
+${entryHandlers(entries)}  for (const step of collection.transitions) {
     const param = step.path.split("/").find(part => part.startsWith(":")).slice(1)
     const guard = step.actor === "owner" ? "owner = ?" : step.actor === "claim" ? "owner <> ? AND assignee IS NULL" : "assignee = ?"
     changes[step.method + " " + step.path] = { member: true, async handle({ params, userId, one, json, empty }) {

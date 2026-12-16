@@ -1,5 +1,102 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 
+const entryServiceChecks = `  const { reply, mark, remove } = plan.links
+  const stream = plan.collections[0]
+  const second = await (await expect(visitors[1].client, stream.create, stream.create.status, { text: "Second author" })).json()
+  const [newest, target] = await rows(stream)
+  assert.deepEqual(newest, second)
+  assert.equal(newest.owner, visitors[1].name)
+  assert.equal(target.owner, owner.name)
+  const id = target.id
+  const another = visitors[0]
+  const forged = { userId: 1, member: 1, author: owner.name, entry: newest.id, text: "Example" }
+  for (const action of [reply, mark, remove].filter(Boolean)) {
+    await expect(request, action, 401, forged, id)
+    await expect(another.client, action, 404, forged, Number.MAX_SAFE_INTEGER)
+    await expect(another.client, action, 404, forged, "01")
+  }
+  if (reply) {
+    for (const text of ["  ", null, "a".repeat(501)]) await expect(another.client, reply, 400, { text }, id)
+    const responses = []
+    const total = 2 + extra(reply)
+    for (let n = 0; n < total; n++) {
+      const current = n % 2 ? owner : another
+      const text = "A reply " + n
+      const saved = await (await expect(current.client, reply, 201, { ...forged, text: " " + text + " " }, id)).json()
+      assert.ok(Number.isSafeInteger(saved.id))
+      responses.push({ id: saved.id, author: current.name, text })
+    }
+    assert.deepEqual((await rows(stream))[1].replies, responses)
+  }
+  if (mark) {
+    async function checked(client, count, marked) {
+      const result = await (await expect(client, stream.list, 200)).json()
+      assert.deepEqual(result[0], newest)
+      assert.equal(result[1].id, id)
+      assert.equal(result[1].count, count)
+      assert.equal(result[1].marked, marked)
+    }
+    const apply = () => expect(another.client, mark, 204, forged, id)
+    await Promise.all([apply(), apply()])
+    const again = extra(mark)
+    for (let n = 0; n < again; n++) await apply()
+    await checked(request, 1, false)
+    await checked(another.client, 1, true)
+    await checked(owner.client, 1, false)
+    await expect(owner.client, mark, 204, {}, id)
+    await checked(another.client, 2, true)
+    if (remove) {
+      const count = 2 + extra(remove)
+      for (let n = 0; n < count; n++) await expect(another.client, remove, 204, forged, id)
+      await checked(another.client, 1, false)
+      await checked(owner.client, 1, true)
+      await checked(request, 1, false)
+    }
+  }
+  assert.deepEqual((await rows(stream))[0], newest)
+`
+const entryBrowserChecks = `      await fitsPhone()
+      if (reply) {
+        const pending = row(visitor).locator("[data-response]")
+        await pending.fill("  ")
+        assert.ok(await row(visitor).locator("[data-respond]").isDisabled())
+        await pending.fill("Welcome aboard")
+        await row(visitor).locator("[data-respond]").click()
+        await row(visitor).locator("[data-reply]").waitFor()
+        assert.equal(await pending.inputValue(), "")
+        await fitsPhone()
+        await page.reload()
+        const response = row(page).locator("[data-reply]")
+        await response.waitFor()
+        assert.equal(await response.locator("strong").textContent(), "Rue")
+        assert.equal(await response.locator("span").textContent(), "Welcome aboard")
+      }
+      if (mark) {
+        const choice = browser => row(browser).locator("[data-mark]")
+        const state = async (browser, count, pressed) => {
+          await row(browser).locator("[data-mark][aria-pressed='" + pressed + "']").waitFor()
+          assert.equal(await row(browser).locator("[data-count]").textContent(), String(count))
+        }
+        await state(visitor, 0, false)
+        await choice(visitor).click()
+        await state(visitor, 1, true)
+        await page.reload()
+        await state(page, 1, false)
+        await choice(page).click()
+        await state(page, 2, true)
+        await visitor.reload()
+        await state(visitor, 2, true)
+        await fitsPhone()
+        if (remove) {
+          await choice(visitor).click()
+          await state(visitor, 1, false)
+          await page.reload()
+          await state(page, 1, true)
+        } else {
+          assert.ok(await choice(visitor).isDisabled())
+        }
+      }
+`
 const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.file
   async function transfer(client, route, status, body) {
     return verify(route, status, () => client(route.path, {
@@ -85,7 +182,7 @@ const fileBrowserChecks = `  if (plan.file.directory) {
 `
 
 /** @throws {never} */
-export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>) {
+export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false) {
   return `import assert from "node:assert/strict"
 
 const plan = ${config}
@@ -161,7 +258,7 @@ ${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collect
       const id = saved.id
       assert.ok(Number.isSafeInteger(id))
       const expected = { ...payload, id, owner: owner.name, assignee: null, status: collection.initial }
-      assert.deepEqual(saved, expected)
+${linked ? '      if (plan.links.reply) expected.replies = []\n      if (plan.links.mark) Object.assign(expected, { count: 0, marked: false })\n' : ""}      assert.deepEqual(saved, expected)
       const read = async () => (await rows(collection)).find(row => row.id === id)
       assert.deepEqual(await read(), expected)
       let winner
@@ -192,7 +289,7 @@ ${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collect
       }
     }
   }
-  if (plan.leave) {
+${linked ? entryServiceChecks : ""}  if (plan.leave) {
     await expect(owner.client, plan.leave, 204)
     await expect(owner.client, plan.session, 401)
 ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expect(owner.client, plan.leave, 401)
@@ -211,7 +308,9 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
   await page.locator("[data-account]").waitFor()
   assert.equal(await page.locator("[data-account]").textContent(), "Ari")
   const visitor = await site.open()
-  for (const [i, collection] of plan.collections.entries()) {
+${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
+  const fitsPhone = async () => assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+` : ""}  for (const [i, collection] of plan.collections.entries()) {
     const paths = [...collection.paths].sort((a, b) => b.length - a.length)
     const seen = new Set()
     for (const [n, path] of (paths.length ? paths : [[]]).entries()) {
@@ -225,12 +324,12 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
       await visitor.reload()
       await row(visitor).waitFor()
       assert.equal(await row(visitor).locator("[data-owner]").textContent(), "Ari")
-      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)
+${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
       if (!i && !n) {
         assert.equal(await row(visitor).getByRole("button").count(), 0)
         await join(visitor, "Rue")
       }
-      let assigned = false
+${linked ? entryBrowserChecks : ""}      let assigned = false
       for (const index of path) {
         const step = collection.transitions[index]
         const actor = step.actor === "owner" ? page : visitor
@@ -251,11 +350,19 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
       }
       await page.reload()
       await row(page).waitFor()
-      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)
+${linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
     }
   }
 ${personal ? fileBrowserChecks : ""}  if (plan.leave) {
+    const sibling = await page.context().newPage()
+    await sibling.goto(page.url())
+    await sibling.locator("[data-account]").waitFor()
+    assert.equal(await sibling.locator("[data-account]").textContent(), "Ari")
+    if (plan.collections.length) await sibling.locator("#field-0-0").fill("An unfinished draft")
     await page.locator("#leave").click()
+    await sibling.locator("#join").waitFor()
+    assert.equal(await sibling.locator("[data-account], #field-0-0, #download, #file").count(), 0)
+    await sibling.close()
     await page.locator("#join").waitFor()
     await page.reload()
     await page.locator("#join").fill("New visitor")

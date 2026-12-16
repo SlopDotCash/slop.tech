@@ -608,6 +608,18 @@ Spec: [checks](../checks/). Prototype: `#build`.
   interface and storage. Test simultaneous claims and confirm the
   result as a different visitor after a refresh. Include denied actions
   and stale changes in the checks. No designer has to draw a state diagram.
+  A standard display-name story includes the ability to join, return
+  and sign out. Tell people that their public contributions stay visible
+  and that a name alone cannot recover an expired session. Write these
+  requirements from the same selected actions the service will check.
+  Leave edited requirements intact. Exercise the feed at phone width.
+  If another tab changes accounts, discard unfinished member drafts and
+  private file previews. Never submit an old draft, upload or sign-out
+  request on behalf of a new account. Explain a refused change.
+  When people reply or vote, keep each reply with its entry. Show the
+  count and the current member’s choice. Confirm that double submission
+  cannot create an extra vote and that one person cannot undo another
+  person’s choice. Test both in the browser and against the service.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash
