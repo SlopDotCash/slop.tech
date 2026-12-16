@@ -12,6 +12,7 @@ import {
   useToast,
 } from "@repo/ui"
 import { ModelPicker } from "../../ModelPicker.tsx"
+import { BackendOutcomes } from "../BackendOutcomes.tsx"
 import { ApiChecks, ids, type SurplusTier, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ReactNode, useState } from "react"
@@ -151,34 +152,13 @@ const planLink = (where: Where, section?: string, story?: string) =>
 
 type ProposalStory = ReturnType<typeof outline>[number]["proposals"][number]
 const sameChecks = Schema.toEquivalence(Schema.UndefinedOr(ApiChecks))
-const refused: Readonly<Partial<Record<number, string>>> = {
-  400: "Invalid request rejected", 401: "Sign-in required", 403: "Access denied", 404: "Not found",
-  409: "Conflict rejected", 422: "Invalid data rejected", 429: "Rate limit enforced",
-}
-const allowed = { GET: "Read succeeds", POST: "Request accepted", PUT: "Save succeeds", PATCH: "Update succeeds", DELETE: "Delete succeeds" }
-
 function BackendChecks({ checks, detail, unlinked, status }: { readonly checks?: typeof ApiChecks.Type; readonly status: SectionProps["backend"]; readonly detail: boolean; readonly unlinked?: boolean }) {
   if (!checks?.length) return null
   const { verified, failed } = status
-  const outcomes = Map.groupBy(checks, ({ story, method, path, status }) => JSON.stringify([story, method, path, status]))
   return (
     <div className="grid min-w-0 gap-1 text-sm">
       <h4 className="font-medium">{verified ? "Backend checks passed" : "Expected backend checks"}</h4>
-      <ul className="grid gap-1 text-muted-foreground">
-        {Array.from(outcomes, ([key, rows]) => {
-          const [first] = rows
-          if (!first) return null
-          const { story, method, path, status } = first
-          const missed = failed.filter(check => rows.includes(check)).length
-          return <li key={key} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
-            {unlinked ? <span className="text-foreground">{story}</span> : null}
-            <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
-            {rows.length > 1 ? <span>×{rows.length}</span> : null}
-            {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
-            {missed ? <span className="font-medium text-destructive">Needs attention{rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</span> : null}
-          </li>
-        })}
-      </ul>
+      <BackendOutcomes checks={checks} detail={detail} unlinked={unlinked} failed={failed} />
     </div>
   )
 }

@@ -221,6 +221,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
+  When a full build has been verified, follow the count in Build to
+  the tested actions and back to the related stories in Plan. Keep
+  request details on this separate page.
   Visitors can follow links and change scenarios inside a captured app.
   Links to a section of another screen open that section. A preview
   opened in its own tab stays there as visitors navigate between screens.

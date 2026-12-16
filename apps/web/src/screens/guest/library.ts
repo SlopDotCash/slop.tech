@@ -1,4 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
+import { ApiChecks } from "@vc/kit"
 import { clean, slug } from "../../headings.ts"
 import links from "../../../links.json" with { type: "json" }
 import feedBuild from "./feed-build.json" with { type: "json" }
@@ -103,12 +104,36 @@ const terms = (text: string) =>
       .map((t) => (t.length > 4 ? t.replace(/(?:ing|ed|s)$/, "") : t)),
   )
 
+const checkedActions = new Map([
+  ["POST /api/auth/email/start 200", "Request a sign-in link"],
+  ["POST /api/auth/email/verify 200", "Verify the link"],
+  ["POST /api/auth/email/onboard 201", "Set up an account"],
+  ["GET /api/events 200", "Receive a live update"],
+  ["POST /api/posts 201", "Publish a post or reply"],
+  ["GET /api/feed 200", "Read the saved conversation"],
+  ["POST /api/posts 401", "Sign-in required to post"],
+  ["DELETE /api/posts/:id 403", "Access denied when deleting another member’s post"],
+  ["POST /api/posts/:id/like 401", "Sign-in required to like a post"],
+  ["POST /api/posts/:id/like 200", "Like a post and retry safely"],
+  ["GET /api/posts/:id 200", "Check the like count"],
+  ["DELETE /api/posts/:id/like 200", "Remove a like"],
+  ["GET /api/markets 200", "Read public markets"],
+])
+
+const relatedStories = new Map<string, readonly [string, number]>([
+  ["Join with email", ["spec/auth/email.md", 5]],
+  ["Publish and reply", ["spec/social/posts.md", 165]],
+  ["React to a post", ["spec/social/posts.md", 322]],
+  ["Browse markets", ["spec/markets/prediction.md", 222]],
+])
+
 export function library(value: unknown, id: Project) {
   const { item, audit } = bundle(value)
   const record = Schema.decodeUnknownSync(Struct({ audit: Schema.Record(text, Schema.Unknown) }))(value).audit
   if (audit.sha !== item.sha || item.id !== id) throw Error("The imported build and plan differ.")
   const applicationCheck = item.id === feedBuild.scenario && item.sha === feedBuild.source && item.repo === feedBuild.repository &&
-    feedBuild.kind === "passed" && feedBuild.preview.private && feedBuild.preview.sha === feedBuild.sha &&
+    feedBuild.kind === "passed" && feedBuild.model === "scripted" && feedBuild.scope === "isolated" &&
+    feedBuild.preview.private && feedBuild.preview.providers === "simulated" && feedBuild.preview.sha === feedBuild.sha &&
     feedBuild.preview.api === "post" && feedBuild.expectations === feedBuild.apiChecks.length ? feedBuild : undefined
   const url = "https://github.com/" + item.repo
   const file = (path: string, line?: number) => url + "/blob/" + item.sha + "/" + path + (line ? "#L" + line : "")
@@ -225,6 +250,12 @@ export function library(value: unknown, id: Project) {
   const stories = item.docs.flatMap((d) =>
     d.headings.filter((h) => h.level === 2 && h.title.startsWith("Story:")).map((h) => ({ d, h })),
   )
+  const outcomes = applicationCheck ? Schema.decodeUnknownSync(ApiChecks)(applicationCheck.apiChecks) : []
+  const checkedStories = Array.from(Map.groupBy(outcomes, outcome => outcome.story), ([name, checks]) => {
+    const target = relatedStories.get(name)
+    const related = target && stories.find(({ d, h }) => d.path === target[0] && h.line === target[1])
+    return { name, checks, key: slug(name), related }
+  })
   const sections = (path: string) => {
     const lines = item.contents[path].split("\n")
     const heads: { title: string; line: number; level: number }[] = []
@@ -290,6 +321,8 @@ export function library(value: unknown, id: Project) {
     item,
     audit,
     applicationCheck,
+    checkedStories,
+    checkedActions,
     record: applicationCheck ? { ...record, applicationCheck } : record,
     docs,
     stories,

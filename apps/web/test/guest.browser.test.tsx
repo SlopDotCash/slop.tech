@@ -82,7 +82,37 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         assert.equal(checked.apiChecks.length, 17)
         assert.deepEqual(checked.preview, { sha: checked.sha, private: true, api: "post" })
         assert.include(host.textContent ?? "", "simulated providers")
+        const inspect = async (key = "") => {
+          const hash = "#build/checks" + key
+          const link = host.querySelector<HTMLAnchorElement>('article a[href="' + hash + '"]')
+          assert.ok(link)
+          link.click()
+          await vi.waitFor(() => {
+            assert.equal(location.hash, hash)
+            assert.ok(host.querySelector('nav a[aria-current="page"][href="#build"]'))
+            assert.ok(host.querySelector("article li code"))
+          })
+        }
+        await inspect()
+        const detail = host.querySelector("article")?.textContent ?? ""
+        assert.include(detail, "17 checks passed")
+        assert.include(detail, "Sign-in required to post")
+        assert.include(detail, "Read the saved conversation")
+        assert.notInclude(detail, "Request accepted")
+        assert.include(detail, "POST /api/posts · 201")
+        assert.include(detail, "×2")
+        assert.equal(host.querySelectorAll('article a[href^="#plan/stories/"]').length, 4)
+        await visit("#plan/stories/spec%2Fsocial%2Fposts.md/165", "article ")
+        await inspect("/publish-and-reply")
+        const story = host.querySelector("article")?.textContent ?? ""
+        assert.include(story, "Publish and reply")
+        assert.include(story, "Access denied")
+        assert.include(story, "DELETE /api/posts/:id · 403")
+        assert.notInclude(story, "/api/markets")
+        await inspect()
+        await visit("#build", "article ")
       } else {
+        assert.isNull(host.querySelector('a[href="#build/checks"]'))
         assert.isNull(run)
         assert.isUndefined(record.applicationCheck)
       }
