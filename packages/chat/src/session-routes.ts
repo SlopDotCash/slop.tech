@@ -4,7 +4,7 @@ import { parse } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { addedAccess, completeAddedActions, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -22,9 +22,11 @@ const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT 
 export interface SessionRoute {
   readonly name: string
   readonly conflict: boolean
+  readonly member?: boolean
 }
 
 export interface SessionBatch {
+  readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string }
   readonly routes: readonly SessionRoute[]
   readonly index: number
   readonly modules: readonly string[]
@@ -94,8 +96,9 @@ export const routesGuide = [
 ].join(" ")
 
 /** @throws {never} */
-export function routesTool({ routes, personal }: SessionBatch) {
-  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name }) => {
+export function routesTool({ routes, personal, append }: SessionBatch) {
+  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name, member }) => {
+    if (append && member) return [name, Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })]
     const file = personal?.get(name)
     return [name, !file ? Handler : !file.prior ? FileChoice : file.selected ? Personal : Handler]
   })))
@@ -103,7 +106,11 @@ export function routesTool({ routes, personal }: SessionBatch) {
     name: "routes",
     description: personal?.size ? "Implement each listed operation. Select privateFile for every method at a personal upload path. Supply JavaScript for other endpoints."
       : "Implement the listed JSON API endpoints. Return the JavaScript body for each request. Keep SQL strings on one line.",
-    input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ handlers }), strict).schema,
+    input_schema: Schema.toJsonSchemaDocument(append ? Schema.Struct({
+      handlers, screen: Schema.Literals(["update", "keep"]).annotate({
+        description: "Choose update for a visible change, including a new control. Keep only for a backend-only operation.",
+      }),
+    }) : Schema.Struct({ handlers }), strict).schema,
   }
 }
 
@@ -119,7 +126,7 @@ function parseHandler(code: string) {
 
 function handlerSource(route: SessionRoute, input: unknown) {
   const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
-  if (!handler) return
+  if (!handler || !addedAccess(!!route.member, handler.access === "member")) return
   let code = handler.javascriptBody.trim()
   let program = parseHandler(code)
   if (!program) {
@@ -137,11 +144,44 @@ function handlerSource(route: SessionRoute, input: unknown) {
 }
 
 const Submission = Schema.Struct({ handlers: Schema.Record(Schema.String, Schema.Unknown) })
+const Added = Schema.Struct({ ...Submission.fields, screen: Schema.Literals(["update", "keep"]) })
+
+/** @throws {never} */
+export function extensionPoint(source: string, companion: string | undefined, previous: ReadonlySet<string>,
+  workflow: (prefix: string, added: Set<string>) => boolean) {
+  if (companion !== sessionWorker || !source.startsWith('import { service } from "./session.mjs"\n')) return
+  try {
+    const last = parse(source, { sourceType: "module", ecmaVersion: "latest" }).body.at(-1)
+    if (last?.type !== "ExportDefaultDeclaration" || last.declaration.type !== "CallExpression") return
+    const call = last.declaration
+    const table = call.arguments[0]
+    if (call.callee.type !== "Identifier" || call.callee.name !== "service" || call.arguments.length !== 1 || table.type !== "ObjectExpression") return
+    const added = new Set<string>()
+    const spread: string[] = []
+    for (const item of table.properties) {
+      if (item.type === "SpreadElement") {
+        if (item.argument.type !== "Identifier") return
+        spread.push(item.argument.name)
+      } else {
+        if (item.computed || item.key.type !== "Literal" || typeof item.key.value !== "string" ||
+          !previous.has(item.key.value) || added.has(item.key.value)) return
+        added.add(item.key.value)
+      }
+    }
+    if (spread.length) {
+      if (spread.join(",") !== "handlers,changes" || !workflow(source.slice(0, last.start), added)) return
+    } else if (added.size !== previous.size) return
+    return table.start + 1
+  } catch {
+    return
+  }
+}
 
 /** @throws {never} */
 export function routeFiles(batch: SessionBatch, input: unknown) {
   const { routes, modules, index } = batch
-  const data = Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
+  const data = batch.append ? Option.getOrUndefined(Schema.decodeUnknownOption(Added)(input, strict))
+    : Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
   if (!data) return
   const selected = routes.filter(route => batch.personal?.has(route.name) &&
     Option.isSome(Schema.decodeUnknownOption(Personal)(data.handlers[route.name], strict))).map(route => route.name)
@@ -153,10 +193,18 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
     return file && selected.includes(route.name) ? personalHandler(route.name, file) : handlerSource(route, data.handlers[route.name])
   })
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
-  if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
+  const submitted = Object.keys(data.handlers).length
+  if (batch.append ? !completeAddedActions(routes.length, submitted, matches && handlers.every(Boolean))
+    : !sessionHandlersComplete(routes.length, submitted, matches, handlers.every(Boolean))) return
   const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
   if (problems.length) return problems.join("\n")
   if (!handlers.every(handler => typeof handler === "string")) return
+  if (batch.append) {
+    const { worker, source, offset, screen, journey } = batch.append
+    const content = source.slice(0, offset) + "\n" + handlers.join(",\n") + ",\n " + source.slice(offset)
+    const remaining = "screen" in data && data.screen === "keep" ? [journey] : [screen, journey]
+    return { files: [{ path: worker, content }], remaining }
+  }
   const table = "{\n" + handlers.join(",\n") + "\n}"
   const install = selected.length > 0 && !batch.stored
   const include = selected.length ? "import { personal } from " + JSON.stringify(modules.length ? "../personal.mjs" : "./personal.mjs") + "\n" : ""

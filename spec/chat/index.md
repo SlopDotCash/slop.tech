@@ -452,6 +452,30 @@ When applying a revised plan, read both the existing requirements and
 the source from its exact base revision. A file-only cache cannot stand
 in for the previous plan.
 
+Adding a new operation to a running application must not replace an
+unrelated one. Compare the approved checks with the stored ones. When a
+story adds actions to one known session service, offer the new handlers
+alone. The old routes and their checks stay in place. Route names come
+from the plan. A parameter is a whole path segment. Detect overlap even
+when the parameters have different names or one segment is literal.
+Reject repeated parameter names. Never guess which of several Workers
+to extend. Keep ordinary editing available for custom code, changed
+contracts, more than twelve operations at once and ambiguous matches.
+
+Require every approved handler, no extras and a successful outcome per
+action. A planned signed-out refusal requires member access. Check syntax
+and database calls before staging. Tell the agent the existing tables,
+path parameters, identity and approved outcomes. Scope changes to all
+the named records and the signed-in person. Check two different records
+owned by the same person, the wrong person, a missing record, and what
+another browser sees. Keep unrelated actions, data and tests intact.
+
+After adding the operation, automatically return for the affected screen
+and the service and browser checks. A backend-only change can keep its
+existing screen. The agent can ask to see more code. Preserve prior
+assertions, review each changed module and submit the files together.
+Keep the current preview while the replacement is being checked.
+
 For a shorter text limit on an existing shared form, let the agent
 select the affected input by its action, label and story. Only offer
 limits from the changed paragraph, on actions that already check success
@@ -1900,6 +1924,36 @@ pure def lawMoveOnlyNewWorker(firstWorker: bool, standalone: bool, wrongPath: bo
   (placeInitialWorker(firstWorker, standalone, wrongPath, more) implies
     (firstWorker and standalone and wrongPath and not(more))) and
   placeInitialWorker(true, true, true, false) and not(placeInitialWorker(false, true, true, false))
+
+pure def extendService(approved: bool, stable: bool, services: int, original: bool,
+    disjoint: bool, actions: int, successful: int): bool =
+  approved and stable and services == 1 and original and disjoint and
+  0 < actions and actions <= 12 and successful == actions
+
+pure def lawExtendOnlyNewServiceActions(approved: bool, stable: bool, services: int, original: bool,
+    disjoint: bool, actions: int, successful: int): bool =
+  (extendService(approved, stable, services, original, disjoint, actions, successful) implies
+    (approved and stable and services == 1 and original and disjoint and
+      actions > 0 and actions <= 12 and successful == actions)) and
+  extendService(true, true, 1, true, true, 1, 1) and
+  not(extendService(true, true, 1, true, false, 1, 1)) and
+  not(extendService(true, true, 1, true, true, 2, 1))
+
+pure def completeAddedActions(planned: int, submitted: int, valid: bool): bool =
+  1 <= planned and planned <= 12 and submitted == planned and valid
+
+pure def lawRequireAllAddedHandlers(planned: int, submitted: int, valid: bool): bool =
+  (completeAddedActions(planned, submitted, valid) implies
+    (1 <= planned and planned <= 12 and submitted == planned and valid)) and
+  completeAddedActions(1, 1, true) and not(completeAddedActions(2, 1, true)) and
+  not(completeAddedActions(1, 2, true))
+
+pure def addedAccess(anonymousDenied: bool, membersOnly: bool): bool =
+  not(anonymousDenied) or membersOnly
+
+pure def lawKeepAddedActionPrivate(anonymousDenied: bool, membersOnly: bool): bool =
+  (anonymousDenied and addedAccess(anonymousDenied, membersOnly) implies membersOnly) and
+  addedAccess(true, true) and addedAccess(false, false)
 
 pure def offerSessionRoutes(firstWorker: bool, shared: bool, restricted: bool, routes: int, distinct: bool): bool =
   firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct

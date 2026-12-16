@@ -336,6 +336,15 @@ const metadata = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unkno
 const repeated = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Int))
 
 /** @throws {never} */
+export function matchesService(prefix: string, checks: NonNullable<SessionBatch["checks"]>) {
+  const config = prefix.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
+  if (!config) return false
+  const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
+  if (!plan || !Schema.is(observedForm)(plan)) return false
+  return service(config, !!plan.file, entryBindings(true, checks)) === prefix + "export default service({ ...handlers, ...changes })\n"
+}
+
+/** @throws {never} */
 export function workflowLimits(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
   story: string, request: string) {
   const sizes = new Set(Array.from(request.matchAll(/\b([1-9]\d{0,3})[\s-]+(?:characters?|chars?)\b/gi), match => Number(match[1])))

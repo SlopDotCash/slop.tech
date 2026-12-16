@@ -576,6 +576,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Only the latest proposed plan can be approved.
   Ask before staging files. Once writing starts, the coordinator can
   reread staged paths even before the first commit and finish the build.
+  When a story adds an action to a recognized session service, have
+  the agent write the new handlers separately, then update the screen
+  and extend the checks. Preserve the working features. Verify who may
+  perform the action and that the intended record alone changes.
   For edits to existing projects, remember every file the agent still
   needs to write. Keep the same branch intact until all promised work
   is present and the agent has reviewed every staged module. Continue

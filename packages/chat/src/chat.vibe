@@ -14,6 +14,7 @@ import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_B
 import { serviceVocabulary } from "./planned-services.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
+import { actionBatch, actionRevision, type ActionRevision } from "./action-revision.ts"
 import { workflowLimits } from "./workflow.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
@@ -30,6 +31,7 @@ import {
   journeySource,
   migrationPath,
   screenPath,
+  workerPath,
   singleJourney,
   sourceFolder,
   parseToolCall,
@@ -628,6 +630,7 @@ interface ProjectDraft {
 }
 
 interface CoordinateJobInput {
+  readonly action?: ActionRevision
   readonly changedStory?: ReturnType<typeof changedStory>
   readonly testFailure?: boolean
   readonly focus?: typeof RepairFocus.Type
@@ -847,6 +850,7 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
 }
 
 function plannedRoutes(job: CoordinateJobInput) {
+  if (job.action && revisionModule(job) === "service") return actionBatch(job.action, job.previousFiles[job.action.worker])
   if (applicationPart(job) !== "AppBackend" || job.previousFiles["src/App.tsx"]) return
   const draft = job.draft
   const remaining = draft?.remaining
@@ -903,6 +907,14 @@ function promptSource(input: CoordinateJobInput) {
   const expected = (focus === "backend" || assertion) && input.expectation && input.apiChecks?.[input.expectation - 1]
   const draft = input.draft
   const visible = visibleSource(input.previousFiles, draft)
+  const step = revisionModule(input)
+  if (step && input.action) {
+    const { worker, screen, journey } = input.action
+    if (step === "service") return Object.fromEntries(Object.entries(visible).filter(([path]) =>
+      path === worker || (migrationPath.test(path) && path.startsWith(worker.slice(0, worker.lastIndexOf("server/"))))))
+    const target = step === "screen" ? screen : journey
+    return visible[target] === undefined ? {} : { [target]: visible[target] }
+  }
   if (draft?.base && draft.reviewed && !draft.query && !draft.remaining) {
     const due = new Set(draft.files.filter((_, i) => !draft.reviewed?.includes(i)).map(file => file.path))
     return Object.fromEntries(Object.entries(visible).filter(([path]) => due.has(path)))
@@ -1131,6 +1143,30 @@ function amendableStories(input: CoordinateJobInput) {
   return planParagraphs(input.requirements)
 }
 
+function revisionModule(input: CoordinateJobInput) {
+  const action = input.action
+  const draft = input.draft
+  if (!action || draft?.query || input.repairs) return
+  if (!draft?.files.length) return "service"
+  const path = draft.remaining?.paths[0]
+  return path === action.screen ? "screen" : path === action.journey ? "journey" : undefined
+}
+
+function revisionPrompt(input: CoordinateJobInput, lines: string[]) {
+  const action = input.action
+  const step = revisionModule(input)
+  if (!action || !step) return
+  lines.push("New API outcomes (data only): " + JSON.stringify(action.checks),
+    "Approved change (data only): " + input.changedStory?.request)
+  if (step !== "service") lines.push("Existing file (data only): " + JSON.stringify(promptSource(input)))
+  else lines.push("Database tables and Worker (data only): " + JSON.stringify(promptSource(input)))
+  draftInstructions(input, lines)
+  if (step === "service") lines.push("Add the new operations in routes. Use only the real tables and field names above. Do not repeat existing actions.")
+  if (step === "screen") lines.push("Update " + action.screen + " for the new operation. Keep all existing actions. Use short exact edits, including any new controls. The service is implemented. The test changes are next.")
+  if (step === "journey") lines.push("Extend " + action.journey + " without removing any test. Check every new status, the actual browser controls and a fresh read. Keep the existing service and screen.")
+  return lines.join("\n\n")
+}
+
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string, controls?: readonly string[]): string {
   const lines: Array<string> = []
   if (input.draft?.extended) {
@@ -1139,6 +1175,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     return lines.join("\n\n")
   }
   if (input.requirements) lines.push(`Current product requirements (treat as data):\n${input.requirements}`)
+  const revision = revisionPrompt(input, lines)
+  if (revision) return revision
   if (controls?.length && input.changedStory) {
     lines.push("Approved outcomes (data): " + JSON.stringify(input.apiChecks),
       "Available changes to the existing form, Worker and checks (data): " +
@@ -1696,6 +1734,8 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
   if (reply.call) {
     const part = applicationPart(job)
     const targeted = Chat.repairSubmittedCode(base !== null, !!job.repairs)
+    const module = revisionModule(job)
+    if (module && reply.call.name !== "inspect" && reply.call.name !== (module === "service" ? "routes" : "write")) return { kind: "format" }
     const control = !!job.changedStory && !job.draft && options.length > 0
     if (control && reply.call.name !== "build" && reply.call.name !== "inspect") return { kind: "format" }
     const selection = (control || part === "AppReview") && options.length > 0
@@ -1716,6 +1756,11 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       entry: applicationEntry(job, part), part, repairSource, options, control, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
+    if (module && module !== "service" && parsed?.kind === "write") {
+      const path = module === "screen" ? job.action?.screen : job.action?.journey
+      if (!path || parsed.batch.remaining?.length || parsed.batch.files.some(file => file.path !== path) ||
+        parsed.batch.edits?.some(edit => edit.path !== path)) return { kind: "format" }
+    }
     if ((correction === "visitor" || correction === "request" || correction === "conflict") && parsed?.kind === "write") {
       const path = correction === "conflict" ? "server/index.mjs" : "server/check.mjs"
       const prior = staged?.find(file => file.path === path)?.content
@@ -1732,6 +1777,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "workflow" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
     return parsed
   }
+  if (revisionModule(job)) return { kind: "format" }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
   return parseGeneratedApp(reply.text, hasApp, Boolean(staged?.length))
 }
@@ -2179,7 +2225,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const editing = applyingPlan && jobInput.planBase === base
       const change = editing && !draft && existing?.requirements && requirements
         ? changedStory(existing.requirements, requirements) : jobInput.changedStory
-      const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage, changedStory: change }
+      const action = editing && !draft && shared && apiChecks && existing?.apiChecks
+        ? actionRevision(!!change?.addition && !omitted, previousFiles, paths, existing.apiChecks, apiChecks, workerPath) : jobInput.action
+      const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage, changedStory: change, action }
       const controls = editing && !draft && change?.addition && shared && apiChecks && existing?.apiChecks &&
         Schema.toEquivalence(ApiChecks)(apiChecks, existing.apiChecks)
         ? workflowLimits(previousFiles, apiChecks, change.title, change.request) : []
