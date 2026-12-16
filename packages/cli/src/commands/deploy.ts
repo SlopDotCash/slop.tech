@@ -93,6 +93,25 @@ async function downloadDigest(response: Response, size?: number) {
   }
 }
 
+interface BuiltDownload {
+  readonly size: number;
+  readonly digest: string;
+  readonly type?: RegExp;
+}
+
+function downloadVerifier() {
+  const retried = new Set<string>();
+  return async (response: Response, expected?: BuiltDownload) => {
+    const digest = await downloadDigest(response, expected?.size);
+    if (expected && response.status === 200 && !retried.has(response.url) &&
+      (digest !== expected.digest || (expected.type && !expected.type.test(response.headers.get("content-type") ?? "")))) {
+      retried.add(response.url);
+      throw new Error("Release download differs from the web build");
+    }
+    return new Response(digest, { status: response.status, headers: response.headers });
+  };
+}
+
 async function verifyStudioAssets(url: string, shell: string, dist?: string) {
   const files = new Set<string>();
   for (const [tag, asset] of shell.matchAll(/<(?:script|link)\b[^>]*\s(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"[^>]*>/gi)) {
@@ -105,18 +124,19 @@ async function verifyStudioAssets(url: string, shell: string, dist?: string) {
       if (file.isFile() && /^[a-z0-9_.-]+\.(js|css)$/i.test(file.name)) files.add("/assets/" + file.name);
     }
   }
-  const sizes = new Map<string, number>();
+  const verifyDownload = downloadVerifier();
+  const built = new Map<string, BuiltDownload>();
   const checks = [...files].map((file) => {
+    const type = file.endsWith(".css") ? /^text\/css(?:;|$)/i : /^(application|text)\/javascript(?:;|$)/i;
     let digest = "present";
     if (dist) {
       const source = path.join(dist, file);
       if (!fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing Studio asset " + file);
       const data = fs.readFileSync(source);
       if (!data.length) throw new Error("Empty Studio asset " + file);
-      sizes.set(file, data.length);
       digest = createHash("sha256").update(data).digest("hex");
+      built.set(file, { size: data.length, digest, type });
     }
-    const type = file.endsWith(".css") ? /^text\/css(?:;|$)/i : /^(application|text)\/javascript(?:;|$)/i;
     return { path: new URL(file, url).href, redirect: "manual" as const, expectedHeaders: { "content-type": type }, bodyIncludes: [digest] };
   });
   const results: Array<DeploymentReceipt["probes"][number]> = [];
@@ -125,8 +145,7 @@ async function verifyStudioAssets(url: string, shell: string, dist?: string) {
       throwOnFailure: false,
       fetch: async (input, init) => {
         const response = await fetch(input, init);
-        const digest = await downloadDigest(response, sizes.get(new URL(response.url).pathname));
-        return new Response(digest, { status: response.status, headers: response.headers });
+        return verifyDownload(response, built.get(new URL(response.url).pathname));
       },
     });
     results.push(...batch.probes);
@@ -145,6 +164,7 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
   const document = { redirect: "manual", headers: { accept: "text/html" }, expectedHeaders: { "content-type": html } } as const;
   const pages = new Map<string, string>();
   const packs = guestPacks(dist);
+  const verifyDownload = downloadVerifier();
   const receipt = await verifyDeploymentEndpoints(url, [
     { ...document, path: "/" },
     {
@@ -165,7 +185,7 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
     fetch: async (input, init) => {
       const response = await fetch(input, init);
       const pack = packs.get(new URL(response.url).pathname);
-      if (pack) return new Response(await downloadDigest(response, pack.size), { status: response.status });
+      if (pack) return verifyDownload(response, pack);
       if (!response.ok || !html.test(response.headers.get("content-type") ?? "")) return response;
       const page = await response.text();
       if (built && response.status === 200 && new URL(response.url).pathname !== "/api/v1/health" && !page.startsWith(built) && studioShell(page)) {

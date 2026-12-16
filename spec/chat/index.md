@@ -873,7 +873,9 @@ When one place can be claimed, offer a focused screen repair after
 such an error. Require the planned conflict, the matching write and
 list read, a visible error message and an unconditional success refresh.
 Handle the expected status before the exceptional path and read the
-saved result again. Keep the visitor’s input, let them retry after a
+saved result again. Show the conflict after the refresh so a loader
+that clears prior errors cannot erase the message. Keep the visitor’s
+input, let them retry after a
 validation error and guard a second submit while the first is pending.
 Keep the catch path for unexpected failures. Offer the changes together
 only when the matching handler and state are unambiguous. Leave the
