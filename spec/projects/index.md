@@ -38,11 +38,15 @@ the download and any retry. Keep manual retry for components and states.
 If the viewer script itself cannot
 load, offer both a page reload and a way back without a reload.
 
-Before a release passes verification, each example must serve the same
-workspace, app and prototype downloads as the web build. Verify the
-scripts, preloaded modules and stylesheets that start Studio at the same
-origin. Without a build, require a nonempty response of the correct
-type. With a build, compare the size and digest of every built script
+For release verification with a web build, the guest manifest must list
+exactly the workspace, app, prototype and components packs for each
+example and the states pack for slop.cash. Require regular, nonempty files
+under the expected guest paths, each at most 25 MiB. Match the SHA-256
+digest of each pack to the manifest and the size and digest of its
+download to the build. Verify the scripts, preloaded modules and
+stylesheets that start Studio at the same origin. Without a build,
+require a nonempty response of the correct type. With a build,
+compare the size and digest of every built script
 and stylesheet, including the on-demand sign-in and example viewers.
 A missing file, redirect or substituted page fails the check. Report
 a failing Studio asset on the homepage and a failing example download

@@ -47,20 +47,25 @@ function guestPacks(dist?: string) {
   if (!dist) return packs;
   const root = path.join(dist, "guest");
   const manifest = path.join(root, "manifest.json");
-  const decoded = Schema.decodeUnknownOption(GuestManifest)(fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf8") : "");
+  const present = fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory() && fs.lstatSync(manifest, { throwIfNoEntry: false })?.isFile();
+  const decoded = Schema.decodeUnknownOption(GuestManifest)(present ? fs.readFileSync(manifest, "utf8") : "");
   if (Option.isNone(decoded)) throw new Error("Missing or invalid guest/manifest.json in the web build.");
-  for (const project of Object.keys(guestBuilds)) {
-    for (const kind of ["workspace", "app", "prototype"]) {
+  for (const [project, build] of Object.entries(guestBuilds)) {
+    if (!fs.lstatSync(path.join(root, project), { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Missing or invalid guest/${project} in the web build.`);
+    }
+    for (const kind of ["workspace", ...Object.keys(build.clients)]) {
       const key = `${project}/${kind}.pack`;
       const file = path.join(root, key);
       const digest = decoded.value[key];
-      const stat = fs.statSync(file, { throwIfNoEntry: false });
-      if (!stat?.isFile() || !stat.size || !digest || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size || stat.size > 25 * 1024 * 1024 || !digest || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) {
         throw new Error(`Missing or invalid guest/${key} in the web build.`);
       }
       packs.set(`/guest/${key}`, { page: `/examples/${project}`, size: stat.size, digest });
     }
   }
+  if (Object.keys(decoded.value).length !== packs.size) throw new Error("Unexpected entry in guest/manifest.json in the web build.");
   return packs;
 }
 
