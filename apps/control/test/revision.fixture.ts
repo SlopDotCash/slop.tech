@@ -288,8 +288,6 @@ function withWorkspace<T>(prepare: string, pack: Pack, run: (fixture: PackFixtur
       private: true, scripts: { "eliza:gen": "printf '<h1>Preview</h1>' > apps/app/dist/web/index.html" },
     }));
     execFileSync("sh", ["-ec", prepare], { cwd, env });
-    writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
-    writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
     writeFileSync(join(dist, "_worker.js"), `import { publish } from "./notify.js";
       export default { async fetch(request, { DB, ASSETS }) {
         if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
@@ -376,7 +374,10 @@ export function checkApiFailures(prepare: string, pack: Pack) {
   });
 }
 
-export function checkBrowserFailures(prepare: string, pack: Pack) {
+const readProbe = (text: string) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(ServerProbe))(/SLOP_SERVER:serverJourney (\{[^\n]*\}) /.exec(text)?.[1] ?? "");
+
+export function checkBrowserControls(prepare: string, pack: Pack) {
   return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const relative = failed(`export default async (request, site) => {
@@ -398,8 +399,6 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
     }`);
     assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!stalled.includes("private-selector"));
-    const readProbe = (text: string) =>
-      Schema.decodeUnknownSync(Schema.fromJsonString(ServerProbe))(/SLOP_SERVER:serverJourney (\{[^\n]*\}) /.exec(text)?.[1] ?? "");
     const disabled = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.setContent("<button disabled>private-submit</button>")
@@ -408,6 +407,11 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
     assert.match(disabled, /SLOP_SERVER:serverJourney \{"check":"disabled","at":\{"line":4,"column":\d+\}\}/);
     assert.ok(!/private-submit|"status":200/.test(disabled));
     assert.match(describeProbe(readProbe(disabled), false), /control stayed disabled.*line 4/);
+  });
+}
+
+export function checkBrowserFailures(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
@@ -478,6 +482,8 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
 
 export function packWorkspace(prepare: string, pack: Pack) {
   return withWorkspace(prepare, pack, ({ cwd, dist, sha, env, requirements, failed }) => {
+    writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
+    writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
     writeFileSync(join(cwd, "server/check.mjs"), `import { strict as assert } from "node:assert";
       export default async function check(request) {
         await request("/api/posts", { method: "POST", body: "Published" });

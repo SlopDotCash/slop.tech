@@ -48,7 +48,7 @@ import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
-import { checkApiFailures, checkBrowserFailures, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { checkApiFailures, checkBrowserControls, checkBrowserFailures, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -906,6 +906,10 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
 
 it.live(`spec/checks/index.md, "Story: Check every change" — link a failed request to its outcome without leaking data`, () => effect {
   try Effect.try(() => checkApiFailures(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — identify ambiguous, missing and disabled browser controls privately`, () => effect {
+  try Effect.try(() => checkBrowserControls(prepareWorkspace, packCommand))
 })
 
 it.live(`spec/checks/index.md, "Story: Check every change" — distinguish missing browser actions, readback and sharing`, () => effect {
