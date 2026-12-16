@@ -23,6 +23,7 @@ export interface SessionRoute {
   readonly name: string
   readonly conflict: boolean
   readonly member?: boolean
+  readonly removal?: readonly string[]
 }
 
 export interface SessionBatch {
@@ -137,7 +138,7 @@ function handlerSource(route: SessionRoute, input: unknown) {
     if (!program) return
     code = repaired
   }
-  const issue = serviceIssue(program, route.conflict)
+  const issue = serviceIssue(program, route.conflict, route.removal)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"

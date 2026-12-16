@@ -1,8 +1,9 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
-import { Schema } from "effect"
+import { parse } from "acorn"
+import { Option, Schema } from "effect"
 import { matchesService } from "./workflow.ts"
-import { extendService } from "../gen/chat.ts"
+import { checkMemberDeletion, extendService } from "../gen/chat.ts"
 import { extensionPoint, type SessionBatch } from "./session-routes.ts"
 
 export interface ActionRevision {
@@ -61,9 +62,85 @@ export function actionRevision(approved: boolean, files: Source, paths: readonly
 /** @throws {never} */
 export function actionBatch(revision: ActionRevision, source: string): SessionBatch {
   const { checks, worker, screen, journey, offset } = revision
-  const routes = Array.from(Map.groupBy(checks, route), ([name, outcomes]) => ({
-    name, conflict: outcomes.some(check => check.status === 409),
-    member: outcomes.some(check => check.status === 401),
-  }))
+  const routes = Array.from(Map.groupBy(checks, route), ([name, outcomes]) => {
+    const has = (status: number) => outcomes.some(check => check.status === status)
+    const params = name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1))
+    const guarded = checkMemberDeletion(name.startsWith("DELETE "), has(401), has(403), has(404), params.length)
+    return { name, conflict: has(409), member: has(401), removal: guarded ? params : undefined }
+  })
   return { index: 0, routes, modules: [], checks, append: { worker, screen, journey, offset, source } }
+}
+
+export type RevisionPart = "screen" | "journey" | "api" | "edit"
+const fragment = Schema.NonEmptyString.check(Schema.isMaxLength(12000))
+const change = Schema.Struct({
+  edits: Schema.Array(Schema.Struct({
+    before: Schema.NonEmptyString.check(Schema.isMaxLength(600)).annotate({ description: "A short, unique, exact excerpt on one line of the original source. No ellipses." }),
+    after: fragment.annotate({ description: "Replacement text. Keep needed original content. Preserve existing controls and functions." }),
+  })).check(Schema.isBetweenLength(1, 16)),
+})
+const api = Schema.Struct({
+  api: fragment.annotate({ description: "Additional JavaScript statements. Exercise the new API outcomes through actual requests and assertions. No imports or wrapper." }),
+})
+const exercise = Schema.Struct({
+  ...api.fields,
+  browser: fragment.annotate({ description: "Additional Playwright statements in the same scope. Exercise the changed screen with a fresh page. No wrapper." }),
+})
+const strict = { onExcessProperty: "error" } as const
+
+/** @throws {never} */
+export function revisionTool(part: RevisionPart) {
+  const check = part === "api" || part === "journey"
+  return {
+    name: "write",
+    description: check ? "Append only the new checks. Existing tests and helpers stay in scope."
+      : "Provide only short exact replacements in the current file. No paths or whole files.",
+    input_schema: Schema.toJsonSchemaDocument(check ? part === "api" ? api : exercise : change, strict).schema,
+  }
+}
+
+function endpoint(source: string) {
+  try {
+    const program = parse(source, { sourceType: "module", ecmaVersion: "latest" })
+    const entry = program.body.find(item => item.type === "ExportDefaultDeclaration")?.declaration
+    if (entry?.type === "FunctionDeclaration" && entry.async && !entry.generator && !entry.body.body.some(item => item.type === "ReturnStatement")) return entry.body.end - 1
+  } catch {
+    return
+  }
+  return
+}
+
+/** @throws {never} */
+export function targetPart(screen: boolean, source: string, changesPage: boolean): RevisionPart {
+  return screen ? "screen" : !endpoint(source) ? "edit" : changesPage ? "journey" : "api"
+}
+
+function statements(body: string) {
+  try {
+    const program = parse("async function additional() {\n" + body + "\n}", { sourceType: "module", ecmaVersion: "latest" })
+    const entry = program.body[0]
+    return program.body.length === 1 && entry.type === "FunctionDeclaration" && entry.body.body.length > 0 &&
+      !entry.body.body.some(item => item.type === "ReturnStatement")
+  } catch {
+    return false
+  }
+}
+
+/** @throws {never} */
+export function revisionWrite(part: RevisionPart, path: string, source: string, input: unknown) {
+  if (part === "screen" || part === "edit") {
+    const data = Option.getOrUndefined(Schema.decodeUnknownOption(change)(input, strict))
+    if (!data || data.edits.some(edit => part === "edit" && !edit.after.includes(edit.before))) return
+    return { files: [], edits: data.edits.map(edit => ({ ...edit, path })) }
+  }
+  const offset = endpoint(source)
+  const data = part === "api" ? Option.getOrUndefined(Schema.decodeUnknownOption(api)(input, strict))
+    : Option.getOrUndefined(Schema.decodeUnknownOption(exercise)(input, strict))
+  if (!offset || !data || !statements(data.api)) return
+  const browser = "browser" in data && typeof data.browser === "string" ? data.browser : undefined
+  if (part === "journey" && (!browser || !statements(browser))) return
+  const code = [data.api, browser].filter(Boolean).join("\n").split("\n").map(line => "    " + line).join("\n")
+  const content = source.slice(0, offset) + "  {\n" + code + "\n  }\n" + source.slice(offset)
+  if (content.length > 128 * 1024 || endpoint(content) !== offset + content.length - source.length) return
+  return { files: [{ path, content }] }
 }

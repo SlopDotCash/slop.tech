@@ -469,11 +469,23 @@ path parameters, identity and approved outcomes. Scope changes to all
 the named records and the signed-in person. Check two different records
 owned by the same person, the wrong person, a missing record, and what
 another browser sees. Keep unrelated actions, data and tests intact.
+For a new member deletion with a forbidden and a missing outcome,
+bind the caller and every named record in the same conditional write.
+Check the result before reporting success. If two requests arrive at
+once, only one can delete the record. Reject a blind delete even after
+a successful ownership read. The generated service must still pass
+the approved checks with real requests.
 
 After adding the operation, automatically return for the affected screen
 and the service and browser checks. A backend-only change can keep its
 existing screen. The agent can ask to see more code. Preserve prior
 assertions, review each changed module and submit the files together.
+Use short, unique replacements on the current screen. For a service
+check with a single async entry point, append the new checks in a
+separate block inside the entry point. Run them after the existing
+checks. Show the agent the changed screen when writing a browser test.
+A focused check extension cannot replace the previous checks, return
+early from the enclosing function, or introduce a second entry point.
 Keep the current preview while the replacement is being checked.
 
 For a shorter text limit on an existing shared form, let the agent
@@ -1951,6 +1963,18 @@ pure def lawRequireAllAddedHandlers(planned: int, submitted: int, valid: bool): 
     (1 <= planned and planned <= 12 and submitted == planned and valid)) and
   completeAddedActions(1, 1, true) and not(completeAddedActions(2, 1, true)) and
   not(completeAddedActions(1, 2, true))
+
+pure def checkMemberDeletion(deleting: bool, signedIn: bool, forbidden: bool, missing: bool, keyCount: int): bool =
+  deleting and signedIn and forbidden and missing and keyCount > 0
+
+pure def scopedDeletion(guarded: bool, caller: bool, keyCount: int, boundCount: int, checked: bool): bool =
+  not(guarded) or (caller and keyCount > 0 and keyCount == boundCount and checked)
+
+pure def lawCheckScopedDeletion(caller: bool, keyCount: int, boundCount: int, checked: bool): bool =
+  (checkMemberDeletion(true, true, true, true, keyCount) implies
+    (scopedDeletion(true, caller, keyCount, boundCount, checked) == (caller and keyCount == boundCount and checked))) and
+  scopedDeletion(true, true, 2, 2, true) and not(scopedDeletion(true, true, 2, 1, true)) and
+  not(scopedDeletion(true, false, 2, 2, true)) and not(scopedDeletion(true, true, 2, 2, false))
 
 pure def addedAccess(anonymousDenied: bool, membersOnly: bool): bool =
   not(anonymousDenied) or membersOnly

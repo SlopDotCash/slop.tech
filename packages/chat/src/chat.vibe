@@ -14,7 +14,7 @@ import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_B
 import { serviceVocabulary } from "./planned-services.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
-import { actionBatch, actionRevision, type ActionRevision } from "./action-revision.ts"
+import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
 import { workflowLimits } from "./workflow.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
@@ -1048,7 +1048,10 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
     if (input.draft.awaitingWrite === "inspection" && !input.draft.query) {
       lines.push("The last inspect request was invalid and discarded. Retry inspect with up to 12 relative paths. Omit match when you know the paths. To search, use paths: [] and a literal match of 1 to 100 characters.")
     }
-    if (input.draft.awaitingWrite === "format" && input.repairs && (input.focus || input.testFailure) && !input.draft.files.length) {
+    if (input.draft.awaitingWrite === "format" && revisionModule(input)) {
+      lines.push("The last response was discarded. Follow the current tool schema. Only the new action and its checks belong in this change.")
+    }
+    else if (input.draft.awaitingWrite === "format" && input.repairs && (input.focus || input.testFailure) && !input.draft.files.length) {
       lines.push(formInsertion(input)
         ? "That whole batch was discarded. Submit one complete form with an event handler, without any surrounding JSX. Call the existing handler."
         : input.focus === "database"
@@ -1152,18 +1155,39 @@ function revisionModule(input: CoordinateJobInput) {
   return path === action.screen ? "screen" : path === action.journey ? "journey" : undefined
 }
 
+function focusedEdit(input: CoordinateJobInput) {
+  const module = revisionModule(input)
+  if (!input.action || (module !== "screen" && module !== "journey")) return
+  const path = input.action[module]
+  const source = promptSource(input)[path]
+  if (!source) return
+  const page = input.draft?.files.find(file => file.path === input.action?.screen)
+  return { path, source, part: targetPart(module === "screen", source, !!page), page }
+}
+
 function revisionPrompt(input: CoordinateJobInput, lines: string[]) {
   const action = input.action
   const step = revisionModule(input)
   if (!action || !step) return
   lines.push("New API outcomes (data only): " + JSON.stringify(action.checks),
     "Approved change (data only): " + input.changedStory?.request)
-  if (step !== "service") lines.push("Existing file (data only): " + JSON.stringify(promptSource(input)))
+  const target = focusedEdit(input)
+  if (target) {
+    lines.push("Current " + target.path + " (data only):\n" + target.source)
+    if (target.page) {
+      const old = new Set(input.previousFiles[target.page.path]?.split("\n"))
+      const changed = target.page.content.split("\n").filter(line => !old.has(line))
+      lines.push("New screen code (data only):\n" + changed.join("\n").slice(0, 4000))
+    }
+  }
   else lines.push("Database tables and Worker (data only): " + JSON.stringify(promptSource(input)))
   draftInstructions(input, lines)
   if (step === "service") lines.push("Add the new operations in routes. Use only the real tables and field names above. Do not repeat existing actions.")
   if (step === "screen") lines.push("Update " + action.screen + " for the new operation. Keep all existing actions. Use short exact edits, including any new controls. The service is implemented. The test changes are next.")
-  if (step === "journey") lines.push("Extend " + action.journey + " without removing any test. Check every new status, the actual browser controls and a fresh read. Keep the existing service and screen.")
+  if (step === "journey") {
+    lines.push("Extend " + action.journey + " with only the new statements. Check every new status, a fresh read" +
+      (target?.page ? " and the actual browser controls." : "."))
+  }
   return lines.join("\n\n")
 }
 
@@ -1736,6 +1760,15 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const targeted = Chat.repairSubmittedCode(base !== null, !!job.repairs)
     const module = revisionModule(job)
     if (module && reply.call.name !== "inspect" && reply.call.name !== (module === "service" ? "routes" : "write")) return { kind: "format" }
+    if (module && module !== "service" && reply.call.name === "write") {
+      const target = focusedEdit(job)
+      if (!target) return { kind: "format" }
+      const batch = revisionWrite(target.part, target.path, target.source, reply.call.input)
+      if (!batch) return { kind: "format" }
+      const files = applyEdits(batch, { [target.path]: target.source })
+      if (files?.length && moduleIssue(module === "screen" ? "src/App.tsx" : "server/check.mjs", files[0].content)) return { kind: "format" }
+      return { kind: "write", batch }
+    }
     const control = !!job.changedStory && !job.draft && options.length > 0
     if (control && reply.call.name !== "build" && reply.call.name !== "inspect") return { kind: "format" }
     const selection = (control || part === "AppReview") && options.length > 0
@@ -1756,11 +1789,6 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       entry: applicationEntry(job, part), part, repairSource, options, control, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
-    if (module && module !== "service" && parsed?.kind === "write") {
-      const path = module === "screen" ? job.action?.screen : job.action?.journey
-      if (!path || parsed.batch.remaining?.length || parsed.batch.files.some(file => file.path !== path) ||
-        parsed.batch.edits?.some(edit => edit.path !== path)) return { kind: "format" }
-    }
     if ((correction === "visitor" || correction === "request" || correction === "conflict") && parsed?.kind === "write") {
       const path = correction === "conflict" ? "server/index.mjs" : "server/check.mjs"
       const prior = staged?.find(file => file.path === path)?.content
@@ -2054,6 +2082,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
   const paragraphs = amendableStories(job)
   return {
+    revision: focusedEdit(job)?.part,
     unfinished: committed && job.planBase !== undefined && !!job.draft?.remaining,
     amendable: paragraphs ? [...paragraphs.keys()] : undefined,
     control: !!job.changedStory && !job.draft && choices,
