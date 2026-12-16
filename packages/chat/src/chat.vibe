@@ -2166,7 +2166,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
             steps: updateBuildStep(current, "code", { status: "running", detail: step }) })
         }
         const saved = try saveSource(key, result.input)
-        return { kind: "accepted" as const, detail: undefined, next: { afterMs: 1, input: saved } }
+        return { kind: "accepted" as const, detail: undefined, next: { afterMs: 0, input: saved } }
       }
       if (result.kind === "queued") {
         const waitMs = Math.min(30_000, (job.waitMs ?? 500) * 2)

@@ -1849,6 +1849,7 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     const submitReview = { kind: "tool_use", name: "build", input: { summary: "Check the catalog." } }
     const garden = try editorSession()
+    try garden.cells.freezeClock(garden.cells.clockNow())
     const story = "Save a plant in the shared catalog."
     const checks = [{ method: "GET", status: 200 }, { method: "POST", status: 201 }, { method: "POST", status: 400 }]
       .map(outcome => ({ ...outcome, path: "/api/plants", story }))
@@ -2055,6 +2056,7 @@ export default function App() {
 it.live(`Edit an imported application across packages without replacing the frontend (${storyChat}; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport } = try editorSession()
+    try cells.freezeClock(cells.clockNow())
     const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() => sendHttp("GET", repo, { headers: repoHeaders }))).json)
     const access = try Effect.tryPromise(() => sendHttp("POST", repo.slice(0, repo.lastIndexOf("/repos/")) + "/tokens", {
       headers: repoHeaders, body: { repo: repository.result.name, scope: "write", ttl: 300 },
