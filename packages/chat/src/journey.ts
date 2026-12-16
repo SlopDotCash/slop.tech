@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { canRepeatRead, mayObserveInput, reviewBindings } from "../gen/chat.ts"
+import { mayRepeatRead, mayObserveInput, reviewBindings } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -239,7 +239,7 @@ function filledInputs(program: Program) {
       else waits.set(value, Math.max(waits.get(value) ?? call.start, call.start))
     }
   }
-  return [...inputs.keys()].filter(value => canRepeatRead(inputs.get(value) ?? -1, waits.get(value) ?? -1)).slice(0, 6)
+  return [...inputs.keys()].filter(value => mayRepeatRead(inputs.get(value) ?? -1, waits.get(value) ?? -1)).slice(0, 6)
 }
 
 /** @throws {never} */

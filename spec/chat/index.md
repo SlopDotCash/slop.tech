@@ -931,12 +931,12 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
 
-pure def canRepeatRead(fill: int, read: int): bool =
+pure def mayRepeatRead(fill: int, read: int): bool =
   fill >= 0 and read > fill
 
 pure def lawVisibleReadFollowsFill(fill: int, read: int): bool =
-  (canRepeatRead(fill, read) implies (fill >= 0 and read > fill)) and
-  canRepeatRead(0, 1) and not(canRepeatRead(1, 1)) and not(canRepeatRead(1, 0))
+  (mayRepeatRead(fill, read) implies (fill >= 0 and read > fill)) and
+  mayRepeatRead(0, 1) and not(mayRepeatRead(1, 1)) and not(mayRepeatRead(1, 0))
 
 pure def mayObserveInput(reviewingVisitor: bool, inputs: int, choice: int): bool =
   reviewingVisitor and inputs <= 6 and 1 <= choice and choice <= inputs
