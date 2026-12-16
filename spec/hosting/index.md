@@ -224,6 +224,12 @@ Only the platform assigns resource identities. An app can request a
 binding by name and cannot supply an account, an existing resource ID,
 or the routing database. Reclaim its managed resources on project purge
 after retiring scripts. Verify ownership before deleting data.
+Reusing or deleting an existing database requires its recorded UUID.
+For a bucket, including an empty one, require its recorded creation time.
+Neither a matching name nor a conflict during creation proves ownership.
+If the identity is missing or has changed, leave the resource alone and
+keep the reservation for reconciliation. Purge finishes only once the
+provider confirms the resource is absent, including on a retry.
 The Build result identifies a checked backend. Publish shows which
 storage the app uses and explains that preview data stays separate.
 Keep that information with each release, including after a rollback.

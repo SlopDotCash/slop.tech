@@ -8,7 +8,7 @@ import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repos
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
-import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadDispatchWorker, uploadRevision } from "@vc/hosting"
+import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, provisionAppBucket, provisionAppDatabase, retireAppBucket, retireAppDatabase, uploadDispatchWorker, uploadRevision } from "@vc/hosting"
 import { identity, type Org } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
@@ -2526,18 +2526,20 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 revision: { org, project: target, sha, id: "unpublished", ref: "refs/heads/main" },
                 assets: [{ path: "/index.html", content: new TextEncoder().encode(content) }],
               })
-              const outage = (method: string, path: string, status = 503) => effect {
+              const replyOnce = (method: string, path: string, status: number, body?: unknown) => effect {
                 const fault = try Effect.promise(() => sendHttp("POST", `${new URL(endpoints.cloudflare).origin}/__control/fault`, {
-                  body: { namespace, path: `/cloudflare/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${dispatch.dispatchNamespace}/scripts/${path}`, method, status, remaining: 1 },
+                  body: { namespace, path, method, status, body, remaining: 1 },
                 }))
                 try same(fault.status, 200)
               }
+              const outage = (method: string, path: string, status = 503) =>
+                replyOnce(method, `/cloudflare/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${dispatch.dispatchNamespace}/scripts/${path}`, status)
               const managed = { ...build("unpublished"), server: {
                 mode: "api" as const, code: new TextEncoder().encode("export default { fetch() { return new Response() } }"),
                 database: "DB", buckets: ["BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"],
               } }
-              const inventory = () => routesDb.rows<{ readonly name: string; readonly binding: string }>(
-                "SELECT name, binding FROM dispatch_storage WHERE project_id = ? ORDER BY binding", project)
+              const inventory = () => routesDb.rows<{ readonly name: string; readonly binding: string; readonly resource_id: string | null }>(
+                "SELECT name, binding, resource_id FROM dispatch_storage WHERE org_id = ? AND project_id = ? ORDER BY binding", org, project)
               const unavailableStorage = (target: typeof tracked) => effect {
                 const result = try Effect.result(uploadRevision(target, managed))
                 try same(Result.isFailure(result) ? [result.failure.issue, result.failure.retryable] : "uploaded", ["serverStorage", false])
@@ -2556,6 +2558,25 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               const resources = inventory()
               try same(resources.map(resource => resource.binding), ["", "BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"])
               try same(new Set(resources.map(resource => resource.name)).size, resources.length)
+              const [dbReceipt, bucketReceipt] = resources
+              if (!dbReceipt?.resource_id || !bucketReceipt?.resource_id || dbReceipt.binding || !bucketReceipt.binding) return try Effect.die("Missing managed storage receipts")
+              const databasePath = `/cloudflare/client/v4/accounts/${accountId}/d1/database`
+              const refusedStorage = (operation: (signal: AbortSignal) => Promise<unknown>) => effect {
+                const result = try Effect.result(Effect.tryPromise(operation))
+                try check(Result.isFailure(result), "unverified storage must not be bound or deleted")
+              }
+              for (const { name, binding, resource_id } of [dbReceipt, bucketReceipt]) {
+                const provision = binding ? provisionAppBucket : provisionAppDatabase
+                const retire = binding ? retireAppBucket : retireAppDatabase
+                for (const unverified of [null, "another-resource"]) {
+                  try refusedStorage((signal) => provision(dispatch, name, signal, unverified))
+                  try refusedStorage(() => retire(dispatch, name, unverified))
+                }
+                if (binding) try replyOnce("GET", `/r2/client/v4/accounts/${accountId}/r2/buckets/${name}`, 404)
+                else try replyOnce("GET", databasePath, 200, { success: true, result: [] })
+                try refusedStorage((signal) => provision(dispatch, name, signal, null))
+                try same(try Effect.tryPromise((signal) => provision(dispatch, name, signal, resource_id)), resource_id)
+              }
               const unpublished = try uploadRevision(tracked, managed)
               try same(inventory(), resources)
               const other = try uploadRevision(tracked, build("unpublished", draft))
@@ -2612,10 +2633,17 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try same(try workerNames, retained)
               try same(inventory(), resources)
               try check(try Effect.tryPromise(() => deleteDispatchWorker(dispatch, replaced.scriptName)), "the replacement is removed by its owner")
+              try replyOnce("DELETE", `${databasePath}/${dbReceipt.resource_id}`, 200, { success: true, result: {} })
               try cells.crash(projectRef)
               try cells.advance(dayMs)
               try same(try workerNames, [other.scriptName, legacyWorker.scriptName].sort())
+              try same(inventory().find(item => item.name === dbReceipt.name), dbReceipt)
+              try same(try Effect.tryPromise((signal) => provisionAppDatabase(dispatch, dbReceipt.name, signal, dbReceipt.resource_id)), dbReceipt.resource_id)
+              try cells.crash(projectRef)
+              try cells.advance(dayMs)
               try same(inventory(), [])
+              try Effect.tryPromise(() => retireAppDatabase(dispatch, dbReceipt.name, dbReceipt.resource_id))
+              try same(try Effect.tryPromise(() => retireAppBucket(dispatch, bucketReceipt.name, bucketReceipt.resource_id)), true)
               try check(Result.isFailure(try Effect.result(uploadRevision(tracked, managed))), "purged storage cannot be recreated")
               try same(inventory(), [])
             }
