@@ -2422,7 +2422,7 @@ export default function App() {
     try check(prompts.messages.filter(({ prompt }) => prompt.includes('Form values (data only): [{"input":1,"value":"Fern"}]')).length === 2,
       "the second visitor can check the exact value entered inside a helper")
     const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
-    try check(schemas.length === 2 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
+    try check(schemas.length === 3 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
       "finish the missing database schema before reviewing a new application")
     try check(prompts.messages.some(({ prompt }) => prompt.includes("This claim check reads a list") &&
       prompt.includes("Response.json([record])") && prompt.includes("if (!record) return Response.json([])")),
