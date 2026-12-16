@@ -731,7 +731,8 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
       if (!mayReturnColumns(count, saved.returning.length, names.size)) return undefined
       const projection = saved.returning.map(column => "[" + column + "]").join(", ")
       const after = sql.replace(/\s*;?\s*$/, end => " RETURNING " + projection + end)
-      return { kind: "write", batch: { files: [], edits: [{ path, before: sql, after }] } }
+      const files = applyEdits({ files: [], edits: [{ path, before: sql, after }] }, { [path]: source })
+      return files ? { kind: "write", batch: { files } } : undefined
     }
     let batch = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Write))(call.input, strict))
     if (!batch && entry) {

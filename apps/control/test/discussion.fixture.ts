@@ -297,6 +297,15 @@ export default function App() {
 export function discussionCreation(server = discussionProject.server, ...modules: { path: string; content: string }[]) {
   const { requirements, schema, client, resources, migration, check: journey } = discussionProject;
   const screen = { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" };
+  const save = 'await site.page.getByRole("textbox", {name:"Message"}).fill("First post"); await site.page.getByRole("button", {name:"Publish"}).click()';
+  const first = `export default async function check(request, site) { if (!site.page) throw new Error("Missing browser check"); ${save}
+}`;
+  const shared = first.replace("\n}", `
+  await site.page.request.get("/api/board")
+  const visitor = await site.open()
+  await visitor.getByRole("button", {name:"Read"}).click()
+  await visitor.getByText("First post", {exact:true}).waitFor()
+}`);
   return [
     { kind: "tool_use", name: "plan", input: { server: false, requirements } },
     { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks: discussionProject.apiChecks } },
@@ -323,15 +332,18 @@ export function discussionCreation(server = discussionProject.server, ...modules
       { path: "/server/check.mjs", content: journey },
     ] } },
     { kind: "tool_use", name: "build", input: { summary: "Added the journey.", files: [
-      { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
+      { path: "server/check.mjs", content: first },
     ] } },
     { kind: "tool_use", name: "build", input: { summary: "Submit the offer route without a returned row." } },
     { kind: "tool_use", name: "write", input: { returning: ["id"] } },
     { kind: "tool_use", name: "build", input: { summary: "Submit without a second browser." } },
     { kind: "tool_use", name: "write", input: { files: [
-      { path: "server/check.mjs", content: 'export default async function check(request, site) {\n  await site.page.request.get("/api/board")\n  await site.open()\n}' },
+      { path: "server/check.mjs", content: shared },
     ] } },
     { kind: "tool_use", name: "build", input: { summary: "Read a board through the browser request client." } },
+    { kind: "tool_use", name: "write", input: { files: [], edits: [
+      { path: "server/check.mjs", before: "site.page.request.get", after: "request" },
+    ] } },
     { kind: "tool_use", name: "write", input: {
       files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],
     } },

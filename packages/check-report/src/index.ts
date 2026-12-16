@@ -10,17 +10,19 @@ const Observation = Schema.Struct({
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
 })
+const MissingOutcomes = Schema.Struct({
+  expectation: ExpectationIndex,
+  alsoMissing: Schema.optionalKey(AdditionalExpectations),
+  method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+  status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
+}).check(Schema.makeFilter(({ expectation, alsoMissing }) => !alsoMissing ||
+  alsoMissing.every((position, index, list) => position > (index === 0 ? expectation : list[index - 1]))))
 export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   check: Schema.Literals(["assertion", "order"]),
   at: Schema.Struct({ line: coordinate, column: coordinate }),
   last: Schema.optionalKey(Observation),
   expectation: Schema.optionalKey(ExpectationIndex),
-}), Schema.Struct({
-  expectation: ExpectationIndex,
-  alsoMissing: Schema.optionalKey(AdditionalExpectations),
-  method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
-  status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
-}), Schema.Struct({
+}), MissingOutcomes, Schema.Struct({
   check: Schema.Literal("disabled"),
   at: Schema.Struct({ line: coordinate, column: coordinate }),
 }), Schema.Struct({

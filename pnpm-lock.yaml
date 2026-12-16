@@ -87,6 +87,9 @@ catalogs:
     '@vitest/browser-playwright':
       specifier: 5.1.0
       version: 5.1.0
+    acorn:
+      specifier: 8.19.0
+      version: 8.19.0
     alchemy:
       specifier: 2.0.0-beta.85
       version: 2.0.0-beta.85
@@ -818,6 +821,9 @@ importers:
       '@vc/kit':
         specifier: workspace:*
         version: link:../kit
+      acorn:
+        specifier: 'catalog:'
+        version: 8.19.0
       effect:
         specifier: 'catalog:'
         version: 4.1.1

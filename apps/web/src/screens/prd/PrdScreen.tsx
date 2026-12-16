@@ -20,7 +20,7 @@ import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { outline, storyIndex } from "../../headings.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
-import { chatOf, failedOutcomes, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
+import { chatOf, checksOf, currentChecks, failedOutcomes, followsBranch, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -157,8 +157,9 @@ const refused: Readonly<Partial<Record<number, string>>> = {
 }
 const allowed = { GET: "Read succeeds", POST: "Request accepted", PUT: "Save succeeds", PATCH: "Update succeeds", DELETE: "Delete succeeds" }
 
-function BackendChecks({ checks, detail, unlinked, failed }: { readonly checks?: typeof ApiChecks.Type; readonly failed?: typeof ApiChecks.Type; readonly detail: boolean; readonly unlinked?: boolean }) {
+function BackendChecks({ checks, detail, unlinked, status }: { readonly checks?: typeof ApiChecks.Type; readonly status: SectionProps["backend"]; readonly detail: boolean; readonly unlinked?: boolean }) {
   if (!checks?.length) return null
+  const { failed } = status
   const outcomes = Map.groupBy(checks, ({ story, method, path, status }) => JSON.stringify([story, method, path, status]))
   return (
     <div className="grid min-w-0 gap-1 text-sm">
@@ -168,12 +169,13 @@ function BackendChecks({ checks, detail, unlinked, failed }: { readonly checks?:
           const [first] = rows
           if (!first) return null
           const { story, method, path, status } = first
+          const missed = failed.filter(check => rows.includes(check)).length
           return <li key={key} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
             {unlinked ? <span className="text-foreground">{story}</span> : null}
             <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
             {rows.length > 1 ? <span>×{rows.length}</span> : null}
             {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
-            {failed?.some(check => rows.includes(check)) ? <span className="font-medium text-destructive">Needs attention</span> : null}
+            {missed ? <span className="font-medium text-destructive">Needs attention{rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</span> : null}
           </li>
         })}
       </ul>
@@ -181,7 +183,7 @@ function BackendChecks({ checks, detail, unlinked, failed }: { readonly checks?:
   )
 }
 
-function ProposedSection({ where, section, openStory, current, conversation, checks }: SectionProps) {
+function ProposedSection({ where, section, openStory, current, conversation, checks, backend }: SectionProps) {
   const plan = section.proposal
   if (!plan) return null
   const project = where.route.params.project ?? ""
@@ -201,7 +203,7 @@ function ProposedSection({ where, section, openStory, current, conversation, che
               <Link to={planLink(where, section.id, story.id)} className="text-foreground no-underline hover:underline">{story.title}</Link>
             </h3>
             <DocumentText body={story.body} />
-            <BackendChecks checks={checks.get(story)} detail={current} failed={failedOutcomes(conversation)} />
+            <BackendChecks checks={checks.get(story)} detail={current} status={backend} />
             {current ? (
               <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
                 {!conversation?.savedBuild ? <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link> : null}
@@ -217,6 +219,7 @@ function ProposedSection({ where, section, openStory, current, conversation, che
 }
 
 interface SectionProps {
+  readonly backend: { readonly failed: typeof ApiChecks.Type }
   readonly checks: ReadonlyMap<ProposalStory | undefined, typeof ApiChecks.Type>
   readonly where: Where
   readonly section: SectionRow
@@ -388,6 +391,12 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const threadId = ids.parse("ThreadId", thread) ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main" as ThreadId)
   const chat = useFrame(where.runtime, canBuild && projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const active = valueOf(chat)?.threads.find((item) => !thread || item.id === thread)
+  const watching = active?.checksFailed && active.buildState?.apiChecks && followsBranch(active)
+  const head = useFrame(where.runtime, watching ? checksOf(where.org, projectId, threadId, active, true) : undefined, "missing")
+  const backend = {
+    failed: !watching || (head.kind === "value" && !head.refreshing && currentChecks(active, head.value, undefined)?.result === "Failed")
+      ? failedOutcomes(active) : [],
+  }
   const [selection, setSelection] = useState<{ thread: string; tier: SurplusTier }>()
   const tier = selection?.thread === threadId ? selection.tier : (active && messagesFromThread(active).findLast((msg) => msg.from === "user")?.tier) ?? "Normal"
   const [filter, setFilter] = useState("")
@@ -481,6 +490,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
             <SectionCard
               key={section.id}
               checks={checks}
+              backend={backend}
               where={where}
               section={section}
               current={section === focused}
@@ -493,7 +503,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
             />
           )
         })}
-        {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked failed={failedOutcomes(active)} /> : null}
+        {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked status={backend} /> : null}
         {!focused && orphans.length > 0 ? (
           <section aria-labelledby="unlinked-stories" className="grid gap-4 border-t border-border py-7">
             <h2 id="unlinked-stories" className="text-2xl font-bold tracking-tight">Stories with no PRD section</h2>
