@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Build for every screen"
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
-import { buildsVault, buildsWithSource, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, WorkflowAuthorization, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority, type NativeStorage } from "@vc/builds"
+import { buildsVault, buildsWithSource, deviceHostConfigured, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, WorkflowAuthorization, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority, type NativeStorage } from "@vc/builds"
 import { checkedSource } from "@vc/hosting"
 import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
@@ -188,6 +188,7 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
   }
   return buildsWithSource({
     usage: inputs.usage,
+    deviceConfigured: (target) => deviceHostConfigured(inputs.endpoints, inputs.secrets.RUNNERS_API_TOKEN, target),
     github,
     externalSigning,
     admit: (org, project, action, request) => effect {

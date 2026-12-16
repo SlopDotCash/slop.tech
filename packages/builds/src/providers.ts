@@ -112,21 +112,31 @@ function desktopFeed(endpoints: Endpoints, storage: NativeStorage | undefined) {
   };
 }
 
+type RunnerEndpoints = Pick<Endpoints, "runners" | "devices">;
+const hosts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
+
 /** @throws {never} */
-export function makeBuildsProviders(endpoints: Endpoints, token = "", services?: NativeServices) {
-  const hosts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
-  const address = (value: string, os: string) => {
+function runnerEndpoints(endpoints: RunnerEndpoints, target: Platform) {
+  const host = builtOn(target);
+  const os = host === "MacRunner" ? "macos" : host === "WindowsRunner" ? "windows" : "linux";
+  const address = (value: string) => {
     if (!value.startsWith("{")) return value;
     const urls = Schema.decodeUnknownOption(hosts)(value);
     return urls._tag === "Some" ? urls.value[os] ?? "" : "";
   };
-  const client = (target: Platform) => {
-    const host = builtOn(target);
-    const os = host === "MacRunner" ? "macos" : host === "WindowsRunner" ? "windows" : "linux";
-    const runners = address(endpoints.runners, os);
-    const devices = address(endpoints.devices, os) || (triedOn(target) === "Browser" ? "" : runners);
-    return nativeClient({ runners, devices, token });
-  };
+  const runners = address(endpoints.runners);
+  const devices = address(endpoints.devices) || (triedOn(target) === "Browser" ? "" : runners);
+  return { runners, devices };
+}
+
+/** @throws {never} */
+export function deviceHostConfigured(endpoints: RunnerEndpoints, token: string | undefined, target: Platform) {
+  return !!token?.trim() && validRunnerUrl(runnerEndpoints(endpoints, target).devices);
+}
+
+/** @throws {never} */
+export function makeBuildsProviders(endpoints: Endpoints, token = "", services?: NativeServices) {
+  const client = (target: Platform) => nativeClient({ ...runnerEndpoints(endpoints, target), token });
   const github = services?.github ? githubNativeClient(services.github, githubNativeArchive, endpoints.github.replace(/\/+$/, "") || undefined) : undefined;
   const external = () => {
     if (!github) throw new RunnerError(409, "GitHub native authority unavailable");

@@ -2,6 +2,8 @@
 import { defaultHourlyMillicents, freeBuildSeconds, freePromptLimit, hourSeconds, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
 import { purchasedCredits } from "../../money.ts"
 
+export const hostedGeneration = "Generating in Studio uses your workspace’s free prompts or points, even through a connected agent or CLI."
+
 export const vendors = {
   claude: { name: "Claude", harness: "Claude Code", short: "Cl" },
   codex: { name: "Codex", harness: "Codex CLI", short: "Cx" },

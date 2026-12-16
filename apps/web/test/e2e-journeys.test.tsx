@@ -410,6 +410,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     "project:tidewater/harbor/builds/android": { platform: "Android", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/macos": { platform: "MacOs", added: true, device: "Live", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/windows": { platform: "Windows", added: true, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
+    "project:tidewater/harbor/builds/web": { platform: "Web", added: false, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/builds/pwa": { platform: "Ios", added: false, device: "NoDevice", paused: false, idle: 0, keptRecordings: 0 },
     "project:tidewater/harbor/projects/harbor": {
       phase: "Active", name: "Harbor Booking", provisioned: 4, mirrored: false,
@@ -897,7 +898,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           }
           const state = scenes[`project:${org}/${project}/builds/${key}`]
           const metadata = { org, project, key, ...devices.get(key) }
-          return writeJson(req, res, 200, { kind: "done", seq, value: { ...nativeTarget(key, target, state, metadata), deviceAvailable: key !== "android" } })
+          const deviceConfigured = key !== "web"
+          return writeJson(req, res, 200, { kind: "done", seq, value: {
+            ...nativeTarget(key, target, state, metadata),
+            deviceConfigured, deviceAvailable: deviceConfigured && key !== "android",
+            browserUrl: key === "web" || key === "pwa" ? "https://harbor.slop.example" : undefined,
+          } })
         }
 
         if (options.checkoutOrg && tool === "hosting_readHosting" && body.org === options.checkoutOrg && body.project === domainProject) {
@@ -2065,6 +2071,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await clickButton("Back")
   await direct.throughProvider("Google")
   await direct.shows("Slop CLI on MacBook Air")
+  await direct.shows("Generating in Studio uses your workspace’s free prompts or points")
   assert.deepStrictEqual(direct.srv.signInReturns, ["/signin?user_code=KQ7M2298", "/signin?user_code=KQ7M2298"])
   assert.deepStrictEqual(direct.srv.decisions, [])
   await clickButton("Deny")
@@ -2094,6 +2101,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   assert.deepStrictEqual(consent.srv.decisions, [])
   await consent.throughProvider("GitHub")
   await consent.shows("Slop CLI on MacBook Air")
+  await consent.shows("Generating in Studio uses your workspace’s free prompts or points")
   await consent.lands(resume)
   assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume, resume])
   assert.deepStrictEqual(consent.srv.decisions, [])
@@ -2879,6 +2887,14 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await waitForUi(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
 
   page.srv.publish("project:tidewater/harbor/hosting/ship", { paused: false })
+  await clickButton("Web")
+  await page.shows("Remote testing is not configured for this target.")
+  const local = document.querySelector<HTMLAnchorElement>('section[aria-label="Try it"] a') ?? assert.fail("Missing local browser link")
+  assert.strictEqual(local.textContent, "Open in this browser")
+  assert.strictEqual(local.href, "https://harbor.slop.example/")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try in browser"))
+  assert.notInclude(page.text(), "Publish a live release before testing in a browser.")
+  assert.lengthOf(launches(), 1)
   await clickButton("PWA")
   await page.shows("Start PWA build")
   await clickButton("Try PWA in browser")
@@ -3036,6 +3052,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await pub.shows("100 points per workspace each month")
   await pub.shows("2.5× actual Surplus cost")
   await pub.shows("GitHub Actions costs 0 points to Slop")
+  await pub.shows("Generating in Studio uses your workspace’s free prompts or points")
   await pub.shows("$15 per 50 points")
   const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
   const example = (name: string) => {

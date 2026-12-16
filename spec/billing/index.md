@@ -290,6 +290,12 @@ MeteredInference and debits provider cost plus 150%, consuming trial credit,
 included credit and paid credit in that order and respecting both caps.
 Machine time and hosting remain separate.
 
+Hosted Studio generation always uses Surplus, including requests made
+through a connected CLI or agent. Connecting a client does not substitute
+a personal model key or transfer an external subscription to Studio.
+Work performed entirely by the external agent does not consume Slop
+generation points. Show the distinction on Pricing and in Billing.
+
 ```quint
 pure def lawOwnInferenceIsFree(w: Wallet, cost: int, inProject: bool): bool =
   charge(w, cost, OwnInference, inProject) == w

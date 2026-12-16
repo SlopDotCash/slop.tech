@@ -39,8 +39,14 @@ If the viewer script itself cannot
 load, offer both a page reload and a way back without a reload.
 
 Before a release passes verification, each example must serve the same
-workspace, app and prototype downloads as the web build. A missing file,
-redirect or substituted page fails the check.
+workspace, app and prototype downloads as the web build. Verify the
+scripts, preloaded modules and stylesheets that start Studio at the same
+origin. Without a build, require a nonempty response of the correct
+type. With a build, compare the size and digest of every built script
+and stylesheet, including the on-demand sign-in and example viewers.
+A missing file, redirect or substituted page fails the check. Report
+a failing Studio asset on the homepage and a failing example download
+on its own example link.
 
 In Build, separate the downloadable web preview from a full application
 check. Show the latter only for a matching project, repository and source

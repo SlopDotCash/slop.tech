@@ -61,7 +61,7 @@ pure def sometimesMadeFromKeptPrompt(p: Project): bool = p.phase == Active and p
 
 pure val eval_witness_sometimesMadeFromKeptPrompt =
   (("keepPrompt", Outsider), ("create", Prompted, "Recipes", Owner),
-   ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner))
+   ("provision", 0, Owner), ("provision", 1, Owner), ("provision", 2, Owner), ("provision", 3, Owner))
 ```
 
 ### A person creates a project in their own space from a name or a prompt, and nothing else is asked
@@ -82,23 +82,33 @@ pure def create(p: Project, origin: Origin, name: str, by: Actor): Project =
 ### The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there
 
 The repository comes first, so it is there before anything that needs it.
+Confirm the repository by its project name in Artifacts. Write, read back
+and remove a temporary entry in the owner's cache namespace for this project.
+Check access to the configured preview namespace. Finally confirm that Boat
+can start a machine without a checkout. Rent the first machine when work
+arrives. Each confirmation names the part it checked, starting at zero.
+Only the next outstanding part counts, even when an earlier reply arrives late.
 
 On screen, while a project is provisioning, its card on the projects page and
 the header of its chat read "Setting up · N of 4", N being the parts set up
 so far. A project made from a prompt shows the prompt as its first message,
 and the thread that prompt starts waits, queued, until the project is
 active. The composer takes messages meanwhile, and each waits, queued, in the
-same way, since no work starts before the project is active.
+same way, since no work starts before the project is active. Projects tells
+Chat to queue messages before sending the first prompt, then releases the
+queue when the last part is confirmed.
 
 ```quint
 pure val partsNeeded = 4
+pure val partValues = Set(0, 1, 2, 3)
 
 pure def hasRepository(p: Project): bool = p.provisioned >= 1
 pure def whole(p: Project): bool = p.provisioned == partsNeeded
 
-pure def canProvision(p: Project): bool = p.phase == Provisioning
-pure def provision(p: Project): Project =
-  val made = p.provisioned + 1
+pure def canProvision(p: Project, part: int): bool =
+  p.phase == Provisioning and 0 <= part and part < partsNeeded and part == p.provisioned
+pure def provision(p: Project, part: int): Project =
+  val made = part + 1
   { ...p, provisioned: made, phase: if (made >= partsNeeded) Active else Provisioning }
 ```
 
@@ -118,7 +128,7 @@ pure val fair_provision = "weak"
 
 pure val provisionRetryMinutes = 15
 
-pure def canRetryProvision(p: Project): bool = canProvision(p)
+pure def canRetryProvision(p: Project): bool = canProvision(p, p.provisioned)
 pure def retryProvision(p: Project): Project = p
 
 pure def stepProvisioningEndsActive(before: Project, after: Project): bool =
@@ -188,8 +198,8 @@ pure def stepRenameChangesOnlyTheName(before: Project, via: str, after: Project)
 pure def sometimesRenamed(p: Project): bool = p.phase == Active and p.name != ""
 
 pure val eval_witness_sometimesRenamed =
-  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
-   ("provision", Owner), ("rename", "Recipe box", Editor))
+  (("create", Named, "Recipes", Owner), ("provision", 0, Owner), ("provision", 1, Owner), ("provision", 2, Owner),
+   ("provision", 3, Owner), ("rename", "Recipe box", Editor))
 ```
 
 ### Only an active project that has been published serves its app
@@ -243,8 +253,8 @@ pure def stepDuplicatingLeavesTheOriginal(before: Project, via: str, after: Proj
 pure def sometimesACopy(p: Project): bool = p.phase == Active and p.copied and not(p.deployed)
 
 pure val eval_witness_sometimesACopy =
-  (("create", Copied, "Copy of Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
-   ("provision", Owner))
+  (("create", Copied, "Copy of Recipes", Owner), ("provision", 0, Owner), ("provision", 1, Owner), ("provision", 2, Owner),
+   ("provision", 3, Owner))
 ```
 
 ### Only the owner deletes an active project, which stops everything it runs and takes its app offline at once
@@ -275,7 +285,7 @@ pure def canRemoveWithOrganization(p: Project, by: Actor): bool = by == Owner an
 pure def removeWithOrganization(p: Project, by: Actor): Project = { ...remove(p, by), byOrganization: true }
 
 pure val eval_witness_canRemoveWithOrganization =
-  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+  (("create", Named, "Recipes", Owner), ("provision", 0, Owner), ("provision", 1, Owner), ("provision", 2, Owner), ("provision", 3, Owner),
    ("removeWithOrganization", Owner))
 ```
 
@@ -367,11 +377,11 @@ pure def sometimesRestored(p: Project): bool = p.phase == Active and p.daysDelet
 pure def sometimesPurged(p: Project): bool = p.phase == Purged
 
 pure val eval_witness_sometimesRestored =
-  (("create", Prompted, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+  (("create", Prompted, "Recipes", Owner), ("provision", 0, Owner), ("provision", 1, Owner), ("provision", 2, Owner), ("provision", 3, Owner),
    ("deploy", Owner), ("remove", Owner), ("elapse", 10, Sweeper), ("restore", Owner))
 
 pure val eval_witness_sometimesPurged =
-  (("create", Named, "Recipes", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+  (("create", Named, "Recipes", Owner), ("provision", 0, Owner), ("provision", 1, Owner), ("provision", 2, Owner), ("provision", 3, Owner),
    ("remove", Owner), ("elapse", 30, Sweeper), ("purge", Sweeper))
 ```
 
@@ -436,6 +446,11 @@ pure val emitProjectsDuplicateDesign: W::Wire = {
   name: "projectsDuplicateDesign", side: W::Emit, from: "projects",
   after: Set("duplicate"), to: "design",
   does: "seedFrom", as: "Projects", onRefused: W::Drop, machine: reflected
+}
+pure val emitProjectsReadyChat: W::Wire = {
+  name: "projectsReadyChat", side: W::Emit, from: "projects",
+  after: Set("create", "provision"), to: "chat",
+  does: "projectReady", as: "Projects", onRefused: W::Drop, machine: reflected
 }
 pure val emitProjectsPromptChat: W::Wire = {
   name: "projectsPromptChat", side: W::Emit, from: "projects",

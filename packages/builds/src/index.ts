@@ -1,6 +1,6 @@
 export { AddKeyInput, builds, buildsMachine, buildsWithSource, type NativeBuildConfig, PublishDownloadInput, ReleaseActivity, releaseActivity, SubmitForReviewInput } from "./builds.vibe";
 export { hmacSha256Hex, sha256Hex, signAscEs256Jwt, timingSafeEqualHex, verifySignedWebhook } from "./crypto.ts";
-export { BuildsProviders, buildsProvidersLayer, makeBuildsProviders } from "./providers.ts";
+export { BuildsProviders, buildsProvidersLayer, deviceHostConfigured, makeBuildsProviders } from "./providers.ts";
 export { nativeClient, nativeArtifact, NativeArtifact, NativeJob, NativeReceipt, NativeSession, NativeTrack } from "./native.ts";
 export type { NativeServices, NativeStorage, BuildsProvidersShape, DeviceSessionSummary, ProviderError, RunnerJobSummary } from "./providers.ts";
 export { BuildVault, buildsVault, clearBuildsWebhookSecrets, configureBuildsWebhookSecrets } from "./vault.ts";

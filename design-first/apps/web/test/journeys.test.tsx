@@ -292,8 +292,10 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   const left: Array<string> = []
   const signedOut = open(twin, "/pricing")
   await shows("No Slop usage charge")
+  await hides("Generation using your own key")
   await shows("Surplus Normal")
   await shows("Est. 83.33 points at estimated usage")
+  await shows("Est. 16.67 points at estimated usage")
   await shows("In Plan and billing, choose Cancel plan. Your access lasts through the paid period.")
   await choose("#plan-points", "10000")
   await choose("#plan-interval", "year")
@@ -1006,8 +1008,9 @@ it('Undo, redo and version history (spec/design/index.md, "Story: Undo, redo and
   await shows("Join the shop")
 }, 30_000)
 
-it('First design from the home prompt (spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Design by chatting")', async () => {
-  const twin = makeControlTwin({ helper: firstShop() })
+it('First design from the home prompt (spec/web/index.md, "Story: Send from the workspace"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send")', async () => {
+  const storage = window.localStorage
+  const twin = makeControlTwin({ helper: firstShop(), setupByHand: true, storage })
   const prompt = "A small shop that sells house plants"
   const signedOut = open(twin, "/")
   await type('textarea[aria-label="What do you want to make?"]', prompt)
@@ -1016,9 +1019,34 @@ it('First design from the home prompt (spec/web/index.md, "Story: Send from the 
   await signInByLink(twin, "ivy@example.com")
   await signedOut()
 
-  open(twin, "/projects")
+  const workspace = open(twin, "/projects")
   await lands(/^\/p\/prj_[0-9A-Z]{26}\/design$/)
+  await shows("Setting up · 0 of 4")
+  await shows("Waiting for project setup")
+  await shows("33.33 points left")
+  const first = twin.projects()[0] ?? assert.fail("the prompt made no project")
+  assert.isNull(document.querySelector('button[aria-label$=", project menu"]'))
+  assert.isNotNull(document.querySelector(`ol[aria-label="Conversation"] li[aria-label="You: ${prompt}"]`))
+  assert.deepStrictEqual(twin.tools(), ["projects_create"])
+  await type("#chat-input", "Add ferns")
+  await click("button", "Send")
+  await click('li[aria-label="You: Add ferns"] button', "Cancel")
+  await shows("Taken back before it started.")
+  for (const n of [1, 2, 3]) {
+    act(() => { assert.isTrue(twin.advanceSetup(first.project)) })
+    await shows(`Setting up · ${n} of 4`)
+  }
+  await shows("33.33 points left")
+  await click("a", "slop.tech, your projects")
+  await lands("/projects")
+  await shows("Setting up · 3 of 4")
+  assert.isNull(document.querySelector('button[aria-label$=", more"]'))
+  await click("a", first.name)
+  await shows("Waiting for project setup")
+  act(() => { assert.isTrue(twin.advanceSetup(first.project)) })
   await showsInCanvas("Plant shop")
+  await hides("Waiting for project setup")
+  await hides("Setting up ·")
   await shows("made the shop")
   await shows("30.00 points left")
   assert.isNotNull(document.querySelector(`ol[aria-label="Conversation"] li[aria-label="You: ${prompt}"]`))
@@ -1027,7 +1055,17 @@ it('First design from the home prompt (spec/web/index.md, "Story: Send from the 
   await click("a", "Stories")
   await find("article", "Join")
   await shows("Join the shop")
-  assert.deepStrictEqual(twin.tools(), ["projects_create"])
+  assert.deepStrictEqual(twin.tools(), ["projects_create", "chat_send", "chat_cancel"])
+  await workspace()
+  const saved = storage.getItem("slop.control-twin") ?? assert.fail("no saved conversation")
+  storage.setItem("slop.control-twin", JSON.stringify(JSON.parse(saved), (key, value: unknown) => key === "provisioning" ? undefined : value))
+  const restored = makeControlTwin({ storage })
+  open(restored, `/p/${first.project}/design`)
+  await shows("made the shop")
+  await shows("Taken back before it started.")
+  await shows("30.00 points left")
+  await hides("Waiting for project setup")
+  assert.deepStrictEqual(restored.tools(), [])
 }, 30_000)
 
 it('Run out of trial credits and choose a plan (spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Use credits"; spec/billing/index.md, "Story: Choose a plan")', async () => {

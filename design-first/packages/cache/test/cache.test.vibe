@@ -4,7 +4,8 @@ import { ids, sendS3 } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
 import { r2TwinKeys, r2TwinSecrets } from "@vc/twins"
-import { box, cache, CacheR2, canonicalManifestPayload, makeCacheR2Layer } from "../src/index.ts"
+import { box, cache, cacheMachine, CacheR2, canonicalManifestPayload, makeCacheR2Layer } from "../src/index.ts"
+import { billedGb } from "../gen/cache.ts"
 import type { Entry } from "../gen/cache.effect.vibe"
 import { driver as cacheDriver } from "./drivers/cache.ts"
 import { memberActing, platformActing, runActing, staffActing } from "./helpers.auth.ts"
@@ -98,7 +99,11 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
         assert.strictEqual(afterStore.phase, "Cached")
         assert.strictEqual(afterStore.writes, 1)
         assert.strictEqual(afterStore.gb, 2)
+        assert.strictEqual(afterStore.bytes, 2 * 1073741824)
       })
+      const { bytes: _bytes, otherBytes: _otherBytes, ...oldEntry } = afterStore
+      const upgraded = try cacheMachine().decodeState({ ...oldEntry, others: 3 })
+      try Effect.try(() => assert.deepStrictEqual([upgraded.bytes, upgraded.otherBytes, billedGb(upgraded)], [2 * 1073741824, 3 * 1073741824, 5]))
 
       const hit = try cells.transport(run).tool("cache_hit", { scope: org, key: "build-1" }, ids.make("IdemKey"))
       try Effect.try(() => assert.strictEqual(hit.kind, "done"))
@@ -146,6 +151,7 @@ it.live(`Never install twice & Keep my cache mine: stores org-private and public
       try Effect.try(() => {
         assert.strictEqual(sharedState.lent, 1)
         assert.strictEqual(sharedState.writer, "Platform")
+        assert.strictEqual(billedGb(sharedState), 0)
       })
     }, cells.close())
   } |> Effect.provide(%, fullTwinLayer(["r2", "clock"])),
@@ -202,7 +208,8 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
       const blob = `checks/${org}/${project}/${"a".repeat(40)}/tests-0011223344556677.json`
       const store = { bucket: `${cells.endpoints.r2.replace(/\/+$/, "")}/vc-cache`, keys: r2TwinKeys, namespace }
       const blobUrl = `${store.bucket}/${blob}`
-      const put = try Effect.tryPromise(() => sendS3(store, "PUT", blobUrl, JSON.stringify({ output: "tests passed" }), { "content-type": "application/json" }))
+      const stageBody = JSON.stringify({ output: "tests passed" })
+      const put = try Effect.tryPromise(() => sendS3(store, "PUT", blobUrl, stageBody, { "content-type": "application/json" }))
       try Effect.try(() => assert.strictEqual(put.status, 200))
 
       const runtime = try cells.at(orgRef)
@@ -217,7 +224,7 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
           cause: { cell: { kind: "project", org, project }, area: "checks", key: "build-1/task-0-0" as InstanceKey, seq: 1 },
         },
       })
-      try fromChecks("checksStoreCache", blob, { entry: blob, kind: "BuildOutput", recorded: 7, digest: 7, gb: 1 })
+      try fromChecks("checksStoreCache", blob, { entry: blob, kind: "BuildOutput", recorded: 7, digest: 7, bytes: stageBody.length })
       try fromChecks("checksHitCache", blob, { entry: blob })
       const proof = `checks/${org}/${project}/${"b".repeat(40)}/proofs-8899aabbccddeeff.trusted.json`
       const putProof = (key: string, output: string) =>
@@ -225,10 +232,14 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
       const getProof = (key: string) =>
         Effect.tryPromise(() => sendS3(store, "GET", `${store.bucket}/${key}`))
       try putProof(proof, "passed on main")
-      try fromChecks("checksStoreTrustedCache", proof, { entry: proof, kind: "ProofResults", recorded: 9, digest: 9, gb: 1 })
+      try fromChecks("checksStoreTrustedCache", proof, { entry: proof, kind: "ProofResults", recorded: 9, digest: 9, bytes: "passed on main".length })
       try fromChecks("checksHitTrustedCache", proof, { entry: proof })
       const stored = try readEntry(cells, orgRef, blob)
       const trustedProof = try readEntry(cells, orgRef, proof)
+      try Effect.try(() => {
+        assert.deepStrictEqual([stored.bytes, trustedProof.bytes], [stageBody.length, "passed on main".length])
+        assert.strictEqual(billedGb({ ...stored, otherBytes: trustedProof.bytes }), 1)
+      })
       try Effect.try(() => assert.deepStrictEqual(
         [stored.phase, stored.writer, stored.kind, stored.hits, trustedProof.writer, trustedProof.kind, trustedProof.relied],
         ["Cached", "Run", "BuildOutput", 1, "TrustedRun", "ProofResults", 1],
@@ -277,6 +288,7 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL counted across 
         assert.strictEqual(fromPush.phase, "Cached")
         assert.strictEqual(fromPush.writer, "Run")
         assert.strictEqual(fromPush.kind, "ProofResults")
+        assert.strictEqual(fromPush.bytes, 2 * 1073741824)
       })
 
       try cells.advance(15 * DAY_MS)
@@ -319,7 +331,7 @@ it.effect(`Never install twice: an unavailable gateway cannot acknowledge a save
     try Effect.try(() => assert.deepStrictEqual([saved._tag, restored._tag], ["Failure", "Failure"]))
 
     try Effect.tryPromise(() => Promise.resolve(cacheDriver.reset()))
-    const s1 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "store", kind: "BuildOutput", recorded: 1, digest: 1, gb: 2 }, "Run")))
+    const s1 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "store", kind: "BuildOutput", recorded: 1, digest: 1, bytes: 2 * 1073741824 }, "Run")))
     const s2 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "hit" }, "Run")))
     const s3 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "hitTrusted" }, "TrustedRun")))
     const s4 = try Effect.tryPromise(() => Promise.resolve(cacheDriver.dispatch("k1", { type: "elapse", days: 14 }, "Sweeper")))
@@ -333,6 +345,7 @@ it.effect(`Never install twice: an unavailable gateway cannot acknowledge a save
       assert.strictEqual(s4, "accepted")
       assert.strictEqual(s5, "accepted")
       assert.strictEqual(observed.phase, "Expired")
+      assert.strictEqual(billedGb(observed), 0)
       assert.strictEqual(observed.hits, 2)
       assert.strictEqual(observed.relied, 1)
       assert.strictEqual(bogus, "refused")

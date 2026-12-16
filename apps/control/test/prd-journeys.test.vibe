@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { TestClock } from "effect/testing"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
-import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
+import { buildsWithSource, deviceHostConfigured, NativeJob, nativeArtifact } from "@vc/builds"
 import { handleFetch as cacheRequest, handleScheduled as cacheSchedule, mintCacheToken } from "@vc/cache-gateway"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
@@ -290,7 +290,9 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
   const accountId = "00000000000000000000000000000001"
+  const runnerToken = "local-runner-token"
   const native = buildsWithSource({
+    deviceConfigured: (target) => deviceHostConfigured(endpoints, runnerToken, target),
     checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: "c".repeat(40), scriptName: "harbor" }),
     checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
     vault: signingVault("a0".repeat(32)),
@@ -362,7 +364,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     GITHUB_WEBHOOK_SECRET: "whsec_github_e2e",
     APPSTORE_WEBHOOK_SECRET: "whsec_appstore_e2e",
     PLAY_WEBHOOK_SECRET: "whsec_play_e2e",
-    RUNNERS_API_TOKEN: "local-runner-token",
+    RUNNERS_API_TOKEN: runnerToken,
     RUNNERS_WEBHOOK_SECRET: "whsec_runners_twin",
     DEVICES_WEBHOOK_SECRET: "whsec_devices_e2e",
     R2_CACHE_BUCKET: cacheBucket,
@@ -2628,7 +2630,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
   },
 )
 
-it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD, ten Boat command receipts, WfP preview on Dispatch, and R2 cache (${j1Cite})`, () =>
+it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD, ten Boat command receipts, WfP preview on Dispatch, and R2 cache (${j1Cite}; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Talk to one chat per project")`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j1")
@@ -2683,9 +2685,15 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
 
       const checked = try env.apiTool("checks_readChecks", `session:${owner}`, { org, project })
       try same(checked.status, 200)
-      const run = (checked.json.value as { readonly run: { readonly result: string; readonly position: number } }).run
+      const { run, stages, nextStage } = try Schema.decodeUnknownEffect(Schema.Struct({
+        run: Schema.Struct({ result: Schema.String, position: Schema.Int, trigger: Schema.NonEmptyString }),
+        stages: Schema.Array(Schema.Struct({ index: Schema.Int, stage: Schema.NonEmptyString, displayName: Schema.NonEmptyString, status: Schema.String })),
+        nextStage: Schema.String,
+      }))(checked.json.value)
       try same(run.result, "Passed")
       try same(run.position, 10)
+      try same([run.trigger, nextStage, stages.length], ["Push", "Preview", 10])
+      try same(stages.every((row, index) => row.index === index + 1 && row.status === "passed"), true)
 
       const hosted = try env.apiTool("hosting_readHosting", `session:${owner}`, { org, project })
       const app = (hosted.json.value as { readonly app: { readonly previews: Record<number, { readonly state: string }> } }).app
@@ -2719,6 +2727,41 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
         org, project: ids.make("ProjectId"), name: "Bookings", origin: "Imported", importRepo: "tidewater/bookings",
       })
       try expectStatus(imported, 200, "public import through the web API")
+
+      try check(toolNames.includes("chat_startThread") && toolNames.includes("chat_steer"), "MCP offers delegated chat turns")
+      const target = { org, project, thread: ids.make("ThreadId") }
+      const start = { ...target, mode: "Plan", prompt: "Plan a class schedule" }
+      const billing = ids.make("PersonId")
+      try env.seatMember(org, billing, "Billing")
+      try expectStatus(try env.apiTool("chat_startThread", `agent:claude-code:mcp:${billing}`, start), 403, "Billing cannot start a turn")
+      try expectStatus(try env.apiTool("chat_startThread", `agent:claude-code:openid:${owner}`, start), 404, "missing connector scope")
+      try expectStatus(try env.apiTool("chat_startThread", claude, {
+        ...target, recovery: { action: "undo", branch: "main", head: "a".repeat(40), selected: "b".repeat(40), tree: "c".repeat(40) },
+      }), 409, "undo requires the person's session")
+
+      const turn = (id: number, name: string, input: unknown) => effect {
+        const response = try env.mcpCall(claude, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: input } }, mcpSession)
+        try same(response.json.result?.isError, false)
+        const reply = try Schema.decodeUnknownEffect(Schema.Struct({
+          value: Schema.Struct({ state: Schema.Struct({ stage: Schema.String, mode: Schema.String, steers: Schema.Int }) }),
+        }))(response.json.result?.structuredContent)
+        return reply.value.state
+      }
+      try same(try turn(4, "chat_startThread", start), { stage: "Working", mode: "Plan", steers: 0 })
+
+      const working = { org, project, thread: ids.make("ThreadId") }
+      const threadCell = try env.stack.cells.at({ kind: "thread", ...working })
+      const opened = try threadCell.command({
+        kind: "tool", tool: "chat_startThread", acting: releaseOwner(org, owner), idem: ids.make("IdemKey"),
+        input: { ...working, mode: "Plan", prompt: "Plan bookings" },
+      })
+      try same(opened.kind, "done")
+      const followUp = { ...working, note: "Add a wait list" }
+      try same(try turn(5, "chat_steer", followUp), { stage: "Working", mode: "Plan", steers: 1 })
+      try same(try turn(5, "chat_steer", followUp), { stage: "Working", mode: "Plan", steers: 1 })
+      const cli = `agent:vibecloud-cli:mcp:${owner}`
+      try expectStatus(try env.apiTool("chat_startThread", cli, { ...start, thread: ids.make("ThreadId") }), 200, "CLI can start a turn")
+      try expectStatus(try env.apiTool("chat_steer", cli, followUp), 404, "CLI has no steer tool")
       try env.stack.close()
     }
   },

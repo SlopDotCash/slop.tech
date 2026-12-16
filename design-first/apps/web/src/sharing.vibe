@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once"
 import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, PuzzleGiven, solvePuzzle, Transport } from "@vc/kit"
 import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vibe"
+import { partsNeeded } from "../gen/projects.ts"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
 import type { Audience } from "../gen/review.effect.vibe"
@@ -85,6 +86,11 @@ const watched = (org: OrgId, project: ProjectId, area: string, key: string) =>
 
 export const presenceOf = (org: OrgId, project: ProjectId) =>
   watched(org, project, "presence", "here") |> Stream.map(%, (frame) => (Array.isArray(frame.state) ? frame.state.flatMap(hereOf) : []))
+
+const settingUp = Schema.is(Schema.Struct({ phase: Schema.Literal("Provisioning"), provisioned: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: partsNeeded - 1 })) }))
+
+export const setupProgress = (org: OrgId, project: ProjectId) =>
+  watched(org, project, "projects", project) |> Stream.map(%, (frame) => (settingUp(frame.state) ? frame.state.provisioned : undefined))
 
 export const projectNamed = (org: OrgId, project: ProjectId) =>
   watched(org, project, "projects", project) |> Stream.map(%, (frame) => (isRecord(frame.state) ? stringOf(frame.state.name) : ""))

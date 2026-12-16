@@ -840,6 +840,13 @@ builds are paused, including one whose confirmation arrives during a pause.
 The browser loads the project's current live release. The other devices
 require a matching artifact from the successful build of that target.
 
+Ship offers remote testing only when Control has a valid device host URL
+for that platform and a nonempty runner token. Browsers need a dedicated
+device endpoint. Other devices can use the platform's build runner when
+no device host is set. Without this configuration Ship explains why
+remote testing is unavailable and Control refuses to start a session.
+Members can still open a live release in their own browser.
+
 ```quint
 pure def canOpenDevice(t: StoreTarget, target: Platform, by: Actor): bool =
   by == Person and t.device != Live and t.device != Starting and t.device != Closing and not(t.paused) and

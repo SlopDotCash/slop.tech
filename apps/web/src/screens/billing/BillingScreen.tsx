@@ -29,6 +29,7 @@ import {
 } from "@repo/ui"
 import { BusinessReport, cacheGbBytes, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
+import { hostedGeneration } from "../public/catalog.ts"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
@@ -1064,7 +1065,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       {canCaps ? <DealKeyNotice where={where} /> : null}
-      <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. Your own model key has no Slop generation charge. Surplus uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
+      <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. {hostedGeneration} Metered Surplus generation uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
       {active ? <p className="text-sm text-muted-foreground">Paid work pauses at zero points or a spending cap. {canTopUp ? "Add points, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add points, raise a reached cap, or pay a declined plan invoice."}</p> : null}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-4">
