@@ -1184,7 +1184,7 @@ pure val acceptHostingAskBilling: W::Wire = {
 
 pure val acceptChatReserveBilling: W::Wire = {
   name: "chatReserveBilling", side: W::Accept, from: "chat",
-  after: Set("send", "prompt", "decide", "cancel", "stop", "askBack", "giveUp", "land"), to: "billing",
+  after: Set("send", "prompt", "projectReady", "decide", "cancel", "stop", "askBack", "giveUp", "land"), to: "billing",
   does: "reserve", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingDecideChat: W::Wire = {
