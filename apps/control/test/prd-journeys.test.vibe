@@ -5059,8 +5059,8 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
           "" as InstanceKey,
         )
         try same(orgFinal?.phase, "Purged")
-        const member = try env.readMachineState<Org>({ kind: "org", org }, "identity", owner as unknown as InstanceKey)
-        try same([member?.phase, member?.balanceRefunded], ["Active", false])
+        const ownerRecord = try env.readMachineState<Org>({ kind: "org", org }, "identity", owner as unknown as InstanceKey)
+        try same([ownerRecord?.phase, ownerRecord?.balanceRefunded], ["Active", false])
       }, Effect.ensuring(env.stack.close(), Effect.sync(() => restore())))
     }
   },
