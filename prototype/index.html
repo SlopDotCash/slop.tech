@@ -2018,7 +2018,7 @@ const VC_QTY = (unit, qty) => (unit === "hours" || unit === "GB" ? `${qty.toFixe
 const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "4 vCPU, 8 GB" }).size] / 3600;
 
 const VC_PROJECT_DRAFT = (prompt = "", attachments = [], tier = "Normal") => ({
-  name: "", prompt, attachments: [...attachments], tier, attachmentError: "", start: "browser", from: "prompt", repo: null,
+  name: "", prompt, attachments: [...attachments], tier, attachmentError: "", start: "browser", from: "prompt", repo: null, importGoal: "",
 });
 
 const VC_MARA = { name: "Mara Okafor", email: "mara@tidewater.example", staff: true };
@@ -5447,7 +5447,8 @@ const VC_DERIVE = (o) => {
     const np = s.ui.newProject;
     const gh = s.github;
     const github = gh.installed
-      ? `<div class="card flush list" role="group" aria-label="Repositories on github.com/${esc(gh.account)}">${gh.repos.map((r) => `<button type="button" data-act="np-import" data-repo="${esc(r.name)}">${ui.icon("branch")}<span class="stack tight grow"><strong class="mono clip">${esc(r.name)}</strong><span class="small quiet clip">${esc(r.what)}</span></span><span class="num small quiet">${ui.ago(r.updatedMin)}</span></button>`).join("")}</div>`
+      ? `<label class="field"><span>What should change? (optional)</span><textarea class="input" rows="2" id="np-import-goal" data-model="ui.newProject.importGoal">${esc(np.importGoal || "")}</textarea></label>
+        <div class="card flush list" role="group" aria-label="Repositories on github.com/${esc(gh.account)}">${gh.repos.map((r) => `<button type="button" data-act="np-import" data-repo="${esc(r.name)}">${ui.icon("branch")}<span class="stack tight grow"><strong class="mono clip">${esc(r.name)}</strong><span class="small quiet clip">${esc(r.what)}</span></span><span class="num small quiet">${ui.ago(r.updatedMin)}</span></button>`).join("")}</div>`
       : gh.pending ? `<div class="row wrap small">${ui.dot("run", "waiting")}<span class="grow">Waiting for GitHub…</span>${ui.btn("Open GitHub again", "np-github", { kind: "ghost", size: "sm", icon: "out" })}</div>`
       : `<div class="row between wrap"><code class="quiet">github.com/${esc(gh.account)}</code>${ui.btn("Connect GitHub", "np-github", { kind: "primary", icon: "out" })}</div>`;
     const push = `<div class="stack">${ui.cmd("slop push")}<div class="row small quiet">${ui.dot("run", "waiting")}<span>Waiting for the push</span></div></div>`;
@@ -5491,7 +5492,7 @@ const VC_DERIVE = (o) => {
     const repo = from === "github" ? s.github.repos.find((r) => r.name === draft.repo) : from === "push" ? s.github.pushed : null;
     if (from === "github" && !repo) { VC.toast("Pick a repository first"); return; }
     if (from === "push" && !repo) { VC.toast("Waiting for the push"); return; }
-    const prompt = repo ? "" : draft.prompt.trim();
+    const prompt = from === "github" ? (draft.importGoal || "").trim() : repo ? "" : draft.prompt.trim();
     const attachments = repo ? [] : [...(draft.attachments || [])];
     const typed = draft.name.trim();
     if (!repo && !prompt && !typed && !attachments.length) { VC.toast("Say what to build first"); return; }
@@ -5512,7 +5513,7 @@ const VC_DERIVE = (o) => {
     s.records[id].repo.mirror.target = `github.com/${s.github.account}/${id}`;
     if (repo) imported(s, s.records[id], p, repo, from);
     VC.focus(id);
-    if (promptForWork && !agent) {
+    if (promptForWork && !agent && !repo) {
       s.runs = [];
       s.envs = [];
     } else if (!repo) VC.charge(s.runs[0].costCents, "Checks", s.runs[0].secs);

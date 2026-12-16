@@ -550,6 +550,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.
+  Identify a missing property from the checked source. When each
+  record in a fixed list already provides that property, let the agent
+  review a correction to the local declaration. Keep the data, user
+  interface and tests unchanged.
   A repair can replace exact excerpts of submitted files. The compiler
   can identify a small group of missing closing characters. Let the agent
   review the one correction the verifier could parse. A single
