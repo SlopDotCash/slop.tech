@@ -433,6 +433,18 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
       }
     }`);
     assert.match(templates, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"GET","status":200\}/);
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Read the newest post", method: "GET", path: "/api/posts/new", status: 200 },
+      { story: "Read one post", method: "GET", path: "/api/posts/:id", status: 200 },
+      { story: "Read my current entry", method: "GET", path: "/api/:group/current", status: 200 },
+    ] }));
+    const overlaps = failed(`export default async request => {
+      await request("/api/posts/new")
+      await request("/api/posts/new")
+      await request("/api/posts/current")
+      await request("/api/posts/current")
+    }`);
+    assert.ok(overlaps.includes('SLOP_SERVER:serverJourney {"expectation":2,"method":"GET","status":200,"alsoMissing":[3]}'));
     const unobserved = Array.from({ length: 128 }, (_, index) => ({
       story: "Check post " + index, method: "GET", path: "/api/posts/" + index, status: 404,
     }));
@@ -789,12 +801,12 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "importFinding" | "listResponse" | "mixedExplorer") {
+function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "importFinding" | "listResponse" | "mixedExplorer") {
   const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
   try {
     const browser = {
-      stage: "explore", ok: false, summary: "Bombadil could not explore the page (exit 1)",
-      detail: fault === "explorerTimeout" ? "timed out waiting for response for Page.captureScreenshot" :
+      stage: "explore", ok: false, summary: fault === "explorerConsole" ? "index.html: the page breaks noConsoleErrors (pnpm run dev)" : "Bombadil could not explore the page (exit 1)",
+      detail: fault === "explorerConsole" ? "noConsoleErrors was violated:\nconsoleErrors = private-request" : fault === "explorerTimeout" ? "timed out waiting for response for Page.captureScreenshot" :
         fault === "explorerEmpty" ? "00:00.000 Reloading page\n00:00.493 Waiting\nError: no actions available" :
         fault === "importFinding" ? [
           'server/index.mjs:1:20: ERROR: No matching export in "private-source" for import "private-name"',
@@ -861,7 +873,7 @@ function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "e
         if (!report.ok) process.exitCode = 1`,
     });
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "endOfModule" || fault === "importFinding" || fault === "explorerEmpty" || failures.includes(violation) ? "+" : "++");
+    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "endOfModule" || fault === "importFinding" || fault === "explorerEmpty" || fault === "explorerConsole" || failures.includes(violation) ? "+" : "++");
     assert.notInclude(run.stdout, "private expected value");
     assert.notInclude(run.stdout, "private-");
     return { success: false, exitCode: 1, stdout: run.stdout };
@@ -896,7 +908,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -1186,7 +1198,7 @@ export function stubBoatRevision(
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, testFinding }],
           }) });
         }
-        if (observations.failure === "endOfModule" || observations.failure === "importFinding" || observations.failure === "explorerEmpty" ||
+        if (observations.failure === "endOfModule" || observations.failure === "importFinding" || observations.failure === "explorerEmpty" || observations.failure === "explorerConsole" ||
             observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
             observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
             observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {

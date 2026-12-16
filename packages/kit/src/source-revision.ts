@@ -6,6 +6,12 @@ import { fingerprint } from "./store.ts"
 import { AdditionalExpectations, coordinate, ServerProbe } from "@repo/check-report"
 
 export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "@repo/check-report"
+
+/** @throws {never} */
+export function cleanStoryTitle(title: string) {
+  return title.trim().replace(/^Story:\s*/, "").replaceAll("`", "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim()
+}
+
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -237,9 +243,9 @@ export const RepairFocus = Schema.Union([
   Schema.Struct({ script: Schema.Literals(["import", "syntax", "name", "type"]), line: coordinate, column: coordinate }),
   Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)), unseen: Schema.optionalKey(AdditionalExpectations) }),
   Schema.Struct({ control: coordinate, disabled: Schema.optionalKey(Schema.Literal(true)) }),
-  Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload"]),
+  Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload", "console"]),
 ])
-export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty"])
+export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole"])
 const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved",

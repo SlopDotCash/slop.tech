@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import type { ApiChecks } from "@vc/kit"
 import { Option, Schema } from "effect"
-import { offerFormJourney } from "../gen/chat.ts"
+import { offerClaimJourney, offerFormJourney } from "../gen/chat.ts"
 
 const control = Schema.NonEmptyString.check(Schema.isMaxLength(160))
 const key = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/))
@@ -16,6 +16,11 @@ const Single = Schema.Struct({
   button: control.annotate({ description: "CSS selector for the submit button, e.g. button[type=submit] or button." }),
   display: key.annotate({ description: "Property on each returned record containing that text." }),
   order: Schema.Literals(["newest", "oldest", "unspecified"]).annotate({ description: "Which record the plan shows first." }),
+})
+const Claim = Schema.Struct({
+  ...values,
+  button: control.annotate({ description: "Exact user-visible button name, without a selector." }),
+  display: Single.fields.display,
 })
 const Journey = Schema.Struct({
   ...Single.fields,
@@ -33,23 +38,97 @@ export const exercise = {
 
 export const singleExercise = { ...exercise, input_schema: Schema.toJsonSchemaDocument(Single, strict).schema }
 
+export const claimExercise = {
+  name: exercise.name,
+  description: "For one available place. Race two different applicants in separate browsers. Check validation, one winner, one conflict and persistence.",
+  input_schema: Schema.toJsonSchemaDocument(Claim, strict).schema,
+}
+
 type Checks = typeof ApiChecks.Type
 
 /** @throws {never} */
-export function formContract(fresh: boolean, shared: boolean, checks: Checks = []) {
+export function formContract(fresh: boolean, shared: boolean, checks: Checks = [], single = false) {
   const read = checks.find(item => item.method === "GET" && item.status === 200)
   const saved = checks.find(item => item.method === "POST" && item.status < 300)
   const refused = checks.find(item => item.method === "POST" && (item.status === 400 || item.status === 422))
   const concrete = checks.every(item => !item.path.includes(":")) && saved?.path === refused?.path
+  const conflict = checks.find(item => item.method === "POST" && item.status === 409 && item.path === saved?.path)
   if (offerFormJourney(fresh, shared, concrete, checks.length, !!read, !!saved, !!refused) && read && saved && refused) {
-    return { read, saved, refused }
+    return { read, saved, refused, single }
+  }
+  if (offerClaimJourney(fresh, shared, concrete, checks.length, !!read, !!saved, !!refused, !!conflict, single) && read && saved && refused && conflict) {
+    return { read, saved, refused, single, conflict }
   }
 }
 
-export type FormContract = NonNullable<ReturnType<typeof formContract>> & { readonly single: boolean }
+export type FormContract = NonNullable<ReturnType<typeof formContract>>
+
+function claimJourney({ read, saved, refused, conflict }: FormContract, input: unknown) {
+  const form = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Claim), strict)(input))
+  if (!conflict || !form || !form.button.trim() || !form.first.trim() || !form.second.trim() || form.first.trim() === form.second.trim()) return
+  return `import assert from "node:assert/strict"
+
+export default async function check(request, site) {
+  const people = ${JSON.stringify([form.first.trim(), form.second.trim()])}
+  const path = ${JSON.stringify(saved.path)}
+  const field = ${JSON.stringify(form.field)}
+  const display = ${JSON.stringify(form.display)}
+  async function records() {
+    const response = await request(${JSON.stringify(read.path)})
+    assert.equal(response.status, ${read.status})
+    const data = await response.json()
+    const lists = Array.isArray(data) ? [data] : Object.values(data).filter(Array.isArray)
+    assert.equal(lists.length, 1)
+    return lists[0]
+  }
+  async function attempt(value) {
+    return request(path, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ [field]: value })
+    })
+  }
+  assert.deepEqual(await records(), [])
+  for (const value of [undefined, "", "   ", 42, null]) {
+    const response = await attempt(value)
+    assert.equal(response.status, ${refused.status})
+  }
+  assert.deepEqual(await records(), [])
+  const other = await site.open()
+  const pages = [site.page, other]
+  await Promise.all(pages.map((page, index) => page.locator(${JSON.stringify(form.selector)}).fill(people[index])))
+  async function submit(page) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === path),
+      page.getByRole("button", { name: ${JSON.stringify(form.button)}, exact: true }).click()
+    ])
+    return response.status()
+  }
+  const statuses = await Promise.all(pages.map(submit))
+  assert.deepEqual([...statuses].sort(), [${saved.status}, ${conflict.status}])
+  const accepted = statuses.indexOf(${saved.status})
+  const winner = people[accepted]
+  const loser = people[1 - accepted]
+  async function visible(page) {
+    await page.getByText(winner, { exact: true }).waitFor()
+    assert.equal(await page.getByText(loser, { exact: true }).count(), 0)
+  }
+  await visible(pages[accepted])
+  const before = await records()
+  assert.deepEqual(before.map(item => item[display]), [winner])
+  const later = await attempt(loser)
+  assert.equal(later.status, ${conflict.status})
+  assert.deepEqual(await records(), before)
+  for (const page of pages) {
+    await page.reload()
+    await visible(page)
+  }
+}
+`
+}
 
 /** @throws {never} */
 export function formJourney(contract: FormContract, input: unknown) {
+  if (contract.conflict) return claimJourney(contract, input)
   const form = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Journey), strict)(input))
   if (!form || (contract.single && form.additional) || !form.first.trim() || !form.second.trim() || form.first.trim() === form.second.trim()) return
   const fields = [{ selector: form.selector, first: form.first, second: form.second, field: form.field, action: "fill" }, ...(form.additional ?? [])]

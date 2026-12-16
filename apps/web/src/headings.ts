@@ -1,11 +1,8 @@
 // spec/prd/index.md, "Story: Follow a link both ways"; spec/projects/index.md, "Story: Start a project from a prompt"
+import { cleanStoryTitle as clean } from "@vc/kit"
 import { Lexer } from "marked"
 
-export const clean = (s: string) =>
-  s
-    .replace(/^Story:\s*/, "")
-    .replaceAll("`", "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+export { clean }
 
 export const slug = (s: string) =>
   clean(s)
@@ -34,9 +31,9 @@ function anchor(title: string, used: Set<string>) {
 
 export function storyIndex(sections: readonly PlanSection[]) {
   const entries = sections.flatMap((section) => section.proposals.map((story) => ({ section, story })))
-  const stories = Map.groupBy(entries, ({ story }) => story.title.trim())
+  const stories = Map.groupBy(entries, ({ story }) => story.title)
   return (title: string) => {
-    const named = stories.get(clean(title).trim())
+    const named = stories.get(clean(title))
     return named?.length === 1 ? named[0] : undefined
   }
 }

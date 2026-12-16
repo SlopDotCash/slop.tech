@@ -198,7 +198,11 @@ For each approved backend story check, observe a response to its expected
 method and path with its expected status. A named path parameter matches
 one concrete segment. After decoding, reject an empty segment, a path
 separator or an unfilled parameter such as `:id`, `{id}` or `${record.id}`.
-Malformed encoding cannot prove a route. Never count an HTML page,
+Malformed encoding cannot prove a route. Match method and address
+before comparing status. Only consider the matching path with the fewest
+parameters. If distinct paths tie, credit neither. Each response proves
+at most one expectation, even when the same story repeats a request.
+Never count an HTML page,
 a different method, or an unobserved request. After a completed journey,
 identify every missing result by its number in the approved plan, in
 plan order. Report the expected method
@@ -734,6 +738,12 @@ before a single click, diagnose the first screen. The agent must check
 how a new visitor starts with an empty account or database. This is
 different from a transient reload after a click. Do not rerun the same
 build automatically for an empty screen.
+
+A failed browser console property identifies a page that logged an error,
+even if its controls still respond. Report that failure to the person and
+direct the builder to the page's error handling. Exclude the exception
+message, form input and console output from the diagnostic. Keep the
+property active and recheck the corrected revision.
 
 ```quint
 pure def useCompilerLocation(s: Stage, failed: bool, bundler: bool): bool =

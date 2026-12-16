@@ -1,6 +1,6 @@
 export * from "./kit.ts";
 export { fetchWithoutRedirect } from "./fetch.ts";
-export { AppAccessRequest, connectionLabel, matchesCheckRun, revisionChecksKey } from "./source-revision.ts";
+export { AppAccessRequest, cleanStoryTitle, connectionLabel, matchesCheckRun, revisionChecksKey } from "./source-revision.ts";
 export { CurrentArea } from "./services.ts";
 export { ReviewComment, ReviewGrant, ReviewSource } from "./review.ts";
 export { changedViews, computerCredential, liveComputer, readCheckpoint, takeCheckpoint, type ComputerCredential } from "./checkpoint.vibe";
