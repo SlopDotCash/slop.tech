@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { vi } from "vitest"
 import { approvals } from "@vc/approvals"
-import { billing, BuilderPlanSchema, InvitePage, ticksPerHundredth, UsageReceiptSchema } from "@vc/billing"
+import { billing, BuilderGrants, BuilderPlanSchema, InvitePage, ticksPerHundredth, UsageReceiptSchema } from "@vc/billing"
 import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
 import { BoatProvider, containers, makeBoatProviderLayer } from "@vc/containers"
 import { issuePrivatePreview, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
@@ -1142,9 +1142,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         assert.strictEqual(response.status, 200)
         const { value } = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({
           plan: Schema.String, builders: Schema.Int, billCents: Schema.Int, planChargedCents: Schema.Int, cashSpentCents: Schema.Int,
+          pointPackCents: Schema.optional(Schema.Int),
           projectsTruncated: Schema.Boolean, projects: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
         }) }))(response.body)
-        assert.strictEqual(value.billCents, value.planChargedCents + value.cashSpentCents)
+        assert.strictEqual(value.billCents, value.planChargedCents + value.cashSpentCents + (value.pointPackCents ?? 0))
         return value
       }
       const otherStudio = ids.parse("OrgId", secondOrg)
@@ -1650,6 +1651,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
             tool(name, { cookie: auth, "idempotency-key": idem, ...(ask ? { "x-vibecloud-ask": ask } : {}) }, input)
           const plan = async () => {
             const { rows } = Schema.decodeUnknownSync(Schema.Struct({ rows: Schema.Array(Schema.Unknown) }))(await frame("billing/", cookie))
+            assert.isFalse(rows.some(Schema.is(BuilderGrants)))
             return Schema.decodeUnknownSync(BuilderPlanSchema)(rows.find(Schema.is(BuilderPlanSchema)))
           }
           assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
@@ -1875,6 +1877,14 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.strictEqual((await start("")).status, 401)
           const switchMode = () => asMember("chat_setMode", { ...emptyThread, mode: "Plan" }, cookie, planKey)
           assert.strictEqual((await start()).status, 200)
+          const collision = { ...emptyThread, section: "existing-chat", id: 1 }
+          assert.strictEqual((await asMember("prd_writeStory", collision, joinedCookie)).status, 200)
+          assert.strictEqual((await asMember("prd_editPrd", { ...collision, body: brief(collision.section) }, joinedCookie)).status, 200)
+          const refused = await asMember("prd_sendToAgent", collision, joinedCookie)
+          assert.strictEqual(refused.status, 400)
+          assert.deepStrictEqual(refused.body, {
+            kind: "refused", why: { kind: "NotAnInput", issues: "Chat already uses this thread. Start a new thread for this request." },
+          })
           const changed = await switchMode()
           assert.strictEqual(changed.status, 200)
           const pendingQuestion = Schema.Struct({ stage: Schema.Literal("Waiting"), need: Schema.Literal("Question"), mode: Schema.Literal("Plan") })
@@ -1911,9 +1921,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.isString(freshTenure)
           assert.notStrictEqual(freshTenure, purchasedTenure)
           assert.isTrue((await plan()).seats.some((seat) => seat.person === joined.userId && seat.covered))
-          await expectAccess(developerAccess, { kind: "approvalRequired" })
+          await expectAccess(developerAccess, { kind: "paused" })
           await generate("rejoined-before-repair", joinedCookie, 409)
           assert.strictEqual((await recover()).status, 200)
+          await Effect.runPromise(cells.settle())
           await expectAccess(developerAccess, workspacePlan ? included : { kind: "approvalRequired" })
           const rejoined = await generate("rejoined", joinedCookie, workspacePlan ? 200 : 409)
           if (workspacePlan) await afterGeneration(rejoined.thread, joinedCookie)
@@ -1939,12 +1950,20 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           const afterRemoval = { project: paidProject, thread: ids.make("ThreadId") }
           assert.strictEqual((await asMember("chat_startThread", afterRemoval)).status, 409)
           assert.strictEqual((await asMember("prd_sendToAgent", { ...afterRemoval, section: "founder", id: 1 })).status, 409)
+          const founderSection = { project: paidProject, section: "founder" }
+          assert.strictEqual((await asMember("prd_editPrd", { ...founderSection, body: "Changed after deletion" })).status, 409)
+          assert.strictEqual((await asMember("prd_removeSection", founderSection)).status, 409)
+          assert.strictEqual((await asMember("prd_writeStory", { ...founderSection, id: 2 })).status, 409)
           assert.strictEqual((await asMember("chat_startThread", { ...afterRemoval, project: ids.make("ProjectId") })).status, 409)
           await Effect.runPromise(cells.crash(chat))
           await Effect.runPromise(cells.crash({ ...chat, thread: owned.thread }))
           await Effect.runPromise(cells.crash({ kind: "project", org: organizationId, project: paidProject }))
           assert.strictEqual((await asMember("projects_restore", { project: paidProject })).status, 200)
           await Effect.runPromise(cells.settle())
+          const restoredPlan = await asMember("prd_readPrd", founderSection)
+          assert.strictEqual(restoredPlan.status, 200)
+          Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ body: Schema.Literal(brief("founder")) }) }))(restoredPlan.body)
+          assert.strictEqual((await asMember("prd_writeStory", { ...founderSection, id: 2 })).status, 200)
           const restoredThreads = await afterGeneration(owned.thread, cookie)
           assert.sameDeepMembers([...restoredThreads], [...generated, emptyThread.thread].map((thread_id) => ({
             thread_id, stage: "Done", need: "NoNeed",
@@ -1970,6 +1989,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.strictEqual((await stopRenewal()).status, 200)
           const ending = await plan()
           assert.deepStrictEqual([ending.phase, ending.endingAt, ending.renewing], ["ending", renewingPlan.paidThrough, 0])
+          await expectAccess(developerAccess, workspacePlan ? { kind: "included", through: renewingPlan.paidThrough } : { kind: "paused" })
           await close(400)
           await Effect.runPromise(cells.setClock(renewingPlan.paidThrough))
           if (workspacePlan) {

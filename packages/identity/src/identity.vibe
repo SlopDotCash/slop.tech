@@ -33,6 +33,7 @@ import {
   decodeState,
   dormancyLimit,
   dormancyNoticeDays,
+  ownerClosed,
   emitIdentityClearCloudLoginHandoff,
   emitIdentityDormancyNoticeBilling,
   emitIdentityDormantCloseBilling,
@@ -116,7 +117,7 @@ function identityReads(key: InstanceKey, viewer: Acting): string {
   return "ReadRecord"
 }
 
-function identityClock(state: Org, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
+function identityClock(state: Org, _last: Instant, _now: Instant, ticks: TimerTicks, event: Event | undefined, _store: unknown, key: InstanceKey) {
   const events: Array<Event> = []
   if (state.linkSent && state.linkMinutes < linkLifeMinutes) {
     const minutes = ticks("link", minuteMs, { restart: event?.type === "sendLink" })
@@ -128,8 +129,8 @@ function identityClock(state: Org, _last: Instant, _now: Instant, ticks: TimerTi
     if (days > 0 && remaining > 0) events.push({ type: "ageInvite", days: Math.min(days, remaining) })
     if (days >= remaining) events.push({ type: "expireInvite" })
   }
-  if (state.phase === "Deleted") {
-    const days = ticks("deleted", dayMs)
+  if (key === defaultKey && ownerClosed(state)) {
+    const days = ticks("deleted", dayMs, { restart: event?.type === "closeOrganization" })
     const remaining = retentionDays - state.daysDeleted
     if (days > 0 && remaining > 0) events.push({ type: "elapse", days: Math.min(days, remaining) })
     if (days >= remaining) events.push({ type: "purge" })
@@ -154,8 +155,12 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
   },
   {
     name: "sendDormancyNotice",
-    when: (_accepted, event) => event.type === "sendDormancyNotice" || event.type === "closeOrganization" || event.type === "closeDormant",
-    prepare: ({ event }) => effect {
+    when: (_accepted, event) => event.type === "sendDormancyNotice" || event.type === "closeOrganization" || event.type === "closeDormant" || event.type === "purge",
+    prepare: ({ event, key, accepted }) => effect {
+      if (event.type === "purge") {
+        if (key !== defaultKey || accepted.closedDormant) throw { kind: "Rejected" as const, event: "purge" }
+        return { kind: "skip" as const }
+      }
       if (event.type === "sendDormancyNotice" || event.type === "closeDormant") throw {
         kind: "NotAnInput" as const,
         issues: "Automatic closure requires verified workspace inactivity and delivery of notice to an owner.",
@@ -487,7 +492,6 @@ const identityEmits = [
 ]
 
 schema EmptyWire {}
-schema CronPurgeMsg { readonly days?: number }
 schema AppleS2sEventMsg { readonly action: string }
 
 const identityAccepts = [
@@ -505,10 +509,10 @@ const identityAccepts = [
   ),
 ]
 
-const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> = {
+const cronPurgeListener: Listener<Event, Sender<Role>, undefined, EmptyWire> = {
   type: "cron.purge_30d",
-  decode: CronPurgeMsg,
-  event: (o) => [{ event: { type: "elapse" as const, days: o.days ?? 1 }, detail: undefined }, { event: { type: "purge" as const }, detail: undefined }],
+  decode: EmptyWire,
+  event: () => [{ event: { type: "purge" as const }, detail: undefined }],
   sender: () => succeed(staffSender()),
 }
 

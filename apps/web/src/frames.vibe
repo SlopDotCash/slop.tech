@@ -94,6 +94,7 @@ export schema MeterFrame {
   readonly cost?: { readonly providerCents: number; readonly markupCents: number; readonly machineAdjustmentCents: number }
   readonly planChargedCents?: number
   readonly paidFor?: number
+  readonly subscriptionIssued?: number
   readonly builders?: number
   readonly billers?: number
   readonly buildsPaused?: boolean
@@ -529,6 +530,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...walletCosts(raw, raw.spent),
         ...(typeof raw.planCharged === "number" ? { planChargedCents: raw.planCharged } : {}),
         ...(typeof raw.paidFor === "number" ? { paidFor: raw.paidFor } : {}),
+        ...(typeof raw.subscriptionIssued === "number" ? { subscriptionIssued: raw.subscriptionIssued } : {}),
         ...(typeof raw.builders === "number" ? { builders: raw.builders } : {}),
         ...(typeof raw.billers === "number" ? { billers: raw.billers } : {}),
         ...(typeof raw.buildsPaused === "boolean" ? { buildsPaused: raw.buildsPaused } : {}),

@@ -919,6 +919,11 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   refresh()
   await page.shows("Ask an Owner or Billing member to approve your builder seat.")
   assert.isNull(document.querySelector('a[href$="/billing"]'))
+  access.reply.kind = "paused"
+  refresh()
+  await page.shows("Generation is paused for you in this workspace.")
+  assert.notInclude(page.text(), "approve your builder seat")
+  assert.isNull(document.querySelector('a[href$="/billing"]'))
   access.reply.kind = "included"
   access.reply.through = Date.now() + 60_000
   const org = access.reply.org

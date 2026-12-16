@@ -1599,6 +1599,14 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
 
   const admin = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Admin" })
   await admin.shows("Plan charged · 3 builders")
+  const single = { ...current, paidThroughMs: quote.periodEnd, planCharged: 2500 }
+  act(() => admin.srv.publish(channel, single, []))
+  await admin.shows("Plan charged · 1 builder$25.00")
+  await admin.shows("Seats paid for this term1")
+  act(() => admin.srv.publish(channel, { ...single, subscriptionIssued: undefined }, []))
+  await admin.shows("Plan charged$25.00")
+  assert.notInclude(admin.text(), "Builder plan")
+  assert.notInclude(admin.text(), "Seats paid for this term")
   act(() => admin.srv.publish(channel, paid, [{ ...roster, phase: "checkout", quote, checkoutUrl: admin.srv.checkoutUrl }]))
   await admin.shows("Bo Chen")
   assert.isEmpty(planControls())
@@ -1706,12 +1714,17 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     assert.deepStrictEqual(redirect.mock.calls, [[page.srv.checkoutUrl]])
     const active = { ...plan, seats: plan.seats.map((seat) => ({ ...seat, covered: true })), renewing: 1, offer: annual, paidThrough: end,
       current: 3000, rollover: 600, releasesAt: now + 30 * 86400000, expiresAt: end + 31 * 86400000 }
-    publish(active, { ...base, paidFor: 3, included: 3600 })
+    const subscribed = { ...base, paidFor: 1, paidThroughMs: end, subscriptionIssued: 3600, included: 3600, planCharged: 25000 }
+    publish(active, subscribed)
+    await page.shows("Plan charged$250.00")
     await page.shows("Current points100.00 points")
     await page.shows("Rollover points20.00 points")
     await page.shows("Next monthly points deposit")
     assert.isNull(document.querySelector("#report-month"))
     assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "140.00 points")
+    publish({ ...active, adjustment: "reversed" }, subscribed)
+    await page.shows("Any unused points from that payment were removed.")
+    assert.notInclude(page.text(), "paid access have been adjusted")
     const due = { ...active, phase: "pending", paidThrough: undefined, current: 0, rollover: 0, frozen: 3600 }
     publish(due, { ...base, planDeclined: true })
     await page.shows("The renewal invoice is unavailable")
@@ -1721,7 +1734,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     publish({ ...due, paymentUrl: invoice }, { ...base, planDeclined: true })
     await clickButton("Pay renewal on Stripe")
     assert.deepStrictEqual(redirect.mock.calls, [[page.srv.checkoutUrl], [invoice]])
-    publish(active, { ...base, paidFor: 3, included: 3600 })
+    publish(active, subscribed)
     await page.shows("Current points100.00 points")
     await clickButton("Update payment method")
     await page.shows("Open payment settings with passkey")
@@ -1748,7 +1761,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await clickButton("Approve with passkey")
     await waitForUi(() => assert.deepStrictEqual(calls("billing_topUp"), [topup, { ...topup, ask: page.srv.checkoutAsk() }]))
     await clickButton("Cancel")
-    act(() => page.srv.publish(channel, { ...base, paidFor: 3, included: 3600 }, [active, { kind: "domainRegistrar", sandbox: true }]))
+    act(() => page.srv.publish(channel, subscribed, [active, { kind: "domainRegistrar", sandbox: true }]))
     await clickButton("Add domain funds")
     setInput(document.querySelector<HTMLInputElement>("input#topup-amount") ?? assert.fail("Missing prepaid wallet input"), "12.34")
     await clickButton("Continue to Stripe")
@@ -1883,7 +1896,13 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   const admin = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Admin" })
   try {
     await admin.shows("Plan charged")
-    act(() => admin.srv.publish(channel, base, [{ ...plan, offer: monthly, paidThrough: end, renewing: 1 }]))
+    const workspace = { ...base, paidFor: 1, paidThroughMs: end, subscriptionIssued: 3000, included: 3000, planCharged: 2500 }
+    act(() => admin.srv.publish(channel, workspace, []))
+    await admin.shows("Plan charged$25.00")
+    assert.notInclude(admin.text(), "Builder plan")
+    assert.notInclude(admin.text(), "prorated price")
+    assert.isNull(document.querySelector("#workspace-plan"))
+    act(() => admin.srv.publish(channel, workspace, [{ ...plan, offer: monthly, paidThrough: end, renewing: 1 }]))
     await admin.shows("An Owner or Billing member can approve subscription changes")
     assert.isEmpty([...document.querySelectorAll('[aria-label="Workspace subscription"] button')].filter((button) => !button.hasAttribute("disabled")))
     assert.isTrue(document.querySelector<HTMLSelectElement>("#workspace-plan")?.disabled)

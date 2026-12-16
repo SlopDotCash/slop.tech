@@ -9,7 +9,7 @@ import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
 import { BuilderGrants, BuilderPlanSchema, DomainOrderSchema, InviteAction, StripeBilling, SupportUsage, WalletCheckoutIntent, canQuoteDomain, cashBasisWallet, liveRegistrationLimitCents, liveRegistrationUsed, staffMargin, stripeBillingLayer, stripePlanMode, supportUsageKey } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, StaffLogQuery, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo } from "@vc/kit"
-import { Schemas as BillingSchemas, generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { Schemas as BillingSchemas, generationIncluded, legacyPaidSeats, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
@@ -393,7 +393,8 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   const value = {
     org, name, suspended: state.suspended, builders: tenant?.builders ?? (state.owners + state.admins + state.developers),
     ...(wallet?.made ? {
-      plan: !included ? "No plan" : wallet.paidThroughMs > 0 ? billing?.rows?.find(Schema.is(BuilderPlanSchema))?.offer?.plan ?? "Builder" : "Trial",
+      plan: !included ? "No plan" : wallet.paidThroughMs === 0 ? "Trial"
+        : legacyPaidSeats(wallet) ? "Builder" : billing?.rows?.find(Schema.is(BuilderPlanSchema))?.offer?.plan,
       billCents: staffMargin(wallet).margin.revenue,
       ...(wallet.pointPackCents ? { pointPackCents: wallet.pointPackCents } : {}),
       planChargedCents: wallet.planCharged,
@@ -588,7 +589,8 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     || name === "swarm_steerTask" || name === "swarm_rebase"
   const device = name === "builds_openDevice"
   const retryChecks = name === "checks_retryRevision"
-  if (generation || device || retryChecks || (mode === "write" && name.startsWith("chat_"))) {
+  const projectWrite = mode === "write" && (name.startsWith("chat_") || name.startsWith("prd_"))
+  if (generation || device || retryChecks || projectWrite) {
     const project = projectOf(at.cell)
     if (!project) return { status: 409, reply: refused({ kind: "NoLease" }) }
     const cells = try Cells
@@ -638,9 +640,13 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     ? try Effect.result(pairingCommand(name, at.cell, who.value, input.value))
     : Result.succeed({ acting: who.value, input: raw })
   if (Result.isFailure(command)) return { status: statusOf(command.failure), reply: refused(command.failure) }
+  const thread = name === "prd_sendToAgent" && isRecord(input.value) ? ids.parse("ThreadId", input.value.thread) : undefined
+  const occupied = thread && at.cell.kind === "project" &&
+    (try cells.read({ ...at.cell, kind: "thread", thread }, "chat", thread as unknown as InstanceKey, edgeViewer))?.seq
   const recorded = name === "projects_create" || chatActivities.has(name)
   const { acceptance, ...reply } = try cells.command(at.cell, {
     kind: "tool", tool: name, ...command.success, idem, ...(recorded ? { includeAcceptance: true as const } : {}),
+    ...(occupied ? { refuseNew: { kind: "NotAnInput" as const, issues: "Chat already uses this thread. Start a new thread for this request." } } : {}),
   })
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)

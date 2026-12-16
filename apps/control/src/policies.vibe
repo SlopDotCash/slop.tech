@@ -10,7 +10,7 @@ import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { surplusJournal } from "./surplus-meter.vibe"
 import { edgeViewer, membership } from "./edge.auth.vibe"
-import { canReservePrompt, generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { canReservePrompt, generationIncluded, legacyPaidSeats, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { builds, parseState as orgOf } from "../gen/identity.effect.vibe"
 import { mayDeliverReply, mayWork, minute, quantum } from "../gen/system.effect.vibe"
 
@@ -65,7 +65,10 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Opera
       if (!grants || grants.through !== through || !cells.membershipCeiling) return undefined
       const current = try cells.membershipCeiling(org, person)
       if (current.kind !== "member" || !builds(current.role) || !current.tenure) return undefined
-      if (!grants.seats.some((seat) => seat.person === person && seat.tenure === current.tenure)) return { kind: "approvalRequired" } as const
+      if (!grants.seats.some((seat) => seat.person === person && seat.tenure === current.tenure)) {
+        const eligible = legacyPaidSeats(wallet) && grants.awaitingApproval?.some((seat) => seat.person === person && seat.tenure === current.tenure)
+        return eligible ? { kind: "approvalRequired" } as const : { kind: "paused" } as const
+      }
     }
   }
   const identity = orgOf((try cells.read(cell, "identity", wholeOrg, edgeViewer))?.state)

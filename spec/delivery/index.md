@@ -18,6 +18,12 @@ replay that result. A different input with the same key is refused before
 any list or wallet update. Another caller has a separate key space.
 Read requests always see current state.
 
+When a caller supplies a thread for a PRD request, check the destination
+in the same project before accepting new work. A thread with recorded Chat
+activity cannot take a new request. A matching retry still returns the
+original receipt after the thread starts. The caller cannot override this
+check through the request body.
+
 Project creation and changes to shared chat appear in Activity once per
 accepted action. Private attachment drafts stay out of Activity. Retrying
 a recorded action can fill in a missing entry after a list write failed.
