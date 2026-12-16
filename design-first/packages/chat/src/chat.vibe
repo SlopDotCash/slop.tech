@@ -33,6 +33,11 @@ export interface ChatDetail {
   readonly draft?: StoryDraft
 }
 
+function storedConversation(raw: unknown): unknown {
+  const state = migrateSizes(raw)
+  return typeof state === "object" && state !== null ? { provisioning: false, ...state } : state
+}
+
 export const chatMachine: GenMachine<Conversation, Event, Signed<Sender>, Proof> = {
   module: area,
   initial: Chat.initial,
@@ -41,7 +46,7 @@ export const chatMachine: GenMachine<Conversation, Event, Signed<Sender>, Proof>
       |> Effect.map(%, (state) => ({ state: state as unknown as Conversation, event }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Chat.decodeEvent,
-  decodeState: (raw) => Chat.decodeState(migrateSizes(raw)),
+  decodeState: (raw) => Chat.decodeState(storedConversation(raw)),
 }
 
 const decodeConversation = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -49,7 +54,7 @@ const decodeTurn = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 
 function liveAt(store: SqlDriver, key: InstanceKey): Conversation | undefined {
   const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
-  return row === undefined ? undefined : Option.getOrElse(Option.flatMap(decodeConversation(row.state), (raw) => Schema.decodeUnknownOption(Chat.Schemas.Conversation)(migrateSizes(raw))), () => Chat.initial)
+  return row === undefined ? undefined : Option.getOrElse(Option.flatMap(decodeConversation(row.state), (raw) => Schema.decodeUnknownOption(Chat.Schemas.Conversation)(storedConversation(raw))), () => Chat.initial)
 }
 
 function conversationAt(store: SqlDriver, key: InstanceKey, since = 0): Conversation {
@@ -189,6 +194,7 @@ const replySoFar = (tally: Tally) => {
 
 interface Asked {
   readonly stopped: boolean
+  readonly insufficientPoints: boolean
   readonly tally: Tally | undefined
   readonly status: number
   readonly record: Event
@@ -280,7 +286,7 @@ function storiesOfTurn(change: WholeChange, turn: Turn): ReadonlyArray<ChangeSto
 function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | undefined): Outcome {
   const tally = asked.tally
   if (asked.stopped) return { kind: "stopped" }
-  if (tally === undefined) return { kind: "failed", why: "Unreachable" }
+  if (tally === undefined) return { kind: "failed", why: asked.insufficientPoints ? "OutOfCalls" : "Unreachable" }
   if (asked.status === 404 || asked.status === 429 || asked.status >= 500) return { kind: "failed", why: "Busy" }
   if (asked.status >= 300 || tally.failed) return { kind: "failed", why: "Unreachable" }
   const called = changeCallOf(tally)
@@ -335,7 +341,9 @@ effect function asking(turn: Turn, index: number, body: Readonly<Record<string, 
     shown = said
     try progress.report([{ type: "progress", turn: turn.id, reply: said } satisfies Event])
   }
-  const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(turn.modelSize), body, watch, { person: turn.who, operation: attemptOf(call, 1), kind: "SurplusChat", reserveUnits: turn.modelSize === "High" ? 6000000 : 2000000 }) catch () => undefined
+  const attempt = try Effect.result(ask(reach.base, reach.key, attemptOf(call, 1), modelOf(turn.modelSize), body, watch, { person: turn.who, operation: attemptOf(call, 1), kind: "SurplusChat", reserveUnits: turn.modelSize === "High" ? 6000000 : 2000000 }))
+  const asked = attempt._tag === "Success" ? attempt.success : undefined
+  const insufficientPoints = attempt._tag === "Failure" && attempt.failure.insufficientPoints === true
   const ended = try clock.now
   const stopped = !Chat.runs(liveIn(store), turn.id, "Asked")
   const tally = asked?.tally
@@ -353,7 +361,7 @@ effect function asking(turn: Turn, index: number, body: Readonly<Record<string, 
     began,
     ended: Math.max(began, ended),
   }
-  return { stopped, tally, status: asked?.status ?? 0, record }
+  return { stopped, insufficientPoints, tally, status: asked?.status ?? 0, record }
 }
 
 function repairBody(body: Readonly<Record<string, unknown>>, asked: Asked, why: string): Readonly<Record<string, unknown>> {
@@ -514,6 +522,12 @@ schema LandMessage {
 }
 
 const chatAccepts = [
+  accept(
+    Chat.acceptProjectsReadyChat.instance,
+    Schema.Struct({ active: Schema.Boolean }),
+    (m) => ({ event: { type: "projectReady", active: m.active } satisfies Event, detail: undefined }),
+    () => succeed(senderOf("Projects")),
+  ),
   accept(
     Chat.acceptProjectsPromptChat.instance,
     PromptMessage,

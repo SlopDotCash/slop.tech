@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { ids, openRepo, repoName } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
+import { r2TwinSecrets } from "@vc/twins"
 import { ProjectsProvider, makeProjectsProviderLayer, projects } from "../src/index.ts"
 import type { Project } from "../gen/projects.effect.vibe"
 import { driver as projectsDriver } from "./drivers/projects.ts"
@@ -82,16 +83,37 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
         assert.isAtLeast(afterCreate.provisioned, 0)
       })
 
+      const namespace = `proj-step4-${ids.make("IdemKey")}`
+      const dispatch = "slop-apps"
+      const bucket = "slop-cache"
+      const token = "cf_twin_token"
+      const boat = "boat_twin_projects"
       const pCells = try inCells([projects], {
         schedule: "eager",
-        namespace: `proj-step4-${ids.make("IdemKey")}`,
+        namespace,
         secrets: {
           CLOUDFLARE_ACCOUNT_ID: accountId,
           ARTIFACTS_API_TOKEN: artToken,
           ARTIFACTS_NAMESPACE: "slop",
-          },
+          CLOUDFLARE_API_TOKEN: token,
+          CLOUDFLARE_DISPATCH_NAMESPACE: dispatch,
+          BOAT_API_KEY: boat,
+          R2_CACHE_BUCKET: bucket,
+          TWIN_NAMESPACE: namespace,
+          ...r2TwinSecrets,
+        },
       })
       try ensuring(effect {
+        const { endpoints } = pCells
+        const origin = new URL(endpoints.artifacts).origin
+        const dispatchUrl = `${endpoints.cloudflare}/client/v4/accounts/${accountId}/workers/dispatch/namespaces`
+        const space = try Effect.tryPromise(() => sendHttp("POST", dispatchUrl, {
+          namespace, headers: { authorization: `Bearer ${token}` }, body: { name: dispatch },
+        }))
+        const cache = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, {
+          namespace, body: { account: accountId, name: bucket },
+        }))
+        try Effect.try(() => assert.deepStrictEqual([space.status, cache.status], [200, 200]))
         const p2: ProjectId = ids.make("ProjectId")
         const ref2: CellRef = { kind: "project", org, project: p2 }
         try pCells.transport(owner).tool("projects_create", { org, project: p2, origin: "Prompted", name: "Recipes" }, ids.make("IdemKey"))
@@ -108,7 +130,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
 
         const p3: ProjectId = ids.make("ProjectId")
         const ref3: CellRef = { kind: "project", org, project: p3 }
-        try Effect.tryPromise(() => sendHttp("POST", `${new URL(pCells.endpoints.artifacts).origin}/__control/fault`, { body: { namespace: "*", path: "/artifacts/**", status: 403, remaining: 1 } }))
+        try Effect.tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, { body: { namespace: "*", path: "/artifacts/**", status: 403, remaining: 1 } }))
         try pCells.transport(owner).tool("projects_create", { org, project: p3, origin: "Named", name: "Candles" }, ids.make("IdemKey"))
         try pCells.settle()
         const refused = try readProject(pCells, ref3, p3)
@@ -120,6 +142,38 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
           [[refused.phase, refused.provisioned], [quiet.phase, quiet.provisioned], [retried.phase, retried.provisioned]],
           [["Provisioning", 0], ["Provisioning", 0], ["Active", 4]],
         ))
+
+        const p4 = ids.make("ProjectId")
+        const ref4: CellRef = { kind: "project", org, project: p4 }
+        try Effect.tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, { namespace, body: { rules: [
+          { namespace: "*", method: "GET", path: "/artifacts/**", status: 200, body: { success: true, result: { id: "repo_1", name: repoName(ref2), read_only: false } } },
+          { method: "GET", path: "/r2/**", status: 200, body: { unexpected: "other project" } },
+          { method: "GET", path: "/cloudflare/**", status: 200, body: { success: true, result: { namespace_name: "other", namespace_id: "1" } } },
+        ] } }))
+        const capacity = (maxActive: number) => Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/script`, { namespace, body: { maxActive } }))
+        try capacity(0)
+        try pCells.transport(owner).tool("projects_create", { org, project: p4, origin: "Named", name: "Tides" }, ids.make("IdemKey"))
+        for (const part of [0, 1, 2, 3]) {
+          const blocked = try readProject(pCells, ref4, p4)
+          try pCells.advance(14 * 60 * 1000)
+          const held = try readProject(pCells, ref4, p4)
+          try Effect.try(() => assert.deepStrictEqual(
+            [[blocked.phase, blocked.provisioned], [held.phase, held.provisioned]],
+            [["Provisioning", part], ["Provisioning", part]],
+          ))
+          if (part === 3) try capacity(1)
+          try pCells.advance(60 * 1000)
+        }
+        const ready = try readProject(pCells, ref4, p4)
+        const usage = try Effect.tryPromise(() => sendHttp<{ readonly objects: number }>("GET", `${endpoints.r2}/__control/usage`, { namespace }))
+        const boxes = try Effect.tryPromise(() => sendHttp<{ readonly sandboxes: ReadonlyArray<unknown> }>("GET", `${endpoints.boat}/sandboxes`, {
+          namespace, headers: { authorization: `Bearer ${boat}` },
+        }))
+        try Effect.try(() => {
+          assert.deepStrictEqual([ready.phase, ready.provisioned], ["Active", 4])
+          assert.strictEqual(usage.json.objects, 0)
+          assert.deepStrictEqual(boxes.json.sandboxes, [])
+        })
 
         const editorRemoved = try (pCells.transport(editor).tool("projects_remove", { org, project: p2 }, ids.make("IdemKey")) |> Effect.flip(%))
         try Effect.try(() => assert.deepStrictEqual(editorRemoved, { kind: "NotPermitted", needs: "DeleteProject" }))
@@ -144,7 +198,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 par
         })
       }, pCells.close())
     }, cells.close())
-  } |> Effect.provide(%, fullTwinLayer(["artifacts", "r2", "cloudflare", "clock"])),
+  } |> Effect.provide(%, fullTwinLayer(["artifacts", "r2", "cloudflare", "boat", "clock"])),
 )
 
 it.live(`Keep my work mine & Wire bindings: the conformance driver (${keepWork}; ${wireProjects})`, () =>
@@ -153,13 +207,17 @@ it.live(`Keep my work mine & Wire bindings: the conformance driver (${keepWork};
     try ensuring(effect {
       try Effect.tryPromise(() => Promise.resolve(projectsDriver.reset()))
       const d1 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "create", origin: "Prompted", name: "Recipes" }, "Owner")))
-      const d2 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
-      const d3 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
-      const d4 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
-      const d5 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision" }, "Sweeper")))
+      const provision = (part: number) => Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "provision", part }, "Sweeper")))
+      const d2 = try provision(0)
+      const stale = try provision(0)
+      const skipped = try provision(2)
+      const d3 = try provision(1)
+      const d4 = try provision(2)
+      const d5 = try provision(3)
       const d6 = try Effect.tryPromise(() => Promise.resolve(projectsDriver.dispatch("p1", { type: "startWork" }, "Editor")))
       const observed = try Effect.tryPromise(() => Promise.resolve(projectsDriver.observe("p1")))
       try Effect.try(() => {
+        assert.deepStrictEqual([stale, skipped], ["refused", "refused"])
         assert.deepStrictEqual([d1, d2, d3, d4, d5, d6], Array(6).fill("accepted"))
         assert.strictEqual(observed.phase, "Active")
         assert.deepStrictEqual([observed.fromPrompt, observed.name], [true, "Recipes"])

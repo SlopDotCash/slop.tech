@@ -474,6 +474,18 @@ async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promi
   return { ok: true, deleted: await purgeEntry(cfg, existing) };
 }
 
+function organizationEstimate(cfg: ResolvedEngineConfig, bytesUsed: number) {
+  const exactGb = bytesUsed / BYTES_PER_GB;
+  const billedGb = Math.min(cfg.quotaGb, Math.ceil(exactGb));
+  return {
+    exactGb,
+    billedGb,
+    quotaGb: cfg.quotaGb,
+    hourlyMillicents: Math.floor((billedGb * cfg.gbMonthMillicents) / HOURS_PER_MONTH),
+    gbMonthRateMillicents: cfg.gbMonthMillicents,
+  };
+}
+
 async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?: readonly CacheEntryRecord[]): Promise<readonly MeteringRecord[]> {
   const all = snapshot ?? await cfg.metadataIndex.listAll();
   const byOrg = new Map<string, { bytes: number; count: number; byProject: Record<string, number> }>();
@@ -488,19 +500,12 @@ async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?:
   }
   const records: MeteringRecord[] = [];
   for (const [orgId, acc] of byOrg.entries()) {
-    const exactGb = acc.bytes / BYTES_PER_GB;
-    const billedGb = acc.bytes === 0 ? 0 : Math.min(cfg.quotaGb, Math.ceil(exactGb));
-    const hourlyMillicents = Math.floor((billedGb * cfg.gbMonthMillicents) / HOURS_PER_MONTH);
     const reading: MeteringRecord = {
       id: `mtr_${orgId}_${String(nowMs)}`,
       orgId,
       recordedAtMs: nowMs,
       bytesUsed: acc.bytes,
-      exactGb,
-      billedGb,
-      quotaGb: cfg.quotaGb,
-      hourlyMillicents,
-      gbMonthRateMillicents: cfg.gbMonthMillicents,
+      ...organizationEstimate(cfg, acc.bytes),
       entryCount: acc.count,
       byProject: acc.byProject,
     };
@@ -573,18 +578,11 @@ async function usageSummary(cfg: ResolvedEngineConfig, { orgId, principal }: Usa
   }
   const totals = { ok: true, orgId, bytesUsed, entryCount, byKind } as const;
   if (projectId !== undefined) return { ...totals, projectId };
-  const exactGb = bytesUsed / BYTES_PER_GB;
-  const billedGb = bytesUsed === 0 ? 0 : Math.min(cfg.quotaGb, Math.ceil(exactGb));
-  const hourlyMillicents = Math.floor((billedGb * cfg.gbMonthMillicents) / HOURS_PER_MONTH);
   const recentMetering = await cfg.metadataIndex.listMetering(orgId);
   return {
     ...totals,
     quotaBytes: cfg.quotaBytes,
-    exactGb,
-    billedGb,
-    quotaGb: cfg.quotaGb,
-    hourlyMillicents,
-    gbMonthRateMillicents: cfg.gbMonthMillicents,
+    ...organizationEstimate(cfg, bytesUsed),
     byProject,
     recentMetering,
   };

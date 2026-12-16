@@ -32,8 +32,8 @@ A turn knows who sent it, its words, its size, why it was sent and the story
 it was sent for, the comments it carries and the screens those comments are
 on, where it is, the version it landed as, whether its answer was repaired,
 the calls it opened, the reply so far, the screens and stories it touched,
-and why it failed. The conversation also knows which calls were opened and
-are not recorded yet.
+and why it failed. The conversation also knows whether the project is
+still being set up and which calls were opened and are not recorded yet.
 Nothing runs at first. The person sends; projects sends the prompt a project
 was made from; billing answers whether the sender has access; the design says
 which version a turn landed as; and the helper is the chat's own work that
@@ -50,7 +50,7 @@ type Turn = {
   id: int, who: str, text: str, modelSize: Size, cause: Cause, story: int, comments: List[int], scope: List[int],
   phase: Phase, revision: int, repairs: int, calls: List[str], reply: str, screens: List[int], stories: List[int], why: Why
 }
-type Conversation = { done: List[Turn], current: Turn, busy: bool, queue: List[Turn], next: int, prompted: bool, unrecorded: Set[str] }
+type Conversation = { done: List[Turn], current: Turn, busy: bool, queue: List[Turn], next: int, prompted: bool, provisioning: bool, unrecorded: Set[str] }
 
 pure val noIds: List[int] = List()
 pure val noCalls: List[str] = List()
@@ -58,15 +58,18 @@ pure val noTurn: Turn = {
   id: 0, who: "", text: "", modelSize: Normal, cause: Message, story: 0, comments: noIds, scope: noIds,
   phase: Queued, revision: -1, repairs: 0, calls: noCalls, reply: "", screens: noIds, stories: noIds, why: NoReason
 }
-pure val initial: Conversation = { done: List(), current: noTurn, busy: false, queue: List(), next: 1, prompted: false, unrecorded: Set() }
+pure val initial: Conversation = { done: List(), current: noTurn, busy: false, queue: List(), next: 1, prompted: false, provisioning: false, unrecorded: Set() }
 
 pure def isRunning(p: Phase): bool = p == Reserving or p == Asked or p == Applying
 pure def started(t: Turn): Turn = { ...t, phase: Reserving }
 pure def runs(c: Conversation, turn: int, p: Phase): bool = c.busy and c.current.id == turn and c.current.phase == p
 
+pure def startNext(c: Conversation): Conversation =
+  if (c.queue.length() > 0) { ...c, current: started(c.queue.nthOr(0, noTurn)), queue: c.queue.removeAt(0), busy: true }
+  else { ...c, current: noTurn, busy: false }
+
 pure def movedOn(finished: Turn, c: Conversation): Conversation =
-  if (c.queue.length() > 0) { ...c, done: c.done.append(finished), current: started(c.queue.nthOr(0, noTurn)), queue: c.queue.removeAt(0) }
-  else { ...c, done: c.done.append(finished), current: noTurn, busy: false }
+  startNext({ ...c, done: c.done.append(finished) })
 
 pure val whoValues = Set("person_1")
 pure val textValues = Set("", "Add a booking screen")
@@ -80,13 +83,22 @@ pure val turnValues = Set(1, 2)
 ### One send runs at a time, and the rest wait in order
 
 A send made while another runs waits, labelled "Runs after the current
-change"; when the running one ends, the oldest waiting send starts. A new
-send, the prompt a project was made from among them, starts at once only
-when nothing runs, and nothing waits while nothing runs.
+change"; when the running one ends, the oldest waiting send starts.
+Projects marks a new conversation as setting up before its first message.
+During setup the prompt and later messages wait in order, visible and
+cancellable, without asking billing or the helper. When Projects reports
+that all four parts are ready, the oldest remaining send starts. Outside
+setup, a send starts at once when nothing runs.
 
 ```quint
 pure def alwaysOneSendRunsAtATime(c: Conversation): bool =
-  (c.busy iff isRunning(c.current.phase)) and (not(c.busy) implies c.queue.length() == 0) and c.next >= 1
+  (c.busy iff isRunning(c.current.phase)) and c.next >= 1 and
+  (if (c.provisioning) not(c.busy) else (not(c.busy) implies c.queue.length() == 0))
+
+pure def canProjectReady(c: Conversation, active: bool, by: Sender): bool =
+  by == Projects and (if (active) c.provisioning else c == initial)
+pure def projectReady(c: Conversation, active: bool, by: Sender): Conversation =
+  if (active) startNext({ ...c, provisioning: false }) else { ...c, provisioning: true }
 
 pure def stepTheOldestWaitingSendStartsNext(before: Conversation, via: str, after: Conversation): bool =
   (after.busy and after.current.id != before.current.id) implies
@@ -107,7 +119,7 @@ pure def sendable(text: str, cause: Cause, story: int, comments: List[int]): boo
 
 pure def queued(t: Turn, c: Conversation): Conversation =
   val counted = { ...c, next: c.next + 1 }
-  if (c.busy) { ...counted, queue: c.queue.append(t) } else { ...counted, current: started(t), busy: true }
+  if (c.provisioning or c.busy) { ...counted, queue: c.queue.append(t) } else { ...counted, current: started(t), busy: true }
 
 pure def canSend(c: Conversation, who: str, text: str, modelSize: Size, cause: Cause, story: int, comments: List[int], scope: List[int], by: Sender): bool =
   by == Person and who != "" and sendable(text, cause, story, comments)
@@ -117,8 +129,8 @@ pure def send(c: Conversation, who: str, text: str, modelSize: Size, cause: Caus
 
 ### The prompt a project was made from is sent once, and waits behind any send made before it
 
-It is sent at Normal, by the person who made the project, as soon as the
-project is made, so it is usually the first message. It is sent only once; a
+It enters the queue at Normal, sent by the person who made the project
+as soon as the project is made, so it is usually the first message. It is sent only once; a
 send someone makes before the prompt arrives is not lost, and the prompt
 waits behind it like any other send.
 
@@ -357,7 +369,9 @@ pure def sometimesASendWaits(c: Conversation): bool = c.queue.length() > 0
 pure def sometimesStartedFromThePrompt(c: Conversation): bool = c.prompted and c.done.nthOr(0, noTurn).phase == Applied
 
 pure val eval_witness_sometimesStartedFromThePrompt = (
+  ("projectReady", false, Projects),
   ("prompt", "person_1", "Add a booking screen", Projects),
+  ("projectReady", true, Projects),
   ("decide", 1, true, NoReason, Billing),
   ("answer", 1, "{}", 0, "Added a booking screen", List(-1), List(-1), noIds, Helper),
   ("land", 1, 1, List(6), List(7), Design)
@@ -500,15 +514,25 @@ not saved as written. A helper that stops before it answers fails its send
 as unreachable, so the sends waiting behind it go on, and each call it left
 open is recorded as stopped.
 
+After the initial access check, billing prices each attempt separately.
+If the available points cannot cover the quote for the first attempt or
+its repair, the helper records that attempt as failed with zero usage
+without requesting a completion. The turn ends with OutOfCalls. A repair
+refusal leaves the first attempt's charge in place.
+
 ```quint
 pure def refusedAnswer(why: Why): bool = why == Malformed or why == DroppedIds or why == OutOfScope or why == NotAsWritten
 pure def failsFor(why: Why, repairs: int): bool =
   why == Unreachable or why == Busy or (refusedAnswer(why) and repairs == 1)
 
-pure def canGiveUp(c: Conversation, turn: int, why: Why, by: Sender): bool = by == Helper and runs(c, turn, Asked) and failsFor(why, c.current.repairs)
+pure def canGiveUp(c: Conversation, turn: int, why: Why, by: Sender): bool =
+  by == Helper and runs(c, turn, Asked) and
+  (failsFor(why, c.current.repairs) or
+    (why == OutOfCalls and c.current.calls.length() == c.current.repairs + 1 and
+      not(c.current.calls.some(call => c.unrecorded.contains(call)))))
 pure def giveUp(c: Conversation, turn: int, why: Why, by: Sender): Conversation = movedOn({ ...c.current, phase: Failed, why: why }, c)
 
-pure val whyValues = Set(Unreachable, DroppedIds, OutOfScope, NoReason)
+pure val whyValues = Set(Unreachable, OutOfCalls, DroppedIds, OutOfScope, NoReason)
 
 pure def sometimesFailedAfterARepair(c: Conversation): bool = c.done.some(t => t.phase == Failed and t.why == DroppedIds)
 
@@ -549,6 +573,11 @@ and waiting, so following a long conversation costs what changed in it.
 import tool as T from "../kinds/tool"
 import wire as W from "../kinds/wire"
 
+pure val acceptProjectsReadyChat: W::Wire = {
+  name: "projectsReadyChat", side: W::Accept, from: "projects",
+  after: Set("create", "provision"), to: "chat",
+  does: "projectReady", as: "Projects", onRefused: W::Drop, machine: reflected
+}
 pure val acceptProjectsPromptChat: W::Wire = {
   name: "projectsPromptChat", side: W::Accept, from: "projects",
   after: Set("create"), to: "chat",
@@ -556,7 +585,7 @@ pure val acceptProjectsPromptChat: W::Wire = {
 }
 pure val emitChatReserveBilling: W::Wire = {
   name: "chatReserveBilling", side: W::Emit, from: "chat",
-  after: Set("send", "prompt", "decide", "cancel", "stop", "askBack", "giveUp", "land"), to: "billing",
+  after: Set("send", "prompt", "projectReady", "decide", "cancel", "stop", "askBack", "giveUp", "land"), to: "billing",
   does: "reserve", as: "Chat", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingDecideChat: W::Wire = {

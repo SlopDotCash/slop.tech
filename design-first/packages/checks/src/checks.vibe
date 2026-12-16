@@ -577,14 +577,14 @@ interface StoreMsg {
   readonly kind: ReturnType<typeof receiptKind>
   readonly recorded: number
   readonly digest: number
-  readonly gb: number
+  readonly bytes: number
 }
 
 function storedBy(trusted: boolean) {
   return (after: Run, _before: unknown, detail: Detail): StoreMsg | undefined =>
     detail?.kept === undefined || detail.trusted !== trusted
       ? undefined
-      : { entry: detail.entry, kind: receiptKind(stageAt(after.position)), recorded: detail.kept.digest, digest: detail.kept.digest, gb: Math.max(1, Math.ceil(detail.kept.bytes / 1e9)) }
+      : { entry: detail.entry, kind: receiptKind(stageAt(after.position)), recorded: detail.kept.digest, digest: detail.kept.digest, bytes: detail.kept.bytes }
 }
 
 function hitBy(trusted: boolean) {
