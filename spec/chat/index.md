@@ -1010,6 +1010,30 @@ test a second member and confirm that removing one leaves the other.
 Keep the reply draft on a failed submission or while a newer draft is
 being typed. Someone viewing a missing entry should know what happened.
 
+Some public entries are work people take on. A person can reply or
+vote without taking the work. A member other than the author can take
+an open entry once. Show the person responsible and the state on that
+same entry. If completion is requested, say who can finish a taken
+entry, either its author or the person who took it. Keep that permission
+in the plan, the approved request and the conditional database update.
+Never accept two conflicting policies or completion without assignment.
+Use custom actions for other policies.
+
+For a new board that explicitly asks for taking and finishing work,
+review the proposed actions before offering the plan. A second story
+that also reads the list or creates a post does not check a state
+change. Require a distinct operation for each requested change. Give
+the agent the missing actions and allow it to correct the proposal.
+Only offer a standard action when requested and unambiguous. Do not
+invent a permission from a story title or turn an edited plan back
+into a new proposal. A custom action keeps its own wording and tests.
+
+Check that the author cannot take their own work, that concurrent
+volunteers produce one winner, and that a visitor, the wrong member
+or a stale request cannot finish it. Verify the state, owner and
+assignee after reload. Replies, votes and personal selections must
+survive both transitions. An entry without a workflow needs no badge.
+
 A generated member screen must not submit under a different account
 if another tab changes the session. Read an opaque view tag with the
 signed-in account. Send the expected tag with edits, sign-out and
@@ -1486,6 +1510,28 @@ pure def lawKeepEntryRelationships(active: bool, join: bool, resume: bool, list:
   entryActionsFit(true, true, true, true, true, true, false, false) and
   entryActionsFit(true, true, true, true, true, false, true, true) and
   not(entryActionsFit(true, true, true, true, true, true, false, true))
+
+pure def entryChangesFit(claim: bool, author: bool, assignee: bool): bool =
+  not(author and assignee) and ((author or assignee) implies claim)
+
+pure def lawCompletionHasOneActor(claim: bool, author: bool, assignee: bool): bool =
+  (entryChangesFit(claim, author, assignee) implies
+    ((author implies claim and not(assignee)) and (assignee implies claim and not(author)))) and
+  entryChangesFit(true, false, false) and entryChangesFit(true, true, false) and
+  entryChangesFit(true, false, true) and not(entryChangesFit(false, false, true))
+
+pure def entryChangesCovered(wantClaim: bool, wantFinish: bool, claim: bool, finish: bool, otherWrites: int): bool =
+  (claim implies wantClaim) and (finish implies wantFinish) and
+  (if (wantClaim and not(claim)) 1 else 0) + (if (wantFinish and not(finish)) 1 else 0) <= otherWrites
+
+pure def lawCheckDistinctEntryChanges(claim: bool, finish: bool, otherWrites: int): bool =
+  (entryChangesCovered(true, true, claim, finish, otherWrites) implies
+    ((claim or otherWrites > 0) and (finish or otherWrites > 0) and
+      (claim or finish or otherWrites >= 2))) and
+  entryChangesCovered(true, true, true, true, 0) and
+  entryChangesCovered(true, true, false, false, 2) and
+  not(entryChangesCovered(true, true, false, false, 1)) and
+  not(entryChangesCovered(false, false, true, false, 0))
 
 pure def bindEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
   first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered

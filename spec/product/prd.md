@@ -624,6 +624,11 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If another tab changes accounts, discard unfinished member drafts and
   private file previews. Never submit an old draft, upload or sign-out
   request on behalf of a new account. Explain a refused change.
+  On a board where people can volunteer, show the state, author and
+  person responsible alongside the conversation. Taking and finishing
+  work each need a separate check. A successful post or list cannot
+  stand in for either change. Race two volunteers and verify who can
+  finish the work. Keep replies and votes through those changes.
   When people reply or vote, keep each reply with its entry. Show the
   count and the current member’s choice. Confirm that double submission
   cannot create an extra vote and that one person cannot undo another
