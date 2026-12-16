@@ -414,6 +414,18 @@ Before proposing a plan, determine what a person on a second device
 should see. Distinguish fixed content, changes confined to this browser,
 reads from a service and changes visible to other sessions. Even a
 public app without accounts needs a server to share changes.
+Write the requirements before choosing requests. Keep the designer’s
+own actions, roles and labels. Avoid a sample product in the planning
+instructions. For a new shared product, compare the story headings
+with the stories attached to the proposed checks. Before presenting
+the plan, review each unlinked story. Add any missing server outcomes,
+including sign-in, ownership and refused actions. Identify stories about
+the interface or behavior already checked without adding duplicate
+requests. This internal review cannot change the wording, replace
+an existing outcome or write files. If it misses a story, give it one
+more attempt. Never present an incomplete review for approval.
+The designer sees the combined plan and approves it once. A review
+does not count as running a check.
 Every proposed server plan needs an expected successful read. Include
 the read the page makes to display saved changes, even when a separate
 feed or detail view also reads them. For shared
@@ -986,6 +998,22 @@ pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: boo
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
     (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def reviewUnlinkedStories(newProduct: bool, shared: bool, reviewed: bool, missing: int): bool =
+  newProduct and shared and not(reviewed) and missing > 0
+
+pure def lawReviewUnlinkedStoriesOnce(newProduct: bool, shared: bool, reviewed: bool, missing: int): bool =
+  (reviewUnlinkedStories(newProduct, shared, reviewed, missing) implies
+    (newProduct and shared and not(reviewed) and missing > 0)) and
+  reviewUnlinkedStories(true, true, false, 1) and not(reviewUnlinkedStories(true, true, true, 1))
+
+pure def storyReviewComplete(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
+  stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128
+
+pure def lawAccountForEveryStory(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
+  (storyReviewComplete(stories, answered, sameStories, distinct, original, extra) implies
+    (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128)) and
+  storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2))
 
 pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
   saved or correcting or shared

@@ -561,7 +561,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   unexpectedly, show the stage and safe diagnostic on either attempt.
 - Chat requests one action at a time. A new empty project has no files
   to inspect. The coordinator can propose a plan, start work or ask
-  a blocking question. Only the latest proposed plan can be approved.
+  a blocking question. Before presenting a new shared app’s plan, Chat
+  looks for stories missing from the server checks. It accounts for each
+  one and adds missing actions and permissions in the same proposal.
+  Only the latest proposed plan can be approved.
   Ask before staging files. Once writing starts, the coordinator can
   reread staged paths even before the first commit and finish the build.
   It accepts omitted and null optional arguments
