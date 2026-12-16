@@ -2315,7 +2315,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try Effect.tryPromise(() => verifyEntries(squareEntry, sessions, sessionTables + "\n" + squareTables))
     const limitRequest = "Keep the board and cap replies at 180 characters. Display how many are left and refuse a longer reply."
     const limit = "I see the characters remaining. I can submit 180 characters but a longer reply is refused."
-    const added = { title: "Discuss", add: limit, apiChecks: [
+    const added = { title: "Discuss", add: "I can reply to a post.\n\n" + limit, apiChecks: [
       { method: "POST", path: "/api/entries/:id/replies", status: 400 },
       { method: "POST", path: "/api/entries/:id/replies", status: 413 },
     ] }

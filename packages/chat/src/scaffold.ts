@@ -346,10 +346,14 @@ export function extendPlan(raw: unknown, requirements: string, prior: typeof Api
   const titles = new Set<string>()
   for (const { title, add, apiChecks: checks } of proposal.stories) {
     const index = paragraphs.get(title)
-    const body = add.trim().replace(/\s+/g, " ")
-    if (index === undefined || !body || /^(?:#|~~~|```)/.test(body) || lines[index].includes(body)) return
+    if (index === undefined) return
+    const previous = lines[index].trimEnd()
+    const original = previous.replace(/\s+/g, " ")
+    const proposed = add.trim().replace(/\s+/g, " ")
+    const body = proposed.startsWith(original + " ") ? proposed.slice(original.length + 1) : proposed
+    if (!body || /^(?:#|~~~|```)/.test(body) || original.includes(body)) return
     titles.add(title)
-    lines[index] = lines[index].replace(/[ \t]*\r?$/, suffix => " " + body + suffix)
+    lines[index] = previous + " " + body + lines[index].slice(previous.length)
     for (const check of checks) {
       if (!apiChecks.some(item => cleanStoryTitle(item.story) === title && item.method === check.method &&
           item.path === check.path && item.status === check.status)) apiChecks.push({ story: title, ...check })
