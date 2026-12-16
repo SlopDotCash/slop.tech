@@ -212,7 +212,7 @@ export const RevisionArtifactSchema = Schema.Struct({
 })
 
 export const RevisionServerIssue = Schema.Literals([
-  "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
+  "appWorkspace", "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
   "serverPreviewPage", "serverPreviewRead", "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])

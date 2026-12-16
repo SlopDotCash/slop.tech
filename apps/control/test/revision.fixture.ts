@@ -492,7 +492,92 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
   });
 }
 
-export function packWorkspace(prepare: string, pack: Pack) {
+function packNested(prepare: string, build: string, pack: Pack) {
+  const cwd = mkdtempSync(join(tmpdir(), "slop-nested-"));
+  const env = { PATH: process.env.PATH };
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const run = (command: string) => execFileSync("sh", ["-ec", command], { cwd, env, encoding: "utf8" }).trim();
+  const app = join(cwd, "apps/reading-room");
+  const library = join(cwd, "packages/copy");
+  const packageFile = (path: string, contents: object) => writeFileSync(join(path, "package.json"), JSON.stringify(contents));
+  try {
+    git("init", "--quiet");
+    mkdirSync(join(app, "server/migrations"), { recursive: true });
+    mkdirSync(library, { recursive: true });
+    writeFileSync(join(cwd, "pnpm-workspace.yaml"), 'packages: ["apps/*", "packages/*"]\n');
+    packageFile(cwd, { private: true, scripts: { build: "exit 1" } });
+    packageFile(library, { name: "@club/copy", version: "1.0.0", scripts: { build: "printf 'Reading room' > heading" } });
+    packageFile(app, {
+      name: "@club/room", dependencies: { "@club/copy": "workspace:*" },
+      scripts: { "build:web": "node build.mjs", "build:worker": "mkdir -p dist/server && cp server/room.mjs dist/server/worker.js" },
+    });
+    writeFileSync(join(cwd, "slop.project.json"), JSON.stringify({
+      server: true, shared: true, apiChecks: [
+        { story: "List books", method: "GET", path: "/api/books", status: 200 },
+        { story: "Add a book", method: "POST", path: "/api/books", status: 201 },
+        { story: "Reject blanks", method: "POST", path: "/api/books", status: 400 },
+      ],
+    }));
+    writeFileSync(join(app, "build.mjs"), `import fs from "node:fs"
+      fs.mkdirSync("dist/web", { recursive: true })
+      const heading = fs.readFileSync("../../packages/copy/heading", "utf8")
+      fs.writeFileSync("dist/web/index.html", fs.readFileSync("index.html", "utf8").replace("TITLE", heading))
+    `);
+    writeFileSync(join(app, "index.html"), `<h1>TITLE</h1><button>Add book</button><ol></ol><script>
+      async function load() {
+        const all = await (await fetch("/api/books")).json()
+        const books = all.map(book => Object.assign(document.createElement("li"), { textContent: book.title }))
+        document.querySelector("ol").replaceChildren(...books)
+      }
+      document.querySelector("button").onclick = async () => {
+        await fetch("/api/books", { method: "POST", body: "A Wizard of Earthsea" })
+        await load()
+      }
+      load()
+    </script>`);
+    writeFileSync(join(app, "server/room.mjs"), `export default { async fetch(request, { CATALOG, ASSETS }) {
+      if (new URL(request.url).pathname !== "/api/books") return ASSETS.fetch(request)
+      if (request.method === "POST") {
+        const title = (await request.text()).trim()
+        if (!title) return new Response(null, { status: 400 })
+        await CATALOG.prepare("INSERT INTO books(title) VALUES (?)").bind(title).run()
+        return Response.json({ title }, { status: 201 })
+      }
+      return Response.json((await CATALOG.prepare("SELECT title FROM books ORDER BY id").all()).results)
+    } }`);
+    writeFileSync(join(app, "server/resources.json"), JSON.stringify({ database: "CATALOG" }));
+    writeFileSync(join(app, "server/migrations/0001_books.sql"), "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT NOT NULL);");
+    writeFileSync(join(app, "server/check.mjs"), `import assert from "node:assert/strict"
+      export default async function check(request, { page, open }) {
+        await page.getByRole("heading", { name: "Reading room" }).waitFor()
+        assert.equal((await request("/api/books", { method: "POST", body: " " })).status, 400)
+        assert.equal((await request("/api/books", { method: "POST", body: "Kindred" })).status, 201)
+        await page.getByRole("button", { name: "Add book" }).click()
+        await page.getByText("A Wizard of Earthsea").waitFor()
+        const visitor = await open()
+        await visitor.getByText("A Wizard of Earthsea").waitFor()
+        assert.deepEqual(await (await request("/api/books")).json(), [{ title: "Kindred" }, { title: "A Wizard of Earthsea" }])
+      }`);
+    git("add", ".");
+    git("-c", "user.email=preview@example.invalid", "-c", "user.name=Preview", "commit", "--quiet", "-m", "Nested web and Worker");
+    const sha = git("rev-parse", "HEAD");
+    mkdirSync(join(cwd, "dist"));
+    writeFileSync(join(cwd, "dist/index.html"), "Stale root");
+    run([prepare, build, pack("books.bin", import.meta.dirname)].join("\n"));
+    git("diff", "--quiet", "HEAD");
+    assert.equal(readFileSync(join(cwd, "dist/index.html"), "utf8"), "Stale root");
+    packageFile(library, { scripts: { "build:web": "exit 1" } });
+    const ambiguous = spawnSync("sh", ["-ec", build], { cwd, env, encoding: "utf8" });
+    assert.notEqual(ambiguous.status, 0);
+    assert.ok(ambiguous.stderr.includes("SLOP_SERVER:appWorkspace"));
+    return { sha, artifact: readFileSync(join(cwd, "books.bin")) };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+export function packWorkspace(prepare: string, build: string, pack: Pack) {
+  const nested = packNested(prepare, build, pack);
   return withWorkspace(prepare, pack, ({ cwd, dist, sha, env, requirements, failed }) => {
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
@@ -608,7 +693,7 @@ export function packWorkspace(prepare: string, pack: Pack) {
       }`);
     execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
     return {
-      sha, artifact: readFileSync(join(cwd, "site.bin")),
+      sha, nested, artifact: readFileSync(join(cwd, "site.bin")),
       visits: readFileSync(join(cwd, "visits.bin")),
       ordered: readFileSync(join(cwd, "ordered.bin")),
       postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict,

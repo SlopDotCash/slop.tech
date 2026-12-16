@@ -362,6 +362,7 @@ const stageGuidance: Readonly<Record<Stage, string>> = {
 }
 
 const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
+  appWorkspace: "The builder needs one web app. Use apps/app, or give the repository root a build:web script. Keep the package and its files inside the repository.",
   unsupportedToolchain: "This Vibestack version is unavailable on the build machine. Pin a supported release.",
   contractTools: "The builder could not prepare the pinned tools for local contract tests. Retry on a Linux x64 builder with access to the tool downloads.",
   staleLockfile: "The dependency lock failed validation. Check the pinned versions and archive integrity, then regenerate and commit pnpm-lock.yaml.",

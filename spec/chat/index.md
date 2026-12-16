@@ -924,6 +924,13 @@ Check that imports exist, routes and data agree, and the browser check
 uses the actual controls. The reviewer can correct files in the final
 submission. Keep working on an incomplete submission.
 Reject a build that omits the declared server even if the client compiles.
+When a web app lives under apps or packages, look there for its
+screen and browser journey as well as at the root. Keep a file's
+actual path in repair suggestions and in the resulting edit. Where
+multiple files could be the target and there is no explicit location,
+leave the choice to inspection. Never patch one app's check using an
+unrelated app's controls.
+
 Include server TypeScript modules and check JavaScript syntax even
 when no browser module imports them. A type or syntax error must
 identify the module to repair before bundling the Worker.

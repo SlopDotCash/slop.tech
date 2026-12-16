@@ -40,7 +40,7 @@ import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission, usageSink, workspaceAccess } from "../src/policies.vibe"
 import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
 import { drainArchives, githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
-import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
+import { buildRevision, packCommand, prepareWorkspace, webBuildCommand } from "../src/revision.build.vibe"
 import { customerDomains, runApplicationSchedules, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { openEvents, sendTo, sseEvents } from "./http.ts"
@@ -957,7 +957,12 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           try check(Result.isFailure(unavailable) && unavailable.failure.stage === "sandbox", "failed setup must stop before checkout")
           try same(observations.commands.slice(before).map((command) => command.env), [undefined])
           try same(observations.disposed, 3)
-          const web = try Effect.try(() => packWorkspace(prepareWorkspace, packCommand))
+          const web = try Effect.try(() => packWorkspace(prepareWorkspace, webBuildCommand, packCommand))
+          observations.artifact = web.nested.artifact
+          const books = try buildRevision(config, { ...revision, sha: web.nested.sha }, checkout)
+          try same([books.server?.mode, books.server?.database], ["worker", "CATALOG"])
+          try same(books.assets.map(asset => asset.path), ["/index.html"])
+          try check(new TextDecoder().decode(books.assets[0]?.content).includes("<h1>Reading room</h1>"), "build the selected package with its own library and Worker")
           const pinned = { ...revision, sha: web.sha }
           observations.artifact = web.artifact
           const workspace = try buildRevision(config, pinned, checkout)
