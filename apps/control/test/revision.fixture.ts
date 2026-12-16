@@ -411,7 +411,7 @@ export function checkBrowserControls(prepare: string, pack: Pack) {
 }
 
 export function checkBrowserFailures(prepare: string, pack: Pack) {
-  return withWorkspace(prepare, pack, ({ failed, requirements, cwd, dist, env }) => {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
@@ -457,6 +457,11 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
     })));
     assert.ok(!allMissing.includes("Check post "));
     assert.match(describeProbe(readProbe(allMissing), false), /^128 backend checks .*check 1 /);
+  });
+}
+
+export function checkBrowserSharing(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, shared: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
@@ -489,6 +494,11 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
+  });
+}
+
+export function checkBrowserDownloads(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements, cwd, dist, env }) => {
     rmSync(join(dist, "_worker.js"));
     rmSync(join(dist, "notify.js"));
     writeFileSync(requirements, JSON.stringify({ requirements: "Download my original", apiChecks: [
@@ -708,6 +718,7 @@ export function packWorkspace(prepare: string, build: string, pack: Pack) {
     writeFileSync(join(dist, "_worker.js"), `const posts = [];
       export default { async fetch(request, env) {
         if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+        await env.DB.prepare("CREATE TABLE IF NOT EXISTS empty_items (id INTEGER)").run();
         if (request.method === "POST") posts.push(await request.text());
         return Response.json(posts);
       } }`);

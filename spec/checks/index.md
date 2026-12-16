@@ -274,6 +274,11 @@ into the chat. Require a successful write followed by a separate read
 against the same disposable storage. Verify an actual row change in the
 application database or a stored object during the journey. Migrations
 and responses from memory alone do not count as application writes.
+Record the SQLite baseline after setup and test rows. If the connection's
+change counter does not advance, compare the saved rows against that
+baseline. A new connection may have lost the counter. Empty tables and
+unchanged fixtures are insufficient evidence. Discard the fingerprints
+with the test database.
 An explicitly read-only API must
 demonstrate two successful reads and refuse writes in the runtime.
 Run probes with the same restricted headers and response visibility as
