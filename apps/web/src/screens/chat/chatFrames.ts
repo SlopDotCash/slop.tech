@@ -16,6 +16,7 @@ import {
   type Watch,
 } from "../../frames.vibe"
 import type { SentTurn } from "../../location.ts"
+import type { Frame } from "../../shell/watches.ts"
 
 export const modelName = (tier: SurplusTier) => surplusModels[tier].name
 
@@ -190,9 +191,8 @@ export function workerTask(thread: Thread) {
   }
 }
 
-export function backendVerified(thread: Thread | undefined, head: ChecksCellFrame | undefined) {
-  if (!thread?.checksPassed || thread.checksFailed || !followsBranch(thread) ||
-      currentChecks(thread, head, undefined)?.result !== "Passed") return false
+function backendVerified(thread: Thread | undefined) {
+  if (!thread?.checksPassed || thread.checksFailed || !followsBranch(thread)) return false
   const build = thread.buildState
   const branch = `thread/${thread.id}`
   if (!build?.requirements || !build.apiChecks?.length || (build.phase !== "previewing" && build.phase !== "ready") ||
@@ -203,7 +203,7 @@ export function backendVerified(thread: Thread | undefined, head: ChecksCellFram
   return step?.status === "done" && step.checkedApi === checkedApiKey(build.sha, build.requirements, build.apiChecks)
 }
 
-export function failedOutcomes(thread: Thread | undefined) {
+function failedOutcomes(thread: Thread | undefined) {
   if (!thread || thread.merged || thread.checksPassed) return []
   const failed = thread.state === "review" ? thread.checksFailed
     : thread.state === "waiting" && (thread.need === "Question" || thread.need === "Retry")
@@ -217,6 +217,18 @@ export function failedOutcomes(thread: Thread | undefined) {
   if (!rows?.[build.failedExpectation - 1]) return []
   const positions = new Set([build.failedExpectation, ...(build.alsoMissing ?? [])])
   return rows.filter((_, index) => positions.has(index + 1))
+}
+
+export function backendStatus(thread: Thread | undefined, chat: Frame<ChatFrame>, head: Frame<ChecksCellFrame>) {
+  const fresh = chat.kind === "value" && !chat.refreshing
+  const result = fresh && head.kind === "value" && !head.refreshing
+    ? currentChecks(thread, head.value, undefined)?.result : undefined
+  const showFailure = fresh && (!followsBranch(thread) || result === "Failed")
+  return {
+    verified: result === "Passed" && backendVerified(thread),
+    failed: showFailure ? failedOutcomes(thread) : [],
+    showFailure,
+  }
 }
 
 export function planReady(thread: Thread): boolean {
