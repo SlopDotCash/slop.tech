@@ -445,6 +445,26 @@ replacement, a new story or a different structure. If the model returns
 the same plan with just spacing changes and no new outcomes, ask for a
 correction once. A repeated failure must leave the working app untouched.
 The designer still sees and approves the full resulting plan.
+When implementing a revision, show the agent what changed last, after
+the relevant source. Keep the other requirements and the exact checks
+beside it. The designer should not have to repeat a change on approval.
+
+For a shorter text limit on an existing shared form, let the agent
+select the affected input by its action, label and story. Only offer
+limits from the changed paragraph, on actions that already check success
+and invalid text. Confirm that the web page, Worker and journey agree on
+the current form. Apply the same setting in all three or none. Keep the
+other controls, sessions, checks and stored data untouched. Never change
+configuration in a custom module by guessing at its format. Use ordinary
+source edits for custom behavior, an incompatible layout or changes
+outside the range covered by the form's existing validation examples.
+
+A visible remaining count belongs by the field. People can keep typing,
+see how far over they are and correct the draft. Neither the button nor
+submitting the form by keyboard saves an oversized value. The server
+enforces the same boundary on direct writes. Count Unicode code points
+before trimming. Check that the limit itself works and one more character
+is refused in the actual page and API. Keep the other tests running.
 Do not silently drop a story or outcome to fit the limits of 32,000
 characters and 128 checks. A malformed first draft can be requested
 again once before stopping. Never put the invalid plan up for approval.
@@ -1654,6 +1674,16 @@ pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int
     (edits > 0 and unique == edits and known and chars > 0 and chars <= 32000 and
       original > 0 and original <= original + extra and original + extra <= 128)) and
   mayExtendStories(1, 1, true, 32000, 128, 0) and not(mayExtendStories(1, 1, true, 100, 128, 1))
+
+pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, current: int): bool =
+  approved and unchanged and linked and validated and maximum >= 32 and maximum < current and current <= 500
+
+pure def lawInputRevisionUsesCheckedAction(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, current: int): bool =
+  (offerInputRevision(approved, unchanged, linked, validated, maximum, current) implies
+    (approved and unchanged and linked and validated and maximum >= 32 and maximum < current and current <= 500)) and
+  offerInputRevision(true, true, true, true, 32, 500) and
+  not(offerInputRevision(true, true, true, false, 120, 500)) and
+  not(offerInputRevision(true, true, true, true, 500, 500))
 
 pure def reviewUnlinkedStories(newProduct: bool, shared: bool, reviewed: bool, missing: int): bool =
   newProduct and shared and not(reviewed) and missing > 0

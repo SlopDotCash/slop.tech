@@ -613,7 +613,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the agent alongside the current plan. Let it extend a single story
   while retaining its original behavior and all approved checks. Show
   the full revision for approval. Do not present an unchanged plan as a
-  requested update. Keep the previous preview until a new revision passes.
+  requested update. A change to a field's limit must reach the form,
+  its server and the checks for both. Keep text editable when it is over
+  the limit. Show the characters remaining or how many to remove. Keep the previous preview until a new revision passes.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
