@@ -27,25 +27,27 @@ const entryControl = `function Responses({ row, member, locked, save }: {
       setDraft(current => current === draft ? "" : current)
     }
   }
-  return <div className="grid w-full min-w-0 gap-3">
-    {actions.mark && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-      {member && <button type="button" data-mark="" aria-pressed={row.marked} className={link + " min-h-11 rounded-full border border-stone-300 px-4 aria-pressed:border-orange-800 aria-pressed:text-orange-900"}
+  const count = <strong data-count="" aria-live="polite" className="tabular-nums text-stone-950">{row.count}</strong>
+  return <div className="flex w-full min-w-0 flex-wrap items-center gap-3">
+    {actions.mark && (member ? (
+      <button type="button" data-mark="" aria-pressed={row.marked}
+        className={link + " inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border border-stone-300 px-3 aria-pressed:border-orange-800 aria-pressed:bg-orange-50 aria-pressed:text-orange-900"}
         disabled={locked || !change} onClick={() => { if (change) void save(target(change)) }}>
-        {row.marked && actions.remove ? actions.undoButton : actions.markButton}
-      </button>}
-      <span className="text-stone-600">{actions.countLabel} <strong data-count="" aria-live="polite" className="text-stone-950">{row.count}</strong></span>
-    </div>}
-    {!!row.replies.length && <ol className="grid gap-2 border-l-2 border-stone-200 pl-4">
+        <span className="min-w-0">{row.marked && actions.remove ? actions.undoButton : actions.markButton}</span>
+        <span className="sr-only">{actions.countLabel}</span>{count}
+      </button>
+    ) : <span className="text-sm text-stone-600">{actions.countLabel} {count}</span>)}
+    {!!row.replies.length && <ol className="order-first grid w-full gap-2 border-l-2 border-stone-200 pl-4">
       {row.replies.map(item => <li data-reply="" key={item.id} className="text-sm leading-6">
         <strong>{item.author}</strong> <span className="whitespace-pre-wrap">{item.text}</span>
       </li>)}
     </ol>}
-    {member && actions.reply && <form className="flex flex-wrap items-center gap-x-3 gap-y-1" onSubmit={event => {
+    {member && actions.reply && <form className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-x-2 gap-y-1" onSubmit={event => {
       event.preventDefault()
       void reply()
     }}>
-      <input data-response="" aria-label={actions.replyLabel} placeholder={actions.replyLabel} required maxLength={500}
-        className={input + " flex-1 basis-36"} value={draft} onChange={event => setDraft(event.target.value)} />
+      <input data-response="" aria-label={actions.replyLabel} placeholder={actions.replyLabel === actions.replyButton ? "Write a reply…" : actions.replyLabel} required maxLength={500}
+        className={input + " flex-1 basis-32"} value={draft} onChange={event => setDraft(event.target.value)} />
       <button data-respond="" disabled={locked || !draft.trim()} className={link + " min-h-11 px-2"}>{actions.replyButton}</button>
     </form>}
   </div>
@@ -54,14 +56,15 @@ const entryControl = `function Responses({ row, member, locked, save }: {
 `
 
 /** @throws {never} */
-export function workflowScreen(config: string, personal = false, linked = false) {
+export function workflowScreen(config: string, personal = false, linked = false, showStatus = false) {
   return `import { useEffect, useState } from "react"
 ${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
+type Target = { collection: number, id: number, claim: boolean }
 type Route = { method: string, path: string }
 type Form = Record<string, string>
 ${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
 type Change = Route & { from: string, actor: string, button: string }
-type Collection = { title: string, fields: { key: string, label: string }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
+type Collection = { title: string, initial: string, fields: { key: string, label: string }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
 const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : linked ? ", links: Actions" : ""} } = raw
 
@@ -111,6 +114,7 @@ ${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useStat
   const [busy, setBusy] = useState(true)
   const [stale, setStale] = useState(false)
   const [error, setError] = useState("")
+  const [conflict, setConflict] = useState<Target | null>(null)
 ${personal ? `  const [members, setMembers] = useState<string[]>([])
   const [savingFile, setSavingFile] = useState(false)
 ` : ""}
@@ -122,6 +126,7 @@ ${personal ? `  const [members, setMembers] = useState<string[]>([])
     setExpires(0)
     setName("")
     setDrafts({})
+    setConflict(null)
     setItems([])
 ${personal ? "    setSavingFile(false)\n" : ""}  }
 
@@ -135,7 +140,8 @@ ${personal ? "    setSavingFile(false)\n" : ""}  }
     return () => window.clearTimeout(timer)
   }, [expires])
 
-  async function read(signal?: AbortSignal, message = signal ? notice : "") {
+  async function read(signal?: AbortSignal, message = signal ? notice : "", target?: Target) {
+    setConflict(null)
     let sameSession = false
     try {
       const user = await session()
@@ -145,14 +151,17 @@ ${personal ? "    setSavingFile(false)\n" : ""}  }
       if (signal?.aborted) return
       if (tag && !sameSession) setDrafts({})
       setTag(user.tag)
+      if (user.name) setName("")
       setMember(user.name)
       setExpires(user.expires)
 ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
       setStale(false)
-      setError(message)
+      const current = target && sameSession && lists[target.collection]?.some(row => row.id === target.id)
+      if (current) setConflict(target)
+      setError(current ? "" : message)
     } catch {
       if (signal?.aborted) return
-      if (!sameSession) clear()
+      if (!sameSession && tag) clear()
       setStale(true)
       setError("Couldn’t get the latest changes. Refresh to try again.")
     } finally {
@@ -166,9 +175,10 @@ ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
     return () => controller.abort()
   }, [])
 
-  async function save(route: Route, body?: Form, index?: number) {
+  async function save(route: Route & { target?: Target }, body?: Form, index?: number) {
     if (busy || stale${personal ? " || savingFile" : ""}) return
     setBusy(true)
+    setConflict(null)
     setError("")
     if (route === plan.leave) clear()
     try {
@@ -181,7 +191,8 @@ ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
         if (route === plan.join && response.status === 409) setError("That name is taken. Try another.")
         else if (response.status === 400) setError("Check the fields and try again.")
         else if (response.status === 401 || response.status === 403 || response.status === 404 || response.status === 409) {
-          await read(undefined, response.status === 401 ? "Join again to continue." : ${linked ? 'response.status === 404 ? "That entry is missing. Choose another." : ' : ""}"This changed. You’re seeing the latest version.")
+          await read(undefined, response.status === 401 ? "Join again to continue." : ${linked ? 'response.status === 404 ? "That entry is missing. Choose another." : ' : ""}"This changed. You’re seeing the latest version.",
+            response.status === 409 ? route.target : undefined)
         } else setError("Couldn’t save. Please try again.")
         return
       }
@@ -215,7 +226,7 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
           <button className={link} disabled={${personal ? "working" : "busy"}} onClick={() => { setBusy(true); void read() }}>Refresh</button>
         </div>
       </header>
-      {!member && !busy && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
+      {!member && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
         event.preventDefault()
         if (name.trim()) void save(plan.join, { [plan.nameField]: name.trim() })
       }}>
@@ -242,11 +253,11 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
         const rows = items[i] ?? []
         return <section data-list={i} key={collection.list.path} className="mt-10">
           {collection.title !== plan.title && <h2 className="mb-4 text-xl font-semibold tracking-tight">{collection.title}</h2>}
-          {member && <form className="mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white p-5" onSubmit={event => {
+          {member && <form className={collection.fields.length === 1 ? "mb-5 flex flex-wrap items-end gap-3" : "mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white p-5"} onSubmit={event => {
             event.preventDefault()
             if (ready) void save(collection.create, Object.fromEntries(collection.fields.map(({ key }) => [key, draft[key].trim()])), i)
           }}>
-            {collection.fields.map(({ key, label }, j) => <label className="grid min-w-0 gap-2 text-sm font-semibold" key={key}>
+            {collection.fields.map(({ key, label }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
               {label}
               <input className={input} id={"field-" + i + "-" + j} required value={draft[key] ?? ""} maxLength={500}
                 onChange={event => {
@@ -254,23 +265,29 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
                   setDrafts(all => ({ ...all, [i]: { ...all[i], [key]: value } }))
                 }} />
             </label>)}
-            <button id={"save-" + i} className={button + " justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
+            <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
           {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
           <ul className="divide-y divide-stone-300 border-t border-stone-300">
             {rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-4 py-5">
               <div className="grid min-w-0 flex-1 basis-56 gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
-${linked ? "" : '                  <span data-status="" className="rounded-md bg-orange-100 px-2 py-1 text-xs font-medium text-orange-950">{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
+${linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
                   {row.assignee && <span>Assigned to <span data-assignee="">{row.assignee}</span></span>}
                 </div>
                 {collection.fields.map(({key, label}, j) => j === 0
                   ? <h3 key={key} className="text-lg font-semibold leading-snug">{row.values[key]}</h3>
                   : <p key={key} className="text-sm"><span className="text-stone-500">{label}</span> {row.values[key]}</p>)}
+                {conflict?.collection === i && conflict.id === row.id && <p role="alert" className="text-sm font-medium text-orange-900">
+                  {conflict.claim && row.assignee && row.assignee !== member
+                    ? row.assignee + " already took this."
+                    : "This changed. You’re seeing the latest version."}
+                </p>}
               </div>
               {collection.transitions.map((step, j) => allowed(step, row, member) &&
                 <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
-                  onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)) })}>{step.button}</button>)}
+                  onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
+                    target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}
 ${linked ? '              <Responses key={tag} member={member} row={row} locked={busy || stale} save={save} />\n' : ""}            </li>)}
           </ul>
         </section>

@@ -1012,6 +1012,51 @@ being typed. Clear a submitted reply after the write succeeds even
 if the next read fails. Someone viewing a missing entry should know
 what happened.
 
+Some public entries are work people take on. A person can reply or
+vote without taking the work. A member other than the author can take
+an open entry once. Show the person responsible and the state on that
+same entry. If completion is requested, say who can finish a taken
+entry, either its author or the person who took it. Keep that permission
+in the plan, the approved request and the conditional database update.
+Never accept two conflicting policies or completion without assignment.
+Use custom actions for other policies.
+
+For a new board that explicitly asks for taking and finishing work,
+review the proposed actions before offering the plan. A second story
+that also reads the list or creates a post does not check a state
+change. Require a distinct operation for each requested change. Give
+the agent the missing actions and allow it to correct the proposal.
+Treat an explicit request to reply, vote or undo a vote as a separate
+write each time. A retry is the same action. A vote never proves its
+removal. A second status on the same operation is not an extra write.
+When a plan uses custom operations, reserve a separate successful change
+for each uncovered action before counting assignment or completion.
+Only offer a standard action when requested and unambiguous. Do not
+invent a permission from a story title or turn an edited plan back
+into a new proposal. A custom action keeps its own wording and tests.
+
+Check that the author cannot take their own work, that concurrent
+volunteers produce one winner, and that a visitor, the wrong member
+or a stale request cannot finish it. Verify the state, owner and
+assignee after reload. Replies, votes and personal selections must
+survive both transitions. An entry without a workflow needs no badge.
+After a conflict, fetch the current list. If the same person can still
+see the entry, explain the change beside it. When somebody else took it,
+show their name there and remove the stale control. Clear that notice
+on refresh or another action. A missing item or changed account needs
+a message the person can see even without the original row.
+Use the product name alone for the title.
+On narrow screens keep the single-field composer and submit button
+on one line when they fit. Group a member’s vote and its count, and
+keep the total visible to a visitor. Differentiate the reply field
+from the button. Wrap longer labels instead of clipping the controls.
+Keep the visible actions on one entry distinct. A vote or its undo
+must not say that the entry was taken or finished. Have the agent
+correct ambiguous labels before writing the screen. A negative request
+can exclude several actions at once. Compile the generated screens in
+the same story tests as their services, including the initial state,
+actions with and without replies or votes, and any file controls.
+
 A generated member screen must not submit under a different account
 if another tab changes the session. Read an opaque view tag with the
 signed-in account. Send the expected tag with edits, sign-out and
@@ -1335,7 +1380,10 @@ Use the session read on initial load and after a change. Show public
 entries to guests, present the action to join and keep the author's
 controls on their own entries. Use the server for authorization. Keep
 drafts through errors, permit a retry and read saved data back. A
-slow list or session request must not prevent typing. Block a second
+slow list or session request must not prevent typing. On the first
+screen, let a visitor start typing their name while the account is
+being checked. Wait for that read before enabling Join. Keep the
+draft for a guest and drop it if a member returns. Block a second
 submission during a write and clear only the submitted draft. Preserve
 new typing when the response arrives.
 
@@ -1502,6 +1550,58 @@ pure def lawKeepEntryRelationships(active: bool, join: bool, resume: bool, list:
   entryActionsFit(true, true, true, true, true, true, false, false) and
   entryActionsFit(true, true, true, true, true, false, true, true) and
   not(entryActionsFit(true, true, true, true, true, true, false, true))
+
+pure def entryChangesFit(claim: bool, author: bool, assignee: bool): bool =
+  not(author and assignee) and ((author or assignee) implies claim)
+
+pure def lawCompletionHasOneActor(claim: bool, author: bool, assignee: bool): bool =
+  (entryChangesFit(claim, author, assignee) implies
+    ((author implies claim and not(assignee)) and (assignee implies claim and not(author)))) and
+  entryChangesFit(true, false, false) and entryChangesFit(true, true, false) and
+  entryChangesFit(true, false, true) and not(entryChangesFit(false, false, true))
+
+pure def entryChangesCovered(wantClaim: bool, wantFinish: bool, claim: bool, finish: bool, otherWrites: int): bool =
+  (claim implies wantClaim) and (finish implies wantFinish) and
+  (if (wantClaim and not(claim)) 1 else 0) + (if (wantFinish and not(finish)) 1 else 0) <= otherWrites
+
+pure def lawCheckDistinctEntryChanges(claim: bool, finish: bool, otherWrites: int): bool =
+  (entryChangesCovered(true, true, claim, finish, otherWrites) implies
+    ((claim or otherWrites > 0) and (finish or otherWrites > 0) and
+      (claim or finish or otherWrites >= 2))) and
+  entryChangesCovered(true, true, true, true, 0) and
+  entryChangesCovered(true, true, false, false, 2) and
+  not(entryChangesCovered(true, true, false, false, 1)) and
+  not(entryChangesCovered(false, false, true, false, 0))
+
+pure def showEntryConflict(sameMember: bool, present: bool, conflict: bool): bool =
+  sameMember and present and conflict
+
+pure def lawConflictBelongsToCurrentItem(sameMember: bool, present: bool, conflict: bool): bool =
+  (showEntryConflict(sameMember, present, conflict) implies (sameMember and present and conflict)) and
+  showEntryConflict(true, true, true) and not(showEntryConflict(false, true, true)) and
+  not(showEntryConflict(true, false, true))
+
+pure def entryControlsReady(buttons: int, distinct: int, misleading: bool): bool =
+  buttons > 0 and buttons == distinct and not(misleading)
+
+pure def lawIdentifyEntryControls(buttons: int, distinct: int, misleading: bool): bool =
+  (entryControlsReady(buttons, distinct, misleading) implies
+    (buttons > 0 and buttons == distinct and not(misleading))) and
+  entryControlsReady(4, 4, false) and not(entryControlsReady(4, 3, false)) and
+  not(entryControlsReady(4, 4, true))
+
+pure def coverEntryWrites(wantClaim: bool, wantFinish: bool, claim: bool, finish: bool,
+    interactions: int, addressed: int, otherWrites: int): bool =
+  addressed >= 0 and addressed <= interactions and otherWrites >= 0 and
+    entryChangesCovered(wantClaim, wantFinish, claim, finish, otherWrites - (interactions - addressed))
+
+pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWrites: int): bool =
+  (coverEntryWrites(true, true, true, false, interactions, addressed, otherWrites) implies
+    (addressed <= interactions and otherWrites > 0 and addressed + otherWrites > interactions)) and
+  coverEntryWrites(true, true, true, true, 3, 3, 0) and
+  coverEntryWrites(true, true, false, false, 3, 1, 4) and
+  not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
+  not(coverEntryWrites(false, false, false, false, 3, 1, 1))
 
 pure def bindEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
   first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered

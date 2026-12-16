@@ -627,6 +627,19 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If another tab changes accounts, discard unfinished member drafts and
   private file previews. Never submit an old draft, upload or sign-out
   request on behalf of a new account. Explain a refused change.
+  On a board where people can volunteer, show the state, author and
+  person responsible alongside the conversation. Taking and finishing
+  work each need a separate check. A successful post or list cannot
+  stand in for either change. Race two volunteers and verify who can
+  finish the work. Keep replies and votes through those changes.
+  Explain a lost race beside the updated item, with the name of the
+  person who took it. Remove the unavailable action.
+  Keep the product name, a compact post field, and each entry's
+  controls readable on a phone. Show the total with the vote action.
+  Use distinct labels for each action on an entry. Voting never takes
+  or finishes the work. Respect an explicit list of actions to omit.
+  Before showing the plan, check separately for each requested reply,
+  vote and undo. Let the agent repair a missing operation automatically.
   When people reply or vote, keep each reply with its entry. Show the
   count and the current member’s choice. Confirm that double submission
   cannot create an extra vote and that one person cannot undo another

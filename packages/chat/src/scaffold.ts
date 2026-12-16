@@ -3,7 +3,7 @@ import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, 
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
-import { checkedEntryNames, entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
+import { boardServices, checkedEntryNames, entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
 import { personalGuide } from "./personal-files.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
 import { canDescribeWorkflow, specializedGuide, workflowTool, workflowFiles, workflowGuide } from "./workflow.ts"
@@ -321,11 +321,10 @@ const ServicePlan = sections(Schema.Struct({
   ...actionFields, services: FileServices,
   apiChecks: storyChecks.annotate({ description: "Only for additional custom server behavior. Use [] for existing service actions including all their refusals." }),
 }), DataFlow.annotate({ description: "Use sharedChanges for any services. Sharing a directory or storing private files requires a backend. Only device-local products with no services use thisBrowser." }))
-const namedEntryStories = sections(Schema.Union([
-  Schema.Struct({ title: Heading, services: EntryServices }),
+const namedEntryStories = (board: Exclude<ServiceVocabulary, "files">) => sections(Schema.Union([
+  Schema.Struct({ title: Heading, services: boardServices(board) }),
   Schema.Struct({ ...actionFields, apiChecks: storyChecks }),
 ]), DataFlow.annotate({ description: "Use sharedChanges for any services. Only device-local products with no services use thisBrowser." }))
-const EntryPlan = Schema.Struct({ ...namedEntryStories.fields, ...entryNamesSchema })
 const entryInput = sections(Schema.Struct({
   title: Heading, requirements: Schema.optional(Requirements), services: Schema.optional(EntryServices), apiChecks: Schema.optional(storyChecks),
 }))
@@ -351,14 +350,21 @@ function readEntries(input: unknown) {
 }
 
 function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined): ParsedCodePlan | undefined {
-  const standard = vocabulary === "entries" ? readEntries(input) : undefined
+  const standard = typeof vocabulary === "object" ? readEntries(input) : undefined
   const draft = Option.getOrUndefined(Schema.decodeUnknownOption(ReadPlan)(standard ?? input, strict))
   if (!draft) return
   const stories = draft.sections.flatMap(section => section.stories)
-  if (stories.some(item => !item.apiChecks && (vocabulary !== "entries" || !item.services?.length))) return
-  if (!servicePlanFits(vocabulary, draft.dataFlow === "sharedChanges", stories.flatMap(item => item.services ?? []))) {
+  if (stories.some(item => !item.apiChecks && (typeof vocabulary !== "object" || !item.services?.length))) return
+  if (!servicePlanFits(vocabulary, draft.dataFlow === "sharedChanges", stories.flatMap(item => item.services ?? []),
+    stories.flatMap(item => item.apiChecks ?? []))) {
     if (!vocabulary) return
-    if (vocabulary === "entries") return { kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark. For other behavior give custom apiChecks." }
+    if (typeof vocabulary === "object") return {
+      kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
+        (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
+        (vocabulary.claim ? " Taking work needs claimEntry." : "") +
+        (vocabulary.completion === "none" ? "" : " For completion use the offered action matching who may finish. A read or new post cannot prove a change.") +
+        " For other behavior give distinct custom apiChecks.",
+    }
     return { kind: "format", diagnostic: "Check the service choices. Any service needs dataFlow sharedChanges. A personal file needs both saveMyFile and readMyFile. Include deleteMyFile only if requested. Use empty services for a device-only app." }
   }
   const titles = new Set(stories.map(item => cleanStoryTitle(item.title).toLowerCase()))
@@ -386,7 +392,10 @@ const storyPlan = {
   description: "Describe the product in sections. Keep each action and its API checks in the same story.",
   input_schema: Schema.toJsonSchemaDocument(StoryPlan, strict).schema,
 }
-const entryPlan = { ...storyPlan, input_schema: Schema.toJsonSchemaDocument(EntryPlan, strict).schema }
+function entryPlan(board: Exclude<ServiceVocabulary, "files">) {
+  const plan = Schema.Struct({ ...namedEntryStories(board).fields, ...entryNamesSchema })
+  return { ...storyPlan, input_schema: Schema.toJsonSchemaDocument(plan, strict).schema }
+}
 const servicePlan = { ...storyPlan, input_schema: Schema.toJsonSchemaDocument(ServicePlan, strict).schema }
 const plan = {
   name: "plan",
@@ -488,7 +497,7 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
   const review = choices ? reviewChoices : confirmReview
   const submit = !committed || !repair ? build : repair === "form" ? formRepair
     : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
-  const tools = mode === "Plan" ? [byStory ? vocabulary === "entries" ? entryPlan : vocabulary ? servicePlan : storyPlan : plan, question] : phase === "start" ? [plan, write, design, build, question]
+  const tools = mode === "Plan" ? [byStory ? typeof vocabulary === "object" ? entryPlan(vocabulary) : vocabulary ? servicePlan : storyPlan : plan, question] : phase === "start" ? [plan, write, design, build, question]
     : phase === "staged" && part === "AppReview" ? [review, stage]
     : phase === "staged" ? [stage, committed && repair ? review : build]
     : committed && repair ? [stage, submit] : [stage, submit, question]
@@ -957,7 +966,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     "Choose sharedChanges when saved changes are visible to another person or browser. Choose thisBrowser only for device-local changes, serverRead for read-only services or static for fixed content. Include a successful GET for every server, a successful write and refused actions for sharedChanges.",
     "Organize the PRD into short plain-language sections. Give each user action a unique, brief story title. In requirements describe who can do it, the screen and components, exact control labels, records, transitions, ordering and failure recovery. Capture access, session creation and session recovery when needed. Keep automatic build status out of the PRD. Use Remaining work only for unsupported services and required manual verification.",
     vocabulary
-      ? "Within each story, identify all service actions. For custom actions only, use apiChecks with one entry per method, /api path and expected status. Use :id for a dynamic segment. Omit query strings. For custom actions include invalid input, unauthenticated access, permission violations and conflicts when relevant. Preserve requested permissions and avoid optional extras. " + (vocabulary === "entries" ? entriesGuide : servicesGuide)
+      ? "Within each story, identify all service actions. For custom actions only, use apiChecks with one entry per method, /api path and expected status. Use :id for a dynamic segment. Omit query strings. For custom actions include invalid input, unauthenticated access, permission violations and conflicts when relevant. Preserve requested permissions and avoid optional extras. " + (typeof vocabulary === "object" ? entriesGuide(vocabulary) : servicesGuide)
       : "Within each story, attach the apiChecks for its key successes and refusals. Use one entry per method, /api path and expected status. Use :id for a dynamic segment. Omit query strings. Include invalid input, unauthenticated access, permission violations and conflicts when relevant. Check each restriction from the original request. Test both the rightful user and another visitor. Use [] only for stories without server actions. Preserve requested permissions and avoid optional extras.",
   ].join(" ")
   const source = allShown && (committed || phase === "staged")

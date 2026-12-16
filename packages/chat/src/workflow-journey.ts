@@ -76,6 +76,7 @@ const entryBrowserChecks = `      await fitsPhone()
         const state = async (browser, count, pressed) => {
           await row(browser).locator("[data-mark][aria-pressed='" + pressed + "']").waitFor()
           assert.equal(await row(browser).locator("[data-count]").textContent(), String(count))
+          assert.equal(await choice(browser).locator("[data-count]").textContent(), String(count))
         }
         await state(visitor, 0, false)
         await choice(visitor).click()
@@ -179,6 +180,39 @@ const fileBrowserChecks = `  if (plan.file.directory) {
     await page.reload()
     await empty(page)
   }
+`
+
+const firstVisit = `  async function join(page, name) {
+    await page.locator("#join").fill(name)
+    await finishJoining(page, name)
+  }
+  async function finishJoining(page, name) {
+    await page.locator("#join-button").click()
+    await page.locator("[data-account]").waitFor()
+    assert.equal(await page.locator("[data-account]").textContent(), name)
+  }
+  const page = site.page
+  const visiting = url => url.pathname === plan.session.path
+  const firstRead = Promise.withResolvers()
+  const holdSession = async route => {
+    await firstRead.promise
+    return route.fallback()
+  }
+  await page.route(visiting, holdSession)
+  try {
+    await Promise.all([page.waitForRequest(r => visiting(new URL(r.url()))), page.reload()])
+    await page.locator("#join").fill("Ari")
+    assert.ok(await page.locator("#join-button").isDisabled())
+  } finally {
+    firstRead.resolve()
+  }
+  await page.locator("#join-button:enabled").waitFor()
+  await page.unroute(visiting, holdSession)
+  assert.equal(await page.locator("#join").inputValue(), "Ari")
+  await finishJoining(page, "Ari")
+  await page.reload()
+  await page.locator("[data-account]").waitFor()
+  assert.equal(await page.locator("[data-account]").textContent(), "Ari")
 `
 
 /** @throws {never} */
@@ -296,18 +330,7 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
     assert.equal((await (await expect(visitors[0].client, plan.session, 200)).json()).name, "Max")
   }
 
-  async function join(page, name) {
-    await page.locator("#join").fill(name)
-    await page.locator("#join-button").click()
-    await page.locator("[data-account]").waitFor()
-    assert.equal(await page.locator("[data-account]").textContent(), name)
-  }
-  const page = site.page
-  await join(page, "Ari")
-  await page.reload()
-  await page.locator("[data-account]").waitFor()
-  assert.equal(await page.locator("[data-account]").textContent(), "Ari")
-  const visitor = await site.open()
+${firstVisit}  const visitor = await site.open()
 ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
   const fitsPhone = async () => assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 ` : ""}  for (const [i, collection] of plan.collections.entries()) {
@@ -324,7 +347,7 @@ ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
       await visitor.reload()
       await row(visitor).waitFor()
       assert.equal(await row(visitor).locator("[data-owner]").textContent(), "Ari")
-${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
+${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)\n      if (collection.transitions.length) assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
       if (!i && !n) {
         assert.equal(await row(visitor).getByRole("button").count(), 0)
         await join(visitor, "Rue")
@@ -337,20 +360,46 @@ ${linked ? entryBrowserChecks : ""}      let assigned = false
         const control = browser => row(browser).locator("[data-step='" + index + "']")
         assert.equal(await control(other).count(), 0)
         assert.equal(await control(actor).textContent(), step.button)
-        await control(actor).click()
+${linked ? `        const delayed = step.actor === "claim" ? await site.open() : null
+        if (delayed) {
+          await delayed.setViewportSize({ width: 320, height: 720 })
+          await join(delayed, "Noor")
+          await control(delayed).waitFor()
+        }
+` : ""}        await control(actor).click()
         await row(actor).locator("[data-status]").filter({hasText: step.to}).waitFor()
         await control(actor).waitFor({state: "detached"})
-        await other.reload()
+${linked ? `        if (delayed) {
+          await control(delayed).click()
+          const notice = row(delayed).getByRole("alert")
+          await notice.waitFor()
+          assert.equal(await notice.textContent(), "Rue already took this.")
+          assert.equal(await row(delayed).locator("[data-assignee]").textContent(), "Rue")
+          assert.equal(await control(delayed).count(), 0)
+          assert.ok(await delayed.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+          await delayed.getByRole("button", { name: "Refresh", exact: true }).click()
+          await notice.waitFor({state: "detached"})
+          await delayed.close()
+        }
+` : ""}        await other.reload()
         await row(other).waitFor()
         assert.equal(await row(other).locator("[data-status]").textContent(), step.to)
         assert.equal(await row(other).locator("[data-owner]").textContent(), "Ari")
         assigned ||= step.actor === "claim"
         if (assigned) assert.equal(await row(other).locator("[data-assignee]").textContent(), "Rue")
-        seen.add(index)
+${linked ? `        for (const view of [actor, other]) {
+          if (reply) assert.equal(await row(view).locator("[data-reply] span").textContent(), "Welcome aboard")
+          if (mark) {
+            assert.equal(await row(view).locator("[data-count]").textContent(), remove ? "1" : "2")
+            assert.equal(await row(view).locator("[data-mark]").getAttribute("aria-pressed"), String(view === page || !remove))
+          }
+        }
+        await fitsPhone()
+` : ""}        seen.add(index)
       }
       await page.reload()
       await row(page).waitFor()
-${linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
+${linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")\n      if (path.length) assert.equal(await row(page).locator("[data-status]").textContent(), collection.transitions[path.at(-1)].to)' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
     }
   }
 ${personal ? fileBrowserChecks : ""}  if (plan.leave) {
