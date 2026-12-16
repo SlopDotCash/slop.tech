@@ -926,6 +926,15 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   readonly runAction: ReturnType<typeof createChatActions>["runAction"]
 }) {
   const { active, projectId, projectLive, source, checks, checkFrame, revision, branchChanged, preview, failure, working, progress, buildSteps, canBuild, canMerge, go, release } = workspace
+  const original = !source && !active.buildState?.sha && canBuild && workspace.projectActive && !workspace.stale
+    ? projectLive?.importRevision : undefined
+  const originalFrame = useFrame(where.runtime, revisionChecks(where.org, projectId, original), "missing")
+  const originalChecks = resolveChecks(original && currentChecks(undefined, valueOf(originalFrame), original))
+  const originalStatus = originalChecks.result === "Passed" ? "Original version passed checks"
+    : originalChecks.result === "Failed" ? "Original version failed checks"
+    : originalChecks.result === "Cancelled" ? "Checks cancelled for the original version"
+    : originalChecks.result === "Running" ? "Checking the original version"
+    : originalFrame.kind === "failed" && originalFrame.trouble !== "missing" ? "Original checks unavailable" : "Waiting for the original checks"
   const managed = active.workerGoal !== undefined
   const reviewingPlan = !branchChanged && planReady(active)
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
@@ -978,7 +987,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     <section className="mx-auto w-full max-w-2xl">
       <div className="flex min-w-0 flex-col gap-5">
         <div role="status" aria-live="polite" className="space-y-2">
-          <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
+          <h2 className="break-words text-3xl font-bold tracking-tight">{status}</h2>
           {projectLive?.importRepo && !workspace.preparing ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
         </div>
         {branchChanged ? revision && <p>Showing the latest Git push, <code>{revision.slice(0, 12)}</code>. Chat is reviewing a different commit.</p> : context}
@@ -991,6 +1000,13 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
         {progress && !workspace.preparing && !branchChanged ? <StepList steps={buildSteps} /> : null}
         <CheckResults checks={checks} />
+        {original ? (
+          <div className="space-y-2 border-t pt-4 text-sm">
+            <p role="status">{originalStatus}</p>
+            {originalChecks.failedStage ? <p>{originalChecks.stages.find(stage => stage.state === "fail")?.log || originalChecks.failedStage}</p> : null}
+            <CheckResults checks={originalChecks} />
+          </div>
+        ) : null}
         {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}
         {!setup && checks.failedStage ? <p>{failed?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
