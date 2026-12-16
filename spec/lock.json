@@ -399,7 +399,7 @@
         "83c0232649b1"
       ],
       "Story: Close the organization / Only an Owner closes or restores the organization": [
-        "e778f42516c4",
+        "7f654c0d146b",
         "44c5b24847af",
         "0311e6b2fed5"
       ],
@@ -409,7 +409,7 @@
         "f6a40a4cd519"
       ],
       "Story: Close the organization / A closed organization is purged after 30 days, with a final invoice and its paid balance refunded": [
-        "1f9a3a769820",
+        "5977e2cb37a6",
         "491909ea0beb",
         "f6a40a4cd519"
       ],
@@ -497,7 +497,7 @@
       ],
       "Story: Wire and tool bindings for identity / Identity declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "ad12b094dc9c",
+        "fb5f7a5354a4",
         "678a048cc563"
       ]
     },
@@ -2436,7 +2436,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "9e2b47e0a87f",
+        "26fe0a5b6192",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "76b2b730db37"
+        "72a24b578660"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
@@ -3162,8 +3162,8 @@
         "f952071a65bb"
       ],
       "Story: Keep my work mine / Closing the organization deletes each of its projects at once, and each is kept 30 days as any deleted project is": [
-        "21e7ede04fe8",
-        "e844a106ce2f",
+        "89d628071bf8",
+        "5142032e4865",
         "efb33f90f2bd"
       ],
       "Story: Keep my work mine / VibeCloud deletes a project whose production stayed stopped for an empty wallet for 30 days, and keeps it 30 days as any deleted project": [
@@ -3172,29 +3172,29 @@
         "efb33f90f2bd"
       ],
       "Story: Keep my work mine / A deleted project's repository, data and mirror setting are kept for 30 days, unchanged until the purge": [
-        "e9c41e2888b2",
-        "100a3fe29009",
-        "9baa2856be02"
+        "f7e4095c5e02",
+        "60644d8b4c99",
+        "3877db774550"
       ],
       "Story: Keep my work mine / An Owner or an Admin restores a deleted project within 30 days, and it comes back whole": [
         "7c930ac7d1f0",
         "1fb9670d8d24",
-        "e8daa0ea6a5f"
+        "3877db774550"
       ],
       "Story: Keep my work mine / Restoring the organization restores each project its closing deleted, whole, and no other": [
         "ac24136ee1e5",
         "ec590ec1a5c4",
-        "fba356a73093"
+        "3918cd88c852"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, and a purged project is gone for ever": [
         "19c1d267088e",
-        "e062c61c4255",
-        "4d6cab22b298"
+        "b0548468dcc9",
+        "3877db774550"
       ],
       "Story: Keep my work mine / A deleted project can come back with its mirror, and one left alone after an export is purged": [
         "e3b0c44298fc",
         "2c25b833696a",
-        "e789749704d9"
+        "858bf19b2d63"
       ],
       "Story: Keep my work mine / A project VibeCloud deleted for an empty wallet can be restored, and waits for a top-up to serve again": [
         "e3b0c44298fc",
@@ -3206,7 +3206,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "2cd38f9a4a1d",
+        "c4a34020c2ec",
         "678a048cc563"
       ]
     },
