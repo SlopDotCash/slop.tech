@@ -446,6 +446,13 @@ For the first write of each missing part, the agent can give the source
 directly. Place it at the Worker, page or journey entry point. With the
 first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
+When the first Worker writes to D1 but supplies no migration, ask the
+builder for the missing schema before proceeding to the interface. Keep
+the submitted Worker. Let it finish any named modules first. Look for
+a write prepared on env.DB using a literal SQL statement or a local
+constant. Skip this request if the server already creates its tables,
+the app has a migration, or the change is to an existing project.
+The running app must still pass its data checks.
 For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
 module also works on its own. If that source already starts with the
@@ -946,12 +953,12 @@ pure def lawClosingNeedsMatchedSource(code: str, sourceMatches: bool, locations:
   mayOfferClosing(code, sourceMatches, locations) implies
     (sourceMatches and code == "TS1005" and locations >= 1 and locations <= 4)
 
-pure def closingAnchor(nonblank: bool, unique: bool, length: int): bool =
-  nonblank and unique and length >= 1 and length <= 2048
+pure def closingAnchor(nonblank: bool, unique: bool, characters: int): bool =
+  nonblank and unique and characters >= 1 and characters <= 2048
 
-pure def lawClosingAnchor(nonblank: bool, unique: bool, length: int): bool =
-  (closingAnchor(nonblank, unique, length) implies
-    (nonblank and unique and length >= 1 and length <= 2048)) and
+pure def lawClosingAnchor(nonblank: bool, unique: bool, characters: int): bool =
+  (closingAnchor(nonblank, unique, characters) implies
+    (nonblank and unique and characters >= 1 and characters <= 2048)) and
   closingAnchor(true, true, 2048) and not(closingAnchor(true, true, 2049))
 
 pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
@@ -1099,6 +1106,15 @@ pure def lawEntryOnlyForMissingPart(part: ApplicationPart, continuing: bool, sta
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
     (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
+
+pure def needsInitialSchema(part: ApplicationPart, pending: bool, writesD1: bool, supplied: bool): bool =
+  part == AppBackend and not(pending) and writesD1 and not(supplied)
+
+pure def lawStageSchemaBeforeInterface(part: ApplicationPart, pending: bool, writesD1: bool, supplied: bool): bool =
+  (needsInitialSchema(part, pending, writesD1, supplied) implies
+    (part == AppBackend and not(pending) and writesD1 and not(supplied))) and
+  needsInitialSchema(AppBackend, false, true, false) and
+  not(needsInitialSchema(AppBackend, false, true, true))
 
 pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
   if (pending) writing else nextPart

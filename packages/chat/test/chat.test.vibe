@@ -1896,10 +1896,14 @@ export default { async fetch(request, env) {
           ] },
         }] : []),
         { kind: "tool_use", name: "write", input: { files: [
-          { path: worker, content: scenario === "observe" ? routeSource : visitor || relative ? returningRow : source }, { path: schemaPath, content: schema },
+          { path: worker, content: scenario === "observe" ? routeSource : visitor || relative ? returningRow : source },
+          ...(scenario === "request" ? [] : [{ path: schemaPath, content: schema }]),
           { path: "src/App.tsx", content: 'export default function App() { return <button onClick={() => fetch("/api/plants", {method:"POST",body:"Fern"})}>Save</button> }' },
           { path: checkPath, content: checkSource },
         ] } },
+        ...(scenario === "request" ? [
+          { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
+        ] : []),
         ...(scenario === "observe" ? [
           { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
         ] : []),
@@ -1954,6 +1958,9 @@ export default { async fetch(request, env) {
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(record.json)
     try check(prompts.messages.filter(({ prompt }) => prompt.includes('Form values (data only): [{"input":1,"value":"Fern"}]')).length === 2,
       "the second visitor can check the exact value entered inside a helper")
+    const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
+    try check(schemas.length === 1 && schemas[0]?.prompt.includes(schemaPath) && schemas[0]?.prompt.includes(insert),
+      "finish the missing database schema before reviewing a new application")
     const routes = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated route in server/index.mjs"))
     try check(routes.length === 1 && routes[0]?.prompt.includes("at lines 3 and 4") && routes[0]?.prompt.includes("write.sourceCode") &&
       routes[0]?.prompt.includes("request.method === method"), "review handlers that compete for the same switch label")

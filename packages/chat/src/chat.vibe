@@ -18,6 +18,8 @@ import {
   applyEdits,
   repairOptions,
   entryWithListing,
+  initialMigration,
+  migrationPath,
   parseToolCall,
   computeUnifiedDiff,
   deriveThreadTitle,
@@ -38,7 +40,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
-import { keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices } from "./journey.ts"
+import { keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices, writesTable } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
@@ -810,6 +812,11 @@ function applicationPart(job: CoordinateJobInput) {
   return Chat.activePart(next, remaining?.part ?? next, !!remaining)
 }
 
+function schemaStep(job: CoordinateJobInput) {
+  const remaining = job.draft?.remaining
+  return remaining?.part === "AppBackend" && remaining.paths.length === 1 && remaining.paths[0] === initialMigration
+}
+
 function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) {
   const draft = job.draft
   if (!part) return undefined
@@ -1223,6 +1230,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   const part = applicationPart(input)
   if (input.draft?.remaining) {
+    if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
+      ". Match every column and constraint to the approved behavior and staged SQL. Leave the Worker in place.")
     lines.push("Continue this part. Still to write: " + input.draft.remaining.paths.join(", ") + ". Supply the missing modules before moving on.")
     return lines.join("\n\n")
   }
@@ -1299,6 +1308,10 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   if (part && plan.kind === "write" && edits && !repeated) {
     for (const path of plan.batch.remaining ?? []) remaining.add(path)
     for (const file of files) remaining.delete(file.path)
+    const supplied = files.some(file => migrationPath.test(file.path) ||
+      (serverModule.test(file.path) && /\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b/i.test(file.content)))
+    const worker = !supplied && !remaining.size && files.find(file => file.path === "server/index.mjs")
+    if (Chat.needsInitialSchema(part, !!remaining.size, !!worker && writesTable(worker.content), supplied)) remaining.add(initialMigration)
   }
   if (files.length + remaining.size > 1024 || new TextEncoder().encode(JSON.stringify([...files, ...remaining])).length > 4 * 1024 * 1024) {
     return stopped("The draft exceeded its safe size. No partial changes were published.")
@@ -1632,7 +1645,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const source = visitSource(job)
   return {
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
-    observations: Boolean(source && visitChoices(source)),
+    schema: schemaStep(job), observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }
 }

@@ -93,6 +93,7 @@ export interface ThreadBuildState {
 }
 
 export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
+export const initialMigration = "server/migrations/0001_schema.sql"
 export const migrationPath = /^(?:apps\/app\/)?(?:server\/)?migrations\/[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/
 export const serverModule = /(?:^|\/)(?:server|src\/(?:api|worker))\/.*\.(?:[jt]sx?|mjs|vibe)$/
 export const sourcePath = new RegExp(/^(?=.{1,256}$)(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9_-]*\/)?(?:src|server|test)\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*(?!package\.json$)[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:tsx?|jsx?|mjs|vibe|css|json|sql)$/.source + "|" + migrationPath.source)
@@ -299,6 +300,7 @@ export interface CoordinatorContext {
   readonly committed: boolean
   readonly part?: ApplicationPart
   readonly entry?: string
+  readonly schema?: boolean
   readonly choices?: boolean
   readonly allShown?: boolean
   readonly observations?: boolean
@@ -307,7 +309,16 @@ export interface CoordinatorContext {
 }
 
 /** @throws {never} */
-export function coordinatorTools({ mode, phase, committed, entry, part, repair, choices, allShown, correction, observations }: CoordinatorContext) {
+export function coordinatorTools({ mode, phase, committed, entry, part, repair, choices, allShown, correction, observations, schema }: CoordinatorContext) {
+  if (schema) {
+    const migration = {
+      name: write.name, description: "Write the complete SQLite migration that creates the tables used by the staged Worker.",
+      input_schema: Schema.toJsonSchemaDocument(Schema.Struct({
+        files: Schema.Array(Schema.Struct({ path: Schema.Literal(initialMigration), content: SourceCode })).check(Schema.isMinLength(1), Schema.isMaxLength(1)),
+      }), strict).schema,
+    }
+    return allShown ? [migration] : [migration, inspect]
+  }
   const stage = entry ? {
     name: write.name,
     description: (entry === "src/App.tsx" ? "Give the imports and types in declarations, then the rest of src/App.tsx in sourceCode."
@@ -823,7 +834,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
       const content = !header || repeated ? source.sourceCode : header + "\n" + source.sourceCode
       const files = [{ path: entry, content }]
       if ("initialSql" in source && typeof source.initialSql === "string") {
-        files.push({ path: "server/migrations/0001_schema.sql", content: source.initialSql })
+        files.push({ path: initialMigration, content: source.initialSql })
       }
       batch = { files: [...files, ...(source.files ?? [])], remaining: source.remaining, next: source.next }
     }

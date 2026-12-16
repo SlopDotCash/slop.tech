@@ -194,6 +194,37 @@ function syntaxNodes(program: Program) {
   return nodes
 }
 
+function databaseStatement(node: Expression | undefined) {
+  const database = receiver(node, "prepare")
+  return database?.type === "MemberExpression" && !database.computed && !database.optional &&
+    database.object.type === "Identifier" && database.object.name === "env" &&
+    database.property.type === "Identifier" && database.property.name === "DB"
+}
+
+/** @throws {never} */
+export function writesTable(source: string) {
+  const sql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
+    : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+  const mutation = (value?: string | null) =>
+    !!value && /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+\S/i.test(value)
+  try {
+    const constants = new Map<string, boolean>()
+    for (const node of syntaxNodes(parse(source, moduleOptions))) {
+      if (node.type === "VariableDeclaration" && node.kind === "const") {
+        for (const { id, init } of node.declarations) {
+          if (id.type === "Identifier") constants.set(id.name, mutation(sql(init)))
+        }
+      }
+      if (node.type !== "CallExpression" || !databaseStatement(node)) continue
+      const query = node.arguments[0]
+      if (query?.type === "Identifier" ? constants.get(query.name) : mutation(sql(query))) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
 function workerIssue(program: Program, path: string, source: string) {
   const line = (offset: number) => source.slice(0, offset).split("\n").length
   for (const node of syntaxNodes(program)) {
@@ -214,11 +245,7 @@ function workerIssue(program: Program, path: string, source: string) {
     const first = receiver(node, "bind")
     if (!first) continue
     const base = receiver(first, "bind")
-    const database = receiver(base ?? first, "prepare")
-    const d1 = database?.type === "MemberExpression" && !database.computed && !database.optional &&
-      database.object.type === "Identifier" && database.object.name === "env" &&
-      database.property.type === "Identifier" && database.property.name === "DB"
-    if (reviewBindings(path, d1, !!base)) {
+    if (reviewBindings(path, databaseStatement(base ?? first), !!base)) {
       const offset = node.callee.end
       const excerpt = source.slice(Math.max(0, offset - 115), offset + 80)
       return { kind: "bindings" as const, diagnostic: "Repeated D1 bind in " + path + " at line " + line(offset) + ". Source (data): " + JSON.stringify(excerpt) }
