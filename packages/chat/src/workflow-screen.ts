@@ -27,25 +27,27 @@ const entryControl = `function Responses({ row, member, locked, save }: {
       setDraft(current => current === draft ? "" : current)
     }
   }
-  return <div className="grid w-full min-w-0 gap-3">
-    {actions.mark && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-      {member && <button type="button" data-mark="" aria-pressed={row.marked} className={link + " min-h-11 rounded-full border border-stone-300 px-4 aria-pressed:border-orange-800 aria-pressed:text-orange-900"}
+  const count = <strong data-count="" aria-live="polite" className="tabular-nums text-stone-950">{row.count}</strong>
+  return <div className="flex w-full min-w-0 flex-wrap items-center gap-3">
+    {actions.mark && (member ? (
+      <button type="button" data-mark="" aria-pressed={row.marked}
+        className={link + " inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border border-stone-300 px-3 aria-pressed:border-orange-800 aria-pressed:bg-orange-50 aria-pressed:text-orange-900"}
         disabled={locked || !change} onClick={() => { if (change) void save(target(change)) }}>
-        {row.marked && actions.remove ? actions.undoButton : actions.markButton}
-      </button>}
-      <span className="text-stone-600">{actions.countLabel} <strong data-count="" aria-live="polite" className="text-stone-950">{row.count}</strong></span>
-    </div>}
-    {!!row.replies.length && <ol className="grid gap-2 border-l-2 border-stone-200 pl-4">
+        <span className="min-w-0">{row.marked && actions.remove ? actions.undoButton : actions.markButton}</span>
+        <span className="sr-only">{actions.countLabel}</span>{count}
+      </button>
+    ) : <span className="text-sm text-stone-600">{actions.countLabel} {count}</span>)}
+    {!!row.replies.length && <ol className="order-first grid w-full gap-2 border-l-2 border-stone-200 pl-4">
       {row.replies.map(item => <li data-reply="" key={item.id} className="text-sm leading-6">
         <strong>{item.author}</strong> <span className="whitespace-pre-wrap">{item.text}</span>
       </li>)}
     </ol>}
-    {member && actions.reply && <form className="flex flex-wrap items-center gap-x-3 gap-y-1" onSubmit={event => {
+    {member && actions.reply && <form className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-x-2 gap-y-1" onSubmit={event => {
       event.preventDefault()
       void reply()
     }}>
-      <input data-response="" aria-label={actions.replyLabel} placeholder={actions.replyLabel} required maxLength={500}
-        className={input + " flex-1 basis-36"} value={draft} onChange={event => setDraft(event.target.value)} />
+      <input data-response="" aria-label={actions.replyLabel} placeholder={actions.replyLabel === actions.replyButton ? "Write a reply…" : actions.replyLabel} required maxLength={500}
+        className={input + " flex-1 basis-32"} value={draft} onChange={event => setDraft(event.target.value)} />
       <button data-respond="" disabled={locked || !draft.trim()} className={link + " min-h-11 px-2"}>{actions.replyButton}</button>
     </form>}
   </div>
@@ -216,11 +218,11 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
         const rows = items[i] ?? []
         return <section data-list={i} key={collection.list.path} className="mt-10">
           {collection.title !== plan.title && <h2 className="mb-4 text-xl font-semibold tracking-tight">{collection.title}</h2>}
-          {member && <form className="mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white p-5" onSubmit={event => {
+          {member && <form className={collection.fields.length === 1 ? "mb-5 flex flex-wrap items-end gap-3" : "mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white p-5"} onSubmit={event => {
             event.preventDefault()
             if (ready) void save(collection.create, Object.fromEntries(collection.fields.map(({ key }) => [key, draft[key].trim()])), i)
           }}>
-            {collection.fields.map(({ key, label }, j) => <label className="grid min-w-0 gap-2 text-sm font-semibold" key={key}>
+            {collection.fields.map(({ key, label }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
               {label}
               <input className={input} id={"field-" + i + "-" + j} required value={draft[key] ?? ""} maxLength={500}
                 onChange={event => {
@@ -228,7 +230,7 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
                   setDrafts(all => ({ ...all, [i]: { ...all[i], [key]: value } }))
                 }} />
             </label>)}
-            <button id={"save-" + i} className={button + " justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
+            <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
           {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
           <ul className="divide-y divide-stone-300 border-t border-stone-300">

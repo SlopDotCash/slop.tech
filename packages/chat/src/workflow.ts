@@ -50,11 +50,12 @@ function linkedActions(batch: SessionBatch) {
 
 function entryLabels(actions: EntryActions) {
   const fields: Record<string, typeof label> = {
-    title: label, nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
+    title: label.annotate({ description: "Just the product name. Omit instructions such as Build or Create." }),
+    nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
     ...(actions.leave ? { leaveButton: label.annotate({ description: "Explicit session action such as Sign out. Never use Leave or Exit alone." }) } : {}),
     ...(actions.claim ? { claimButton: label.annotate({ description: "Action to take an open item." }) } : {}),
     ...(actions.completion ? { completeButton: label.annotate({ description: "Action to mark a taken item done." }) } : {}),
-    ...(actions.reply ? { replyLabel: label, replyButton: label } : {}),
+    ...(actions.reply ? { replyLabel: label.annotate({ description: "Short invitation, such as Write a reply." }), replyButton: label } : {}),
     ...(actions.mark ? { markButton: label.annotate({ description: "Personal vote or reaction, such as Vote or Like. Never a status change." }), countLabel: label.annotate({ description: "Short name for the total, such as Likes or Votes." }) } : {}),
     ...(actions.remove ? { undoButton: label.annotate({ description: "Withdraw my reaction, such as Remove vote or Unlike." }) } : {}),
   }
@@ -131,7 +132,7 @@ function fileForm(batch: SessionBatch, input: unknown) {
 
 /** @throws {never} */
 export function specializedGuide(batch: SessionBatch) {
-  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
+  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Use the app name alone as the title. Leave out the instruction to build it. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
   const file = fileBindings(batch)
   if (!file) return ""
   if (directoryActions(batch)) return "Use workflow to implement this member directory and personal file in full. The approved methods, database, sign-in, storage and checks are already bound. Return only visible titles and short button labels in plain language. Do not put code or URLs in the labels. Use write only for different requirements.\n"

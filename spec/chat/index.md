@@ -1043,6 +1043,11 @@ see the entry, explain the change beside it. When somebody else took it,
 show their name there and remove the stale control. Clear that notice
 on refresh or another action. A missing item or changed account needs
 a message the person can see even without the original row.
+Use the product name alone for the title.
+On narrow screens keep the single-field composer and submit button
+on one line when they fit. Group a member’s vote and its count, and
+keep the total visible to a visitor. Differentiate the reply field
+from the button. Wrap longer labels instead of clipping the controls.
 Keep the visible actions on one entry distinct. A vote or its undo
 must not say that the entry was taken or finished. Have the agent
 correct ambiguous labels before writing the screen. A negative request

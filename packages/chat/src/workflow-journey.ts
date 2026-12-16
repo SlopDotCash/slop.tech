@@ -76,6 +76,7 @@ const entryBrowserChecks = `      await fitsPhone()
         const state = async (browser, count, pressed) => {
           await row(browser).locator("[data-mark][aria-pressed='" + pressed + "']").waitFor()
           assert.equal(await row(browser).locator("[data-count]").textContent(), String(count))
+          assert.equal(await choice(browser).locator("[data-count]").textContent(), String(count))
         }
         await state(visitor, 0, false)
         await choice(visitor).click()
