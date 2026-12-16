@@ -110,16 +110,17 @@ When the swarm merges or ends a task, the pool lets its container go and the
 container is deleted. A container that could not be made, or that the
 machines' provider lost, is let go the same way and its task is started
 again in a new one, as [Goals and swarm](../swarm/index.md#a-task-that-fails-is-repaired-at-most-twice-and-a-third-failure-fails-the-goal)
-says.
+says. Only release and loss can remove a held container. Filtering the
+list is an internal operation shared by those two steps.
 
 ```quint
-pure def without(p: Pool, container: str): Pool = { ...p, held: p.held.select(h => h.container != container) }
+pure def without(container: str, p: Pool): Pool = { ...p, held: p.held.select(h => h.container != container) }
 
 pure def canLetGo(p: Pool, container: str): bool = holds(p, container)
-pure def letGo(p: Pool, container: str): Pool = without(p, container)
+pure def letGo(p: Pool, container: str): Pool = without(container, p)
 
 pure def canLoseTask(p: Pool, container: str): bool = holds(p, container)
-pure def loseTask(p: Pool, container: str): Pool = without(p, container)
+pure def loseTask(p: Pool, container: str): Pool = without(container, p)
 ```
 
 ### Only a started task holds a container
@@ -165,9 +166,10 @@ pure def sometimesStartedWarm(p: Pool): bool = p.startedWarm
 ### Time passing counts how long the project has been quiet and the spare has waited
 
 Both stop at the idle limit, and nothing waits when there is no spare.
+Zero seconds is refused and leaves both clocks unchanged.
 
 ```quint
-pure val secondsValues = Set(1, 240, 600)
+pure val secondsValues = Set(0, 1, 240, 600)
 
 pure def canElapse(p: Pool, seconds: int): bool = seconds > 0
 
