@@ -1,21 +1,21 @@
 // spec/containers/pool.md, "Only a started task holds a container"; spec/containers/pool.md, "A task's container is let go once its task is merged or ended"
 lemma WithoutFilters(p: Pool, container: string)
-  ensures without(p, container).held == ProofLib.Filter((h: Held) => (h.container != container), p.held)
+  ensures without(container, p).held == ProofLib.Filter((h: Held) => (h.container != container), p.held)
 {
 }
 
 lemma without_ensures(p: Pool, container: string)
-  ensures (inv(p) ==> alwaysAtMostOneSpare(without(p, container)))
-  ensures (inv(p) ==> alwaysHeldContainersAreNamed(without(p, container)))
-  ensures (inv(p) ==> alwaysWaitsWithinLimits(without(p, container)))
-  ensures (inv(p) ==> alwaysSpareYoungerThanQuiet(without(p, container)))
-  ensures (inv(p) ==> alwaysStoppedKeepsNoSpare(without(p, container)))
-  ensures (inv(p) ==> stepEachSpareIsGivenOnce(p, "without", without(p, container)))
-  ensures (inv(p) ==> stepSpareIsNotTakenFromAnActiveProject(p, without(p, container)))
+  ensures (inv(p) ==> alwaysAtMostOneSpare(without(container, p)))
+  ensures (inv(p) ==> alwaysHeldContainersAreNamed(without(container, p)))
+  ensures (inv(p) ==> alwaysWaitsWithinLimits(without(container, p)))
+  ensures (inv(p) ==> alwaysSpareYoungerThanQuiet(without(container, p)))
+  ensures (inv(p) ==> alwaysStoppedKeepsNoSpare(without(container, p)))
+  ensures (inv(p) ==> stepEachSpareIsGivenOnce(p, "without", without(container, p)))
+  ensures (inv(p) ==> stepSpareIsNotTakenFromAnActiveProject(p, without(container, p)))
 {
   if inv(p) {
     WithoutFilters(p, container);
-    forall h | h in without(p, container).held ensures h.container != "" {
+    forall h | h in without(container, p).held ensures h.container != "" {
       ProofLib.FilterMember((h: Held) => (h.container != container), p.held, h);
     }
   }

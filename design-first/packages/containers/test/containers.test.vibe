@@ -547,10 +547,13 @@ it.effect(`Clean up after me & Start the next task on a warm spare: box defaults
     const p2 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "warm", spare: "bx_a", generation: 0 })))
     const p3 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_b", goal: "g1", task: 1 })))
     const p4 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "startTask", container: "ctr_b", goal: "g1", task: 1 })))
+    const direct = try Effect.tryPromise(() => Promise.resolve(poolDriver.receive!("p1", { type: "without", container: "ctr_b" })))
+    const noTime = try Effect.tryPromise(() => Promise.resolve(poolDriver.receive!("p1", { type: "elapse", seconds: 0 })))
     const p5 = try Effect.tryPromise(() => Promise.resolve(poolDriver.dispatch("p1", { type: "letGo", container: "ctr_a" })))
     const observedP = try Effect.tryPromise(() => Promise.resolve(poolDriver.observe("p1")))
     try Effect.try(() => {
       assert.deepStrictEqual([p1, p2, p3, p4, p5], ["accepted", "accepted", "accepted", "refused", "accepted"])
+      assert.deepStrictEqual([direct, noTime], ["refused", "refused"])
       assert.strictEqual(observedP.startedWarm, true)
       assert.strictEqual(observedP.spares, 0)
       assert.deepStrictEqual(observedP.held, [{ container: "ctr_b", goal: "g1", task: 1, spare: "bx_a" }])

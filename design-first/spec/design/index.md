@@ -322,6 +322,19 @@ pure val atValues = Set(0, 1)
 pure val targetValues = Set(0, 1)
 ```
 
+### The person can move the second screen of a copied design to the front
+
+```quint
+pure def sometimesSecondScreenFirst(d: Design): bool =
+  shown(d).why == Edited and d.doc.screens.length() == 2 and
+  d.doc.screens.nthOr(0, noScreen).id == 2 and d.doc.screens.nthOr(1, noScreen).id == 1
+
+pure val eval_witness_sometimesSecondScreenFirst = (
+  ("seedFrom", { ...emptyDoc, screens: List({ id: 1, name: "Home", page: "p1" }, { id: 2, name: "Done", page: "p2" }) }, 5, Projects),
+  ("moveScreen", 0, 1, Person)
+)
+```
+
 ## Story: Delete an element and its story follows
 
 > As a person designing an app, I want deleting an element or a screen to take

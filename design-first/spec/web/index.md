@@ -272,6 +272,14 @@ pure def stepTheDesignNeverGoesBack(before: Web, after: Web): bool =
   before.project == after.project implies after.seq >= before.seq
 
 pure def sometimesALaterDesign(w: Web): bool = w.project != "" and w.seq >= 2
+
+pure val eval_witness_sometimesALaterDesign = (
+  ("keepPrompt", "A booking page for my yoga studio"), ("makeFromKept", "prj_1"), "madeFromKept",
+  ("showDesign", "prj_1", 1), ("switchMode", Comment), ("pick", 2), "letGo",
+  "newStory", ("rewordPurpose", "Let visitors book a class"),
+  ("startSend", "prj_1", AskingStory, 0), ("sendRefused", "prj_1"), "discardDraft",
+  ("showDesign", "prj_1", 2)
+)
 ```
 
 ### Switching mode or screen, or picking a part, starts no change
