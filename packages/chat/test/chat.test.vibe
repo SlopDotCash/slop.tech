@@ -2170,6 +2170,32 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
       const checks = [{ method: "GET", status: 200 }, { method: "POST", status: 201 }, { method: "POST", status: 400 },
         ...(claim ? [{ method: "POST", status: 409 }] : [])].map(outcome => ({ ...outcome, path: "/api/plants", story }))
       if (scenario === "readBack") checks.push({ method: "GET", status: 200, path: "/api/plants", story: "See the same plants after reloading." })
+      const withStatus = `import { useEffect, useState } from "react"
+export default function App() {
+  const [plants, setPlants] = useState<{name:string}[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  const [name, setName] = useState("")
+  async function load() {
+    try { setPlants(await (await fetch("/api/plants")).json()) }
+    catch { setError("No plants available") }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  return <main>{loading ? (<p>Reading</p>) : error ? (<p>{error}</p>) : (
+    <section>
+      <form onSubmit={async event => {
+        event.preventDefault()
+        await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
+        await load()
+      }}>
+        <input id="name" value={name} onChange={e => setName(e.target.value)} />
+        <button type="submit" disabled={loading || !name}>Save</button>
+      </form>
+      {plants.map(item => <p key={item.name}>{item.name}</p>)}
+    </section>
+  )}</main>
+}`
       const inspect = scenario === "row"
       const automatic = scenario === "observe" || scenario === "unknown"
       const visitor = automatic || scenario === "visitor" || scenario === "mixed"
@@ -2295,7 +2321,7 @@ export default function App() {
     {error && <p>{error}</p>}
     {plants.map(item => <p key={item.name}>{item.name}</p>)}
   </form>
-}` : structured ? `import { useEffect, useState } from "react"
+}` : scenario === "readBack" ? withStatus : structured ? `import { useEffect, useState } from "react"
 export default function App() {
   const [plants, setPlants] = useState<{name:string}[]>([])
   const [name, setName] = useState("")
@@ -2404,6 +2430,21 @@ export default function App() {
               checked.text.includes('lists[0].map(row => row["name"]).sort()') &&
               checked.text.includes("assert.deepEqual(submitted, [...expected].sort())"),
               "require the requested order in the browser and verify both saved values independently of API order")
+            if (scenario === "readBack") {
+              const target: CellRef = { kind: "thread", ...address }
+              const from: CellRef = { kind: "project", org: garden.org, project: garden.project }
+              const runtime = try garden.cells.at(target)
+              const runKey = state.buildState.runKey as InstanceKey
+              const reload = wireSignal(from, target, address.thread as unknown as InstanceKey, "checksResultChat", {
+                runKey, threadId: address.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+              }, 85)
+              try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Keep the form available.", edits: [1] } })
+              try runtime.command({ kind: "signal", signal: { ...reload, cause: { cell: from, area: "checks", key: runKey, seq: 85 } } })
+              try garden.cells.deliverAll()
+              const latest = (path: string) => Effect.tryPromise(() => sendHttp("GET", garden.repo + "/file?ref=" + ref + "&path=" + path, { headers: repoHeaders }))
+              try same((try latest("src/App.tsx")).text, withStatus.replace(") : (", ") : null}{ ("))
+              try same([(try latest(worker)).text, (try latest(checkPath)).text], [saved.text, checked.text])
+            }
           }
         }
         if (visitor || relative) {

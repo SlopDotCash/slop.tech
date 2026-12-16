@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -791,6 +791,57 @@ export function moduleIssue(path: string, source: string) {
     return { kind: "syntax" as const, diagnostic }
   }
   return undefined
+}
+
+/** @throws {never} */
+export function keepFormVisible(source: string, publicList: boolean): [string, string] | undefined {
+  if (!publicList || !source.includes("<form")) return
+  try {
+    const app = parseScreen(source, { sourceType: "module", plugins: ["jsx", "typescript"] }).program.body
+      .find(item => item.type === "ExportDefaultDeclaration")?.declaration
+    if (app?.type !== "FunctionDeclaration") return
+    const last = app.body.body.at(-1)
+    if (last?.type !== "ReturnStatement" || last.argument?.type !== "JSXElement") return
+    const states = new Set<string>()
+    const lists = new Set<string>()
+    for (const line of app.body.body) {
+      if (line.type !== "VariableDeclaration") continue
+      for (const { id, init } of line.declarations) {
+        if (id.type !== "ArrayPattern" || id.elements[0]?.type !== "Identifier" || init?.type !== "CallExpression" ||
+          init.callee.type !== "Identifier" || init.callee.name !== "useState") continue
+        const value = init.arguments[0]
+        if (value?.type === "BooleanLiteral") states.add(id.elements[0].name)
+        if (value?.type === "ArrayExpression" && !value.elements.length) lists.add(id.elements[0].name)
+      }
+    }
+    for (const node of last.argument.children) {
+      if (node.type !== "JSXExpressionContainer" || node.expression.type !== "ConditionalExpression") continue
+      const { test, alternate } = node.expression
+      if (test.type !== "Identifier" || !/^(?:is)?[Ll]oading$/.test(test.name) || !states.has(test.name)) continue
+      if (alternate.type === "ConditionalExpression" && (alternate.test.type !== "Identifier" ||
+          !/^(?:error|loadError)$/.test(alternate.test.name))) continue
+      const branch = alternate.type === "ConditionalExpression" ? alternate : node.expression
+      const view = branch.alternate
+      if (view.type !== "JSXElement" || view.start == null || view.end == null || branch.consequent.end == null) continue
+      const form = source.slice(view.start, view.end)
+      const submits = form.match(/<button\b[^>]*>/g)
+      if (!/<form\s/.test(form) || !/<(?:input|textarea|select)\b/.test(form) || submits?.length !== 1) continue
+      const [button] = submits
+      const guard = /\bdisabled=\{\s*(\w+)\s*(?:\}|\|\|)/.exec(button)
+      const guarded = /\btype=["']submit["']/.test(button) && guard?.[1] === test.name
+      const rows = [...form.matchAll(/\{(\w+)\.map\s*\(/g)]
+      const initialized = rows.length > 0 && rows.length === form.split(".map(").length - 1 && rows.every(row => lists.has(row[1]))
+      const boundary = source.slice(branch.consequent.end, view.start)
+      if (!/^\s*\)\s*:\s*\(\s*$/.test(boundary)) continue
+      const before = source.slice(branch.consequent.end, view.openingElement.end ?? view.start)
+      const after = before.replace(":", ": null}{")
+      if (source.indexOf(before) !== branch.consequent.end || source.lastIndexOf(before) !== branch.consequent.end) continue
+      const result = parseScreen(source.replace(before, () => after), { sourceType: "module", plugins: ["jsx", "typescript"] })
+      if (offerMountedForm(publicList, source.match(/<form\b/g)?.length ?? 0, guarded, initialized, !result.errors?.length)) return [before, after]
+    }
+  } catch {
+    return undefined
+  }
 }
 
 /** @throws {never} */

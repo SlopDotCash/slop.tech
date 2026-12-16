@@ -7,7 +7,7 @@ import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./sessio
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -781,7 +781,9 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
           /<button\s+[^>]*type="submit"[^>]*>/.test(loading[2]) && !/\bdisabled\b/.test(loading[2])) {
         propose([") : (", ") : null}{("], ['type="submit"', 'type="submit" disabled={' + loading[1] + "}"])
       } else {
-        const action = loadingAction(code)
+        const visible = keepFormVisible(code, path === "src/App.tsx" && !!claim && !claim.conflict &&
+          !files["server/session.mjs"] && !!files["server/check.mjs"]?.includes("await records(), before"))
+        const action = visible ? [visible] : loadingAction(code)
         if (action) propose(...action)
       }
     }

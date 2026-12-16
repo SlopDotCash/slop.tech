@@ -877,6 +877,13 @@ Keep the main controls on screen while a new read is pending. When
 the explorer repeatedly loses all actions on reload, start with the
 page. Preserve the request and its outcome. Make loading feedback
 local to the data and protect unsaved input from late responses.
+For a public shared list, a loading or error message can hide the whole
+form. If the form already guards submission during the read and each
+rendered list starts empty, offer to keep that form mounted beside the
+messages. Only split a parsed loading branch, with an optional error
+branch, around one form. The result must parse. Preserve the handlers,
+messages, disabled state, read and all checks. Never move an action
+out of an account or permission check.
 
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
@@ -1526,6 +1533,15 @@ pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: b
   inspectNewModule(AppBackend, "server/index.mjs", false, false) and
   inspectNewModule(AppJourney, "server/check.mjs", false, false) and
   not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
+
+pure def offerMountedForm(publicList: bool, forms: int, guarded: bool, initialized: bool, parsed: bool): bool =
+  publicList and forms == 1 and guarded and initialized and parsed
+
+pure def lawKeepGuardedForm(publicList: bool, forms: int, guarded: bool, initialized: bool, parsed: bool): bool =
+  (offerMountedForm(publicList, forms, guarded, initialized, parsed) implies
+    (publicList and forms == 1 and guarded and initialized and parsed)) and
+  offerMountedForm(true, 1, true, true, true) and not(offerMountedForm(false, 1, true, true, true)) and
+  not(offerMountedForm(true, 1, false, true, true)) and not(offerMountedForm(true, 2, true, true, true))
 
 pure def inspectNewScreen(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   part == AppInterface and path == "src/App.tsx" and not(staged) and not(retrying)
