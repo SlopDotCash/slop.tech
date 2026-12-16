@@ -915,7 +915,7 @@ function promptSource(input: CoordinateJobInput) {
     const target = step === "screen" ? screen : journey
     return visible[target] === undefined ? {} : { [target]: visible[target] }
   }
-  if (draft?.base && draft.reviewed && !draft.query && !draft.remaining) {
+  if (draft?.base && draft.reviewed && !draft.query && !draft.remaining && !input.repairs) {
     const due = new Set(draft.files.filter((_, i) => !draft.reviewed?.includes(i)).map(file => file.path))
     return Object.fromEntries(Object.entries(visible).filter(([path]) => due.has(path)))
   }
@@ -1516,13 +1516,13 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
 function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   const byPath = new Map(job.draft?.files.map(file => [file.path, file]))
   for (const edit of edits) byPath.set(edit.path, edit)
-  return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
+  return [...byPath.values()].filter(file => !job.repairs || file.content.trimEnd() !== job.previousFiles[file.path]?.trimEnd())
 }
 
 function promisedFiles(job: CoordinateJobInput, files: PreparedChanges["files"], added: readonly string[] = []) {
   const paths = new Set(job.draft?.remaining?.paths)
   for (const path of added) paths.add(path)
-  for (const file of files) if (file.content !== job.previousFiles[file.path]) paths.delete(file.path)
+  for (const file of files) if (file.content.trimEnd() !== job.previousFiles[file.path]?.trimEnd()) paths.delete(file.path)
   return paths
 }
 
@@ -1537,7 +1537,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   const candidate = edits?.length ? stageFiles(job, edits) : staged
   const retry = "The edit did not match exactly once. Inspect the file and retry using a unique excerpt."
   const repeated = plan.kind === "write" && edits !== undefined && (Chat.needsRepairEdit(Boolean(job.repairs), candidate.length > 0) ||
-    (candidate.length === staged.length && candidate.every((file, index) => file.path === staged[index]?.path && file.content === staged[index]?.content)))
+    (candidate.length === staged.length && candidate.every((file, index) => file.path === staged[index]?.path && file.content.trimEnd() === staged[index]?.content.trimEnd())))
   const files = plan.kind === "review" ? plan.files : repeated ? staged : candidate
   const reviewed = plan.kind === "review" ? plan.reviewed : draft?.reviewed?.filter(index => files[index]?.content === staged[index]?.content && files[index]?.path === staged[index]?.path)
   if ((!edits && draft?.next === retry) || (repeated && !Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!draft?.awaitingWrite))) {
@@ -2054,7 +2054,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
   const paragraphs = amendableStories(job)
   return {
-    unfinished: committed && !!job.draft?.remaining,
+    unfinished: committed && job.planBase !== undefined && !!job.draft?.remaining,
     amendable: paragraphs ? [...paragraphs.keys()] : undefined,
     control: !!job.changedStory && !job.draft && choices,
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
