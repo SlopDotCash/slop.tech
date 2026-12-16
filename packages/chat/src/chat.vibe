@@ -961,7 +961,7 @@ function offeredRepairs(job: CoordinateJobInput) {
   const focus = job.focus
   if (!job.repairs || !focus || job.draft?.files.length) return []
   const files = promptSource(job)
-  const matched = typeof focus !== "string" && "code" in focus && (focus.closing || focus.code === "TS1128")
+  const matched = typeof focus !== "string" && "code" in focus
     ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
   return repairOptions(files, focus, matched)
 }
@@ -1179,6 +1179,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       if (focus.code === "TS2304" || focus.code === "TS2552") {
         const name = failed?.slice(focus.column - 1).match(/^[A-Za-z_$][\w$]{0,99}/)?.[0]
         lines.push("The name " + (name ? JSON.stringify(name) : "at that location") + " is undeclared. Restore every missing import and type declaration in this file. Keep the implementation intact.")
+        if (options.length) lines.push("The mount effect defines this loader, but the save handler also calls it. Select the edit moving the declaration before the effect. Keep both calls and all request handling.")
         if (name === "trim") lines.push("Use text.trim() on a string. There is no global trim function.")
         if (path.endsWith(".tsx")) lines.push('Import the hooks in use, e.g. import { useEffect, useState } from "react". Define state types from the API. For a controlled input declare the value and setter together with useState.')
       }

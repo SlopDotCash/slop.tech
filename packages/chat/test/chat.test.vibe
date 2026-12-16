@@ -2400,6 +2400,30 @@ it.live(`Edit an imported application across packages without replacing the fron
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
     try check(location.includes(JSON.stringify({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
+    const refresh = "const refresh = async () => { await fetch('/api/messages') };"
+    const save = "  const save = async () => { await fetch('/api/messages', { method: 'POST' }); await refresh() }"
+    const mount = "  useEffect(() => {"
+    const withRefresh = (lines: readonly string[]) => [
+      'import { useEffect } from "react"', "export function Messages() {", ...lines, "    refresh()", "  }, [])", save,
+      "  return <button onClick={save}>Save</button>", "}",
+    ].join("\n")
+    const panel = "apps/app/src/Messages.tsx"
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Refresh messages after posting.", files: [{ path: panel, content: withRefresh([mount, "    " + refresh]) }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Refresh the list after posting." }, ids.make("IdemKey")), "Add a message panel")
+    try cells.deliverAll()
+    const added = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the new panel")
+    const panelKey = added.buildState.runKey as InstanceKey
+    const scope = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: panelKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([panel]), code: "TS2552", line: 7, column: save.indexOf("refresh") + 1 },
+    }, 52)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Share the loader across both reads.", edits: [1] } })
+    try runtime.command({ kind: "signal", signal: { ...scope, cause: { cell: from, area: "checks", key: panelKey, seq: 52 } } })
+    try cells.deliverAll()
+    try same((try read(panel)).text, withRefresh(["  " + refresh, "", mount]))
+    try same((try tip(repo, branch))?.parents, [added.buildState.sha])
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'

@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -498,6 +498,44 @@ export function observeInput(source: string, choice: number, reviewingVisitor: b
   const value = JSON.stringify(visit.inputs[choice - 1])
   const check = "\n  const otherVisitor = await site.open()\n  await otherVisitor.getByText(" + value + ", { exact: true }).first().waitFor()\n"
   return source.slice(0, visit.end) + check + source.slice(visit.end)
+}
+
+/** @throws {never} */
+export function sharedLoader(path: string, source: string, focus: { code: string; line: number; column: number }) {
+  const { code, line, column } = focus
+  if (code !== "TS2304" && code !== "TS2552") return
+  const rows = source.split("\n")
+  if (!rows[line - 1] || column < 1 || column > rows[line - 1].length) return
+  const offset = rows.slice(0, line - 1).reduce((at, row) => at + row.length + 1, column - 1)
+  const start = [...source.slice(0, offset).matchAll(/^([ \t]*)(?:React\.)?useEffect\s*\(/gm)].at(-1)
+  if (!start) return
+  const end = source.indexOf("\n" + start[1] + "return", offset)
+  if (end < 0 || end - start.index > 32000) return
+  const part = source.slice(start.index, end)
+  try {
+    const program = parse(part, moduleOptions)
+    const first = program.body[0]
+    if (first?.type !== "ExpressionStatement" || first.expression.type !== "CallExpression") return
+    const [effect, deps] = first.expression.arguments
+    if (effect?.type !== "ArrowFunctionExpression" || effect.body.type !== "BlockStatement" || deps?.type !== "ArrayExpression") return
+    const [declaration, initial] = effect.body.body
+    if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const" || declaration.declarations.length !== 1 ||
+      initial?.type !== "ExpressionStatement") return
+    const { init, id } = declaration.declarations[0]
+    const call = initial.expression.type === "UnaryExpression" && initial.expression.operator === "void" ? initial.expression.argument : initial.expression
+    if (id.type !== "Identifier" || init?.type !== "ArrowFunctionExpression" || !init.async || init.params.length ||
+      call.type !== "CallExpression" || call.callee.type !== "Identifier" || call.callee.name !== id.name || call.arguments.length) return
+    const same = syntaxNodes(program).some(node => node.type === "CallExpression" && !node.arguments.length &&
+      node.callee.type === "Identifier" && node.callee.name === id.name && node.start > first.end && start.index + node.callee.start === offset)
+    const before = part.slice(first.start, declaration.end)
+    if (before.length > 4096 || source.indexOf(before) !== source.lastIndexOf(before)) return
+    const after = part.slice(declaration.start, declaration.end) + "\n\n" + start[1] + part.slice(first.start, declaration.start).trimEnd()
+    const changed = parse(part.slice(0, first.start) + after + part.slice(declaration.end), moduleOptions)
+    const isolated = !deps.elements.length && !effect.params.length && !effect.async && effect.body.body.length === 2 && first.expression.arguments.length === 2
+    if (offerSharedLoader(code, /\.[jt]sx$/.test(path), same, isolated, changed.body.length === program.body.length + 1)) return [{ path, before, after }]
+  } catch {
+    return undefined
+  }
 }
 
 /** @throws {never} */

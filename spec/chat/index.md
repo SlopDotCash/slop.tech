@@ -883,6 +883,17 @@ component properties without recommending a weaker type. Never infer a missing
 declaration from a different version or a location outside the file.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
+A screen that reads again after a write can use one asynchronous loader
+for the first read and the subsequent refresh. Declare it at component
+scope. Keep the input, submitted values and previous results visible
+during errors or a refresh. Give the visitor a way to try again.
+For an undeclared name in a component, look for that exact call outside
+a mount effect that defines and calls the loader. Offer to move the
+declaration just before the effect only when the effect has no arguments
+or dependencies, has no other work or cleanup and the original and
+changed blocks parse. Preserve both calls and the body verbatim. Never
+suggest a change in a test or from a different file. Let the agent
+select it and check the whole revision again.
 For a syntax error with a verified closing character, offer the agent
 one group of exact replacements in the matching, fully read source.
 Use only the reported columns. Replace only another closing character,
@@ -1160,6 +1171,14 @@ pure def singleFormInput(controls: int): bool = controls == 1
 pure def lawSingleInputOmitsExtras(controls: int): bool =
   (singleFormInput(controls) implies controls == 1) and singleFormInput(1) and
   not(singleFormInput(0)) and not(singleFormInput(2))
+
+pure def offerSharedLoader(code: str, screen: bool, sameCall: bool, isolated: bool, parses: bool): bool =
+  (code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses
+
+pure def lawLoaderKeepsCalls(code: str, screen: bool, sameCall: bool, isolated: bool, parses: bool): bool =
+  (offerSharedLoader(code, screen, sameCall, isolated, parses) implies
+    ((code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses)) and
+  offerSharedLoader("TS2552", true, true, true, true) and not(offerSharedLoader("TS2304", true, false, true, true))
 
 pure def offerDirectCases(errorKind: str, matches: bool, calls: int, references: int): bool =
   errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references

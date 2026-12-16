@@ -5,7 +5,7 @@ import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, storyPlanFits, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression, standaloneCases } from "./journey.ts"
+import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -142,7 +142,7 @@ const InterfaceEntry = Schema.Struct({
   }),
   ...Entry.fields,
   sourceCode: SourceCode.annotate({
-    description: "Rest of the module starting with export default function App(). Give each input its own draft state. Keep saved records separate. Disable submit only while pending or invalid. Refetch from the server after saving, then clear the draft.",
+    description: "Rest of the module starting with export default function App(). Give each input its own draft state. Keep saved records separate. Disable submit only while pending or invalid. Define the refresh function in the component before useEffect. Call it on mount and await it after saving. Then clear the draft.",
   }),
 })
 const JourneyEntry = Schema.Struct({
@@ -629,13 +629,17 @@ function loadingAction(code: string): Array<[string, string]> | undefined {
 }
 
 export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
+  const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
+    if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
+      const edits = sharedLoader(matched, files[matched], focus)
+      if (edits) return [edits]
+    }
     if (focus.code === "TS1128" && matched === "server/index.mjs" && Object.hasOwn(files, matched)) {
       return workerClosure(matched, files[matched], focus) ?? []
     }
     return closingRepair(files, matched, focus)
   }
-  const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   const modules = Object.entries(files).filter(([path]) => !checks.test(path))
   if (typeof focus !== "string" && "script" in focus) {
     const paths = ["server/check.mjs", "apps/app/server/check.mjs"].filter(path => Object.hasOwn(files, path))
@@ -821,7 +825,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     ] : []),
     ...(complete || part === "AppInterface" ? [
       'Use React 19 and strict TypeScript. Import the hooks you use from "react". Define each data type before use, e.g. type Row = { id: number } with useState<Row[]>([]). Never import a file you have not supplied. In a catch use error instanceof Error before reading error.message.',
-      "Await fetch and response.json() in async functions. Check response.ok before updating the interface. Handle expected refusals in the UI and return early. Do not throw or log expected validation, permission or conflict responses as crashes. Load saved data on page open. Use server IDs and reload after writes. Confirm whether the response is an array or an object containing one.",
+      "Await fetch and response.json() in async functions. Check response.ok before updating the interface. Handle expected refusals in the UI and return early. Do not throw or log expected validation, permission or conflict responses as crashes. Keep the form and previous results mounted while loading and when showing an error. Define one async loader inside the component before useEffect. Call it on mount and await it directly after writes, without a timer. Use server IDs. Confirm whether the response is an array or an object containing one.",
       "A new project needs src/App.tsx exporting a default React component. Include the .ts or .tsx extension on local imports. Prefer export default function App() with no arguments and use fetch directly. Use same-origin credentials. Show specific errors and allow retry. The generated spec and driver verify request status only. Test actual product behavior separately. On existing projects change only the files needed, including backend-only edits. Render useful controls on first load. Preserve edits if data arrives late. Provide a retry after a failed read and block unsafe writes. Use accessible controls and explicit loading, empty and error states.",
     ] : []),
     ...(committed && complete ? [
