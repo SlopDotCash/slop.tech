@@ -847,6 +847,15 @@ For example, show the current reservation after a conflict, keep input
 available where retrying can help and let the visitor see why the
 request was refused. Fix the underlying error. Never disable console
 reporting, remove an assertion, or hide a failed operation.
+When one place can be claimed, offer a focused screen repair after
+such an error. Require the planned conflict, the matching write and
+list read, a visible error message and an unconditional success refresh.
+Handle the expected status before the exceptional path and read the
+saved result again. Keep the visitor’s input, let them retry after a
+validation error and guard a second submit while the first is pending.
+Keep the catch path for unexpected failures. Offer the changes together
+only when the matching handler and state are unambiguous. Leave the
+server and every check alone and run the application again.
 
 Keep the main controls on screen while a new read is pending. When
 the explorer repeatedly loses all actions on reload, start with the
@@ -1352,6 +1361,16 @@ pure def lawFieldRepairNeedsLocation(screen: bool, located: bool, distinct: bool
     (screen and located and distinct and (typedRead or matchedState))) and
   suggestFieldRepair(true, true, true, true, false) and suggestFieldRepair(true, true, true, false, true) and
   not(suggestFieldRepair(true, false, true, true, true)) and not(suggestFieldRepair(true, true, false, true, true))
+
+pure def offerClaimRecovery(consoleFailure: bool, expectsConflict: bool, submits: int, refreshes: bool, visibleError: bool, hasGuard: bool): bool =
+  consoleFailure and expectsConflict and submits == 1 and refreshes and visibleError and hasGuard
+
+pure def lawRecoverOnlyExpectedConflicts(consoleFailure: bool, expectsConflict: bool, submits: int, refreshes: bool, visibleError: bool, hasGuard: bool): bool =
+  (offerClaimRecovery(consoleFailure, expectsConflict, submits, refreshes, visibleError, hasGuard) implies
+    (consoleFailure and expectsConflict and submits == 1 and refreshes and visibleError and hasGuard)) and
+  offerClaimRecovery(true, true, 1, true, true, true) and
+  not(offerClaimRecovery(true, false, 1, true, true, true)) and
+  not(offerClaimRecovery(true, true, 2, true, true, true))
 
 pure def offerSharedLoader(code: str, screen: bool, sameCall: bool, isolated: bool, parses: bool): bool =
   (code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses

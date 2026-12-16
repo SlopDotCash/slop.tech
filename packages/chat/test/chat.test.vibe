@@ -2229,7 +2229,37 @@ export default { async fetch(request, env) {
         { kind: "tool_use", name: "write", input: { files: [
           { path: worker, content: scenario === "observe" ? routeSource : structured ? incomplete : visitor || relative ? returningRow : source },
           ...(scenario === "request" || (structured && !claim) ? [] : [{ path: schemaPath, content: schema }]),
-          { path: "src/App.tsx", content: structured ? `import { useEffect, useState } from "react"
+          { path: "src/App.tsx", content: claim ? `import { useState, useEffect } from "react"
+export default function App() {
+  const [plants, setPlants] = useState<{name:string}[]>([])
+  const [name, setName] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const load = async () => {
+    const response = await fetch("/api/plants")
+    setPlants(await response.json())
+    setLoading(false)
+  }
+  useEffect(() => { void load() }, [])
+  async function submit() {
+    if (error || loading) return
+    if (!name.trim()) { setError("Enter a name"); return }
+    try {
+      const result = await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
+      if (!result.ok) throw new Error("Could not save")
+      await load()
+    } catch (problem) {
+      console.error(problem)
+      setError("Could not save")
+    }
+  }
+  return <form onSubmit={e => {e.preventDefault(); void submit()}}>
+    <input id="name" value={name} onChange={e => setName(e.target.value)} />
+    <button disabled={Boolean(loading || error)}>Save</button>
+    {error && <p>{error}</p>}
+    {plants.map(item => <p key={item.name}>{item.name}</p>)}
+  </form>
+}` : structured ? `import { useEffect, useState } from "react"
 export default function App() {
   const [plants, setPlants] = useState<{name:string}[]>([])
   const [name, setName] = useState("")
@@ -2309,6 +2339,24 @@ export default function App() {
               checked.text.includes("later.status, 409") && checked.text.includes("await records(), before") &&
               checked.text.includes("await page.reload()") && checked.text.includes("await visible(page)"),
               "race two visitors and verify the winner after a later conflict")
+            const target: CellRef = { kind: "thread", ...address }
+            const from: CellRef = { kind: "project", org: garden.org, project: garden.project }
+            const runtime = try garden.cells.at(target)
+            const runKey = state.buildState.runKey as InstanceKey
+            const failed = wireSignal(from, target, address.thread as unknown as InstanceKey, "checksResultChat", {
+              runKey, threadId: address.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "console",
+            }, 84)
+            try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Display the saved claim.", edits: [1] } })
+            try runtime.command({ kind: "signal", signal: { ...failed, cause: { cell: from, area: "checks", key: runKey, seq: 84 } } })
+            try garden.cells.deliverAll()
+            const latest = (path: string) => Effect.tryPromise(() => sendHttp("GET", garden.repo + "/file?ref=" + ref + "&path=" + path, { headers: repoHeaders }))
+            const corrected = (try latest("src/App.tsx")).text
+            try check(corrected.includes("if (result.status === 409)") && corrected.includes('setError("Already claimed.")') &&
+              corrected.includes("setLoading(true)") && corrected.includes("finally {") && corrected.includes("disabled={loading}") &&
+              corrected.includes("if (loading) return") && corrected.includes("setError(null)") && corrected.includes("console.error(problem)") &&
+              corrected.includes("if (!result.ok) throw") && corrected.split("await load()").length === 3,
+              "display the winner on conflict, permit a retry after validation and guard the pending request without silencing exceptions")
+            try same([(try latest(worker)).text, (try latest(checkPath)).text], [saved.text, checked.text])
           } else {
             try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
               checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&

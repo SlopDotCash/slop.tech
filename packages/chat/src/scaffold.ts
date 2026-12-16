@@ -6,8 +6,8 @@ import { claimExercise, exercise, formJourney, singleExercise, type FormContract
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
-import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, claimListEdit, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -617,7 +617,7 @@ function workerClosure(path: string, source: string, location?: { readonly line:
 }
 
 /** @throws {never} */
-export function reviewWorker(files: Readonly<Record<string, string>>, claim?: string) {
+export function reviewWorker(files: Readonly<Record<string, string>>, claim?: FormContract) {
   const path = "server/index.mjs"
   const closure = files[path] && workerClosure(path, files[path])
   return closure || repairOptions(files, "backend", undefined, claim)
@@ -692,7 +692,34 @@ function fieldRepairs(path: string, source: string, failure: CompilerPoint & { r
   if (suggestFieldRepair(path.endsWith(".tsx"), edits.length > 0, distinct, read, state)) return edits
 }
 
-export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, claim?: string) {
+function recoverClaim(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, claim?: FormContract) {
+  const path = "src/App.tsx"
+  const source = files[path]
+  if (focus !== "console" || !claim?.conflict || !source || !files["server/check.mjs"]?.includes("await Promise.all(pages.map(submit))")) return
+  const submit = claimRecovery(source, claim.saved.path)
+  if (!submit || source.match(/<form\b/g)?.length !== 1 || !source.includes("onSubmit=")) return
+  const guard = /^([ \t]*)if \((?:error \|\| loading|loading \|\| error)\) return;?[ \t]*$/m.exec(source)
+  const disabled = /\bdisabled=\{Boolean\((?:error \|\| loading|loading \|\| error)\)\}/.exec(source)
+  const state = /const\s+\[loading,\s*setLoading\]\s*=\s*(?:React\.)?useState\(true\)/.test(source) &&
+    /const\s+\[error,\s*setError\]\s*=\s*(?:React\.)?useState(?:<string\s*\|\s*null>)?\(null\)/.test(source)
+  const prefix = source.slice(0, submit.start)
+  const declared = prefix.indexOf("const " + submit.loader + " = async () => {")
+  const calls = [...source.matchAll(/\bfetch\(\s*(['"])([^'"\n]+)\1/g)]
+  const read = calls[0]
+  const refreshes = calls.length === 2 && declared >= 0 && read.index > declared && read.index < submit.start &&
+    read[2] === claim.read.path && calls[1].index > submit.start && prefix.includes(submit.loader + "()")
+  const visible = /\{error && <p[^>]*>\s*\{error\}\s*<\/p>\}/.test(source)
+  if (!guard || !disabled || guard.index >= submit.start || disabled.index < submit.start ||
+    !offerClaimRecovery(focus === "console", !!claim.conflict, source.match(/\bmethod:\s*["']POST["']/g)?.length ?? 0, refreshes, visible, state)) return
+  const edits = [
+    { path, before: guard[0], after: guard[1] + "if (loading) return\n" + guard[1] + "setError(null)" },
+    { path, before: submit.before, after: submit.after },
+    { path, before: disabled[0], after: "disabled={loading}" },
+  ]
+  if (applyEdits({ files: [], edits }, files)) return [edits]
+}
+
+export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, claim?: FormContract) {
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
@@ -720,8 +747,9 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   }
   if (typeof focus !== "string" && "control" in focus && focus.disabled) return missingSelection(files, focus.control)
   const path = "server/index.mjs"
-  if (claim && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
-    const edit = claimListEdit(path, files[path], claim, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
+  if (focus === "console") return recoverClaim(files, focus, claim) ?? []
+  if (claim?.conflict && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
+    const edit = claimListEdit(path, files[path], claim.read.path, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
     if (edit) return [edit]
   }
   if (focus === "backend") return rowRepairExamples(modules)

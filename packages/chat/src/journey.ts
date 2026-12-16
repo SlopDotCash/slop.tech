@@ -241,6 +241,69 @@ export function draftWorker(path: string, source: string) {
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
 
+function claimWrite(statement: Statement, path: string) {
+  if (statement.type !== "VariableDeclaration" || statement.kind !== "const" || statement.declarations.length !== 1) return
+  const { id, init } = statement.declarations[0]
+  if (id.type !== "Identifier" || init?.type !== "AwaitExpression" || init.argument.type !== "CallExpression") return
+  const { callee, arguments: [url, options] } = init.argument
+  if (callee.type !== "Identifier" || callee.name !== "fetch" || literalSql(url) !== path || options?.type !== "ObjectExpression") return
+  if (literalSql(fields(options)?.get("method")) === "POST") return id.name
+}
+
+function throwsRefusal(statement: Statement, response: string) {
+  if (statement.type !== "IfStatement" || statement.alternate || statement.test.type !== "UnaryExpression" || statement.test.operator !== "!") return false
+  const value = statement.test.argument
+  const failure = statement.consequent
+  return value.type === "MemberExpression" && !value.computed && value.object.type === "Identifier" && value.object.name === response &&
+    value.property.type === "Identifier" && value.property.name === "ok" &&
+    (failure.type === "ThrowStatement" || (failure.type === "BlockStatement" && failure.body.length === 1 && failure.body[0].type === "ThrowStatement"))
+}
+
+/** @throws {never} */
+export function claimRecovery(source: string, route: string) {
+  const attempts = [...source.matchAll(/^([ \t]+)try\s*\{\s*const\s+\w+\s*=\s*await\s+fetch\(/gm)]
+  const found = []
+  for (const attempt of attempts) {
+    const start = attempt.index + attempt[1].length
+    const prefix = "async () => {"
+    try {
+      const callback = parseExpressionAt(prefix + source.slice(start, start + 8192), 0, moduleOptions)
+      if (callback.type !== "ArrowFunctionExpression" || callback.body.type !== "BlockStatement") continue
+      const action = callback.body.body[0]
+      if (action?.type !== "TryStatement" || !action.handler || action.finalizer) continue
+      const body = action.block.body
+      if (body.length < 3) continue
+      const name = claimWrite(body[0], route)
+      const refresh = body.at(-1)
+      const call = refresh?.type === "ExpressionStatement" && refresh.expression.type === "AwaitExpression" ? refresh.expression.argument : undefined
+      if (!name || !throwsRefusal(body[1], name) || call?.type !== "CallExpression" || call.arguments.length || call.callee.type !== "Identifier") continue
+      const offset = start - prefix.length
+      const before = source.slice(start, offset + action.end)
+      const handler = source.slice(offset + action.handler.start, offset + action.handler.end)
+      if (before.length > 2048 || !handler.includes("console.error(") || !handler.includes("setError(") || /\b(?:409|setLoading)\b/.test(before)) continue
+      const boundary = offset + body[1].start
+      const indent = source.slice(source.lastIndexOf("\n", boundary) + 1, boundary)
+      if (!/^[ \t]+$/.test(indent)) continue
+      const loader = call.callee.name
+      const insert = [
+        "if (" + name + ".status === 409) {",
+        '  setError("Already claimed.")',
+        "  await " + loader + "()",
+        "  return",
+        "}",
+        "",
+      ].join("\n" + indent)
+      const after = "setLoading(true)\n" + attempt[1] + source.slice(start, boundary) + insert +
+        source.slice(boundary, offset + action.end) + " finally {\n" + attempt[1] + "  setLoading(false)\n" + attempt[1] + "}"
+      parse("async function submit() { " + after + " }", moduleOptions)
+      found.push({ before, after, loader, start })
+    } catch {
+      continue
+    }
+  }
+  if (found.length === 1) return found[0]
+}
+
 function jsonSuccess(statement: Statement) {
   const result = statement.type === "BlockStatement" && statement.body.length === 1 ? statement.body[0] : statement
   const value = result.type === "ReturnStatement" ? result.argument : undefined
