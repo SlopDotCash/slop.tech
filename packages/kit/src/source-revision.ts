@@ -155,6 +155,7 @@ export const AppResources = Schema.Struct({
   origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
   readOnly: Schema.optionalKey(Schema.Literal(true)),
   sessionCookie: Schema.optionalKey(AppCookie),
+  downloads: Schema.optionalKey(Schema.Literal(true)),
   checkedApi: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   previewRead: Schema.optionalKey(Schema.Struct({
     path: Schema.String.check(Schema.isPattern(/^\/api(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/), Schema.isMaxLength(180)),
@@ -206,6 +207,7 @@ export const RevisionArtifactSchema = Schema.Struct({
   checkedApi: AppResources.fields.checkedApi,
   schedules: AppResources.fields.schedules,
   sessionCookie: AppResources.fields.sessionCookie,
+  downloads: AppResources.fields.downloads,
   migrations: AppResources.fields.migrations,
 })
 

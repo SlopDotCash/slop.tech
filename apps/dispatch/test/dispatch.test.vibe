@@ -646,6 +646,12 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
           }
           if (script !== record.scriptName && script !== `${record.scriptName}-test`) return makeTextRes(script)
           if (req.url.endsWith("/redirect")) return makeTextRes("", 302, { ...headers, location: "https://slop.tech/" })
+          if (req.url.endsWith("/api/file") || req.url.endsWith("/api/filename") || req.url.endsWith("/api/html")) {
+            return makeTextRes("original bytes", 200, { ...headers,
+              "content-type": req.url.endsWith("/html") ? "text/html" : "application/octet-stream",
+              "content-disposition": req.url.endsWith("/filename") ? "attachment; filename=other.html" : "attachment",
+            })
+          }
           if (req.url.endsWith("/app.js")) return makeTextRes('import { activate } from "./button.js"; activate()', 200, { ...headers, "content-type": "text/javascript" })
           if (req.url.endsWith("/button.js")) return makeTextRes('export function activate(){const b=document.querySelector("button");b.form.onsubmit=e=>{e.preventDefault();b.disabled=true}}', 200, { ...headers, "content-type": "text/javascript" })
           return makeTextRes('<form method="post" action="https://external.invalid/upload"><button>Go</button></form><script type="module" src="./app.js"></script>', 200, { ...headers, "content-type": "text/html" })
@@ -877,6 +883,25 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     }
     const member = try exchange(try promise(issueMember))
     const client = try exchange(review.url)
+    const allowsFiles = (root: string, cookie: string) => effect {
+      const document = try promise(() => after(root, cookie))
+      return readHeader(document, "content-security-policy")?.split(";")[0].includes("allow-downloads") ?? false
+    }
+    try same(try allowsFiles(member.root, member.cookie), false)
+    const fileThread = ids.make("ThreadId")
+    const files = { ...app, threadId: fileThread, thread: threadNumberOf(fileThread), sessionCookie: "__Host-files", downloads: true as const }
+    const fileId = try promise(() => registerPrivatePreview(store.db, ingress, files, later))
+    const signed = try exchange(try promise(() => issuePrivatePreview(store.db, ingress, { ...files, registration: fileId }, later)))
+    try same(try allowsFiles(signed.root, signed.cookie), true)
+    const ask = (session: typeof signed, path: string) => promise(() => after(new URL("/api/" + path, session.root).href, session.cookie))
+    const original = try ask(signed, "file")
+    try same([original.status, readHeader(original, "content-disposition"), try promise(() => original.text())],
+      [200, "attachment", "original bytes"])
+    for (const [session, path] of [[member, "file"], [signed, "filename"], [signed, "html"]] as const) {
+      try same(readHeader(try ask(session, path), "content-disposition"), null)
+    }
+    const withoutCookie = { ...app, threadId: fileThread, thread: files.thread, downloads: true as const }
+    try same((try Effect.result(Effect.tryPromise(() => registerPrivatePreview(store.db, ingress, withoutCookie, later))))._tag, "Failure")
     const access = (session: { entry: string, root: string, cookie: string }) => effect {
       const entry = try promise(() => after(session.entry))
       const page = try promise(() => after(session.root, session.cookie))

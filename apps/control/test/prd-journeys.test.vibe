@@ -670,7 +670,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       const { artifact } = try upload(input, branch, version)
       return { org, project, threadId: thread, thread: threadNumberOf(thread), sha: input.sha, version,
         orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
-        scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
+        scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, downloads: artifact.downloads, connections: artifact.connections }
     }
     const backend = first.bundle.server
     if (!backend) return try Effect.die("Expected the discussion backend")

@@ -490,6 +490,7 @@ export function tenantPublication(
             revisionSha: source.sha,
             ...(candidate.artifact.schedules ? { schedules: candidate.artifact.schedules } : {}),
             ...(candidate.artifact.sessionCookie ? { sessionCookie: candidate.artifact.sessionCookie } : {}),
+            ...(candidate.artifact.downloads ? { downloads: candidate.artifact.downloads } : {}),
             ...(route.kind === "custom" ? { customHostname: route.hostname } : {}),
             env: "production",
             status: "active",

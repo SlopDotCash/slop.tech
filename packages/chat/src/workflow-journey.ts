@@ -54,14 +54,23 @@ const fileBrowserChecks = `  if (plan.file.directory) {
     await page.locator("#file-state[data-size='" + bytes.length + "']").waitFor()
     await page.locator("#download").waitFor()
   }
+  async function download(bytes) {
+    const saved = page.waitForEvent("download")
+    await page.locator("#download").click()
+    const chunks = []
+    for await (const chunk of await (await saved).createReadStream()) chunks.push(chunk)
+    assert.deepEqual(new Uint8Array(Buffer.concat(chunks)), bytes)
+  }
   await empty(page)
   await submit(original)
   await page.reload()
   await page.locator("#file-state[data-size='" + original.length + "']").waitFor()
   await page.locator("#download").waitFor()
+  await download(original)
   await visitor.reload()
   await empty(visitor)
   await submit(next)
+  await download(next)
   if (plan.file.deletion) {
     await page.locator("#remove-file").click()
     await empty(page)

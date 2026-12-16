@@ -263,6 +263,7 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
     ...(server?.checkedApi ? { checkedApi: server.checkedApi } : {}),
     ...(server?.schedules?.length ? { schedules: server.schedules } : {}),
     ...(server?.sessionCookie ? { sessionCookie: server.sessionCookie } : {}),
+    ...(server?.downloads && server.sessionCookie && server.checkedApi && server.buckets.length && server.mode === "api" ? { downloads: true as const } : {}),
     ...(server?.migrations ? { migrations: true } : {}),
   }
 }

@@ -3,7 +3,7 @@
 /** @throws {never} */
 export function workflowScreen(config: string, personal = false) {
   return `import { useEffect, useState } from "react"
-${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile"\n' : ""}
+${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
 type Route = { method: string, path: string }
 type Form = Record<string, string>
 type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form }

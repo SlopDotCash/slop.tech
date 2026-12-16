@@ -290,6 +290,15 @@ Give each browser context its own private identity. Tabs of one context
 count as one session. A direct API client cannot replace either session.
 The journey compares the actual value or verifies the promised privacy
 from the other session. Tell the agent which interaction is missing.
+When a member app offers private file downloads, exercise an upload
+and download in the running browser. Compare the saved bytes to the
+original. Allow a browser check to try a download only for a session
+app with object storage and a planned successful API read. A completed
+journey can record download support for this exact build when the same
+browser received an approved binary attachment with its app cookie
+and initiated a download. Keep the result with the checked API for this
+revision. Never infer download support from a declaration in the source,
+a different visitor's request or a server-only probe.
 Tell the agent when the browser never read the saved change. Distinguish
 waiting too long from a single browser action matching several elements.
 If a timed-out browser action found a disabled control, say which
@@ -473,6 +482,15 @@ pure def lawRouteNeedsConcreteParameter(decoded: bool, empty: bool, separator: b
   (concreteSegment(decoded, empty, separator, placeholder) implies
     (decoded and not(empty) and not(separator) and not(placeholder))) and
   concreteSegment(true, false, false, false)
+
+pure def mayCarryDownloads(confirmed: bool, api: bool, session: bool, buckets: int): bool =
+  confirmed and api and session and buckets > 0
+
+pure def lawDownloadsNeedCheckedStorage(confirmed: bool, api: bool, session: bool, buckets: int): bool =
+  (mayCarryDownloads(confirmed, api, session, buckets) implies
+    (confirmed and api and session and buckets > 0)) and
+  mayCarryDownloads(true, true, true, 1) and not(mayCarryDownloads(false, true, true, 1)) and
+  not(mayCarryDownloads(true, true, false, 1)) and not(mayCarryDownloads(true, true, true, 0))
 
 pure def mayProbePreview(method: str, status: int, literal: bool, session: bool): bool =
   method == "GET" and literal and
