@@ -2099,11 +2099,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (local !== "ready" && local !== "mirrored") return try blocked(local)
     const preferDevelop = !accepted.mirrored && local === "ready"
     const draft = jobInput.draft
+    const applyingPlan = jobInput.mode === "Build" && !jobInput.repairs && !!jobInput.planBase
     const seed = jobInput.prepared || (draft && (!draft.query || draft.base === null))
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
           ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, query: draft?.query,
-          cache: { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
+          cache: applyingPlan ? undefined : { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
         }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return undefined
@@ -2144,7 +2145,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const afterRead = try admission
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
-      const editing = jobInput.mode === "Build" && !jobInput.repairs && !!base && jobInput.planBase === base
+      const editing = applyingPlan && jobInput.planBase === base
       const change = editing && !draft && existing?.requirements && requirements
         ? changedStory(existing.requirements, requirements) : jobInput.changedStory
       const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage, changedStory: change }

@@ -77,9 +77,9 @@ function left(value: string, maximum?: number) {
 
 function Counter({ remaining }: { remaining: number | undefined }) {
   if (remaining === undefined) return null
-  return <output data-remaining="" aria-live="polite" className={"text-xs font-medium tabular-nums " + (remaining < 0 ? "text-red-700" : "text-stone-600")}>
+  return <span data-remaining="" role="status" aria-live="polite" className={"text-xs font-medium tabular-nums " + (remaining < 0 ? "text-red-700" : "text-stone-600")}>
     {remaining < 0 ? -remaining + " over" : remaining + " left"}
-  </output>
+  </span>
 }
 
 async function list(collection: Collection, tag: string) {
@@ -273,7 +273,7 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
           }}>
             {collection.fields.map(({ key, label, maximum }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
               {label}
-              <input className={input} id={"field-" + i + "-" + j} required value={draft[key] ?? ""} maxLength={maximum ? undefined : 500}
+              <input className={input} id={"field-" + i + "-" + j} aria-label={label} required value={draft[key] ?? ""} maxLength={maximum ? undefined : 500}
                 aria-invalid={(left(draft[key] ?? "", maximum) ?? 0) < 0}
                 onChange={event => {
                   const value = event.currentTarget.value

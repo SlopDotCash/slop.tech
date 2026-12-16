@@ -448,6 +448,9 @@ The designer still sees and approves the full resulting plan.
 When implementing a revision, show the agent what changed last, after
 the relevant source. Keep the other requirements and the exact checks
 beside it. The designer should not have to repeat a change on approval.
+When applying a revised plan, read both the existing requirements and
+the source from its exact base revision. A file-only cache cannot stand
+in for the previous plan.
 
 For a shorter text limit on an existing shared form, let the agent
 select the affected input by its action, label and story. Only offer
