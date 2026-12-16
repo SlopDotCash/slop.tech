@@ -29,10 +29,16 @@ const Workflow = Schema.Struct({
   collections: Schema.Array(Collection).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
 })
 
-export const workflow = {
-  name: "workflow",
-  description: "Bind the approved API to public collections, member-created records and permitted state changes. Implement the Worker, database, interface and checks. Use every planned route once.",
-  input_schema: Schema.toJsonSchemaDocument(Workflow, strict).schema,
+/** @throws {never} */
+export function workflowTool(batch: SessionBatch) {
+  const deletion = batch.routes.find(route => route.name.startsWith("DELETE ") && !route.name.includes(":"))
+  const fields = deletion ? Schema.Struct({ ...Workflow.fields, leave: Schema.Literal(deletion.name) }) : Workflow
+  return {
+    name: "workflow",
+    description: "Bind the approved API to public lists, member-created records and permitted state changes. Implement the Worker, database, interface and checks. Use each route once." +
+      (deletion ? " For sign-out set leave to " + deletion.name + "." : ""),
+    input_schema: Schema.toJsonSchemaDocument(fields, strict).schema,
+  }
 }
 
 export const workflowGuide = [
@@ -111,6 +117,9 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type) {
       !distinct(collections.map(collection => collection.title))) return "Choose distinct field keys and labels. Keep ownership, assignment, ID and status out of inputs. Every change needs distinct start and end states."
   if (!stageWorkflow(batch.routes.length, names.length, new Set(names).size, matches, reached, actions)) {
     if (reached !== actions) return "A transition is unreachable. Start at initial, connect each from to a reachable state and claim before using assignee."
+    const missing = batch.routes.filter(route => !names.includes(route.name)).map(route => route.name)
+    if (missing.length) return "Missing from workflow: " + missing.join(", ") + ". Include each in the corrected workflow." +
+      (!leave && missing.some(name => name.startsWith("DELETE ")) ? " For sign-out set leave to the approved method and path." : "")
     return "Match every approved METHOD /api/path and outcome once. Use routes for any unsupported operations."
   }
   return { ...form, join, session, leave, collections }

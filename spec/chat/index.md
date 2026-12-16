@@ -1053,8 +1053,11 @@ two or more creations and an action on an individual record. Keep the
 custom handlers and direct source tools available. A workflow can have
 several collections with different fields and branches. Require every
 approved method, path and status to be covered. Reject added, missing
-or reused actions, unknown fields and ambiguous controls. Reuse the
-session runtime. Never replace an existing service or test this way.
+or reused actions, unknown fields and ambiguous controls. On a rejected
+workflow, name the omitted actions. Ask for a complete corrected workflow
+once. Keep the reviewed method and path on sign-out. Never substitute raw
+handler instructions for a missing workflow field. Reuse the session
+runtime. Never replace an existing service or test this way.
 Use the regular module path for different data, credentials, external
 integrations or business logic.
 

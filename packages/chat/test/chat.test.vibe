@@ -2230,6 +2230,8 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
     const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("A transition is unreachable") && prompt.includes("Resend the complete workflow") &&
+      !prompt.includes("Use routes with every listed method")), "repair a disconnected step without switching to handwritten SQL")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),
       "use all handlers when drafting the application schema")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Invalid JavaScript in server/index.mjs") && prompt.includes("const = 1")),

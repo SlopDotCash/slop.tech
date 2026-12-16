@@ -4,7 +4,7 @@ import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
-import { canDescribeWorkflow, workflow, workflowFiles, workflowGuide } from "./workflow.ts"
+import { canDescribeWorkflow, workflowTool, workflowFiles, workflowGuide } from "./workflow.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
@@ -403,7 +403,7 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
   if (routes?.index) return allShown ? [routesTool(routes)] : [routesTool(routes), inspect]
-  if (routes) return canDescribeWorkflow(routes) ? [workflow, routesTool(routes), stage] : [routesTool(routes), stage]
+  if (routes) return canDescribeWorkflow(routes) ? [workflowTool(routes), routesTool(routes), stage] : [routesTool(routes), stage]
   if (serviceScreen === "member") return [connect, stage]
   if (form) {
     const tool = form === "claim" ? claimExercise : form === "single" ? singleExercise : exercise
@@ -440,6 +440,7 @@ export type GeneratedAppFile = typeof AppFile.Type
 export type ParsedCodePlan =
   | { readonly kind: "inspect"; readonly query: typeof Inspect.Type }
   | { readonly kind: "handlers"; readonly diagnostic?: string }
+  | { readonly kind: "workflow"; readonly diagnostic?: string }
   | { readonly kind: "write"; readonly batch: typeof Write.Type; readonly extended?: true }
   | { readonly kind: "plan"; readonly text: string; readonly dataFlow?: typeof DataFlow.Type; readonly server?: boolean; readonly apiChecks?: typeof ApiChecks.Type }
   | { readonly kind: "question"; readonly text: string }
@@ -1078,9 +1079,9 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     const files = [{ path, content }]
     return content.length <= 128 * 1024 && validFiles(files, sourcePath) ? { kind: "write", batch: { files }, extended: true } : undefined
   }
-  if (call.name === workflow.name && routes && !hasApp && !staged && entry === "server/index.mjs") {
+  if (call.name === "workflow" && routes && !hasApp && !staged && entry === "server/index.mjs") {
     const files = workflowFiles(routes, call.input)
-    if (typeof files === "string") return { kind: "handlers", diagnostic: files }
+    if (typeof files === "string") return { kind: "workflow", diagnostic: files }
     return files && validFiles(files, sourcePath) ? { kind: "write", batch: { files } } : undefined
   }
   if (call.name === "routes" && routes && !hasApp) {

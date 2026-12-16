@@ -603,7 +603,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "syntax" | "bindings" | "route" | "conflict" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
+  readonly awaitingWrite?: true | "workflow" | "syntax" | "bindings" | "route" | "conflict" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -831,7 +831,7 @@ function schemaStep(job: CoordinateJobInput) {
 function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) {
   const draft = job.draft
   if (!part) return undefined
-  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
+  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "workflow" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
 }
 
 function plannedRoutes(job: CoordinateJobInput) {
@@ -1038,7 +1038,9 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
     if (input.draft.awaitingWrite === "bindings") {
       lines.push("The last Worker batch was discarded. Resend the full batch with write, including its migrations. A second bind() replaces the first set of parameters. Pass all values in a single .bind(first, second) in placeholder order. Never interpolate values into SQL.")
     }
-    if (input.draft.awaitingWrite === "syntax" && plannedRoutes(input)) {
+    if (input.draft.awaitingWrite === "workflow" && plannedRoutes(input)) {
+      lines.push("Correct the workflow with workflow. Resend the complete workflow, including all transitions and the missing fields in the previous note. Keep every other action and label. Use the exact method and path for sign-out when approved.")
+    } else if (input.draft.awaitingWrite === "syntax" && plannedRoutes(input)) {
       lines.push("The complete server batch was rejected. Use routes with every listed method and path, no extra keys. Supply JavaScript statements including a return in each body. Keep SQL on one line.")
     } else if (input.draft.awaitingWrite === "syntax" && applicationPart(input) === "AppInterface") {
       lines.push("The React screen did not parse. Only the latest batch was discarded. Resend the complete screen and its client modules with write. Keep the staged server. Match every JSX tag and expression. Prefer simple lists like {rows.map(row => <p key={row.id}>{row.title}</p>)}. Keep the empty state separate.")
@@ -1407,7 +1409,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings" | "route" | "conflict"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "workflow" | "syntax" | "bindings" | "route" | "conflict"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1705,6 +1707,10 @@ function repeatedWaits(content: string) {
 
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
+  if (plan?.kind === "workflow") {
+    if (job.draft?.awaitingWrite) return stopped("The proposed actions still do not match the approved plan. No changes were published.")
+    return continueDraft(job, { kind: "workflow", diagnostic: plan.diagnostic ?? "Check the actions against the plan." }, base, paths, omitted)
+  }
   if (plan?.kind === "handlers") {
     if (job.draft?.awaitingWrite) return stopped("The server changes still do not match the database operations. No changes were published.")
     const diagnostic = "Match all approved endpoints in the service. No files were staged."
