@@ -1171,8 +1171,8 @@
         "94c92cd8d253"
       ],
       "Story: Start the next task on a warm spare / A task's container is let go once its task is merged or ended": [
-        "08e7d406d753",
-        "95532f2089d6",
+        "c7242b079217",
+        "8bc056211fa4",
         "94c92cd8d253"
       ],
       "Story: Start the next task on a warm spare / Only a started task holds a container": [
@@ -1199,8 +1199,8 @@
         "f8180c3db592"
       ],
       "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
-        "310252563792",
-        "08118b148364",
+        "4d10b8e83620",
+        "dd7cb5390606",
         "992f2d0603c5"
       ],
       "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
@@ -1412,6 +1412,11 @@
         "9a3bdb42b438",
         "a66ccb5de8af",
         "b91182abf932"
+      ],
+      "Story: Edit the design by hand / The person can move the second screen of a copied design to the front": [
+        "e3b0c44298fc",
+        "5e4cf1863c77",
+        "901adcb7b10b"
       ],
       "## Story: Delete an element and its story follows": [
         "2b424f20febc"
@@ -1775,7 +1780,7 @@
       "Story: Use a domain I own / A domain the person owns is let go a day after it needed attention if its record is still missing or wrong, or the domain cannot be used here, so that whoever owns it can connect it": [
         "d01def6cdfab",
         "732d1e200ea1",
-        "595a5355ca99"
+        "0d36f3280759"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it; once the Platform has let it go, a connected domain is gone and a bought one is kept for its buyer": [
         "2a2041b67bd8",
@@ -1790,7 +1795,7 @@
       "Story: Use a domain I own / A domain has a name exactly while it is connected or bought, an app exactly while it is connected, and a problem exactly while it needs attention": [
         "c662170a38b1",
         "894e3d069b34",
-        "595a5355ca99"
+        "0d36f3280759"
       ],
       "Story: Use a domain I own / A connected domain becomes Active": [
         "e3b0c44298fc",
@@ -1827,7 +1832,7 @@
       ],
       "Story: Buy a domain / A bought domain renews five days before it ends, and tries again three days and one day before when a try does not go through, at the registrar's renewal price then, unless its buyer switched renewal off; a reminder with that price goes 30 days and 7 days before": [
         "cb23f463a71b",
-        "4f914bff7bd7",
+        "84f03d22fd5a",
         "9fe10a1f278e"
       ],
       "Story: Buy a domain / A domain is bought, renewed and kept for its buyer": [
@@ -1950,13 +1955,13 @@
         "b9d7138c2021"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
-        "e3b0c44298fc",
-        "dda1230f2073",
+        "20cbf9bbb10f",
+        "fc003fe024ec",
         "b9d7138c2021"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
-        "5dde6c1c0462",
+        "f59bbc7df80c",
         "b9d7138c2021"
       ],
       "## Story: Keep the app up": [
@@ -2747,7 +2752,7 @@
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
         "e771a14360f5",
-        "6c7216cbab78",
+        "9eab1d7aee2f",
         "7cb4899fd503"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
@@ -3037,7 +3042,7 @@
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "8ddb4cf49088"
+        "508b44667a90"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
