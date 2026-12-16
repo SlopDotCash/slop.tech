@@ -711,6 +711,27 @@ effect function currentSource(input: WorkspaceRead, remote: string, token: strin
   return { kind: "head" as const, ...head }
 }
 
+function invalidEdit(input: WorkspaceExecInput): WorkspaceExecResult | undefined {
+  if (input.baseSha === null && input.files.some(file => !mayWriteSource(false, file.path))) {
+    return { pushed: false, invalid: true, message: "The initial build cannot replace the app setup." }
+  }
+  if (input.context && !Schema.is(StudioContext)(input.context)) {
+    return { pushed: false, message: "The project requirements or sharing details are too long. Shorten them and retry." }
+  }
+  if (input.expectedSha !== undefined && (input.createOnly || input.expectedSha !== input.baseSha || !Schema.is(SourceRevisionSchema.fields.sha)(input.expectedSha))) {
+    return { pushed: false, changed: true, message: "The edit does not start from the checked preview." }
+  }
+  if (input.importRevision && (!input.createOnly || input.reviewSource || input.baseSha !== input.importRevision.sha ||
+      input.importRevision.org !== input.org || input.importRevision.project !== input.project || !Schema.is(SourceRevisionSchema)(input.importRevision))) {
+    return { pushed: false, changed: true, message: "The edit does not start from the imported version." }
+  }
+  if (input.reviewSource && (!input.createOnly || input.baseSha !== input.reviewSource.sha ||
+      !ids.parse("ThreadId", input.reviewSource.threadId) || !Schema.is(ReviewSource)(input.reviewSource))) {
+    return { pushed: false, changed: true, message: "The edit does not start from the reviewed version." }
+  }
+  return undefined
+}
+
 export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, activeBuilds?: ActiveBuilds) {
   const llmBase = trimSlash(endpoints.llm)
   const artifactsBase = trimSlash(endpoints.artifacts)
@@ -870,23 +891,8 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   effect function publish(input: Publication): WorkspaceExecResult!!HttpClient.HttpClient {
     if (Boolean(activeBuilds) !== Boolean(input.owner) || !(try input.canPublish)) return blocked
     if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
-    if ("files" in input && input.baseSha === null && input.files.some(file => !mayWriteSource(false, file.path))) {
-      return { pushed: false, invalid: true, message: "The initial build cannot replace the app setup." }
-    }
-    if ("files" in input && input.context && !Schema.is(StudioContext)(input.context)) {
-      return { pushed: false, message: "The project requirements or sharing details are too long. Shorten them and retry." }
-    }
-    if ("files" in input && input.expectedSha !== undefined && (input.createOnly || input.expectedSha !== input.baseSha || !Schema.is(SourceRevisionSchema.fields.sha)(input.expectedSha))) {
-      return { pushed: false, changed: true, message: "The edit does not start from the checked preview." }
-    }
-    if ("files" in input && input.importRevision && (!input.createOnly || input.reviewSource || input.baseSha !== input.importRevision.sha ||
-        input.importRevision.org !== input.org || input.importRevision.project !== input.project || !Schema.is(SourceRevisionSchema)(input.importRevision))) {
-      return { pushed: false, changed: true, message: "The edit does not start from the imported version." }
-    }
-    if ("files" in input && input.reviewSource && (!input.createOnly || input.baseSha !== input.reviewSource.sha ||
-        !ids.parse("ThreadId", input.reviewSource.threadId) || !Schema.is(ReviewSource)(input.reviewSource))) {
-      return { pushed: false, changed: true, message: "The edit does not start from the reviewed version." }
-    }
+    const refusal = "files" in input ? invalidEdit(input) : undefined
+    if (refusal) return refusal
     if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
     if ("operation" in input && input.operation === "recheck" && (!input.operationId || !Schema.is(SourceRevisionSchema.fields.sha)(input.sha))) {
       return { pushed: false, changed: true, message: "Review the current version before retrying checks." }

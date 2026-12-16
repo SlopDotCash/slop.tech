@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
-import { ids, publicGitHubRepo, rootThreadId, type ApiChecks, type OrgId, type PersonId, type ProjectId, type Reply, type SurplusTier, type ThreadId, type ToolError } from "@vc/kit"
+import { ids, publicGitHubRepo, rootThreadId, type ApiChecks, type OrgId, type PersonId, type ProjectId, type Reply, type SurplusTier, type ToolError } from "@vc/kit"
 import { draftOwner, type PromptAttachment, toAttachmentInput } from "./attachments.ts"
 import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
