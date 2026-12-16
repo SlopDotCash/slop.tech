@@ -1,16 +1,16 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 
 /** @throws {never} */
-export function workflowScreen(config: string) {
+export function workflowScreen(config: string, personal = false) {
   return `import { useEffect, useState } from "react"
-
+${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile"\n' : ""}
 type Route = { method: string, path: string }
 type Form = Record<string, string>
 type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form }
 type Change = Route & { from: string, actor: string, button: string }
 type Collection = { title: string, fields: { key: string, label: string }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
-const plan: Omit<typeof raw, "collections" | "leave"> & { collections: Collection[], leave: Route | null } = raw
+const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : ""} } = raw
 
 async function list(collection: Collection) {
   const response = await fetch(collection.list.path)
@@ -57,13 +57,16 @@ export default function App() {
   const [busy, setBusy] = useState(true)
   const [stale, setStale] = useState(false)
   const [error, setError] = useState("")
-
+${personal ? `  const [members, setMembers] = useState<string[]>([])
+  const [revision, setRevision] = useState(0)
+  const [savingFile, setSavingFile] = useState(false)
+` : ""}
   async function read(signal?: AbortSignal, notice = "") {
     try {
-      const [user, lists] = await Promise.all([session(), Promise.all(plan.collections.map(list))])
+      const [user, lists${personal ? ", names" : ""}] = await Promise.all([session(), Promise.all(plan.collections.map(list))${personal ? ", directory(plan.file)" : ""}])
       if (signal?.aborted) return
       setMember(user)
-      setItems(lists)
+${personal ? "      setMembers(names)\n      setRevision(count => count + 1)\n" : ""}      setItems(lists)
       setStale(false)
       setError(notice)
     } catch {
@@ -82,7 +85,7 @@ export default function App() {
   }, [])
 
   async function save(route: Route, body?: Form, index?: number) {
-    if (busy || stale) return
+    if (busy || stale${personal ? " || savingFile" : ""}) return
     setBusy(true)
     setError("")
     try {
@@ -112,14 +115,14 @@ export default function App() {
   }
 
   const leave = plan.leave
-  return <main className="min-h-screen bg-[#f7f6f2] px-5 pb-24 pt-10 text-stone-950 [overflow-wrap:anywhere] sm:px-8 sm:pt-20">
+${personal ? "  const working = busy || savingFile\n" : ""}  return <main className="min-h-screen bg-[#f7f6f2] px-5 pb-24 pt-10 text-stone-950 [overflow-wrap:anywhere] sm:px-8 sm:pt-20">
     <div className="mx-auto max-w-2xl">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">{plan.title}</h1>
         <div className="flex flex-wrap items-center gap-4">
           {member && <strong data-account="" className="text-sm">{member}</strong>}
-          {member && leave && <button id="leave" className={link} disabled={busy || stale} onClick={() => void save(leave)}>{plan.leaveButton}</button>}
-          <button className={link} disabled={busy} onClick={() => { setBusy(true); void read() }}>Refresh</button>
+          {member && leave && <button id="leave" className={link} disabled={${personal ? "working" : "busy"} || stale} onClick={() => void save(leave)}>{plan.leaveButton}</button>}
+          <button className={link} disabled={${personal ? "working" : "busy"}} onClick={() => { setBusy(true); void read() }}>Refresh</button>
         </div>
       </header>
       {!member && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
@@ -133,7 +136,15 @@ export default function App() {
       </form>}
       {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
-      {plan.collections.map((collection, i) => {
+${personal ? `      {member && <PersonalFile key={revision} actions={plan.file} busy={busy || stale} block={setSavingFile} expired={() => {
+        setMember(null); setError("Your session ended.")
+      }} />}
+      {plan.file.directory && <section className="mt-9" aria-labelledby="directory-title">
+        <h2 className="mb-3 text-xl font-semibold tracking-tight" id="directory-title">{plan.file.directoryTitle}</h2>
+        {members.length ? <ul id="members" className="divide-y divide-stone-200">{members.map(name => <li key={name} className="py-3">{name}</li>)}</ul>
+          : !busy && !stale && <p className="text-sm text-stone-600">No members yet.</p>}
+      </section>}
+` : ""}      {plan.collections.map((collection, i) => {
         const draft = drafts[i] ?? {}
         const ready = collection.fields.every(({key}) => draft[key]?.trim())
         const rows = items[i] ?? []
@@ -151,7 +162,7 @@ export default function App() {
                   setDrafts(all => ({ ...all, [i]: { ...all[i], [key]: value } }))
                 }} />
             </label>)}
-            <button id={"save-" + i} className={button + " justify-self-end"} disabled={!ready || busy || stale}>{collection.submit}</button>
+            <button id={"save-" + i} className={button + " justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
           {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
           <ul className="divide-y divide-stone-300 border-t border-stone-300">
@@ -167,7 +178,7 @@ export default function App() {
                   : <p key={key} className="text-sm"><span className="text-stone-500">{label}</span> {row.values[key]}</p>)}
               </div>
               {collection.transitions.map((step, j) => allowed(step, row, member) &&
-                <button data-step={j} className={button} key={step.path + step.method} disabled={busy || stale}
+                <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
                   onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)) })}>{step.button}</button>)}
             </li>)}
           </ul>

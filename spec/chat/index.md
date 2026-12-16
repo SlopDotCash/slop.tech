@@ -914,6 +914,35 @@ identify the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
+A new brief that asks members to manage their own uploaded files can
+describe standard service actions alongside custom requests. Only offer
+the file vocabulary for a personal file request. A public post, task
+or shared attachment must not become a private upload by default. In
+that vocabulary a member can join with a unique display name, recover
+their session and leave. A public member directory is a separate choice.
+The member's private file may be saved, replaced, read and optionally
+deleted. Every action expands to the actual methods, paths and outcomes
+on its story before approval. Include successful, invalid, oversized,
+missing, duplicate and signed-out cases where they apply. Do not silently
+drop a custom check, including when the agent also selected a standard
+operation. If two stories depend on one action, retain both links.
+Keep the original request format available for other products.
+
+Bind a personal file to a member workflow only when the approved
+methods, statuses and access agree. Only include the public directory
+when approved. Return display names in alphabetical order and nothing
+about files. The public part can also involve ordinary collections and
+their state changes. Generate the private storage, form and checks
+together. A member can select, save, retrieve and replace their file.
+Show the empty state and distinguish a failed read from a missing file.
+Keep the current saved copy after a failed write. Only offer deletion if
+planned. Stop displaying the previous member's file after signing out.
+Exercise the same route as two members, compare the original bytes,
+try invalid replacements and confirm the result with the actual file
+control after reload. Test the directory from another browser if present.
+Never change a public collection into a file, add an unrequested deletion
+or omit a workflow transition to fit a standard action.
+
 When a new session service needs personal files, the agent can bind an
 approved upload and read on the same path to private storage. Support
 a named slot or a path with a single identifier. Keep every planned
@@ -1280,6 +1309,23 @@ pure def draftByStory(mode: Mode, committed: bool, hasPlan: bool): bool =
 pure def lawKeepExistingPlanFormat(mode: Mode, committed: bool, hasPlan: bool): bool =
   (draftByStory(mode, committed, hasPlan) iff (mode == Plan and not(committed) and not(hasPlan)))
 
+pure def offerFileVocabulary(fresh: bool, personal: bool, files: bool, transfer: bool): bool =
+  fresh and personal and files and transfer
+
+pure def lawFileVocabularyRequiresIntent(fresh: bool, personal: bool, files: bool, transfer: bool): bool =
+  (offerFileVocabulary(fresh, personal, files, transfer) implies
+    (fresh and personal and files and transfer)) and
+  offerFileVocabulary(true, true, true, true) and not(offerFileVocabulary(true, false, true, true))
+
+pure def standardServicesFit(offered: bool, shared: bool, named: int, writes: bool, reads: bool, removes: bool): bool =
+  named == 0 or (offered and shared and writes == reads and (removes implies writes))
+
+pure def lawKeepStandardServicePairs(offered: bool, shared: bool, named: int, writes: bool, reads: bool, removes: bool): bool =
+  ((named > 0 and standardServicesFit(offered, shared, named, writes, reads, removes)) implies
+    (offered and shared and (writes iff reads) and (removes implies writes))) and
+  standardServicesFit(true, true, 3, true, true, true) and not(standardServicesFit(true, true, 1, true, false, false)) and
+  not(standardServicesFit(false, true, 3, true, true, false))
+
 pure def storyPlanFits(stories: int, titles: int, chars: int, checks: int): bool =
   stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128
 
@@ -1487,6 +1533,14 @@ pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bo
     (fresh and sameEntry and samePlan and 0 < done and done < groups)) and
   resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
   not(resumeHandlerGroup(true, true, true, 2, 2))
+
+pure def offerFileActions(fresh: bool, concrete: bool, pairs: int, reads: int, joins: int): bool =
+  fresh and concrete and pairs == 1 and reads >= 3 and joins >= 1
+
+pure def lawFileActionsNeedPublicRead(fresh: bool, concrete: bool, pairs: int, reads: int, joins: int): bool =
+  (offerFileActions(fresh, concrete, pairs, reads, joins) implies
+    (fresh and concrete and pairs == 1 and reads >= 3 and joins >= 1)) and
+  offerFileActions(true, true, 1, 3, 1) and not(offerFileActions(true, true, 1, 2, 1))
 
 pure def offerWorkflow(fresh: bool, simple: bool, reads: int, creates: int, actions: int): bool =
   fresh and simple and reads >= 2 and creates >= 2 and actions > 0

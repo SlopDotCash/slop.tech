@@ -1,7 +1,8 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
+import { offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
+import { filePanel, fileRegistration } from "./file-panel.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
 
@@ -29,13 +30,49 @@ const Workflow = Schema.Struct({
   collections: Schema.Array(Collection).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
 })
 
+const WithFile = Schema.Struct({
+  ...Workflow.fields,
+  collections: Schema.Array(Collection).check(Schema.isMaxLength(5)),
+  file: Schema.Struct({
+    title: label, save: label, download: label, remove: label,
+    directory: Schema.NullOr(route).annotate({ description: "Public GET for the alphabetical list of members only. Use null for no directory." }),
+    directoryTitle: label,
+  }),
+})
+
+function fileBindings(batch: SessionBatch) {
+  if (!batch.checks || !batch.personal?.size || batch.modules.length) return
+  const names = batch.routes.map(route => route.name)
+  const uploads = [...batch.personal.keys()].filter(name => /^(?:POST|PUT) [^:]+$/.test(name) &&
+    batch.checks?.some(check => check.method + " " + check.path === name && check.status === 413))
+  const simple = names.every(name => !name.includes(":") || /^(?:PATCH|PUT|POST) [^:]+:\w+(?:\/[^:]+)?$/.test(name))
+  if (!offerFileActions(batch.index === 0, simple, uploads.length, names.filter(name => name.startsWith("GET ")).length,
+    names.filter(name => name.startsWith("POST ") && !name.includes(":") && !uploads.includes(name)).length)) return
+  const path = uploads[0].split(" ")[1]
+  const remove = "DELETE " + path
+  return { save: uploads[0], read: "GET " + path, remove: names.includes(remove) ? remove : undefined }
+}
+
+/** @throws {never} */
+export function fileWorkflowGuide(batch: SessionBatch) {
+  const file = fileBindings(batch)
+  if (!file) return ""
+  return "Prefer workflow for a unique display name, optional public alphabetical directory, one private file per member and optional shared collections. It implements the Worker, storage, React screen and tests. " +
+    "The private file automatically handles " + [file.save, file.read, file.remove].filter(Boolean).join(", ") +
+    ". Supply only its control labels. For file.directory use the public member list route when requested. This is not a collection. For a file and directory alone use collections: []. " +
+    "Use METHOD /api/path for join, session, leave and file.directory. Use null for absent leave or directory. Use name as nameField unless specified. Never expose a member's file in the directory. Use routes or write for other requirements.\n"
+}
+
 /** @throws {never} */
 export function workflowTool(batch: SessionBatch) {
-  const deletion = batch.routes.find(route => route.name.startsWith("DELETE ") && !route.name.includes(":"))
-  const fields = deletion ? Schema.Struct({ ...Workflow.fields, leave: Schema.Literal(deletion.name) }) : Workflow
+  const file = fileBindings(batch)
+  const deletion = batch.routes.find(route => route.name.startsWith("DELETE ") && !route.name.includes(":") && route.name !== file?.remove)
+  const schema = file ? WithFile : Workflow
+  const fields = deletion ? Schema.Struct({ ...schema.fields, leave: Schema.Literal(deletion.name) }) : schema
   return {
     name: "workflow",
-    description: "Bind the approved API to public lists, member-created records and permitted state changes. Implement the Worker, database, interface and checks. Use each route once." +
+    description: (file ? "Implement private files and membership with the approved directory or collections."
+      : "Bind the approved API to public lists, member-created records and permitted state changes. Implement the Worker, database, interface and checks. Use each route once.") +
       (deletion ? " For sign-out set leave to " + deletion.name + "." : ""),
     input_schema: Schema.toJsonSchemaDocument(fields, strict).schema,
   }
@@ -52,7 +89,7 @@ export function canDescribeWorkflow(batch: SessionBatch) {
   const names = batch.routes.map(route => route.name)
   const concrete = names.filter(name => !name.includes(":"))
   const actions = names.filter(name => /^(?:PATCH|PUT|POST) [^:]+:\w+(?:\/[^:]+)?$/.test(name))
-  return offerWorkflow(!batch.index && !batch.modules.length && !!batch.checks, concrete.length + actions.length === names.length,
+  return !!fileBindings(batch) || offerWorkflow(!batch.index && !batch.modules.length && !!batch.checks, concrete.length + actions.length === names.length,
     concrete.filter(name => name.startsWith("GET ")).length, concrete.filter(name => name.startsWith("POST ")).length, actions.length)
 }
 
@@ -87,7 +124,7 @@ function formValid(form: Form) {
     distinct(controls) && form.transitions.every(edge => edge.from !== edge.to)
 }
 
-function compile(batch: SessionBatch, form: typeof Workflow.Type) {
+function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type) {
   const names: string[] = []
   let matches = true, reached = 0, actions = 0
   function bind(name: string, methods: readonly string[], successes: readonly number[], failures: readonly number[], dynamic = false) {
@@ -102,6 +139,19 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type) {
   const join = bind(form.join, ["POST"], [200, 201], [400, 409])
   const session = bind(form.session, ["GET"], [200], [401])
   const leave = form.leave ? bind(form.leave, ["POST", "DELETE"], [204], [401]) : null
+  const bindings = fileBindings(batch)
+  const file = bindings && "file" in form ? {
+    ...form.file,
+    directory: form.file.directory ? bind(form.file.directory, ["GET"], [200], []) : null,
+    upload: bind(bindings.save, ["PUT", "POST"], [200, 201, 204], [400, 401, 413]),
+    read: bind(bindings.read, ["GET"], [200], [401, 404]),
+    deletion: bindings.remove ? bind(bindings.remove, ["DELETE"], [204], [401, 404]) : null,
+  } : null
+  if (file) {
+    if (!file.directory && !form.collections.length) return "Bind the approved directory or at least one public collection. Otherwise use routes."
+    reached++
+    actions++
+  }
   const collections = form.collections.map(collection => {
     const list = bind(collection.list, ["GET"], [200], [])
     const create = bind(collection.create, ["POST"], [200, 201], [400, 401])
@@ -122,32 +172,37 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type) {
       (!leave && missing.some(name => name.startsWith("DELETE ")) ? " For sign-out set leave to the approved method and path." : "")
     return "Match every approved METHOD /api/path and outcome once. Use routes for any unsupported operations."
   }
-  return { ...form, join, session, leave, collections }
+  return { ...form, join, session, leave, collections, file }
 }
 
 /** @throws {never} */
 export function workflowFiles(batch: SessionBatch, input: unknown) {
   if (!canDescribeWorkflow(batch)) return
-  const form = Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
+  const form = fileBindings(batch) ? Option.getOrUndefined(Schema.decodeUnknownOption(WithFile)(input, strict))
+    : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
   const plan = compile(batch, form)
   if (typeof plan === "string") return plan
-  const config = JSON.stringify(plan, null, 2)
+  const { file, ...core } = plan
+  const config = JSON.stringify(file ? plan : core, null, 2)
   return [
-    ...sessionFiles(service(config)),
-    { path: "server/migrations/0001_schema.sql", content: migration },
-    { path: "src/App.tsx", content: workflowScreen(config) },
-    { path: "server/check.mjs", content: workflowJourney(config) },
+    ...sessionFiles(service(config, !!file), [], !!file),
+    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records : "") },
+    ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
+    { path: "src/App.tsx", content: workflowScreen(config, !!file) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file) },
   ]
 }
 
-const migration = `CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
-CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
+const members = `CREATE TABLE members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+`
+const records = `CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
 CREATE INDEX records_by_collection ON records(collection, id DESC);
 `
 
-function service(config: string) {
+function service(config: string, personal: boolean) {
   return `import { service } from "./session.mjs"
+${personal ? 'import { personal } from "./personal.mjs"\n' : ""}
 
 const plan = ${config}
 const handlers = {}
@@ -176,7 +231,7 @@ register(plan.session, true, async ({ userId, one, json }) => {
   return member ? json(member) : json({ error: "Sign in first." }, 401)
 })
 if (plan.leave) register(plan.leave, true, async ({ signOut }) => signOut())
-
+${personal ? fileRegistration : ""}
 const projection = "SELECT r.id, r.status, r.fields, m.name AS owner, a.name AS assignee FROM records r JOIN members m ON m.id = r.owner LEFT JOIN members a ON a.id = r.assignee WHERE r.collection = ?"
 const item = row => ({ ...JSON.parse(row.fields), id: row.id, owner: row.owner, assignee: row.assignee, status: row.status })
 

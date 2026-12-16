@@ -16,6 +16,34 @@ function sessionWorker(entry: string, sessions: string, groups: readonly string[
   }))
 }
 
+export async function verifyPrivateDirectory(entry: string, sessions: string, migration: string, personal: string) {
+  const worker = sessionWorker(entry, sessions, [], personal)
+  try {
+    const db = await worker.getD1Database("DB")
+    for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
+    const send = (route: string, method = "GET", cookie = "", body?: string) =>
+      worker.dispatchFetch("https://catalog.invalid/api/" + route, { method, headers: { cookie }, body })
+    const join = async (name: string) => {
+      const response = await send("members", "POST", "", JSON.stringify({ name }))
+      assert.equal(response.status, 201)
+      const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? ""
+      assert.deepEqual(await (await send("session", "GET", cookie)).json(), { name })
+      return cookie
+    }
+    const first = await join("Zoe")
+    assert.equal((await send("file", "PUT", first, "Zoe's drawing")).status, 204)
+    const second = await join("Amy")
+    assert.equal((await send("file", "GET", second)).status, 404)
+    assert.equal((await send("file", "DELETE", second)).status, 404)
+    assert.equal(await (await send("file", "GET", first)).text(), "Zoe's drawing")
+    assert.deepEqual(await (await send("members")).json(), [{ name: "Amy" }, { name: "Zoe" }])
+    assert.equal((await send("session", "DELETE", first)).status, 204)
+    assert.equal((await send("file", "GET", first)).status, 401)
+  } finally {
+    await worker.dispose()
+  }
+}
+
 export async function verifyWorkflow(entry: string, sessions: string, migration: string) {
   const worker = sessionWorker(entry, sessions)
   try {

@@ -1,7 +1,77 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 
+const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.file
+  async function transfer(client, route, status, body) {
+    const response = await client(route.path, { method: route.method, headers: { "Content-Type": "application/octet-stream" }, body })
+    assert.equal(response.status, status, route.method + " " + route.path)
+    return response
+  }
+  async function contents(client, data) {
+    const response = await transfer(client, read, 200)
+    assert.equal(response.headers.get("content-type"), "application/octet-stream")
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), data)
+  }
+  if (directory) {
+    assert.deepEqual(await (await expect(request, directory, 200)).json(), [{ name: "Eli" }, { name: "Max" }, { name: "Nina" }])
+  }
+  const original = new Uint8Array([18, 0, 255, 123, 193])
+  const next = new Uint8Array([80, 192, 173])
+  const other = visitors[0].client
+  for (const [client, bytes] of [[owner.client, original], [other, next]]) {
+    await transfer(request, upload, 401, bytes)
+    await transfer(request, read, 401)
+    await transfer(client, read, 404)
+    await transfer(client, upload, upload.status, bytes)
+    await transfer(client, upload, 400, new Uint8Array())
+    await transfer(client, upload, 413, new Uint8Array(8388609))
+    await contents(client, bytes)
+  }
+  await contents(owner.client, original)
+  await transfer(owner.client, upload, upload.status, next)
+  await contents(owner.client, next)
+  if (deletion) {
+    await transfer(request, deletion, 401)
+    await transfer(owner.client, deletion, 204)
+    await transfer(owner.client, deletion, 404)
+    await transfer(owner.client, read, 404)
+    await contents(other, next)
+  }
+`
+
+const fileBrowserChecks = `  if (plan.file.directory) {
+    await visitor.reload()
+    await visitor.locator("#members").getByText("Ari", { exact: true }).waitFor()
+    assert.deepEqual(await visitor.locator("#members li").allTextContents(), ["Ari", "Eli", "Max", "Nina"])
+  }
+  if (!plan.collections.length) await join(visitor, "Rue")
+  async function empty(browser) {
+    await browser.locator("#file-state").filter({ hasText: "No file yet." }).waitFor()
+    assert.equal(await browser.locator("#download").count(), 0)
+  }
+  async function submit(bytes) {
+    await page.locator("#file").setInputFiles({ name: "personal.bin", mimeType: "application/octet-stream", buffer: Buffer.from(bytes) })
+    await page.locator("#save-file").click()
+    await page.locator("#file-state[data-size='" + bytes.length + "']").waitFor()
+    await page.locator("#download").waitFor()
+  }
+  await empty(page)
+  await submit(original)
+  await page.reload()
+  await page.locator("#file-state[data-size='" + original.length + "']").waitFor()
+  await page.locator("#download").waitFor()
+  await visitor.reload()
+  await empty(visitor)
+  await submit(next)
+  if (plan.file.deletion) {
+    await page.locator("#remove-file").click()
+    await empty(page)
+    await page.reload()
+    await empty(page)
+  }
+`
+
 /** @throws {never} */
-export function workflowJourney(config: string) {
+export function workflowJourney(config: string, personal = false) {
   return `import assert from "node:assert/strict"
 
 const plan = ${config}
@@ -38,7 +108,7 @@ export default async function check(request, site) {
   const owner = await member("Nina")
   const visitors = [await member("Max"), await member("Eli")]
   await expect(request, plan.join, 409, identity(owner.name))
-  for (const [i, collection] of plan.collections.entries()) {
+${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collections.entries()) {
     const fields = values(collection, "First contribution")
     await expect(request, collection.create, 401, fields)
     for (const { key } of collection.fields) {
@@ -90,7 +160,7 @@ export default async function check(request, site) {
   if (plan.leave) {
     await expect(owner.client, plan.leave, 204)
     await expect(owner.client, plan.session, 401)
-    await expect(owner.client, plan.leave, 401)
+${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expect(owner.client, plan.leave, 401)
     assert.equal((await (await expect(visitors[0].client, plan.session, 200)).json()).name, "Max")
   }
 
@@ -149,14 +219,14 @@ export default async function check(request, site) {
       assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)
     }
   }
-  if (plan.leave) {
+${personal ? fileBrowserChecks : ""}  if (plan.leave) {
     await page.locator("#leave").click()
     await page.locator("#join").waitFor()
     await page.reload()
     await page.locator("#join").fill("New visitor")
     await page.locator("#join-button:enabled").waitFor()
     assert.equal(await page.locator("[data-account]").count(), 0)
-    await visitor.reload()
+${personal ? '    assert.equal(await page.locator("#file, #download").count(), 0)\n' : ""}    await visitor.reload()
     await visitor.locator("[data-account]").waitFor()
     assert.equal(await visitor.locator("[data-account]").textContent(), "Rue")
   }

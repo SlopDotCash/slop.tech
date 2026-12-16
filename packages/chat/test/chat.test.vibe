@@ -4,7 +4,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRep
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -2147,6 +2147,51 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       "share only the approved reachable actions across all three modules")
     try check(exercise.includes("await site.open()") && exercise.includes("Promise.all(visitors.map"), "check the race and the second browser")
     try Effect.tryPromise(() => verifyWorkflow(serviceEntry, sessions, sessionTables + "\n" + schema))
+    const locker = { ...review, thread: ids.make("ThreadId") }
+    const services = [
+      { title: "Members", requirements: "List display names alphabetically.", services: ["listMembers"], apiChecks: [] },
+      { title: "Join", requirements: "Remember my unique display name after refresh.", services: ["joinMember", "resumeSession"], apiChecks: [] },
+      { title: "Sign out", requirements: "End my session.", services: ["signOut"], apiChecks: [] },
+      { title: "Save", requirements: "Upload a private file of at most 8 MiB.", services: ["saveMyFile"], apiChecks: [] },
+      { title: "Open", requirements: "Download my original bytes.", services: ["readMyFile"], apiChecks: [] },
+      { title: "Replace", requirements: "Replace or delete only my own file.", services: ["saveMyFile", "deleteMyFile"], apiChecks: [] },
+    ]
+    const accept = (story: string, method: string, path: string, ...codes: number[]) => codes.map(status => ({ story, method, path, status }))
+    const saves = (story: string) => accept(story, "PUT", "/api/file", 204, 400, 401, 413)
+    const lockerChecks = [
+      ...accept("Members", "GET", "/api/members", 200), ...accept("Join", "POST", "/api/members", 201, 400, 409),
+      ...accept("Join", "GET", "/api/session", 200, 401), ...accept("Sign out", "DELETE", "/api/session", 204, 401), ...saves("Save"),
+      ...accept("Open", "GET", "/api/file", 200, 401, 404), ...saves("Replace"), ...accept("Replace", "DELETE", "/api/file", 204, 401, 404),
+    ]
+    const lockerPlan = ["## Garden", ...services.flatMap(item => ["### " + item.title, item.requirements])].join("\n\n")
+    const lockerForm = {
+      title: "Garden", join: "POST /api/members", session: "GET /api/session", leave: "DELETE /api/session", nameField: "name",
+      nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out", collections: [],
+      file: { title: "Private drawing", save: "Save", download: "Download", remove: "Delete", directory: "GET /api/members", directoryTitle: "Members" },
+    }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Garden", stories: services }] } },
+      { kind: "tool_use", name: "workflow", input: { ...lockerForm, file: { ...lockerForm.file, directory: null } } },
+      { kind: "tool_use", name: "workflow", input: lockerForm }, submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...locker, mode: "Plan", prompt: "List members. Let each member upload a private drawing." },
+      ids.make("IdemKey")), "plan a private file alongside the public directory")
+    try garden.cells.deliverAll()
+    const papers = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", locker, ids.make("IdemKey")), "read the file plan")
+    try same([papers.buildState.requirements, papers.buildState.apiChecks], [lockerPlan, lockerChecks])
+    try done(try garden.transport.tool("chat_answer", { ...locker, answer: "Build it", approvePlan: true, expectedPlan: lockerPlan,
+      expectedChecks: lockerChecks }, ids.make("IdemKey")), "approve public and private actions")
+    try garden.cells.deliverAll()
+    const readyForFiles = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", locker, ids.make("IdemKey")), "review the file workflow")
+    try same([readyForFiles.buildState.error, readyForFiles.buildState.phase, readyForFiles.buildState.apiChecks], [undefined, "checking", lockerChecks])
+    const lockerFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + locker.thread + "&path=" + path, { headers: repoHeaders }))
+    try check((try lockerFile("src/PersonalFile.tsx")).text.includes('type="file"') &&
+      (try lockerFile("server/check.mjs")).text.includes(".setInputFiles("), "exercise the uploaded file against both member sessions")
+    try same((try lockerFile("server/personal.mjs")).text, storage)
+    const lockerEntry = (try lockerFile(worker)).text
+    const lockerTables = (try lockerFile("server/migrations/0001_schema.sql")).text
+    try Effect.tryPromise(() => verifyPrivateDirectory(lockerEntry, sessions, sessionTables + "\n" + lockerTables, storage))
     const club = { ...review, thread: ids.make("ThreadId") }
     const clubPlan = planText.split("### Sign out")[0].trim()
     const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),

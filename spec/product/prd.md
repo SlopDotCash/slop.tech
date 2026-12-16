@@ -676,6 +676,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
+  When the brief calls for private uploads, let the agent name the
+  operations in Plan. Expand them to checks on each relevant story
+  before approval. Keep any public directory separate from private
+  files. Show saved, empty, failed and signed-out states in the app.
   For a personal file, verify that a second member cannot see or replace
   it, including when they choose the same filename. Confirm that the
   correct bytes are still there after a rejected update. Check sign-out,
