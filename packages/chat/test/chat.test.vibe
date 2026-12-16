@@ -1897,7 +1897,7 @@ export default { async fetch(request, env) {
           .replace("return Response.json(plant,", "if (!plant) return new Response(null, { status: 409 })\n  return Response.json(plant,")
         : structured ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
           .replace("!name ||", 'typeof name !== "string" || !name.trim() ||') : savedRow
-      const incomplete = claim ? returningRow.replace("} default:", "default:") : returningRow.slice(0, -1)
+      const incomplete = claim ? returningRow.replace("} default:", "default:").replace("if (!plant)", "if (plant)") : returningRow.slice(0, -1)
       const checkSource = automatic
         ? `export default async function check(request, site) {
   const submit = async () => {
@@ -1973,6 +1973,10 @@ export default function App() {
         ...(scenario === "observe" ? [
           { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
         ] : []),
+        ...(claim ? [
+          submitReview,
+          { kind: "tool_use", name: "write", input: { files: [], edits: [{ path: worker, before: "if (plant)", after: "if (!plant)" }] } },
+        ] : []),
         structured ? { kind: "tool_use", name: "build", input: { summary: claim ? "Tests confirm concurrent submissions work as expected." : "Rechecked the whole form.", edits: null } } : submitReview,
         ...(relative ? [
           { kind: "tool_use", name: "write", input: { files: [], edits: [
@@ -2044,6 +2048,9 @@ export default function App() {
     const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
     try check(schemas.length === 2 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
       "finish the missing database schema before reviewing a new application")
+    const conflicts = prompts.messages.filter(({ prompt }) => prompt.includes("the next condition rejects it"))
+    try check(conflicts.length === 1 && conflicts[0].prompt.includes("if (plant)") && conflicts[0].prompt.includes("ON CONFLICT(id)"),
+      "review a returned row that reports a conflict before submitting the claim")
     const routes = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated route in server/index.mjs"))
     try check(routes.length === 1 && routes[0]?.prompt.includes("at lines 3 and 4") && routes[0]?.prompt.includes("write.sourceCode") &&
       routes[0]?.prompt.includes("request.method === method"), "review handlers that compete for the same switch label")

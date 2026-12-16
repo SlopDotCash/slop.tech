@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -238,10 +238,53 @@ export function draftWorker(path: string, source: string) {
   }
 }
 
+const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
+  : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+
+function returnedInsert(statement: Statement) {
+  if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return
+  const { id, init } = statement.declarations[0]
+  if (id.type !== "Identifier" || init?.type !== "AwaitExpression") return
+  const query = receiver(init.argument, "first")
+  const prepared = receiver(query, "bind") ?? query
+  if (prepared?.type !== "CallExpression" || !databaseStatement(prepared)) return
+  const sql = literalSql(prepared.arguments[0])
+  if (sql && /^\s*insert\s+into\s+\w+\s*\([\w,\s]{1,384}\)\s+values\s*\([^();]{1,1536}\)\s+on\s+conflict\s*(?:\([\w,\s]+\)\s*)?do\s+nothing\s+returning\s+/i.test(sql)) return id.name
+}
+
+function rejectsRow(statement: Statement, name: string) {
+  if (statement.type !== "IfStatement" || statement.test.type !== "Identifier" || statement.test.name !== name) return false
+  const branch = statement.consequent
+  const outcome = branch.type === "BlockStatement" && branch.body.length === 1 ? branch.body[0] : branch
+  const value = outcome.type === "ReturnStatement" ? outcome.argument : undefined
+  if (value?.type !== "CallExpression" && value?.type !== "NewExpression") return false
+  const target = value.type === "NewExpression" ? value.callee : receiver(value, "json")
+  const options = value.arguments[1]
+  if (target?.type !== "Identifier" || target.name !== "Response" || options?.type !== "ObjectExpression") return false
+  const status = fields(options)?.get("status")
+  return status?.type === "Literal" && status.value === 409
+}
+
+/** @throws {never} */
+export function invertedConflict(path: string, source: string, planned: boolean, correcting: boolean) {
+  if (!planned || !/\bon\s+conflict\b/i.test(source)) return
+  const worker = draftWorker(path, source)
+  if (!worker || worker.close !== undefined) return
+  for (const node of syntaxNodes(worker.program)) {
+    if (node.type !== "BlockStatement") continue
+    for (let i = 1; i < node.body.length; i++) {
+      const name = returnedInsert(node.body[i - 1])
+      const branch = node.body[i]
+      if (revisitInsertedRow(path, planned, !!name, !!name && rejectsRow(branch, name), correcting)) {
+        return "The insert returns a saved row and the next condition rejects it. See " + path + " at line " +
+          source.slice(0, branch.start).split("\n").length + ". Returned row variable (data): " + JSON.stringify(name)
+      }
+    }
+  }
+}
+
 /** @throws {never} */
 export function writesTable(source: string) {
-  const sql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
-    : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
   const mutation = (value?: string | null) =>
     !!value && /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+\S/i.test(value)
   try {
@@ -251,12 +294,12 @@ export function writesTable(source: string) {
     for (const node of syntaxNodes(worker.program)) {
       if (node.type === "VariableDeclaration" && node.kind === "const") {
         for (const { id, init } of node.declarations) {
-          if (id.type === "Identifier") constants.set(id.name, mutation(sql(init)))
+          if (id.type === "Identifier") constants.set(id.name, mutation(literalSql(init)))
         }
       }
       if (node.type !== "CallExpression" || !databaseStatement(node)) continue
       const query = node.arguments[0]
-      if (query?.type === "Identifier" ? constants.get(query.name) : mutation(sql(query))) return true
+      if (query?.type === "Identifier" ? constants.get(query.name) : mutation(literalSql(query))) return true
     }
   } catch {
     return false

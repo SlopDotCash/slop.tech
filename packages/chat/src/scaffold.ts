@@ -307,7 +307,7 @@ export interface CoordinatorContext {
   readonly choices?: boolean
   readonly allShown?: boolean
   readonly observations?: boolean
-  readonly correction?: "row" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
+  readonly correction?: "row" | "conflict" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
   readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form" | "script"
 }
 
@@ -701,6 +701,11 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       "Keep it brief and specific. Before submitting, consider the original request again. Keep requested controls and button labels verbatim. Preserve requested order and permissions. For conflicts, specify the resource and whether two different people can both succeed. Do not add optional features to Remaining work. If anyone must see saved changes in a fresh browser, use sharedChanges and check those writes.",
     ].join(" ")
   }
+  if (correction === "conflict") return [
+    guard,
+    "The staged Worker returns a conflict when the insert has just succeeded. Call write for server/index.mjs only. Prefer short exact edits. Keep all checks, permissions and migrations intact.",
+    "INSERT ... ON CONFLICT DO NOTHING RETURNING with .first() returns the new row on success. Use if (!row) for HTTP 409. Return the new row with the approved success status. Do not write it again. If another insert in this path saves the same record, consolidate the fields into one atomic statement.",
+  ].join("\n")
   if (correction === "row") return [
     guard,
     "The named database write must return a saved row. Call write with returning: an array of distinct column names. Choose only the fields the caller is authorized to see. Use the schema, API and screen. Exclude credentials, private data and internal metadata. No SQL, code, summary or other edits.",

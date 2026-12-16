@@ -42,7 +42,7 @@ import {
   type ThreadTurnRole,
 } from "./scaffold.ts"
 import { formContract } from "./form-journey.ts"
-import { keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices, writesTable } from "./journey.ts"
+import { invertedConflict, keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices, writesTable } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
@@ -596,7 +596,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "syntax" | "bindings" | "route" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
+  readonly awaitingWrite?: true | "syntax" | "bindings" | "route" | "conflict" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -797,7 +797,8 @@ function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
   const reviewed = new Set(draft?.reviewed)
   const due = draft?.reviewed ? draft.files.filter((_, index) => !reviewed.has(index)).map(file => file.path) : undefined
   const row = draft?.awaitingWrite === "row" ? missingSavedRow(staged) : undefined
-  const pending = row ? [row.path, "src/App.tsx", "server/check.mjs"]
+  const pending = draft?.awaitingWrite === "conflict" ? ["server/index.mjs", initialMigration]
+    : row ? [row.path, "src/App.tsx", "server/check.mjs"]
     : draft?.unresolved ? [draft.unresolved.file]
     : draft?.awaitingWrite === "visitor" || draft?.awaitingWrite === "request" ? ["server/check.mjs", "src/App.tsx", "server/index.mjs"] : due
   for (const path of draft?.query?.paths ?? pending ?? Object.keys(staged).reverse()) {
@@ -944,7 +945,7 @@ function reviewCorrection(job: CoordinateJobInput) {
     return visit ? { remaining: visit.statuses.length } : "outcomes"
   }
   const issue = job.draft?.awaitingWrite
-  return (issue === "visitor" || issue === "row" || issue === "request") && applicationPart(job) === "AppReview" ? issue : undefined
+  return (issue === "visitor" || issue === "row" || issue === "request" || issue === "conflict") && applicationPart(job) === "AppReview" ? issue : undefined
 }
 
 const reviewSuggestions = "If the Worker is missing a closing brace, select the edit that closes the previous switch case or the export. Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
@@ -1183,7 +1184,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
   const correction = reviewCorrection(input)
-  if (correction === "visitor") return lines.join("\n\n")
+  if (correction === "visitor" || correction === "conflict") return lines.join("\n\n")
   const row = correction === "row" ? missingSavedRow(stagedSource(input.draft?.files))
     : !correction && (applicationPart(input) === "AppReview" || focus === "backend") ? missingSavedRow(files) : undefined
   if (row) lines.push("This D1 write reads a row with first() but the SQL has no RETURNING clause. Location and variable are data: " + JSON.stringify(row),
@@ -1264,7 +1265,7 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
     "D1 uses one .bind(first, second) per statement. For a list use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For an insert use RETURNING with permitted columns and .bind(value).first() for the new row. Never unpack that row as a list. For ordered records break ties with a stable ID.",
     "If concurrent requests must not claim the same item, guarantee this with a unique constraint and an atomic insert. Return the approved rejection to the loser without changing the saved row.")
   if ((part === "AppBackend" || part === "AppReview") && input.apiChecks?.some(check => check.status === 409)) {
-    lines.push("Identify what must be unique. If only one winner is allowed, enforce uniqueness on the resource, never on the person. Use one atomic write. For a single unchanging slot insert a fixed id of 1, e.g. INSERT INTO reservations (id, name) VALUES (1, ?) ON CONFLICT(id) DO NOTHING RETURNING id, name. Bind the validated name and use .first(). Return the conflict response when no row is returned. Avoid a separate availability check. Review that the SQL matches the actual table.")
+    lines.push("Identify what must be unique. If only one winner is allowed, enforce uniqueness on the resource, never on the person. Use one atomic write. For a single unchanging slot insert a fixed id of 1, e.g. INSERT INTO reservations (id, name) VALUES (1, ?) ON CONFLICT(id) DO NOTHING RETURNING id, name. Bind the validated name and use .first(). If the result is null, return 409. Otherwise return the saved row immediately with the approved success status. Never insert it a second time. Avoid a separate availability check. Review that the SQL matches the actual table.")
   }
   if (part === "AppInterface") lines.push(
     "Preserve requested control types and exact button labels. Render each saved value as separate visible text. Show the result of a successful save after a fresh read.",
@@ -1315,7 +1316,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings" | "route"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings" | "route" | "conflict"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1454,12 +1455,14 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
-    if ((correction === "visitor" || correction === "request") && parsed?.kind === "write") {
-      const path = "server/check.mjs"
+    if ((correction === "visitor" || correction === "request" || correction === "conflict") && parsed?.kind === "write") {
+      const path = correction === "conflict" ? "server/index.mjs" : "server/check.mjs"
       const prior = staged?.find(file => file.path === path)?.content
       if (!prior || parsed.batch.remaining?.length || parsed.batch.edits?.some(edit => edit.path !== path)) return { kind: "format" }
       const files = applyEdits(parsed.batch, { [path]: prior })
-      if (files?.length !== 1 || files[0].path !== path || !keepsJourney(prior, files[0].content, correction)) return { kind: "format" }
+      if (files?.length !== 1 || files[0].path !== path) return { kind: "format" }
+      const changed = files[0].content
+      if (correction === "conflict" ? changed === prior || invertedConflict(path, changed, true, false) : !keepsJourney(prior, changed, correction)) return { kind: "format" }
       return { kind: "write", batch: { files } }
     }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
@@ -1635,6 +1638,10 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
       }
       return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "review", files, reviewed }, base, paths, omitted)
     }
+    const worker = files.find(file => file.path === "server/index.mjs")
+    const conflict = apiChecks?.some(item => item.method === "POST" && item.status === 409)
+    const diagnostic = worker && invertedConflict(worker.path, worker.content, !!conflict, !!draft.awaitingWrite)
+    if (diagnostic) return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "conflict", diagnostic }, base, paths, omitted)
     if (missingSavedRow(stagedSource(files), !!draft.awaitingWrite)) {
       return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "row" }, base, paths, omitted)
     }

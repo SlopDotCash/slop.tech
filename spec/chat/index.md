@@ -436,6 +436,13 @@ first person's data intact. Compare saved fields and returned identifiers,
 never a guessed time or identifier. Name the resource in the plan and
 say what competes for it. A unique person prevents duplicate requests by
 that person. It does not reserve one shared resource across people.
+When an atomic insert skips a conflict and returns the saved row,
+a returned row means the insert succeeded. If the new Worker immediately
+rejects that row as a conflict, return the Worker to the builder once
+before submission. Require an approved conflict response on a write
+and a direct test of that result in the same block. Correct only the
+Worker, preserve permissions, schema and checks, and review it again.
+Do not infer the meaning of a separate lookup or a dynamic query.
 Preserve the designer’s requested labels, controls and behavior in the
 plan, the interface and review.
 If the model leaves the data flow or required outcomes out, ask it to
@@ -1058,6 +1065,16 @@ pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retr
 
 pure def offerFormJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused
+
+pure def revisitInsertedRow(path: str, conflictPlanned: bool, returnedRow: bool, rejectsRow: bool, correcting: bool): bool =
+  path == "server/index.mjs" and conflictPlanned and returnedRow and rejectsRow and not(correcting)
+
+pure def lawReviewInvertedConflict(path: str, conflictPlanned: bool, returnedRow: bool, rejectsRow: bool, correcting: bool): bool =
+  (revisitInsertedRow(path, conflictPlanned, returnedRow, rejectsRow, correcting) implies
+    (path == "server/index.mjs" and conflictPlanned and returnedRow and rejectsRow and not(correcting))) and
+  revisitInsertedRow("server/index.mjs", true, true, true, false) and
+  not(revisitInsertedRow("server/index.mjs", true, true, false, false)) and
+  not(revisitInsertedRow("server/index.mjs", true, true, true, true))
 
 pure def offerClaimJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool, conflict: bool, single: bool): bool =
   single and conflict and offerFormJourney(fresh, shared, concrete, outcomes - 1, readOk, writeOk, refused)
