@@ -436,9 +436,9 @@ function receiveClosure(rule: AreaModule<string>["accepts"][number]): AreaModule
           { event: { type: "purge" }, detail: undefined },
         ]
       }
+      if (decision.phase === "Deleted" && !canRemoveWithOrganization(state, "Owner")) return []
       if (!advancePolicy(store, "organization", cause.seq)) return []
-      if (decision.phase === "Deleted") return canRemoveWithOrganization(state, "Owner")
-        ? [{ event: { type: "removeWithOrganization" }, detail: undefined }] : []
+      if (decision.phase === "Deleted") return [{ event: { type: "removeWithOrganization" }, detail: undefined }]
       return canRestoreWithOrganization(state, "Owner")
         ? [{ event: { type: "restoreWithOrganization" }, detail: undefined }] : []
     },

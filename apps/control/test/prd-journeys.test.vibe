@@ -2323,10 +2323,13 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try same(try statuses(), [200, 404])
             try staffAction("reinstate", person)
             try same(try statuses(), [200, 200])
-            for (const id of [unlisted, removed]) {
-              try session.tool("projects_create", { org, project: id, origin: "Named", name: id === unlisted ? "Private" : "Older" }, ids.make("IdemKey"))
+            const restoring = ids.make("ProjectId")
+            for (const [id, name] of [[unlisted, "Private"], [removed, "Older"], [restoring, "Restoring"]] as const) {
+              try session.tool("projects_create", { org, project: id, origin: "Named", name }, ids.make("IdemKey"))
             }
             try cells.settle()
+            try confirmRemoval("projects_remove", { org, project: restoring })
+            const inFlight = session.tool("projects_restore", { org, project: restoring }, ids.make("IdemKey"))
             try confirmRemoval("projects_remove", { org, project: removed })
             const older = try cells.at({ kind: "project", org, project: removed })
             try older.command({ kind: "outside", type: "cron.projects_purge_30d", id: "early-project-purge",
@@ -2349,6 +2352,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             }
             try confirmRemoval("identity_closeOrganization", { org })
             try same(try lifecycle(project), ["Deleted", true, 0])
+            try same(try lifecycle(restoring), ["Deleted", false, 0])
+            try inFlight
+            try cells.settle()
+            try same(try lifecycle(restoring), ["Deleted", true, 0])
             try same(try lifecycle(unlisted), ["Active", false, 0])
             try same(try lifecycle(enrolling), ["Active", false, 0])
             try check(held.length > 0, "closure targets the project with no production address")
@@ -2372,6 +2379,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try same(try lifecycle(project), ["Active", false, 0])
             try same(try lifecycle(unlisted), ["Active", false, 0])
             try same(try lifecycle(enrolling), ["Active", false, 0])
+            try same(try lifecycle(restoring), ["Active", false, 0])
             try same(try lifecycle(removed), ["Deleted", false, 0])
           }
           try confirmRemoval("projects_remove", repo)
