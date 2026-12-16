@@ -292,7 +292,8 @@ function sections<S extends Schema.Top>(story: S) {
 }
 const StoryPlan = sections(Schema.Struct({ ...storyFields, apiChecks: storyChecks }))
 const ServicePlan = sections(Schema.Struct({
-  ...storyFields, services: Services,
+  ...storyFields, requirements: Requirements.annotate({ description: "One short first-person acceptance criterion. No service IDs, code or technical details." }),
+  services: Services,
   apiChecks: storyChecks.annotate({ description: "Only for additional custom server behavior. Use [] for existing service actions including all their refusals." }),
 }))
 const ReadPlan = sections(Schema.Struct({ ...storyFields, services: Schema.optional(Services), apiChecks: storyChecks }))

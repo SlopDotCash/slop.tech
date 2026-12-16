@@ -54,6 +54,7 @@ export default function PersonalFile({ actions, busy, block, expired }: Properti
     async function load() {
       try {
         const response = await fetch(actions.read.path, { signal: controller.signal })
+        if (response.status === 401 && !controller.signal.aborted) { expired(); return }
         const result = response.ok ? await original(response) : response.status === 404 ? "missing" : "failed"
         if (!controller.signal.aborted) setCurrent(result)
       } catch {
@@ -119,11 +120,11 @@ export default function PersonalFile({ actions, busy, block, expired }: Properti
             className="py-2 text-red-800 disabled:opacity-40">{actions.remove}</button>}
         </div>
       </>}
-    <form className="mt-5 flex flex-wrap items-end gap-3" onSubmit={event => {
+    <form className="mt-5 grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={event => {
       event.preventDefault()
       if (choice) void submit(actions.upload, choice)
     }}>
-      <label className="grid min-w-0 flex-1 basis-48 gap-2 text-sm text-stone-600">Private · Up to 8 MiB
+      <label className="grid min-w-0 gap-2 text-sm text-stone-600">Private · Up to 8 MiB
         <input key={generation} id="file" type="file" required disabled={disabled} className="w-full min-w-0 text-sm file:mr-3 file:rounded-lg file:bg-stone-200 file:px-4 file:py-3 file:font-semibold file:text-stone-950"
           onChange={event => { setError(""); setChoice(event.currentTarget.files?.[0] ?? null) }} />
       </label>

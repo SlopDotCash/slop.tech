@@ -928,6 +928,10 @@ the file vocabulary for a personal file request. A public post, task
 or shared attachment must not become a private upload by default. In
 that vocabulary a member can join with a unique display name, recover
 their session and leave. A public member directory is a separate choice.
+Write the requirements in terms of what a person can see and do.
+Keep service identifiers in the structured actions. Explain that a
+display-name session lasts at most seven days in that browser. Ending
+it leaves the name registered and cannot restore access by name alone.
 The member's private file may be saved, replaced, read and optionally
 deleted. Every action expands to the actual methods, paths and outcomes
 on its story before approval. Include successful, invalid, oversized,
@@ -950,6 +954,9 @@ about files. The public part can also involve ordinary collections and
 their state changes. Generate the private storage, form and checks
 together. A member can select, save, retrieve and replace their file.
 Show the empty state and distinguish a failed read from a missing file.
+Let the file picker and save action use separate rows on phones. Explain
+the access limit before joining. Hide private controls when the session
+expires or its latest refresh cannot be confirmed.
 Keep the current saved copy after a failed write. Only offer deletion if
 planned. Stop displaying the previous member's file after signing out.
 Exercise the same route as two members, compare the original bytes,
