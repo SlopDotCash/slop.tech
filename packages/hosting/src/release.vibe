@@ -311,12 +311,15 @@ export effect function readRelease(key: InstanceKey, app: App, work?: Publicatio
   const candidate = try currentCandidate(key, app)
   const production = Schema.decodeUnknownOption(StoredProduction)(try stored(key, "production"))
   const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
-  const history = []
-  for (const version of app.shipped) {
-    if (version === app.production) continue
-    const retained = try retainedRelease(key, version)
-    if (retained) history.push(releaseRef(retained))
-  }
+  const versions = app.shipped.filter((version) => version !== app.production)
+  const archives = versions.length === 0 ? [] : (try CellStore).rows<{ readonly id: string; readonly body: string }>(
+    "SELECT id, body FROM row WHERE area = 'hosting' AND kind = 'shipped' AND id IN (SELECT value FROM json_each(?))",
+    JSON.stringify(versions.map((version) => archiveId(key, version))))
+  const history = archives.flatMap(({ id, body }) => {
+    const storedRelease = Schema.decodeUnknownOption(StoredCandidate)(body)
+    if (Option.isNone(storedRelease) || archiveId(key, storedRelease.value.version) !== id) return []
+    return [releaseRef(storedRelease.value)]
+  })
   const current = Option.isSome(production) ? production.value.release : undefined
   const failedJobs = current?.schedules?.length && current.script && work?.jobFailures
     ? (work.jobFailures(current.script) catch () => undefined) : undefined

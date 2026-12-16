@@ -1257,8 +1257,15 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     loseProductionRecord: () => { productionStatus = undefined },
     stopProduction: () => { productionStatus = "stopped" },
     finishRemovalAndResume: () => { hostname = ""; productionStatus = "live" },
+    completeRollback: () => {
+      const target = history.shift()
+      if (!target || liveRelease.version !== 13 || target.version !== 11) throw new Error("Missing rollback target")
+      history.push({ revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, storage: "database" }, liveRelease)
+      liveRelease = { ...liveRelease, ...target }
+    },
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
+      releaseStatus = undefined
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live", storage: releaseCandidate.storage }
     },
     scenes,
@@ -4116,6 +4123,14 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Refresh")
   await waitForUi(() => assert.exists(document.querySelector("#ship-domain")))
   assert.notInclude(address(), "book.tidewater.example")
+  page.srv.completeRollback()
+  await clickButton("Refresh")
+  await page.shows("v11 live")
+  const switches = () => Array.from(document.querySelectorAll('section[aria-label="Release history"] button'), button => button.getAttribute("aria-label"))
+  await waitForUi(() => assert.deepStrictEqual(switches(), ["Roll forward to v13", "Roll forward to v12"]))
+  await clickButton("Roll forward")
+  await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.filter((c) => c.tool === "hosting_rollBack").at(-1)?.input,
+    { org: "tidewater", project: "harbor", version: 13, current: 11 }))
   const scope = { org: "tidewater", project: "harbor" }
   assert.deepStrictEqual(page.srv.toolCalls.filter(({ tool }) => tool === "hosting_addDomain" || tool === "hosting_removeDomain").map(({ input }) => input), [
     { ...scope, hostname: "taken.example", quotedMonthlyCents: 137 },

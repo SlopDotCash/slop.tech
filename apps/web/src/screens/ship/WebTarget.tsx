@@ -55,6 +55,7 @@ function ReleaseHistory({ web, release, act, canApprove }: {
     ...d, version: Number(d.v.replace(/^v/, "")), storage: undefined,
   })) ?? []
   const current = release?.production?.version ?? Number(web?.production?.version.replace(/^v/, ""))
+  const switchLabel = (version: number) => version > current ? "Roll forward" : "Roll back"
   const rollback = release?.rollback
   const switching = releasePending(release)
   if (!web && !rollback && earlier.length === 0) return null
@@ -78,16 +79,16 @@ function ReleaseHistory({ web, release, act, canApprove }: {
           )
         })}
         {earlier.length > 0 ? <div className="border-t border-border px-4 pt-3 pb-2 text-sm font-medium text-muted-foreground">Earlier</div> : null}
-        {earlier.map((d) => (
+        {earlier.toSorted((a, b) => b.version - a.version).map((d) => (
           <div key={d.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
             <span className="font-mono text-xs">v{d.version}</span>
             <span className="min-w-0 flex-1 truncate">{d.what}</span>
             {d.storage ? <span className="text-xs text-muted-foreground">{storageNames[d.storage]}</span> : null}
             {d.minutesAgo !== undefined ? <span className="text-xs text-muted-foreground">{agoText(d.minutesAgo)} ago</span> : null}
             {canApprove ? (
-              <Button size="sm" variant="ghost" aria-label={`Roll back to v${d.version}`} disabled={act.busy || switching || !Number.isSafeInteger(current) || release?.production?.status === "stopped" || web?.production?.state === "stopped"}
+              <Button size="sm" variant="ghost" aria-label={`${switchLabel(d.version)} to v${d.version}`} disabled={act.busy || switching || !Number.isSafeInteger(current) || release?.production?.status === "stopped" || web?.production?.state === "stopped"}
                 onClick={() => void act.run("hosting_rollBack", { version: d.version, current }, `Requested v${d.version}. Customer data stays unchanged.`)}>
-                Roll back
+                {switchLabel(d.version)}
               </Button>
             ) : null}
           </div>

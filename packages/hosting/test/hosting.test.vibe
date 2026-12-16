@@ -786,6 +786,15 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       try check(!staleDeployment.ok && staleDeployment.why.kind === "Rejected", "a replaced approval cannot deploy even the same commit")
       try check((try callTool(cells, owner, "hosting_promote", replacement)).ok, "promote the newly approved main")
       try same((try readApp(cells, org, project)).production, live.checked[0])
+      const publishedVersions = () => effect {
+        const result = try callTool(cells, owner, "hosting_readHosting", { org, project })
+        if (!result.ok || result.reply.kind !== "done") return try Effect.die("Missing release history")
+        const published = try Schema.decodeUnknownEffect(Schema.Struct({ release: Schema.Struct({
+          history: Schema.Array(Schema.Struct({ version: Schema.Int, sha: Schema.String })),
+        }) }))(result.reply.value)
+        return published.release.history
+      }
+      try same(try publishedVersions(), [{ version: approved, sha: release.sha }])
       const switchTo = (current: number, version: number) => callTool(cells, owner, "hosting_rollBack", { org, project, current, version })
       try check(!(try switchTo(approved, approved)).ok, "stale switch must be refused")
       const latest = live.checked[0] ?? -1
@@ -795,6 +804,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       try check((try switchTo(latest, approved)).ok, "retry the retained artifact")
       const back = try readApp(cells, org, project)
       try same([back.production, back.checked, back.database], [approved, live.checked, live.database])
+      try same(try publishedVersions(), [{ version: latest, sha: newer.sha }])
       try check((try switchTo(approved, latest)).ok, "undo rollback")
       try same((try readApp(cells, org, project)).production, latest)
       const bill = (wire: string, seq: number) => runtime.command({
