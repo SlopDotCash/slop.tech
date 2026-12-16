@@ -990,17 +990,17 @@ function plannedForm(job: CoordinateJobInput) {
   return formContract(true, !!job.shared, job.apiChecks, true)
 }
 
-function offeredRepairs(job: CoordinateJobInput) {
+function offeredRepairs(job: CoordinateJobInput, paths?: readonly string[], omitted?: number) {
   if (reviewCorrection(job)) return []
   if (applicationPart(job) === "AppReview" && !job.draft?.unresolved && !job.draft?.remaining) {
-    return reviewWorker(promptSource(job), plannedForm(job))
+    return reviewWorker(promptSource(job), plannedForm(job), job.draft?.files.map(file => file.path))
   }
   const focus = job.focus
   if (!job.repairs || !focus || job.draft?.files.length) return []
   const files = promptSource(job)
   const matched = typeof focus !== "string" && "code" in focus
     ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
-  return repairOptions(files, focus, matched, plannedForm(job), job.previousFiles)
+  return repairOptions(files, focus, matched, plannedForm(job), job.previousFiles, omitted ? [] : paths)
 }
 
 function pendingOutcomes(job: CoordinateJobInput) {
@@ -1321,7 +1321,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Match the GET response to the page. If the page expects an array and the server returns a D1 .all() result, fix the server. The object from .all() is { results: Row[], success, meta }. Destructure it: const { results } = await stmt.all(); return Response.json(results). Never call map on the whole result. Keep all row fields and the query order. Preserve the checks. Prefer a short write edit.")
   }
   if (options.length) {
-    if (options.some(changes => changes.some(change => change.before.startsWith("import ") && change.after.includes(" from ")))) {
+    if (options.some(changes => changes.some(change => change.before.startsWith("import ") && change.after.replace(/(?:\/index)?\.(?:[jt]sx?|mjs)(?=["']$)/, "") === change.before))) {
       lines.push("Review the existing source file matched to each relative import. The proposed change adds only the extension or directory index.")
     }
     if (options.some(changes => changes.some(change => change.after.includes("setSavingDraft(true)")))) {
@@ -2060,7 +2060,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage }
-      const options = offeredRepairs(job)
+      const options = offeredRepairs(job, paths, omitted)
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options, seed.kind === "ready" ? seed.testExcerpt : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }

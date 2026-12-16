@@ -637,7 +637,7 @@ function workerClosure(path: string, source: string, location?: { readonly line:
   return anchoredChanges(path, source, lines, new Map([[index, after]]))
 }
 
-function explicitImports(path: string, files: Readonly<Record<string, string>>, places?: readonly CompilerPoint[]) {
+function explicitImports(path: string, files: Readonly<Record<string, string>>, names: ReadonlySet<string>, places?: readonly CompilerPoint[]) {
   const code = files[path]
   const edits: Array<typeof Edit.Type> = []
   const root = /^(?:apps\/app\/)?src\//.exec(path)?.[0]
@@ -645,9 +645,9 @@ function explicitImports(path: string, files: Readonly<Record<string, string>>, 
   for (const { n: name, d, s, e, ss, se } of declaredImports(code)) {
     if (d !== -1 || !name || !/^(?:\.\.?\/)+[\w-]+(?:\/[\w-]+)*$/.test(name) || code.slice(s, e) !== name) continue
     const base = URL.parse(name, "https://draft.invalid/" + path)?.pathname.slice(1)
-    if (!base?.startsWith(root) || Object.hasOwn(files, base)) continue
+    if (!base?.startsWith(root) || names.has(base)) continue
     const candidates = ["", "/index"].flatMap(dir => [".ts", ".tsx", ".js", ".jsx", ".mjs"].map(ext => dir + ext))
-      .filter(end => Object.hasOwn(files, base + end))
+      .filter(end => names.has(base + end))
     const before = code.slice(ss, se)
     const start = code.lastIndexOf("\n", s - 1) + 1
     const line = code.slice(0, start).split("\n").length
@@ -662,13 +662,15 @@ function explicitImports(path: string, files: Readonly<Record<string, string>>, 
 }
 
 /** @throws {never} */
-export function reviewWorker(files: Readonly<Record<string, string>>, claim?: FormContract) {
+export function reviewWorker(files: Readonly<Record<string, string>>, claim?: FormContract, paths = Object.keys(files)) {
   const path = "server/index.mjs"
   const closure = files[path] && workerClosure(path, files[path])
   if (closure) return closure
-  const changes = Object.keys(files).flatMap(name => explicitImports(name, files))
-  if (changes.length && changes.length <= 50 && applyEdits({ files: [], edits: changes }, files)) return [changes]
-  return repairOptions(files, "backend", undefined, claim)
+  const repairs = repairOptions(files, "backend", undefined, claim)
+  if (repairs.length) return repairs
+  const names = new Set(paths)
+  const changes = Object.keys(files).flatMap(name => explicitImports(name, files, names))
+  return changes.length && changes.length <= 50 && applyEdits({ files: [], edits: changes }, files) ? [changes] : []
 }
 
 function loadingAction(code: string): Array<[string, string]> | undefined {
@@ -767,14 +769,14 @@ function recoverClaim(files: Readonly<Record<string, string>>, focus: typeof Rep
   if (applyEdits({ files: [], edits }, files)) return [edits]
 }
 
-export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, form?: FormContract, submitted = files) {
+export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, form?: FormContract, submitted = files, paths: readonly string[] = Object.keys(submitted)) {
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
       const source = files[matched]
       const field = submittedField(matched, source, focus)
       const edits = field ? [field] : fieldRepairs(matched, source, focus) ?? []
-      edits.push(...explicitImports(matched, files, [focus, ...(focus.related ?? [])]))
+      edits.push(...explicitImports(matched, files, new Set(paths), [focus, ...(focus.related ?? [])]))
       const calls = new Set<string>()
       for (const place of [focus, ...(focus.related ?? [])]) {
         for (const edit of sharedLoader(matched, source, place) ?? []) {
