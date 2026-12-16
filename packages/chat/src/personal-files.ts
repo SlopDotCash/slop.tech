@@ -76,7 +76,6 @@ const code = String.raw`const limit = 8 * 1024 * 1024
 const empty = status => new Response(null, { status, headers: { "Cache-Control": "private, no-store" } })
 
 async function write(request, bucket, key, status) {
-  if (Number(request.headers.get("Content-Length")) > limit) return empty(413)
   if (!request.body) return empty(400)
   const reader = request.body.getReader()
   const chunks = []

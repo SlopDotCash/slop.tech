@@ -173,6 +173,11 @@ export async function verifySessionWorker(entry: string, sessions: string, migra
         await send("GET", "drawings/1", 404, first)
         await read(first, [2], "2")
         await read(other, [1])
+        const limit = new Uint8Array(8 * 1024 * 1024).fill(77)
+        assert.equal((await upload(first, limit, "2")).status, 204)
+        assert.equal((await upload(first, new Uint8Array(limit.length + 1), "2")).status, 413)
+        const kept = await send("GET", "drawings/2", 200, first)
+        assert.isTrue(Buffer.from(await kept.arrayBuffer()).equals(limit))
       }
       await send("POST", "leave", 204, third)
       if (personal) await send("GET", "drawings/1", 401, third)

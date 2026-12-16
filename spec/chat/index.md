@@ -979,7 +979,10 @@ Authenticate before reading the body. Key objects by the verified,
 non-reusable member ID, route and decoded slot. Keep all three out of
 object names. Ignore attempted identity overrides and never treat a
 filename as authorization. Store only nonempty binary uploads of at
-most eight MiB. Reject a bad body before writing or replacing anything.
+most eight MiB. Count bytes as they arrive. Accept exactly eight MiB,
+and return a size refusal at the first chunk over the limit. Do not
+end the request on the declared length alone. Reject a bad body before
+writing or replacing anything.
 Stream downloads as private attachments, independent of the supplied
 content type. A signed-out visitor gets a refusal. A member without
 a file sees it as missing even when another member has one in the
