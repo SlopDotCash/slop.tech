@@ -1084,6 +1084,18 @@ is planned, it clears only the caller's mark and is safe to retry.
 Show each total publicly. Indicate the current person's own choice
 without listing who else marked the entry.
 
+When the same brief asks for a public discussion and a separate
+personal file, offer both groups of actions. Keep membership together.
+Do not propose a directory in place of posts, store a reply as a
+private file, or count uploading as a vote. Require a public read and
+a distinct post, a private save and read, and deletion when requested.
+A visitor can read the discussion without gaining access to any file.
+Keep custom requests available. For an original service reserve distinct
+successful operations for the public list, post, private read and write
+before allocating the remaining interactions. Require signed-out
+refusals for private operations. Do not count a repeated link twice.
+Ask the agent to fill gaps before a person approves the plan.
+
 For a new standard membership story keep joining, resuming and
 signing out together. Include all three before asking for approval.
 Derive the text of new standard entry stories from the chosen actions
@@ -1133,6 +1145,16 @@ entry, either its author or the person who took it. Keep that permission
 in the plan, the approved request and the conditional database update.
 Never accept two conflicting policies or completion without assignment.
 Use custom actions for other policies.
+
+For a combined implementation, match the entire approved discussion,
+session and file contract, including failures. Keep the file private,
+including its name, even when public replies and marks change. Show a
+single session explanation. Exercise public writes while a file is
+saved and check that the same bytes survive. Changing or deleting a
+personal file must leave the conversation unchanged. When more than
+one group of handlers is needed, the visible-label shortcut must still
+account for every group at once. Keep the ordinary route editor and its
+grouping available for custom implementations.
 
 For a new board that explicitly asks for taking and finishing work,
 review the proposed actions before offering the plan. A second story
@@ -1732,6 +1754,26 @@ pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWr
   coverEntryWrites(true, true, false, false, 3, 1, 4) and
   not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
   not(coverEntryWrites(false, false, false, false, 3, 1, 1))
+
+pure def mixedActionsFit(mixed: bool, shared: bool, list: bool, post: bool, save: bool, read: bool,
+    wantsDelete: bool, removes: bool): bool =
+  not(mixed) or (shared and list and post and save and read and (wantsDelete implies removes))
+
+pure def lawSeparatePublicAndPersonal(shared: bool, list: bool, post: bool, save: bool, read: bool, wantsDelete: bool, removes: bool): bool =
+  (mixedActionsFit(true, shared, list, post, save, read, wantsDelete, removes) implies
+    (shared and list and post and save and read and (wantsDelete implies removes))) and
+  mixedActionsFit(true, true, true, true, true, true, false, false) and
+  not(mixedActionsFit(true, true, false, false, true, true, true, true)) and
+  not(mixedActionsFit(true, true, true, true, true, true, true, false))
+
+pure def bindEntryFile(upload: bool, download: bool, remove: bool, leave: bool): bool =
+  (upload or download or remove) implies (upload and download and leave)
+
+pure def lawKeepFilesBehindMembership(upload: bool, download: bool, remove: bool, leave: bool): bool =
+  ((bindEntryFile(upload, download, remove, leave) and (upload or download or remove)) implies
+    (upload and download and leave)) and
+  bindEntryFile(true, true, true, true) and not(bindEntryFile(true, false, false, true)) and
+  not(bindEntryFile(false, false, true, true)) and not(bindEntryFile(true, true, false, false))
 
 pure def bindEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
   first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered

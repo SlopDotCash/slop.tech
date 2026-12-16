@@ -421,6 +421,8 @@ function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined
     if (typeof vocabulary === "object") return {
       kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
         (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
+        (vocabulary.personal ? " Also include separate saveMyFile and readMyFile actions" +
+          (vocabulary.personal === "delete" ? " and deleteMyFile." : ".") + " A private upload never counts as a public interaction." : "") +
         (vocabulary.claim ? " Taking work needs claimEntry." : "") +
         (vocabulary.completion === "none" ? "" : " For completion use the offered action matching who may finish. A read or new post cannot prove a change.") +
         " For other behavior give distinct custom apiChecks.",
@@ -1359,6 +1361,10 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   if (call.name === plan.name) {
     const proposal = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(ProposedPlan))(call.input, strict))
     if (!proposal) return byStory ? readStoryPlan(call.input, vocabulary) : undefined
+    if (byStory && typeof vocabulary === "object" && vocabulary.personal &&
+      !servicePlanFits(vocabulary, proposal.dataFlow === "sharedChanges" || proposal.server === true, [], proposal.apiChecks ?? [])) {
+      return { kind: "format", diagnostic: "Keep public posts, replies and marks separate from private file operations. Include every success and signed-out file refusal." }
+    }
     const text = proposal.requirements.trim()
     return text ? { kind: "plan", text, dataFlow: proposal.dataFlow, server: proposal.server, apiChecks: proposal.apiChecks } : undefined
   }

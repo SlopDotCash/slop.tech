@@ -69,7 +69,7 @@ ${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: str
 type Change = Route & { from: string, actor: string, button: string }
 type Collection = { title: string, initial: string, fields: { key: string, label: string, maximum?: number }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
-const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : linked ? ", links: Actions" : ""} } = raw
+const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : ""}${linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : ""}${linked ? ", links: Actions" : ""} } = raw
 
 function left(value: string, maximum?: number) {
   return maximum === undefined ? undefined : maximum - Array.from(value).length
@@ -251,8 +251,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       </form>}
       {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
-${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
-` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage. Your name alone can’t restore access.</p>}
+${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
+` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage.${linked ? " Your name stays on public posts." : ""} Your name alone can’t restore access.</p>}
       {member && !stale && <PersonalFile key={tag} actions={plan.file} tag={tag} switched={switched} busy={busy} block={setSavingFile} expired={() => {
         reset("Your session ended.")
       }} />}
@@ -304,7 +304,7 @@ ${linked && !showStatus ? "" : '                  <span data-status="" className
                 <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
                   onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
                     target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}
-${linked ? '              <Responses key={tag} member={member} row={row} locked={busy || stale} save={save} />\n' : ""}            </li>)}
+${linked ? `              <Responses key={tag} member={member} row={row} locked={${personal ? "working" : "busy"} || stale} save={save} />\n` : ""}            </li>)}
           </ul>
         </section>
       })}

@@ -657,6 +657,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   controls readable on a phone. Show the total with the vote action.
   Use distinct labels for each action on an entry. Voting never takes
   or finishes the work. Respect an explicit list of actions to omit.
+  In an app with public discussion and a private file for each member,
+  show both in one plan. Personal storage never substitutes for posting,
+  replying or voting. Check that a private draft stays with its member
+  while others use the public discussion, including after a reload.
   Before showing the plan, check separately for each requested reply,
   vote and undo. Let the agent repair a missing operation automatically.
   When people reply or vote, keep each reply with its entry. Show the

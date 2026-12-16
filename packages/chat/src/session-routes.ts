@@ -31,6 +31,7 @@ export interface SessionRoute {
 export interface SessionBatch {
   readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string; readonly connected?: { readonly page: string; readonly check: string } }
   readonly routes: readonly SessionRoute[]
+  readonly whole?: { readonly routes: readonly SessionRoute[]; readonly checks: typeof ApiChecks.Type }
   readonly index: number
   readonly modules: readonly string[]
   readonly entry?: string
@@ -88,7 +89,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const earlier = groups.slice(0, index).flat().map(route => route.name)
   const sources = modules.slice(0, index).map(path => pending?.files[path] ?? "")
   const personal = personalPaths(checks, groups[index].map(route => route.name), earlier, sources)
-  return { routes: groups[index], index, modules, entry, personal, stored }
+  return { routes: groups[index], index, modules, entry, personal, stored, whole: pending ? undefined : { routes, checks } }
 }
 
 export const routesGuide = [

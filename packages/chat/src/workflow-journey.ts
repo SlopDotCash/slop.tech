@@ -173,6 +173,14 @@ const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.
   }
 `
 
+const mixedChecks = `  await contents(other, next)
+  await transfer(other, upload, upload.status, original)
+  const discussion = await rows(stream)
+  await contents(other, original)
+  if (deletion) await transfer(other, deletion, 204)
+  assert.deepEqual(await rows(stream), discussion)
+`
+
 const fileBrowserChecks = `  if (plan.file.directory) {
     await visitor.reload()
     await visitor.locator("#members").getByText("Ari", { exact: true }).waitFor()
@@ -364,7 +372,7 @@ ${linked ? '      if (plan.links.reply) expected.replies = []\n      if (plan.li
       }
     }
   }
-${linked ? entryServiceChecks : ""}  if (plan.leave) {
+${linked ? entryServiceChecks : ""}${personal && linked ? mixedChecks : ""}  if (plan.leave) {
     await expect(owner.client, plan.leave, 204)
     await expect(owner.client, plan.session, 401)
 ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expect(owner.client, plan.leave, 401)

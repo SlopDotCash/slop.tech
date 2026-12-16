@@ -46,13 +46,15 @@ const WithFile = Schema.Struct({
 type EntryActions = NonNullable<ReturnType<typeof entryBindings>>
 
 function linkedActions(batch: SessionBatch) {
-  return entryBindings(!batch.index && !batch.modules.length, batch.checks)
+  return entryBindings(!batch.index && (!batch.modules.length || !!batch.whole), batch.whole?.checks ?? batch.checks)
 }
 
 function entryLabels(actions: EntryActions) {
   const fields: Record<string, typeof label> = {
     title: label.annotate({ description: "Just the product name. Omit instructions such as Build or Create." }),
     nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
+    ...(actions.personal ? { fileTitle: label, saveButton: label, downloadButton: label } : {}),
+    ...(actions.personal?.remove ? { removeButton: label } : {}),
     ...(actions.leave ? { leaveButton: label.annotate({ description: "Explicit session action such as Sign out. Never use Leave or Exit alone." }) } : {}),
     ...(actions.claim ? { claimButton: label.annotate({ description: "Action to take an open item." }) } : {}),
     ...(actions.completion ? { completeButton: label.annotate({ description: "Action to mark a taken item done." }) } : {}),
@@ -66,7 +68,7 @@ function entryLabels(actions: EntryActions) {
 function entryForm(actions: EntryActions, input: unknown) {
   const words = Option.getOrUndefined(Schema.decodeUnknownOption(entryLabels(actions))(input, strict))
   if (!words) return
-  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, claimButton, completeButton, ...labels } = words
+  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, claimButton, completeButton, fileTitle, saveButton, downloadButton, removeButton, ...labels } = words
   const controls = [claimButton, completeButton, labels.replyButton, labels.markButton, labels.undoButton].filter(Boolean)
     .map(button => button.toLowerCase().replace(/\s+/g, " "))
   const misleading = [labels.markButton, labels.undoButton].some(button => button && /\b(?:done|finish|complete|take|claim|volunteer|assign)\b/i.test(button))
@@ -83,6 +85,9 @@ function entryForm(actions: EntryActions, input: unknown) {
       title, submit, empty, list: actions.list, create: actions.create, initial: actions.claim ? "Open" : "Posted",
       fields: [{ key: "text", label: entryLabel }], transitions,
     }],
+    file: actions.personal ? {
+      directory: null, directoryTitle: "", title: fileTitle, save: saveButton, download: downloadButton, remove: removeButton ?? "",
+    } : undefined,
     linked: { actions, labels },
   }
 }
@@ -138,7 +143,10 @@ function fileForm(batch: SessionBatch, input: unknown) {
 
 /** @throws {never} */
 export function specializedGuide(batch: SessionBatch) {
-  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Use the app name alone as the title. Leave out the instruction to build it. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
+  const links = linkedActions(batch)
+  if (links) return "Use workflow for the approved public text entries and member actions. " +
+    (links.personal ? "It also supplies the private file for each member. Choose a short fileTitle making its privacy clear. " : "") +
+    "Use the app name alone as the title. Leave out the instruction to build it. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
   const file = fileBindings(batch)
   if (!file) return ""
   if (file.labels) return "Use workflow to implement this member directory and personal file in full. The approved methods, database, sign-in, storage and checks are already bound. Return only visible titles and short button labels in plain language. Do not put code or URLs in the labels. Use write only for different requirements.\n"
@@ -248,15 +256,17 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
     actions += count
     reached += count
   }
-  const bindings = fileBindings(batch)
-  if (bindings && "file" in form && (form.join !== bindings.join || form.session !== bindings.session ||
-    form.leave !== bindings.leave || form.file.directory !== bindings.directory)) {
+  const bindings = entry?.actions.personal ? { ...entry.actions.personal, join: entry.actions.join, session: entry.actions.session,
+    leave: entry.actions.leave, directory: null } : fileBindings(batch)
+  const panel = "file" in form ? form.file : undefined
+  if (bindings && panel && (form.join !== bindings.join || form.session !== bindings.session ||
+    form.leave !== bindings.leave || panel.directory !== bindings.directory)) {
     const expected = [bindings.join, bindings.session, bindings.leave, bindings.directory].filter(Boolean)
     return "Keep the approved membership and directory actions " + expected.join(", ") + ". Use routes for custom reads or other operations."
   }
-  const file = bindings && "file" in form ? {
-    ...form.file,
-    directory: form.file.directory ? bind(form.file.directory, ["GET"], [200], []) : null,
+  const file = bindings && panel ? {
+    ...panel,
+    directory: panel.directory ? bind(panel.directory, ["GET"], [200], []) : null,
     upload: bind(bindings.save, ["PUT", "POST"], [200, 201, 204], [400, 401, 413]),
     read: bind(bindings.read, ["GET"], [200], [401, 404]),
     deletion: bindings.remove ? bind(bindings.remove, ["DELETE"], [204], [401, 404]) : null,
@@ -293,9 +303,10 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
 }
 
 /** @throws {never} */
-export function workflowFiles(batch: SessionBatch, input: unknown) {
-  if (!canDescribeWorkflow(batch)) return
-  const entries = linkedActions(batch)
+export function workflowFiles(group: SessionBatch, input: unknown) {
+  if (!canDescribeWorkflow(group)) return
+  const entries = linkedActions(group)
+  const batch = entries && group.whole ? { ...group, ...group.whole } : group
   const form = entries ? entryForm(entries, input) : fileBindings(batch) ? fileForm(batch, input)
     : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
   if (!form && entries) return "Provide short, distinct labels for each action. Use markButton for a reaction like Vote, undoButton for Remove vote and completeButton only for finishing work. Include only the requested labels. Omit routes and code."
@@ -358,8 +369,8 @@ export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, wo
   if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return
   const reply = plan.links?.reply
   if (!reply || reply.method + " " + reply.path !== entries.reply || !action.startsWith("DELETE " + reply.path + "/:")) return
-  if (worker !== service(config, false, entries) || page !== workflowScreen(config, false, true, !!entries.claim) ||
-    check !== workflowJourney(config, false, repeats, true)) return
+  if (worker !== service(config, !!plan.file, entries) || page !== workflowScreen(config, !!plan.file, true, !!entries.claim) ||
+    check !== workflowJourney(config, !!plan.file, repeats, true)) return
   return responseChanges(page, check)
 }
 
