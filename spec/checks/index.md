@@ -287,7 +287,11 @@ requirement to check first, such as a missing field or a pending load.
 Only a failed preview with a matching step can direct this repair.
 A timeout without that evidence cannot identify a disabled control.
 Locate the failing step in the journey without copying the selector,
-page content or URL. Never attribute a browser error to a successful
+page content or URL. If the check itself fails to import, has a syntax
+error, refers to an undefined name or uses an unexpected type, forward
+the category and its checked line and column to Chat. Only do this for
+a located failure in the preview. Send no stack or private values.
+Never attribute a browser error to a successful
 request. Reserve request context for failed responses and assertions.
 For a failed assertion in the journey, retain its line and column.
 Include the last observed request number, method and status as context

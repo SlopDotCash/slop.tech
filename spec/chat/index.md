@@ -593,7 +593,10 @@ only unchanged files shown to that review or confirmed earlier. Writing
 a new version cancels that module's confirmation. Ask for just a short
 summary to confirm a review and a separate write to correct a file.
 Accept a summary alone only during a staged application review.
-If a submission includes edits, check and review them as usual.
+An optional selection can arrive as JSON null. Treat that as no
+selection during this review only. Never treat an empty or invalid
+selection as confirmation. If a submission includes edits, check and
+review them as usual.
 Reading files alone cannot confirm a review. Continue automatically under the same approval
 and draft budget. If the review cannot finish, publish nothing.
 For a new app, tell the agent which runtime dependencies the project
@@ -672,6 +675,14 @@ missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
+For a failing check script, look at the reported line and column in
+the submitted journey first. This file runs as a standalone module. It
+has no test framework globals. If an undefined test runner is the
+cause, offer the agent one change to run the named asynchronous cases
+in order, awaiting each one. Preserve every title, callback and
+assertion. Only offer it for direct calls in the exported check with
+no local binding for the runner. Do not infer a location from an
+unrelated failure. Recheck the whole app after a repair.
 For a stalled browser step, compare the reported line and preceding
 actions with the actual controls. Check a disabled action for a missing
 required value or an unfinished load. If a single form has one required
@@ -1032,6 +1043,14 @@ pure def singleFormInput(controls: int): bool = controls == 1
 pure def lawSingleInputOmitsExtras(controls: int): bool =
   (singleFormInput(controls) implies controls == 1) and singleFormInput(1) and
   not(singleFormInput(0)) and not(singleFormInput(2))
+
+pure def offerDirectCases(errorKind: str, matches: bool, calls: int, references: int): bool =
+  errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references
+
+pure def lawStandaloneCasesKeepCallbacks(errorKind: str, matches: bool, calls: int, references: int): bool =
+  (offerDirectCases(errorKind, matches, calls, references) implies
+    (errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references)) and
+  offerDirectCases("name", true, 2, 2) and not(offerDirectCases("name", true, 2, 3))
 
 pure def mayRepeatRead(fill: int, read: int): bool =
   fill >= 0 and read > fill

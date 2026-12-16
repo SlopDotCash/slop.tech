@@ -1798,6 +1798,40 @@ export default function App() {
     try fresh.cells.deliverAll()
     const mounted = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
     try same(mounted.text, standalone.replace(") : (", ") : null}{(").replace("disabled={!category}", "disabled={loading || (!category)}"))
+    const cases = [
+      'import assert from "node:assert/strict"',
+      "export default async function check(request, site) {",
+      '  it("Catalog responds", async () => {',
+      '    assert.equal((await request("/api/plants")).status, 200)',
+      '  })',
+      '  it("Indoor plants appear", async () => {',
+      '    await site.page.getByRole("combobox").selectOption("indoor")',
+      click, '    await site.page.getByText("Fern").waitFor()', "  })", "}",
+    ].join("\n")
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Check the API and browser separately.", files: [{ path: checkPath, content: cases }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Name the catalog checks." }, ids.make("IdemKey")), "Name the checks")
+    try fresh.cells.deliverAll()
+    const named = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Read the named cases")
+    const caseKey = named.buildState.runKey as InstanceKey
+    const absent = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: caseKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
+      focus: { script: "name", line: 3, column: 3 },
+    }, 44)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Run both cases in sequence without relying on a test framework.", edits: [1],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...absent, cause: { cell: from, area: "checks", key: caseKey, seq: 44 } } })
+    try fresh.cells.deliverAll()
+    const repaired = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(repaired.text, cases.replaceAll("  it(", "  await runCase(")
+      .replace("  await runCase(", "  const runCase = async (_title, action) => action()\n  await runCase("))
+    const promptsAfterRepair = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+    const caseReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(promptsAfterRepair.json)
+    const offer = caseReview.messages.at(-1)?.prompt ?? ""
+    try check(offer.includes("server/check.mjs at line 3, column 3") && !offer.includes("const handleLoad"),
+      "start with the failed standalone check and keep unrelated code available through inspect")
   }
 })
 
@@ -1931,7 +1965,7 @@ export default function App() {
         ...(scenario === "observe" ? [
           { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
         ] : []),
-        submitReview,
+        structured ? { kind: "tool_use", name: "build", input: { summary: "Rechecked the whole form.", edits: null } } : submitReview,
         ...(relative ? [
           { kind: "tool_use", name: "write", input: { files: [], edits: [
             { path: checkPath, before: assertion, after: scenario === "request" ? expectedFetch : 'await request("/api/plants")' },

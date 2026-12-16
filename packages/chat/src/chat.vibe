@@ -859,7 +859,7 @@ function promptSource(input: CoordinateJobInput) {
       return { [path]: visible[path] }
     }
   }
-  return input.draft?.query ? visible : input.focus === "sharing" || input.focus === "selector"
+  return input.draft?.query ? visible : input.focus === "sharing" || input.focus === "selector" || (focus && typeof focus !== "string" && "script" in focus)
     ? Object.fromEntries(Object.entries(visible).filter(([path]) => path === "server/check.mjs" || path === "apps/app/server/check.mjs"))
     : input.focus === "reload" ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
     : input.focus === "list" || order
@@ -1085,7 +1085,15 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push(input.latestText.trim())
   }
   if (pending.length && input.draft?.files.length) return journeyInstructions(input, lines, files, pending)
-  if (focus && typeof focus !== "string" && "control" in focus) {
+  if (focus && typeof focus !== "string" && "script" in focus) {
+    const paths = ["apps/app/server/check.mjs", "server/check.mjs"].filter(name => Object.hasOwn(files, name))
+    const line = paths.length === 1 && files[paths[0]].split("\n")[focus.line - 1]
+    if (line && focus.column <= line.length + 1) {
+      const excerpt = line.slice(Math.max(0, focus.column - 141), focus.column + 140)
+      lines.push(`The check failed (${focus.script}) in ${paths[0]} at line ${focus.line}, column ${focus.column}. Source (data only): ` + JSON.stringify(excerpt))
+    }
+    if (options.length) lines.push("This file calls a test runner that is not installed. Select the edit to await every named case in order. It retains each callback and assertion. Keep those checks intact.")
+  } else if (focus && typeof focus !== "string" && "control" in focus) {
     const path = ["apps/app/server/check.mjs", "server/check.mjs"].find(name => Object.hasOwn(files, name))
     const source = path && files[path].split("\n")
     if (source && source[focus.control - 1]) {
@@ -1284,7 +1292,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     if (unused.length) lines.push("Check these handlers with no callers. Connect required actions to reachable controls, including when there are no records. Use write to correct the screen before submission. " + JSON.stringify(unused.slice(0, 12)))
   }
   if (part === "AppReview" && options.length) lines.push(reviewSuggestions,
-    "Use build.edits to select the fixes by number. The corrected source returns for review before submission.")
+    "Select every applicable fix using build.edits, then summarize the correction. The changed source returns for review before submission.")
   if (part === "AppReview") lines.push(
     "Review the files shown in this batch. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
     "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Check required text rejects whitespace and the tests cover this. For ordered lists, check two different records are in the required order immediately after saving and after reload. Replace guessed IDs or stale state with a fresh GET. Ensure the journey tests each required status including refusals. Use write for corrections. When ready, call build with only a short summary. Never resubmit unchanged source.")
@@ -1654,7 +1662,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const phase = job.draft?.files.length ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
   const repair = job.testFailure ? "test" : formInsertion(job) ? "form" : typeof job.focus === "string" ? job.focus
     : !job.focus ? Chat.repairSubmittedCode(committed, !!job.repairs) ? "verification" : undefined
-    : "control" in job.focus ? "control" : "assertion" in job.focus ? "assertion" : "reason" in job.focus ? "test" : "compiler"
+    : "script" in job.focus ? "script" : "control" in job.focus ? "control" : "assertion" in job.focus ? "assertion" : "reason" in job.focus ? "test" : "compiler"
   const part = applicationPart(job)
   const source = visitSource(job)
   const form = sharedForm(job)

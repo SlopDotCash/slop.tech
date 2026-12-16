@@ -50,7 +50,7 @@ export type FormContract = NonNullable<ReturnType<typeof formContract>> & { read
 
 /** @throws {never} */
 export function formJourney(contract: FormContract, input: unknown) {
-  const form = Option.getOrUndefined(Schema.decodeUnknownOption(Journey, strict)(input))
+  const form = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Journey), strict)(input))
   if (!form || (contract.single && form.additional) || !form.first.trim() || !form.second.trim() || form.first.trim() === form.second.trim()) return
   const fields = [{ selector: form.selector, first: form.first, second: form.second, field: form.field, action: "fill" }, ...(form.additional ?? [])]
   if (new Set(fields.map(item => item.field)).size !== fields.length || new Set(fields.map(item => item.selector)).size !== fields.length) return

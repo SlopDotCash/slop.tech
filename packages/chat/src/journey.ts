@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerDirectCases, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -438,6 +438,40 @@ export function observeInput(source: string, choice: number, reviewingVisitor: b
   const value = JSON.stringify(visit.inputs[choice - 1])
   const check = "\n  const otherVisitor = await site.open()\n  await otherVisitor.getByText(" + value + ", { exact: true }).first().waitFor()\n"
   return source.slice(0, visit.end) + check + source.slice(visit.end)
+}
+
+/** @throws {never} */
+export function standaloneCases(path: string, source: string, kind: string, line: number, column: number) {
+  if (!source || /\brunCase\b/.test(source)) return
+  const rows = source.split("\n")
+  if (!rows[line - 1] || column > rows[line - 1].length) return
+  const offset = rows.slice(0, line - 1).reduce((at, row) => at + row.length + 1, column - 1)
+  try {
+    const program = parse(source, moduleOptions)
+    const entry = program.body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
+    if (!entry || (entry.type !== "FunctionDeclaration" && entry.type !== "FunctionExpression" && entry.type !== "ArrowFunctionExpression") ||
+      !entry.async || entry.body.type !== "BlockStatement") return
+    const edits: Array<{ path: string; before: string; after: string }> = []
+    let matches = false
+    for (const statement of entry.body.body) {
+      if (statement.type !== "ExpressionStatement" || statement.expression.type !== "CallExpression") continue
+      const { callee, arguments: args, optional } = statement.expression
+      const [title, body] = args
+      if (optional || callee.type !== "Identifier" || !["it", "test"].includes(callee.name) || args.length !== 2 ||
+        title.type !== "Literal" || typeof title.value !== "string" ||
+        body.type !== "ArrowFunctionExpression" || !body.async || body.params.length) continue
+      const before = source.slice(callee.start, body.start)
+      if (before.length > 2048 || source.indexOf(before) !== source.lastIndexOf(before)) return
+      if (callee.start === offset) matches = true
+      const helper = edits.length ? "" : "const runCase = async (_title, action) => action()\n" +
+        (source.slice(source.lastIndexOf("\n", callee.start) + 1, callee.start).match(/^[ \t]*/)?.[0] ?? "")
+      edits.push({ path, before, after: helper + "await runCase" + source.slice(callee.end, body.start) })
+    }
+    const refs = syntaxNodes(program).filter(node => node.type === "Identifier" && (node.name === "it" || node.name === "test"))
+    if (offerDirectCases(kind, matches, edits.length, refs.length)) return edits
+  } catch {
+    return undefined
+  }
 }
 
 /** @throws {never} */

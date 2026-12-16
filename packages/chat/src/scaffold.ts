@@ -5,7 +5,7 @@ import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression } from "./journey.ts"
+import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -168,7 +168,7 @@ const Numbered = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))
 const Selection = Schema.Struct({
   ...Confirmation.fields, edits: Schema.Array(Numbered).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
 })
-const Review = Schema.Struct({ ...Confirmation.fields, edits: Schema.optional(Selection.fields.edits) })
+const Review = Schema.Struct({ edits: Schema.optional(Selection.fields.edits), ...Confirmation.fields })
 const WithOptions = Schema.Struct({
   ...Confirmation.fields,
   edits: Schema.Array(Schema.Union([Numbered, Edit]))
@@ -283,7 +283,7 @@ const selectRepair = {
   input_schema: Schema.toJsonSchemaDocument(Selection, strict).schema,
 }
 const reviewChoices = {
-  name: build.name, description: "Use edits to select numbered fixes and review the results. Omit edits to confirm the unchanged batch.",
+  name: build.name, description: "Select needed changes first, e.g. edits: [1]. Fix repeated routes or a missing closing brace before confirming. Omit edits only if all files are correct.",
   input_schema: Schema.toJsonSchemaDocument(Review, strict).schema,
 }
 const confirmReview = {
@@ -307,7 +307,7 @@ export interface CoordinatorContext {
   readonly allShown?: boolean
   readonly observations?: boolean
   readonly correction?: "row" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
-  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form"
+  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form" | "script"
 }
 
 /** @throws {never} */
@@ -565,6 +565,11 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   const modules = Object.entries(files).filter(([path]) => !checks.test(path))
+  if (typeof focus !== "string" && "script" in focus) {
+    const paths = ["server/check.mjs", "apps/app/server/check.mjs"].filter(path => Object.hasOwn(files, path))
+    const edits = paths.length === 1 && standaloneCases(paths[0], files[paths[0]], focus.script, focus.line, focus.column)
+    return edits ? [edits] : []
+  }
   if (typeof focus !== "string" && "control" in focus && focus.disabled) return missingSelection(files, focus.control)
   if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
@@ -614,6 +619,7 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
 
 export const serverCheckGuide = [
   "For a list that will not render, compare the actual JSON response to the value used by map or filter. D1 .all() puts the array in its results field. Use const { results } = await env.DB.prepare(sql).all() and return Response.json(results) for a list API. Use the real response shape consistently in the server, screen and check. Do not hide missing data by falling back to an empty list.",
+  "Run every step inside the exported async check in sequence. There are no test runner globals. Never wrap steps in it, test or describe. Use node:assert/strict methods equal, deepEqual and ok. Use assert.ok(Array.isArray(value)) for arrays.",
   "In server/check.mjs, site exposes only site.page and site.open(). const other = await site.open() returns a Page directly. Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
   "Use await locator.waitFor() on its own. It returns no value. To verify order, compare await locator.allTextContents() with the expected sequence after the rows load.",
@@ -651,6 +657,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
       : repair === "database" ? "Compare the failing operation with the actual schema. Preserve stored records and existing test expectations. Read the migrations and handlers."
       : repair === "test" ? "Trace the reported test through the code it exercises. Read that implementation. Fix the cause and keep every existing check."
+      : repair === "script" ? "Fix the reported JavaScript error in the standalone server/check.mjs. Keep every test and assertion, in order. Leave the app implementation intact. " + serverCheckGuide
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
       : repair === "reload" ? "Keep the first action visible even when the list is empty. Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
       : repair === "control" ? "Trace the stalled browser step to the actual form and its events. Use the same controls as a person. Preserve the checks and the validation."
@@ -693,7 +700,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     guard,
     "Review one batch of the app already written. Check it against the approved plan. Keep all working code and checks. Call one tool.",
     "Confirm with build and a short summary when the files agree. Checks run after submission. Never claim success before they run.",
-    choices ? "Select correct suggestions by number in build.edits for another review. Omit edits to confirm." : "",
+    choices ? "Inspect the numbered fixes first. Repeated switch labels make later methods unreachable. Apply the combined method and path fix if both are needed. Use build.edits for the corrections, then review the resulting files." : "",
     "Use write only to fix a specific defect. For small corrections send files: [] and edits with path, before and after. Match each excerpt exactly once. Do not resend unchanged files. Leave startup and tooling intact.",
     `Installed runtime packages: ${runtimePackages}. Use these, platform APIs or your own modules. Preserve bindings, permissions, migration history and tests.`,
     "Trace a first visit through save, reload and display. Verify controls and route parameters, validation, response fields, permissions, ordering and empty states. Check the actual browser journey uses request(path, init) for direct HTTP calls.",
@@ -918,8 +925,12 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     }
   }
   if (call.name === build.name && staged && (part === "AppReview" || repairSource)) {
-    const confirmation = Option.getOrUndefined(Schema.decodeUnknownOption(Confirmation)(call.input, strict))
-    if (confirmation?.summary.trim()) return validatedChanges({ files: [], summary: confirmation.summary }, hasApp, staged)
+    const confirmation = part === "AppReview"
+      ? Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Review))(call.input, strict))
+      : Option.getOrUndefined(Schema.decodeUnknownOption(Confirmation)(call.input, strict))
+    if (confirmation?.summary.trim() && !("edits" in confirmation && confirmation.edits !== undefined)) {
+      return validatedChanges({ files: [], summary: confirmation.summary }, hasApp, staged)
+    }
   }
   const result = Schema.decodeUnknownOption(Schema.toCodecJson(call.name === design.name ? Design : Build))(call.input, strict)
   if (Option.isNone(result) || result.value.requirements?.trim() === "" || !result.value.summary.trim()) return undefined
