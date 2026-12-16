@@ -584,6 +584,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   isolated database and private file storage before a preview is ready.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
+  For larger services, split the approved work into modules. Finish every
+  endpoint and its storage before advancing. Keep the work under the
+  same approval and show the current step without asking the designer
+  to organize implementation files.
   People should be able to return to their own session without exposing
   their data or editing server settings.
   Connect each user action to the real API. For a shared collection,

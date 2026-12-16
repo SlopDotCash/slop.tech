@@ -2,12 +2,13 @@
 import { assert } from "vitest"
 import { Miniflare, Response as WorkerResponse, convertV4MiniflareOptions } from "miniflare"
 
-export async function verifySessionWorker(entry: string, sessions: string, migration: string) {
+export async function verifySessionWorker(entry: string, sessions: string, migration: string, groups: readonly string[] = []) {
   const worker = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", logRequests: false, compatibilityDate: "2026-01-01",
     modules: [
       { type: "ESModule", path: "server/index.mjs", contents: entry },
       { type: "ESModule", path: "server/session.mjs", contents: sessions },
+      ...groups.map((contents, i) => ({ type: "ESModule" as const, path: "server/routes/group-" + (i + 1) + ".mjs", contents })),
     ],
     d1Databases: ["DB"], outboundService: () => new WorkerResponse(null, { status: 403 }),
   }))
@@ -44,6 +45,10 @@ export async function verifySessionWorker(entry: string, sessions: string, migra
     assert.equal(invalid.status, 400)
     const plant = { name: "Fern", id: 1 }
     assert.deepEqual(await (await send("POST", "plants", 201, first, { name: "Fern", owner: 2 })).json(), plant)
+    if (groups.length) {
+      assert.deepEqual(await (await send("GET", "plants/latest", 200)).json(), [plant])
+      assert.deepEqual(await (await send("GET", "plants/total", 200)).json(), [{ total: 1 }])
+    }
     await send("DELETE", "plants/1", 403, other)
     assert.deepEqual(await (await send("GET", "plants", 200, other)).json(), [plant])
     await send("DELETE", "plants/1", 204, first)

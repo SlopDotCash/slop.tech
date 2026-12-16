@@ -972,8 +972,22 @@ named segments. Prefer the path with fewer parameters. When two paths
 for the same method can match the same address with equally many
 parameters, do not offer the generated router. No handler may be
 missing, added or ambiguous. Offer
-this for a single batch of two to twelve operations. Parse each handler
-before staging. If an otherwise invalid quoted SQL literal spans lines,
+this for a single batch of two to twelve operations. When an approved
+service needs more, split it into modules automatically. Keep the
+route order stable. Take eight at a time while more than twelve
+remain so the last module also fits a single response. The first
+response includes the service entry, session support and first module.
+Keep each later module and the application migration outstanding. Use
+the approved plan and the exact staged entry to identify the next
+group. Never resume a different service or repeat a finished group.
+Request every handler in that group and no others. Discard a partial
+group and allow the usual single retry. Keep the earlier files private.
+Finish all groups before asking for the application schema. Include
+every group's SQL in the schema review or make the relevant modules
+available for inspection. The designer approves one plan. Review,
+compile and exercise the complete service as one revision.
+
+Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
 for the app schema. Match every table and column used by the handlers.
@@ -1280,6 +1294,23 @@ pure def lawSessionRoutesUsePlan(firstWorker: bool, shared: bool, restricted: bo
   (offerSessionRoutes(firstWorker, shared, restricted, routes, distinct) implies
     (firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct)) and
   offerSessionRoutes(true, true, true, 4, true) and not(offerSessionRoutes(false, true, true, 4, true))
+
+pure def sessionBatchWidth(left: int): int =
+  if (left > 12) 8 else left
+
+pure def lawHandlerGroupsFit(left: int): bool =
+  (left >= 2 implies (2 <= sessionBatchWidth(left) and sessionBatchWidth(left) <= 12 and
+    (left == sessionBatchWidth(left) or left - sessionBatchWidth(left) >= 2))) and
+  sessionBatchWidth(12) == 12 and sessionBatchWidth(13) == 8 and sessionBatchWidth(5) == 5
+
+pure def resumeHandlerGroup(fresh: bool, sameEntry: bool, samePlan: bool, done: int, groups: int): bool =
+  fresh and sameEntry and samePlan and 0 < done and done < groups
+
+pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bool, done: int, groups: int): bool =
+  (resumeHandlerGroup(fresh, sameEntry, samePlan, done, groups) implies
+    (fresh and sameEntry and samePlan and 0 < done and done < groups)) and
+  resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
+  not(resumeHandlerGroup(true, true, true, 2, 2))
 
 pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
   2 <= planned and planned <= 12 and planned == provided and matches and parses

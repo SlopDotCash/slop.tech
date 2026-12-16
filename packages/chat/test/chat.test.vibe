@@ -1978,6 +1978,50 @@ export default async function check(request, site) {
     try check(tables.endsWith(initialSql), "keep the complete schema")
     try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
     try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
+    const large = { ...review, thread: ids.make("ThreadId") }
+    const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
+    const more = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
+    const allChecks = [...firstChecks, ...addedChecks, ...more]
+    const largePlan = planText + "\n### Browse collections\nRead the ordered collections and totals."
+    const queries = ["id DESC", "id ASC", "name", "name DESC", "id", "id ASC LIMIT 1", "id DESC LIMIT 1"]
+    const reads = more.map(({ path }, i) => ["GET " + path,
+      { access: "public", javascriptBody: 'return json(await all("SELECT ' + (i === 4 ? "COUNT(*) AS total" : "id, name") + ' FROM plants ORDER BY ' + queries[i] + '"))' }] as const)
+    const prior = (try serviceFile("src/App.tsx")).text
+    const verifyReads = checkedSteps.replace("  const page = site.page", "  for (const path of " + JSON.stringify(more.map(check => check.path)) +
+      ") assert.equal((await request(path)).status, 200)\n  const page = site.page")
+    const deletion = handlers["DELETE /api/plants/:id"]
+    const secondGroup = { ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: largePlan, apiChecks: allChecks } },
+      { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
+      { kind: "tool_use", name: "routes", input: { handlers: {
+        ...Object.fromEntries(Object.entries(handlers).filter(([route]) => !route.startsWith("DELETE"))),
+        ...Object.fromEntries(reads.slice(0, 3)),
+      } } },
+      { kind: "tool_use", name: "routes", input: { handlers: { "DELETE /api/plants/:id": deletion } } },
+      { kind: "tool_use", name: "routes", input: { handlers: secondGroup } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: initialSql }] } },
+      { kind: "tool_use", name: "write", input: { sourceCode: prior } },
+      { kind: "tool_use", name: "write", input: { sourceCode: verifyReads } },
+      submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...large, mode: "Build", prompt: "Browse ordered collections in the shared garden." },
+      ids.make("IdemKey")), "plan a service across modules")
+    try garden.cells.deliverAll()
+    try done(try garden.transport.tool("chat_answer", { ...large, answer: "Build it", approvePlan: true, expectedPlan: largePlan, expectedChecks: allChecks },
+      ids.make("IdemKey")), "approve all collections")
+    try garden.cells.deliverAll()
+    const built = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", large, ids.make("IdemKey")), "check the complete service")
+    try same([built.buildState.error, built.buildState.phase, built.buildState.apiChecks], [undefined, "checking", allChecks])
+    const largeFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + large.thread + "&path=" + path, { headers: repoHeaders }))
+    const firstGroup = (try largeFile("server/routes/group-1.mjs")).text
+    const lastGroup = (try largeFile("server/routes/group-2.mjs")).text
+    for (const [index, [route]] of reads.entries()) try same([firstGroup.includes(route), lastGroup.includes(route)], [index < 3, index >= 3])
+    try check(lastGroup.includes(deletion.javascriptBody), "finish the parameterized route in the last group")
+    try same((try largeFile("server/check.mjs")).text, verifyReads)
+    const largeService = (try largeFile(worker)).text
+    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + tables, [firstGroup, lastGroup]))
     const club = { ...review, thread: ids.make("ThreadId") }
     const clubPlan = planText.split("### Sign out")[0].trim()
     const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),

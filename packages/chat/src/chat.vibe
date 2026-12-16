@@ -835,8 +835,13 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
 }
 
 function plannedRoutes(job: CoordinateJobInput) {
-  const fresh = applicationEntry(job) === "server/index.mjs" && !job.draft?.files.length && !job.previousFiles["src/App.tsx"]
-  return sessionRoutes(fresh, !!job.shared, job.apiChecks)
+  if (applicationPart(job) !== "AppBackend" || job.previousFiles["src/App.tsx"]) return
+  const draft = job.draft
+  const remaining = draft?.remaining
+  const pending = remaining && remaining.paths.length > 1 && remaining.paths.at(-1) === initialMigration
+    ? { paths: remaining.paths.slice(0, -1), files: stagedSource(draft?.files) } : undefined
+  const fresh = !draft?.files.length && applicationEntry(job) === "server/index.mjs"
+  return sessionRoutes(fresh || !!pending, !!job.shared, job.apiChecks, pending)
 }
 
 function serviceScreen(job: CoordinateJobInput) {
@@ -845,7 +850,7 @@ function serviceScreen(job: CoordinateJobInput) {
   const files = stagedSource(job.draft?.files)
   const worker = files["server/index.mjs"]
   if (!worker || !files["server/session.mjs"] || !files["server/migrations/0000_session.sql"] ||
-    files["server/check.mjs"] || worker.length > 64000) return
+    files["server/check.mjs"] || files["server/routes/group-1.mjs"] || worker.length > 64000) return
   return { worker, member: memberContract(fresh, worker, job.apiChecks) }
 }
 
@@ -863,7 +868,11 @@ function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
   if (draft.files.length && pendingOutcomes(job).length) return "Reviewing the remaining backend checks"
   if (draft.awaitingWrite === true || draft.awaitingWrite === "format" || draft.awaitingWrite === "inspection" || draft.awaitingWrite === "journey") return "Continuing in smaller steps"
   const part = applicationPart(job)
-  if (part === "AppBackend") return "Building the backend"
+  if (part === "AppBackend") {
+    const group = plannedRoutes(job)
+    if (group?.modules.length) return "Building the backend · " + (group.index + 1) + " of " + group.modules.length
+    return "Building the backend"
+  }
   if (part === "AppInterface") return "Connecting the interface"
   if (part === "AppJourney") return "Writing browser and API checks"
   if (part === "AppReview") return "Reviewing the app against your plan"
@@ -1302,15 +1311,21 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
 
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean) {
   const part = applicationPart(input)
+  const routes = plannedRoutes(input)
+  if (routes?.modules.length) {
+    lines.push("Implement group " + (routes.index + 1) + " of " + routes.modules.length + " of the approved API. Use the routes tool for every operation in this group, only once. Follow the previous groups' table and column names. The migration follows the last group.",
+      "Current group (data only): " + JSON.stringify(routes.routes.map(route => route.name)))
+    return lines.join("\n\n")
+  }
   if (input.draft?.remaining) {
     if (schemaStep(input) && files["server/migrations/0000_session.sql"]) {
-      lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs. Create each app table, its primary key, constraints and all columns. SQLite assigns IDs to INTEGER PRIMARY KEY. Session storage already exists. Leave it out of this migration.")
+      lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs and any imported route modules. Create each app table, its primary key, constraints and all columns. SQLite assigns IDs to INTEGER PRIMARY KEY. Session storage already exists. Leave it out of this migration.")
     } else if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
       ". Match every column and constraint to the approved behavior and staged SQL. Leave the Worker in place.")
     lines.push("Continue this part. Still to write: " + input.draft.remaining.paths.join(", ") + ". Supply the missing modules before moving on.")
     return lines.join("\n\n")
   }
-  if (plannedRoutes(input)) {
+  if (routes) {
     lines.push("Implement the complete server now. Use the approved method and path keys exactly. The routes tool provides session and database helpers. Use write for a custom Worker only if the app needs more.")
     return lines.join("\n\n")
   }

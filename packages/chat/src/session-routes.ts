@@ -2,7 +2,7 @@
 import type { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
-import { offerSessionRoutes, sessionHandlersComplete } from "../gen/chat.ts"
+import { offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -20,8 +20,20 @@ export interface SessionRoute {
   readonly conflict: boolean
 }
 
+export interface SessionBatch {
+  readonly routes: readonly SessionRoute[]
+  readonly index: number
+  readonly modules: readonly string[]
+  readonly entry?: string
+}
+
+interface Pending {
+  readonly files: Readonly<Record<string, string>>
+  readonly paths: readonly string[]
+}
+
 /** @throws {never} */
-export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = []) {
+export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = [], pending?: Pending): SessionBatch | undefined {
   if (!firstWorker) return
   const names = [...new Set(checks.map(check => check.method + " " + check.path))]
   const patterns = names.map(name => {
@@ -33,10 +45,32 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
       j < i && other.parts.length === parts.length && other.params.length === params.length &&
       parts.every((part, k) => part === other.parts[k] || part.startsWith(":") || other.parts[k].startsWith(":"))))
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
-  if (!offerSessionRoutes(firstWorker, shared, restricted, names.length, distinct)) return
-  return names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
+  const width = sessionBatchWidth(names.length)
+  if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
+  const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
     name, conflict: checks.some(check => check.method + " " + check.path === name && check.status === 409),
   }))
+  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [] }
+  const groups: SessionRoute[][] = []
+  for (let i = 0; i < routes.length;) {
+    const count = sessionBatchWidth(routes.length - i)
+    groups.push(routes.slice(i, i + count))
+    i += count
+  }
+  const modules = groups.map((_, i) => "server/routes/group-" + (i + 1) + ".mjs")
+  const imports = modules.map((path, i) => "import group" + (i + 1) + " from " + JSON.stringify(path.replace("server/", "./")))
+  const assignments = groups.flatMap((group, i) => group.map(({ name }) =>
+    "  " + JSON.stringify(name) + ": group" + (i + 1) + "[" + JSON.stringify(name) + "]"))
+  const entry = 'import { service } from "./session.mjs"\n' + imports.join("\n") + "\n\nexport default service({\n" + assignments.join(",\n") + "\n})\n"
+  const index = pending ? modules.length - pending.paths.length : 0
+  if (pending) {
+    const same = pending.files["server/index.mjs"] === entry && pending.files["server/session.mjs"] === sessionWorker &&
+      pending.files["server/migrations/0000_session.sql"] === schema
+    const matches = modules.every((path, i) => i < index ? Object.hasOwn(pending.files, path)
+      : !Object.hasOwn(pending.files, path) && pending.paths[i - index] === path)
+    if (!resumeHandlerGroup(firstWorker, same, matches, index, modules.length)) return
+  }
+  return { routes: groups[index], index, modules, entry }
 }
 
 export const routesGuide = [
@@ -47,7 +81,7 @@ export const routesGuide = [
 ].join(" ")
 
 /** @throws {never} */
-export function routesTool(routes: readonly SessionRoute[]) {
+export function routesTool({ routes }: SessionBatch) {
   const handlers = Schema.Struct(Object.fromEntries(routes.map(route => [route.name, Handler])))
   return {
     name: "routes",
@@ -83,15 +117,20 @@ function handlerSource(route: SessionRoute, input: unknown) {
 const Submission = Schema.Struct({ handlers: Schema.Record(Schema.String, Schema.Unknown) })
 
 /** @throws {never} */
-export function routeFiles(routes: readonly SessionRoute[], input: unknown) {
+export function routeFiles(batch: SessionBatch, input: unknown) {
+  const { routes, modules, index } = batch
   const data = Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
   if (!data) return
   const handlers = routes.map(route => handlerSource(route, data.handlers[route.name]))
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
-  const entry = 'import { service } from "./session.mjs"\n\nexport default service({\n' + handlers.join(",\n") + "\n})\n"
+  const table = "{\n" + handlers.join(",\n") + "\n}"
+  const group = modules.length ? [{ path: modules[index], content: "export default " + table + "\n" }] : []
+  if (index) return group
+  const entry = batch.entry ?? 'import { service } from "./session.mjs"\n\nexport default service(' + table + ')\n'
   return [
     { path: "server/index.mjs", content: entry },
+    ...group,
     { path: "server/session.mjs", content: sessionWorker },
     { path: "server/resources.json", content: JSON.stringify({ sessionCookie: "__Host-app-session" }) },
     { path: "server/migrations/0000_session.sql", content: schema },
