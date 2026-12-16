@@ -3276,10 +3276,12 @@ it.live(`Edit an imported application across packages without replacing the fron
     const shelf = "apps/reading-room/src/Shelf.tsx"
     const pageRead = "  return library.books.map(book => <li key={book.title}>{book.title} · {book.pages}</li>)"
     const header = "type Book = { title: string }"
-    for (const complete of [true, false]) {
+    for (const sample of ["complete", "missing", "changed"]) {
+      const complete = sample === "complete"
       const books = [
-        header, 'const data = { books: [{ title: "Ferns", pages: 28 }, { title: "Moss"' + (complete ? ", pages: 40" : "") + " }] }",
-        "const library: { books: Book[] } = data", "export function Shelf() {", pageRead, "}",
+        header, 'const data = { books: [{ title: "Ferns", pages: 28 }, { title: "Moss"' + (sample !== "missing" ? ", pages: 40" : "") + " }] }",
+        "const library: { books: Book[] } = data", ...(sample === "changed" ? ['library.books.push({ title: "Succulents" })'] : []),
+        "export function Shelf() {", pageRead, "}",
       ].join("\n")
       try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
         summary: "Show the number of pages.", files: [{ path: shelf, content: books }],
@@ -3289,10 +3291,10 @@ it.live(`Edit an imported application across packages without replacing the fron
       try cells.deliverAll()
       const shelfBuild = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read the submitted list")
       const shelfKey = shelfBuild.buildState.runKey as InstanceKey
-      const seq = complete ? 57 : 58
+      const seq = complete ? 57 : sample === "missing" ? 58 : 59
       const property = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
         runKey: shelfKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
-        focus: { file: fingerprint([shelf]), code: "TS2339", line: 5, column: pageRead.indexOf("pages") + 1 },
+        focus: { file: fingerprint([shelf]), code: "TS2339", line: sample === "changed" ? 6 : 5, column: pageRead.indexOf("pages") + 1 },
       }, seq)
       const annotation = complete ? "type Book = { pages: number, title: string }" : "type Book = { title: string, pages?: number }"
       try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {

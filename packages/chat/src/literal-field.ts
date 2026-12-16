@@ -34,14 +34,29 @@ function nodes(root: unknown, visit: (value: unknown, parent: unknown) => void, 
   }
 }
 
-function bound(root: unknown, id: Identifier) {
+function bound(root: unknown, id: Identifier, use: "row" | "list" | "data", key?: string, alias?: Identifier) {
+  const permitted = new Set<unknown>([id, alias])
   let unique = true
   nodes(root, (node, parent) => {
-    if (kind(node, "Identifier") && node.name === id.name && node !== id &&
-      !(kind(parent, "MemberExpression") || kind(parent, "OptionalMemberExpression")) &&
-      !(parent && typeof parent === "object" && "type" in parent && parent.type === "ObjectProperty" &&
-        "key" in parent && parent.key === node && "computed" in parent && !parent.computed &&
-        "shorthand" in parent && !parent.shorthand)) unique = false
+    if (kind(node, "CallExpression") && kind(node.callee, "MemberExpression") && !node.callee.computed &&
+      kind(node.callee.property, "Identifier") && node.callee.property.name === "map" && use === "list") {
+      const list = node.callee.object
+      if (!key) permitted.add(list)
+      else if (kind(list, "MemberExpression") && !list.computed && kind(list.property, "Identifier") &&
+        list.property.name === key) permitted.add(list.object)
+    }
+    if (!kind(node, "Identifier") || node.name !== id.name || permitted.has(node)) return
+    if (kind(parent, "MemberExpression") || kind(parent, "OptionalMemberExpression")) {
+      if (!parent.computed && parent.property === node) return
+      if (parent.object === node && !parent.computed && kind(parent.property, "Identifier") &&
+        (use === "row" || use === "list" && key && parent.property.name !== key)) return
+    }
+    if (parent && typeof parent === "object" && "type" in parent) {
+      if (parent.type === "TSTypeQuery") return
+      if (parent.type === "ObjectProperty" && "key" in parent && parent.key === node &&
+        "computed" in parent && !parent.computed && "shorthand" in parent && !parent.shorthand) return
+    }
+    unique = false
   })
   return unique
 }
@@ -75,7 +90,7 @@ function correction(source: string, point: Point, name: string, receiver: string
   if (callee.type !== "MemberExpression" || fn.type !== "ArrowFunctionExpression" || fn.params[0].type !== "Identifier" ||
     fn.body.start == null || fn.body.end == null || fn.params[0].typeAnnotation) return
   const located = location >= fn.body.start && location < fn.body.end
-  const matched = bound(fn, fn.params[0])
+  const matched = bound(fn, fn.params[0], "row")
   const list = callee.object
   const key = list.type === "MemberExpression" && !list.computed && list.property.type === "Identifier" ? list.property.name : undefined
   const variable = list.type === "MemberExpression" && key ? list.object : list
@@ -83,7 +98,7 @@ function correction(source: string, point: Point, name: string, receiver: string
   const bindings = program.body.flatMap(statement => statement.type === "VariableDeclaration" && statement.kind === "const" ? statement.declarations : [])
   const declaration = bindings.find(d => d.id.type === "Identifier" && d.id.name === variable.name)
   if (!declaration || declaration.id.type !== "Identifier" || declaration.id.typeAnnotation?.type !== "TSTypeAnnotation" ||
-    !bound(program, declaration.id)) return
+    !bound(program, declaration.id, "list", key)) return
   const annotated = declaration.id.typeAnnotation.typeAnnotation
   const parts = annotated.type === "TSIntersectionType" ? annotated.types : [annotated]
   const fields = key ? parts.flatMap(part => part.type !== "TSTypeLiteral" ? [] : part.members.flatMap(field =>
@@ -100,7 +115,12 @@ function correction(source: string, point: Point, name: string, receiver: string
   const absent = alias.typeAnnotation.members.every(item => item.type === "TSPropertySignature" && !item.computed &&
     item.key.type === "Identifier" && item.key.name !== name)
   const init = declaration.init
-  const raw = init?.type === "Identifier" ? bindings.find(d => d.id.type === "Identifier" && d.id.name === init.name)?.init : init
+  let raw = init
+  if (init?.type === "Identifier") {
+    const data = bindings.find(d => d.id.type === "Identifier" && d.id.name === init.name)
+    if (data?.id.type !== "Identifier" || !bound(program, data.id, "data", undefined, init)) return
+    raw = data.init
+  }
   const items = key ? member(raw ?? undefined, key) : raw
   if (items?.type !== "ArrayExpression") return
   const values = items.elements.flatMap(item => {
@@ -121,7 +141,7 @@ function correction(source: string, point: Point, name: string, receiver: string
 export function literalField(path: string, source: string, point: Point) {
   if (!/\.tsx?$/.test(path)) return
   const read = propertyAt(source.split("\n")[point.line - 1], point)
-  if (!read?.receiver) return
+  if (!read?.receiver || read.name === "__proto__") return
   try {
     const edit = correction(source, point, read.name, read.receiver)
     if (edit) return { path, ...edit }

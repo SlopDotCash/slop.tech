@@ -1159,7 +1159,10 @@ as a reviewable type-only correction when the map parameter, typed
 list and single local record declaration are unambiguous. Require a
 nonempty literal list and the same required primitive on every record.
 Do not guess for runtime data, optional fields, mixed values, spreads,
-index signatures or a shadowed binding. Do not change a value, markup,
+index signatures or a shadowed binding. Trace a separate data constant
+only to its typed list. Do not rely on a literal if that data is used
+elsewhere or the list is changed, indexed or handed to another function.
+Do not change a value, markup,
 test or public contract. Require the corrected source to parse and
 rerun the normal checks on the reviewed child revision.
 
