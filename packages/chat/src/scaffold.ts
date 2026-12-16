@@ -1266,6 +1266,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return batch && (batch.files.length || batch.edits?.length) && validFiles(batch.files, sourcePath) ? { kind: "write", batch } : undefined
   }
   if (call.name === plan.name) {
+    if (byStory && typeof vocabulary === "object") return readStoryPlan(call.input, vocabulary)
     const proposal = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(ProposedPlan))(call.input, strict))
     if (!proposal) return byStory ? readStoryPlan(call.input, vocabulary) : undefined
     const text = proposal.requirements.trim()
