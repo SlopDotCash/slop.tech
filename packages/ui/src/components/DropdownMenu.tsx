@@ -94,11 +94,13 @@ export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement>(null);
   const focusTargetRef = useRef<OpenFocus>("none");
+  const closingRef = useRef(false);
   const [uncontrolled, setUncontrolled] = useState(defaultOpen);
   const isOpen = open ?? uncontrolled;
 
   const setOpen = useCallback(
     (next: boolean, focus: OpenFocus = "none") => {
+      closingRef.current = !next;
       focusTargetRef.current = next ? focus : "none";
       if (open === undefined) setUncontrolled(next);
       onOpenChange?.(next);
@@ -108,7 +110,16 @@ export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children
 
   return (
     <DropdownMenuContext value={{ open: isOpen, setOpen, focusTargetRef, menuId, triggerId, containerRef, triggerRef }}>
-      <div ref={containerRef} className="relative inline-flex">
+      <div
+        ref={containerRef}
+        className="relative inline-flex"
+        onFocus={() => {
+          closingRef.current = false;
+        }}
+        onBlur={(event) => {
+          if (isOpen && !closingRef.current && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+        }}
+      >
         {children}
       </div>
     </DropdownMenuContext>
@@ -123,7 +134,10 @@ export function DropdownMenuTrigger({ asChild = false, onClick, onKeyDown, ...pr
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
-    if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+    if (open && event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+    } else if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
       if (!open) {
         event.preventDefault();
         setOpen(true, "first");
@@ -195,14 +209,11 @@ export function DropdownMenuContent({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
-    if (event.key === "Escape") {
+    const trigger = triggerRef.current;
+    if (event.key === "Escape" || (event.key === "Tab" && event.shiftKey && trigger && trigger.tabIndex >= 0 && !trigger.matches(":disabled"))) {
       event.preventDefault();
       setOpen(false);
-      triggerRef.current?.focus();
-      return;
-    }
-    if (event.key === "Tab") {
-      setOpen(false);
+      trigger?.focus();
       return;
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -222,6 +233,7 @@ export function DropdownMenuContent({
     <div
       ref={bindMenu}
       role="menu"
+      tabIndex={-1}
       id={menuId}
       aria-labelledby={triggerId}
       onKeyDown={handleKeyDown}
@@ -268,6 +280,7 @@ export function DropdownMenuItem({
     <button
       type="button"
       role="menuitem"
+      tabIndex={-1}
       disabled={disabled}
       onClick={handleClick}
       className={cn(
@@ -305,6 +318,7 @@ export function DropdownMenuCheckboxItem({
     <button
       type="button"
       role="menuitemcheckbox"
+      tabIndex={-1}
       aria-checked={checked}
       disabled={disabled}
       onClick={handleClick}

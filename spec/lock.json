@@ -248,7 +248,7 @@
         "769666b30840"
       ],
       "## Story: Sign in and stay signed in": [
-        "52982c72f9ed"
+        "ada24bec8227"
       ],
       "Story: Sign in and stay signed in / The first sign-in by GitHub, Google or an emailed link makes the account, and every later one signs in to it": [
         "a817a833133a",
@@ -330,10 +330,10 @@
       "Story: Work as a team / Only the control plane confirms a person's role from the verified roster": [
         "7fdc8730b62f",
         "485695d660ae",
-        "b3f819f62b0c"
+        "cf05ea2157bc"
       ],
       "Story: Work as a team / An invited person holds no seat and is not billed until they accept": [
-        "38971fedd693",
+        "b9cfb5f7f4fa",
         "afb2e7b991d6",
         "f6a40a4cd519"
       ],
@@ -350,12 +350,12 @@
       "Story: Work as a team / A member's role can be changed by someone who may give the new role and take the old one": [
         "bf141f415b5c",
         "d73f5b0e4550",
-        "ff7a269b0ba8"
+        "7af69d6ee4f3"
       ],
       "Story: Work as a team / An open organization always has an owner: its last one cannot leave or be demoted": [
         "163acd472025",
         "5850e2ec9906",
-        "cd02e62e5219"
+        "e2eedcbe7cff"
       ],
       "Story: Work as a team / An organization is named by its maker, and only an Owner renames it": [
         "cb6d5c963749",
@@ -376,14 +376,14 @@
         "04eaf6c8beb3"
       ],
       "Story: Remove someone completely / Only an Owner, an Admin or a Developer has sessions, containers, cloud boxes and cloud-box logins": [
-        "4c4a03083a34",
-        "bc81a1b5552f",
-        "f6a40a4cd519"
+        "b41b19f38aca",
+        "47eb56c0171c",
+        "a9469d9e65b0"
       ],
       "Story: Remove someone completely / Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave": [
         "ccf89dce6efc",
         "49c581802779",
-        "1c3bc5f92373"
+        "1dee2fb92d7a"
       ],
       "Story: Remove someone completely / Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once": [
         "63f20082ba1b",
@@ -400,8 +400,8 @@
       ],
       "Story: Close the organization / Only an Owner closes or restores the organization": [
         "e778f42516c4",
-        "f6b6cda20bd3",
-        "f2aefed0620a"
+        "582f66bdcd28",
+        "9a3f6bb3e35e"
       ],
       "Story: Close the organization / Closing the organization stops everything it runs": [
         "0bfc2ba15d35",
@@ -424,12 +424,12 @@
       "Story: Delete my account / Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers": [
         "b41e9526f5e4",
         "cf8344d48685",
-        "6414b48c7341"
+        "c1080bb3d78e"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of an open organization": [
         "5ac924261e50",
         "0609483657f4",
-        "1c3bc5f92373"
+        "1dee2fb92d7a"
       ],
       "Story: Delete my account / Deleting an account is recorded in each organization it left": [
         "e3b0c44298fc",
@@ -488,8 +488,8 @@
         "9a139fda8198"
       ],
       "Story: Answer a support question / A dormant organization is closed only after 365 days of inactivity and 30 days of prior notice, then purged with its paid balance refunded": [
-        "efba6e1feb41",
-        "897fc90923bc",
+        "1b006397a45e",
+        "a8e6801aa258",
         "f6a40a4cd519"
       ],
       "## Story: Wire and tool bindings for identity": [
@@ -2078,8 +2078,8 @@
         "5737ccced01b"
       ],
       "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
-        "310252563792",
-        "08118b148364",
+        "05f940bb6fac",
+        "dd7cb5390606",
         "aeccb9cc8dbd"
       ],
       "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
@@ -2406,8 +2406,8 @@
         "01c6ee728600"
       ],
       "Story: Preview every change / Every push is a new version from its thread, and the newest push is deployed to that thread's preview when its checks pass": [
-        "f3135796511a",
-        "c2446f07c8b8",
+        "597f4e1ca606",
+        "f1899fa73fe8",
         "c112cd34f493"
       ],
       "Story: Preview every change / A pass closes only the request for the branch that passed": [
@@ -2418,17 +2418,17 @@
       "Story: Preview every change / A rebase is a push, and only a rebase clears its thread's Can't merge mark": [
         "ce68510782c2",
         "081b2690096f",
-        "459a028f5357"
+        "39032eb3f827"
       ],
       "Story: Preview every change / Days pass, and a preview was last deployed on a day that has come": [
-        "9d3211c4f1a7",
-        "2797a239b40a",
+        "805b840740c9",
+        "1668154ebf2c",
         "c112cd34f493"
       ],
       "Story: Preview every change / A preview expires seven days after its last deploy, and never sooner": [
         "e3b0c44298fc",
         "d79e0b7a0fc8",
-        "27e4618f0d43"
+        "23fb69a9c416"
       ],
       "Story: Preview every change / Deploying again revives the preview and starts its seven days again": [
         "e3b0c44298fc",
@@ -2448,7 +2448,7 @@
       "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
         "b27ab470156f",
         "4a2aa28e99ab",
-        "c2c92b07b7a3"
+        "5ebcd310624f"
       ],
       "Story: Preview every change / A member opens a live preview": [
         "e3b0c44298fc",
@@ -2458,7 +2458,7 @@
       "Story: Preview every change / A preview left seven days is expired": [
         "9698f7b1735f",
         "5edee6d55a5a",
-        "3fcf1c0d0452"
+        "8a1104adee09"
       ],
       "Story: Preview every change / A preview nobody deploys to expires": [
         "e3b0c44298fc",
@@ -2468,7 +2468,7 @@
       "Story: Preview every change / Two threads have live previews at once": [
         "e3b0c44298fc",
         "04c3d95e006c",
-        "3fcf1c0d0452"
+        "8a1104adee09"
       ],
       "## Story: Ship to production safely": [
         "3aec3ed1c7d5"

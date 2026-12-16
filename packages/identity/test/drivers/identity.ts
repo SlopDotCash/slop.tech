@@ -17,7 +17,7 @@ import {
 } from "@vc/kit";
 import type { Driver, Options } from "../../gen/identity.conformance.ts";
 import type { Event, Org, Role } from "../../gen/identity.ts";
-import { identity, identityHost, initial } from "../../src/identity.vibe";
+import { identity, identityHost } from "../../src/identity.vibe";
 import { senderOf } from "../../src/sender.auth.ts";
 
 const unwired: Endpoints = {
@@ -56,13 +56,11 @@ function makeSql(): { readonly store: SqlDriver; readonly close: () => void } {
 }
 
 let sql = makeSql();
-const states = new Map<string, Org>();
 let runtime: CellRuntime | undefined = undefined;
 
 async function boot() {
   sql.close();
   sql = makeSql();
-  states.clear();
   const org = ids.make("OrgId");
   const def = cellsOf([identity]).org;
   runtime = await Effect.runPromise(
@@ -76,14 +74,12 @@ async function boot() {
 }
 
 async function runEvent(key: string, event: Event, by: unknown): Promise<"accepted" | "refused"> {
-  if (runtime === undefined) await boot();
-  const current = states.get(key) ?? initial;
+  const current = await driver.observe(key);
   const role = (typeof by === "string" ? by : "Owner") as Role;
   const stepped = await Effect.runPromise(
     Effect.result(identityHost.apply(current, event, senderOf(role))),
   );
   if (stepped._tag === "Failure") return "refused";
-  states.set(key, stepped.success);
   await Effect.runPromise(
     identityHost.lens.write(key as InstanceKey, stepped.success, undefined).pipe(
       Effect.provideService(CellStore, sql.store),
@@ -110,6 +106,6 @@ export const driver: Driver<Org> = {
 
 export const options: Options<Org> = {
   keys: ["org-a", "org-b"],
-  walks: 20,
+  walks: 80,
   steps: 30,
 };

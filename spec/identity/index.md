@@ -20,6 +20,8 @@ can retry after a failed start. A plain session check without credentials or
 an account selection returns signed out without waiting for the database.
 Its answer stays out of caches. If the service cannot verify a credential,
 show the retry option and keep the draft and attachments until it can.
+While the sign-in page itself loads, offer a way to reload the same address
+with the saved draft and attachments intact.
 Opening the provider leaves the sign-in form waiting for that provider.
 The browser checks for a new session only on its return. If the redirect
 fails, the person can try again with the same draft. A declined provider
@@ -585,9 +587,10 @@ pure val eval_witness_canConfirmMembership = (
 
 ### An invited person holds no seat and is not billed until they accept
 
-An invite is pending: it counts toward no role, so it is not a seat the plan
-charges for, and the invited person is nobody's last owner. Accepting seats
-them in the role they were invited to.
+An invite counts toward no role. The invited person cannot be the last
+owner. Accepting grants the invited role. Pro and Business share points
+across the workspace. On a legacy per-builder agreement, accepting an
+invite does not purchase an extra seat.
 
 ```quint
 pure def sameSeats(a: Org, b: Org): bool =
@@ -800,7 +803,9 @@ pure val eval_witness_sometimesEveryRoleFilled =
 
 ### Only an Owner, an Admin or a Developer has sessions, containers, cloud boxes and cloud-box logins
 
-These are the builders the plan charges for; a Billing member runs nothing.
+These roles can build within the workspace plan. A Billing member runs
+nothing. Starting a session, container or box clears any inactivity notice
+and restarts the count of dormant days at zero.
 Nothing starts in an organization that is not open or is suspended. A
 builder signs an agent in inside one of their running cloud boxes
 ([Agents](../agents/)).
@@ -814,9 +819,10 @@ pure def running(resource: Resource, o: Org): int =
 pure def canStart(o: Org, resource: Resource): bool =
   builds(o.watched) and o.phase == Active and not(o.suspended)
 pure def start(o: Org, resource: Resource): Org =
-  if (resource == Session) { ...o, sessions: o.sessions + 1 }
-  else if (resource == Container) { ...o, containers: o.containers + 1 }
-  else { ...o, boxes: o.boxes + 1 }
+  val awake = clearDormancy(o)
+  if (resource == Session) { ...awake, sessions: o.sessions + 1 }
+  else if (resource == Container) { ...awake, containers: o.containers + 1 }
+  else { ...awake, boxes: o.boxes + 1 }
 
 pure def canStop(o: Org, resource: Resource): bool = running(resource, o) > 0
 pure def stop(o: Org, resource: Resource): Org =
@@ -940,7 +946,7 @@ pure def stepClosingEndsAPendingInvite(before: Org, via: str, after: Org): bool 
 
 pure def canRestore(o: Org, by: Role): bool =
   by == Owner and o.owners > 0 and o.phase == Deleted and not(o.suspended) and o.daysDeleted < retentionDays
-pure def restore(o: Org, by: Role): Org = { ...o, phase: Active }
+pure def restore(o: Org, by: Role): Org = clearDormancy({ ...o, phase: Active })
 ```
 
 ### Closing the organization stops everything it runs
@@ -1295,14 +1301,26 @@ dormancy before closure; if the 30-day notice period passes without activity,
 VibeCloud closes the organization (into `Deleted` for 30 days before purge and
 paid-balance refund in [Billing](../billing/index.md)).
 
+Count only verified inactivity across the entire workspace. Time between
+alarms on a member record or the organization record gives no evidence of
+inactivity elsewhere. Start the notice period only after confirmed delivery
+to an owner. A running session, container or box prevents both notice and
+closure. Starting work or restoring a workspace clears the count and any
+prior notice. Without workspace activity records and delivery confirmation,
+automatic closure stays off. Stop any queued notice that lacks this evidence
+before sending mail and retain the failure for inspection. The 30-day
+retention clock for a workspace an owner explicitly closed still runs.
+
 ```quint
 pure val dormancyLimit = 365
 pure val dormancyNoticeDays = 30
 
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 
-pure def canAgeDormant(o: Org, days: int): bool =
-  o.phase == Active and not(o.suspended) and days > 0 and o.sessions == 0 and o.containers == 0 and o.boxes == 0
+pure def idleWorkspace(o: Org): bool =
+  o.phase == Active and not(o.suspended) and o.sessions == 0 and o.containers == 0 and o.boxes == 0
+
+pure def canAgeDormant(o: Org, days: int): bool = idleWorkspace(o) and days > 0
 pure def ageDormant(o: Org, days: int): Org = {
   ...o,
   dormantDays: atMost(o.dormantDays + days, dormancyLimit),
@@ -1310,14 +1328,14 @@ pure def ageDormant(o: Org, days: int): Org = {
 }
 
 pure def canSendDormancyNotice(o: Org): bool =
-  o.phase == Active and not(o.suspended) and not(o.dormancyNoticed) and o.dormantDays >= dormancyLimit
+  idleWorkspace(o) and not(o.dormancyNoticed) and o.dormantDays >= dormancyLimit
 pure def sendDormancyNotice(o: Org): Org = { ...o, dormancyNoticed: true, noticeDays: 0 }
 
 pure def canClearDormancy(o: Org): bool = o.phase == Active and (o.dormantDays > 0 or o.dormancyNoticed)
 pure def clearDormancy(o: Org): Org = { ...o, dormantDays: 0, dormancyNoticed: false, noticeDays: 0 }
 
 pure def canCloseDormant(o: Org): bool =
-  o.phase == Active and not(o.suspended) and o.dormancyNoticed and o.noticeDays >= dormancyNoticeDays
+  idleWorkspace(o) and o.dormancyNoticed and o.noticeDays >= dormancyNoticeDays
 pure def closeDormant(o: Org): Org =
   val closed = {
     ...o, phase: Deleted, daysDeleted: 0, sessions: 0, containers: 0, boxes: 0,
@@ -1334,7 +1352,11 @@ pure def alwaysDormancyWithinBounds(o: Org): bool =
 
 pure def stepDormantCloseNeedsPriorNotice(before: Org, via: str, after: Org): bool =
   via == "closeDormant" implies
-    (before.dormancyNoticed and before.noticeDays >= dormancyNoticeDays and after.phase == Deleted)
+    (idleWorkspace(before) and before.dormancyNoticed and before.noticeDays >= dormancyNoticeDays and after.phase == Deleted)
+
+pure def stepWorkResetsDormancy(before: Org, via: str, after: Org): bool =
+  (via == "start" or via == "restore") implies
+    (after.dormantDays == 0 and not(after.dormancyNoticed) and after.noticeDays == 0)
 
 pure def sometimesClosedAfterDormancyNotice(o: Org): bool =
   o.closedDormant and o.phase == Purged and o.balanceRefunded

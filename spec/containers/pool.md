@@ -92,9 +92,10 @@ pure def sometimesStartedWarm(p: Pool): bool = p.startedWarm
 ### Time passing counts how long the project has been quiet and the spare has waited
 
 Both stop at the idle limit, and nothing waits when there is no spare.
+An interval of zero seconds is refused and leaves both clocks unchanged.
 
 ```quint
-pure val secondsValues = Set(1, 240, 600)
+pure val secondsValues = Set(0, 1, 240, 600)
 
 pure def canElapse(p: Pool, seconds: int): bool = seconds > 0
 
