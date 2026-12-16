@@ -54,7 +54,7 @@ const entryControl = `function Responses({ row, member, locked, save }: {
 `
 
 /** @throws {never} */
-export function workflowScreen(config: string, personal = false, linked = false) {
+export function workflowScreen(config: string, personal = false, linked = false, showStatus = false) {
   return `import { useEffect, useState } from "react"
 ${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
 type Route = { method: string, path: string }
@@ -228,7 +228,7 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
             {rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-4 py-5">
               <div className="grid min-w-0 flex-1 basis-56 gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
-${linked ? "" : '                  <span data-status="" className="rounded-md bg-orange-100 px-2 py-1 text-xs font-medium text-orange-950">{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
+${linked && !showStatus ? "" : '                  <span data-status="" className="rounded-md bg-orange-100 px-2 py-1 text-xs font-medium text-orange-950">{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
                   {row.assignee && <span>Assigned to <span data-assignee="">{row.assignee}</span></span>}
                 </div>
                 {collection.fields.map(({key, label}, j) => j === 0

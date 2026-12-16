@@ -52,6 +52,8 @@ function entryLabels(actions: EntryActions) {
   const fields: Record<string, typeof label> = {
     title: label, nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
     ...(actions.leave ? { leaveButton: label.annotate({ description: "Explicit session action such as Sign out. Never use Leave or Exit alone." }) } : {}),
+    ...(actions.claim ? { claimButton: label.annotate({ description: "Action to take an open item." }) } : {}),
+    ...(actions.completion ? { completeButton: label.annotate({ description: "Action to mark a taken item done." }) } : {}),
     ...(actions.reply ? { replyLabel: label, replyButton: label } : {}),
     ...(actions.mark ? { markButton: label, countLabel: label.annotate({ description: "Short name for the total, such as Likes or Votes." }) } : {}),
     ...(actions.remove ? { undoButton: label } : {}),
@@ -62,13 +64,18 @@ function entryLabels(actions: EntryActions) {
 function entryForm(actions: EntryActions, input: unknown) {
   const words = Option.getOrUndefined(Schema.decodeUnknownOption(entryLabels(actions))(input, strict))
   if (!words) return
-  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, ...labels } = words
+  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, claimButton, completeButton, ...labels } = words
+  const transitions: (typeof Transition.Type)[] = []
+  if (actions.claim) transitions.push({ route: actions.claim, button: claimButton, actor: "claim", from: "Open", to: "Taken" })
+  if (actions.completion) transitions.push({
+    route: actions.completion, button: completeButton, actor: actions.byAssignee ? "assignee" : "owner", from: "Taken", to: "Done",
+  })
   return {
     title, nameLabel, joinButton, leaveButton: leaveButton ?? "", nameField: "name",
     join: actions.join, session: actions.session, leave: actions.leave,
     collections: [{
-      title, submit, empty, list: actions.list, create: actions.create, initial: "Posted",
-      fields: [{ key: "text", label: entryLabel }], transitions: [],
+      title, submit, empty, list: actions.list, create: actions.create, initial: actions.claim ? "Open" : "Posted",
+      fields: [{ key: "text", label: entryLabel }], transitions,
     }],
     linked: { actions, labels },
   }
@@ -288,7 +295,7 @@ export function workflowFiles(batch: SessionBatch, input: unknown) {
     ...sessionFiles(service(config, !!file, entries), [], !!file),
     { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records : "") + entryStorage(entries) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim) },
     { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries) },
   ]
 }

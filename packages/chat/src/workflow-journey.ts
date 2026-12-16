@@ -324,7 +324,7 @@ ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
       await visitor.reload()
       await row(visitor).waitFor()
       assert.equal(await row(visitor).locator("[data-owner]").textContent(), "Ari")
-${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
+${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)\n      if (collection.transitions.length) assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
       if (!i && !n) {
         assert.equal(await row(visitor).getByRole("button").count(), 0)
         await join(visitor, "Rue")
@@ -346,11 +346,19 @@ ${linked ? entryBrowserChecks : ""}      let assigned = false
         assert.equal(await row(other).locator("[data-owner]").textContent(), "Ari")
         assigned ||= step.actor === "claim"
         if (assigned) assert.equal(await row(other).locator("[data-assignee]").textContent(), "Rue")
-        seen.add(index)
+${linked ? `        for (const view of [actor, other]) {
+          if (reply) assert.equal(await row(view).locator("[data-reply] span").textContent(), "Welcome aboard")
+          if (mark) {
+            assert.equal(await row(view).locator("[data-count]").textContent(), remove ? "1" : "2")
+            assert.equal(await row(view).locator("[data-mark]").getAttribute("aria-pressed"), String(view === page || !remove))
+          }
+        }
+        await fitsPhone()
+` : ""}        seen.add(index)
       }
       await page.reload()
       await row(page).waitFor()
-${linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
+${linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")\n      if (path.length) assert.equal(await row(page).locator("[data-status]").textContent(), collection.transitions[path.at(-1)].to)' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
     }
   }
 ${personal ? fileBrowserChecks : ""}  if (plan.leave) {
