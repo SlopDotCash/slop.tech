@@ -9,7 +9,7 @@ import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@
 import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadDispatchWorker, uploadRevision } from "@vc/hosting"
-import { identity } from "@vc/identity"
+import { identity, type Org } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
@@ -3372,14 +3372,16 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       }
       try check(drifted.state.prdVersion >= 2, "editing PRD increments PRD version causing drift")
 
-      const brief = { org, project, section: "checkout", id: 1, thread: "thr_prd_1" }
+      const brief = { org, project, section: "checkout", id: 1, thread: ids.make("ThreadId") }
       try expectStatus(try env.apiTool("prd_sendToAgent", `session:${owner}`, brief), 409, "j4 access required before submitting")
       try env.stepMachine({ kind: "org", org }, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+      try expectStatus(try env.apiTool("prd_sendToAgent", `session:${owner}`, { ...brief, thread: "thr_prd_1" }), 400, "j4 refuse malformed thread ID")
       const sent = try env.apiTool("prd_sendToAgent", `session:${owner}`, brief)
       try expectStatus(sent, 200, "j4 sendToAgent")
       const response = sent.json.value
       const thread = ids.parse("ThreadId", typeof response === "object" && response !== null && "thread" in response ? response.thread : undefined)
       if (!thread) return try Effect.die("PRD must return an addressable chat thread")
+      try same(thread, brief.thread)
       try env.stack.cells.deliverAll()
       const chatRows = try env.watchRows({ kind: "thread", org, project, thread }, "chat", `session:${owner}`, thread)
       const chat = Schema.Array(Schema.Struct({ turns: Schema.Array(Schema.Struct({ role: Schema.String, text: Schema.String })) }))
@@ -3400,6 +3402,12 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       try expectStatus(synced, 200, "j4 readPrd synced")
       const confirmed = try Schema.decodeUnknownEffect(Schema.Struct({ body: Schema.String, standings: Schema.Array(Schema.Struct({ standing: Schema.String })) }))(synced.json.value)
       try check(confirmed.body === body && confirmed.standings[0]?.standing === "InStep", "confirmation keeps the reviewed wording and updates the story reference")
+      try env.apiPasskeyTool("projects_remove", owner, { org, project })
+      try env.stack.advanceClock(30 * dayMs)
+      const projectRef: CellRef = { kind: "project", org, project }
+      try same((try env.readMachineState<{ readonly phase: string }>(projectRef, "projects", project as unknown as InstanceKey))?.phase, "Purged")
+      try expectStatus(try env.apiTool("prd_writeStory", `session:${owner}`, brief), 409, "j4 cannot write a story after project purge")
+      try same(try env.readMachineState(projectRef, "prd", "checkout" as InstanceKey), undefined)
       try env.stack.close()
     }
   },
@@ -4487,8 +4495,26 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       const beforePurgeIdem = ids.make("IdemKey")
       const beforePurge = try openPhaseCheckout(beforePurgeIdem)
       try env.apiPasskeyTool("identity_closeOrganization", owner, { org: phaseOrg })
-      try env.stack.advanceClock(31 * dayMs)
-      try same((try env.readMachineState<{ readonly phase: string }>(phaseRef, "identity", "" as InstanceKey))?.phase, "Purged")
+      const retention = () => effect {
+        const state = try env.readMachineState<Org>(phaseRef, "identity", "" as InstanceKey)
+        return [state?.phase, state?.daysDeleted, state?.balanceRefunded]
+      }
+      const sweep = (id: string, body: unknown) => effect {
+        const cell = try env.stack.cells.at(phaseRef)
+        const reply = try cell.command({ kind: "outside", type: "cron.purge_30d", id, body })
+        try same(reply.kind, "ack")
+      }
+      try sweep("early-purge", { days: 30 })
+      try same(try retention(), ["Deleted", 0, false])
+      try env.stack.cells.crash(phaseRef)
+      try env.stack.advanceClock(29 * dayMs)
+      try same(try retention(), ["Deleted", 29, false])
+      try sweep("daily-purge", {})
+      try same(try retention(), ["Deleted", 29, false])
+      try env.stack.advanceClock(dayMs)
+      try same(try retention(), ["Purged", 30, true])
+      try env.stack.advanceClock(dayMs)
+      try same(try retention(), ["Purged", 30, true])
       const afterPurgeIdem = ids.make("IdemKey")
       const afterPurgeAsk = try env.apiTool("billing_topUp", phaseToken, phaseInput, afterPurgeIdem)
       try expectStatus(afterPurgeAsk, 403, "j11 purged organization asks for Checkout approval")

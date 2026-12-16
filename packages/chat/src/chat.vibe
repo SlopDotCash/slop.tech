@@ -1277,7 +1277,7 @@ export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { rea
 
 const blockedWork = {
   provisioning: "Project setup is taking longer than expected. Your message is saved. Retry after setup finishes.",
-  paused: "Builds are paused. Check the organization wallet and spending limits before retrying.",
+  paused: "This build is paused. Check workspace access, payment status and spending limits before retrying.",
   mirrored: "This project now mirrors to GitHub. Merge the pull request there.",
   membership: "This request needs a current Owner, Admin or Developer. Sign in with a builder account or ask an Owner for access, then retry.",
   seat: "An Owner or Billing member needs to approve your builder seat before you can generate. Retry after payment is confirmed.",

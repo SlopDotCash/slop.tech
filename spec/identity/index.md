@@ -960,6 +960,11 @@ is sent and its paid balance, if any, goes back to its card with that invoice
 ([Billing](../billing/)); never before, so a restored organization keeps its
 balance. A purged organization stays purged.
 
+The workspace's persisted retention timer counts complete 24-hour periods
+since the owner closed it, including across restarts. A purge sweep can
+check whether the time is up. It cannot add days, shorten the restore
+window or trigger a refund before 30 days have elapsed.
+
 ```quint
 pure val retentionDays = 30
 pure val daysValues = Set(1, 10, 30, 365)
@@ -1190,14 +1195,17 @@ boundaries as Activity. Check staff access again for every page.
 
 The summary shows the organization's plan, builders, machine leases, the
 month's bill and its projects with their spend. The plan is the workspace
-entitlement in [Billing](../billing/). Builder requires an eligible paid
-term whose end is still in the future. Trial requires an eligible trial
+entitlement in [Billing](../billing/). A paid term must still be eligible
+and unexpired. Show Pro or Business from the workspace offer. If the offer
+is missing, show Unavailable. Builder identifies an existing legacy seat
+agreement. Trial requires an eligible trial
 with credit and days remaining and no prior paid term. Otherwise the
 organization has no plan. Suspension is shown separately. This label
 does not certify any member's seat, approval or access to start work.
-The month's total is the sum of plan charges and usage paid from the
-prepaid wallet. Show both amounts when known. Trial credit, included
-usage and deposits are not payments toward that total.
+The month's total includes plan charges, point packs and usage paid
+from the prepaid wallet. Show the amounts separately. Count each pack
+once when purchased. Exclude spending its points, trial credit, included
+usage and deposits from the total.
 
 List 200 current projects per page in order of most recent update.
 Staff can page through the full project list. The customer view reuses

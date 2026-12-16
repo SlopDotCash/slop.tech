@@ -80,12 +80,17 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     const reopened = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after restart")
     try same([reopened.body, reopened.title, reopened.state.prdVersion], [body, "Checkout", editedPrd.state.prdVersion])
 
+    const handoffs = () => cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "prdSendChat" ? [body.msg] : [])
+    const invalid = transport.tool("prd_sendToAgent", { ...base, id: 1, thread: "" }, ids.make("IdemKey")) catch (error) => error
+    try same(invalid.kind, "NotAnInput")
+    try same(handoffs(), [])
+    const unchanged = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "invalid thread leaves the story unchanged")
+    try same(unchanged.standings, reopened.standings)
     const sent = try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 1 }, ids.make("IdemKey")), "sendToAgent")
     const thread = ids.parse("ThreadId", sent.thread)
     if (!thread) throw new UnexpectedReply({ label: "Missing linked thread" })
     const threadCell: CellRef = { kind: "thread", org, project, thread }
     const version = editedPrd.state.prdVersion
-    const handoffs = () => cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "prdSendChat" ? [body.msg] : [])
     try same(handoffs(), [{ thread, section, storyId: 1, version, person, prompt: `Update story 1 for “Checkout” to match this PRD section.\n\n${body}` }])
     try cells.deliverAll()
     const second = ids.make("ThreadId")
@@ -145,6 +150,33 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     try rt.command({ kind: "signal", signal: wireSignal(previous, projectCell, key, "chatMergePrd", { section, id: 2, version }, 4) })
     const afterRestore = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "a removed handoff cannot affect a replacement section")
     try same(afterRestore.standings, restored.standings)
+    try cells.crash(projectCell)
+    const sendRequest = (target: string, name: string, idem = ids.make("IdemKey")) =>
+      transport.tool("prd_sendToAgent", { ...base, section: name, id: 2, thread: target }, idem)
+    const recycled = sendRequest(second, section) catch (error) => error
+    try same(recycled.kind, "NotAnInput")
+    try same(handoffs(), [])
+
+    const replacement = ids.make("ThreadId")
+    const request = ids.make("IdemKey")
+    const first = try done<SectionSnapshot>(try sendRequest(replacement, section, request), "replace the prior request")
+    const again = try done<SectionSnapshot>(try sendRequest(replacement, section, request), "retry the same request")
+    try same([first.thread, again.thread, handoffs().length], [replacement, replacement, 1])
+    try cells.deliverAll()
+    const newest = ids.make("ThreadId")
+    try done<SectionSnapshot>(try sendRequest(newest, section), "supersede the replacement")
+    try cells.deliverAll()
+    try cells.crash(projectCell)
+    const superseded = sendRequest(replacement, section) catch (error) => error
+    try same(superseded.kind, "NotAnInput")
+    const delivery = { ...base, section: "delivery" }
+    try done(try transport.tool("prd_writeStory", { ...delivery, id: 2 }, ids.make("IdemKey")), "write delivery story")
+    try done(try transport.tool("prd_editPrd", { ...delivery, body: "Estimate arrival." }, ids.make("IdemKey")), "edit delivery")
+    const collision = sendRequest(newest, delivery.section) catch (error) => error
+    try same(collision.kind, "NotAnInput")
+    try same(handoffs(), [])
+    const retained = try done<SectionSnapshot>(try transport.tool("prd_readPrd", delivery, ids.make("IdemKey")), "delivery remains unsent")
+    try same(retained.standings[0]?.readAt, 0)
 
     const agg = sectionSnapshotOf(recSnap.state, [
       { rule: { edits: 1, checkedAt: 1, found: "HeldByProof" }, checking: false },

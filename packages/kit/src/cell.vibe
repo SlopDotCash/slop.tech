@@ -575,6 +575,7 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): CellRe
       return c.includeAcceptance ? { ...restored, acceptance: { at: done.at, via: saved.value.via } } : restored
     }
   }
+  if (c.refuseNew) return try fail(c.refuseNew)
   const approval = bound.instance.stepUp === "Passkey" ? try stepUp(r, c, key, asked) : undefined
   if (approval !== undefined && approval.kind === "refused") return approval
   const store = try CellStore

@@ -87,10 +87,12 @@ export class ApprovePlanInput extends Schema.Class<ApprovePlanInput>("ApprovePla
 
 export const Seat = Schema.Struct({ person: Schema.NonEmptyString, name: Schema.NonEmptyString, tenure: Schema.NonEmptyString })
 export const Roster = Schema.Struct({ revision: positive, seats: Schema.Array(Seat), billers: nonnegative })
+const Membership = Schema.Struct({ person: Schema.NonEmptyString, tenure: Schema.NonEmptyString })
 export const Grants = Schema.Struct({
   kind: Schema.Literal("builderGrants"), through: positive,
   provider: Schema.optional(Schema.Struct({ customer: Schema.NonEmptyString, subscription: Schema.NonEmptyString })),
-  seats: Schema.Array(Schema.Struct({ person: Schema.NonEmptyString, tenure: Schema.NonEmptyString })),
+  seats: Schema.Array(Membership),
+  awaitingApproval: Schema.optional(Schema.Array(Membership)),
 })
 
 const SubscriptionReference = {

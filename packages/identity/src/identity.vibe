@@ -506,7 +506,6 @@ const identityEmits = [
 ]
 
 schema EmptyWire {}
-schema CronPurgeMsg { readonly days?: number }
 schema AppleS2sEventMsg { readonly action: string }
 
 const identityAccepts = [
@@ -524,10 +523,10 @@ const identityAccepts = [
   ),
 ]
 
-const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> = {
+const cronPurgeListener: Listener<Event, Sender<Role>, undefined, EmptyWire> = {
   type: "cron.purge_30d",
-  decode: CronPurgeMsg,
-  event: (o) => [{ event: { type: "elapse" as const, days: o.days ?? 1 }, detail: undefined }, { event: { type: "purge" as const }, detail: undefined }],
+  decode: EmptyWire,
+  event: () => [{ event: { type: "purge" as const }, detail: undefined }],
   sender: () => succeed(staffSender()),
 }
 

@@ -20,6 +20,13 @@ Each later verified adjustment updates that invoice. The grant is distinct
 from unspent credit. No invoice summary contains Stripe payment, subscription,
 checkout or customer identifiers.
 
+Billing shows the number of paid seats and per-builder prices only for a
+confirmed legacy contract. A workspace subscription covers the team even
+when the viewer cannot see checkout details. If the contract type is
+unknown, show the charge without a seat count or a per-builder estimate.
+A reversed payment removes its unused points. A reversal alone does not
+tell the viewer whether the workspace still has paid access.
+
 During an active Business term, an Owner, Admin or Billing member can
 request a workspace report for the current or an earlier UTC calendar
 month. Turning off renewal keeps reports available through the paid term.
@@ -1355,9 +1362,15 @@ agreement each generation must match a paid seat for the current membership.
 Access checks show only the signed-in builder's own coverage for this
 workspace. They reveal no other seats or wallet details. Leaving and
 rejoining requires a new access check. A builder cannot rely on a result from a
-previous membership, another workspace or an expired term. An unavailable
-check can be retried. Sending work still checks eligibility and project
-limits at the time it runs.
+previous membership, another workspace or an expired term. If a current
+member lacks a matching grant, generation remains paused for that person.
+Ask for seat approval only when a paid legacy agreement can add the
+uncovered seat for that exact membership. A stale roster, a disputed or
+reversed payment, and a term with renewal turned off cannot justify a
+new seat request. The list of memberships eligible for approval stays
+inside the service. A Pro or Business member can retry after the roster
+or a disputed payment is resolved. An unavailable check can be retried.
+Sending work still checks eligibility and project limits at the time it runs.
 
 No card is asked for: none is on file, the balance is zero and automatic
 top-up is off. It has one builder, the person who made it, and no plan paid
@@ -1370,6 +1383,7 @@ stays exactly as it starts: nothing is charged, set or paid in.
 ```quint
 pure val trialGrant = 500
 pure val trialLength = 30
+pure def legacyPaidSeats(w: Wallet): bool = w.paidFor > 0 and w.subscriptionIssued == -1
 pure def generationIncluded(w: Wallet): bool =
   w.made and not(w.dormantClosed) and
     ((w.paidThroughMs == 0 and w.trialGranted and w.trialDays > 0 and w.trialCredit > 0) or
