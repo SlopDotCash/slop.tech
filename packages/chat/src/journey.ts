@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -241,6 +241,39 @@ export function draftWorker(path: string, source: string) {
 
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+
+/** @throws {never} */
+export function serviceIssue(program: Program, conflict: boolean) {
+  const nodes = syntaxNodes(program)
+  const results = new Set<string>()
+  const run = (node: AnyNode | null | undefined) => node?.type === "AwaitExpression" && node.argument.type === "CallExpression" &&
+    node.argument.callee.type === "Identifier" && node.argument.callee.name === "run"
+  const rowFields = new Set(["rows", "results", "insertId", "lastID", "lastInsertRowid", "last_row_id", "meta"])
+  let random = false, blind = false, invalid = false
+  for (const node of nodes) {
+    if (node.type === "VariableDeclarator" && run(node.init)) {
+      if (node.id.type === "Identifier") results.add(node.id.name)
+      if (node.id.type === "ObjectPattern" && node.id.properties.some(item =>
+        item.type === "Property" && item.key.type === "Identifier" && rowFields.has(item.key.name))) invalid = true
+    }
+    if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier" &&
+        rowFields.has(node.property.name) && (run(node.object) || (node.object.type === "Identifier" && results.has(node.object.name)))) {
+      invalid = true
+    }
+    if (node.type !== "CallExpression") continue
+    const call = node.callee
+    if (call.type === "MemberExpression" && call.object.type === "Identifier" && call.object.name === "Math" &&
+        call.property.type === "Identifier" && call.property.name === "random") random = true
+    if (call.type === "Identifier" && ["one", "all", "run"].includes(call.name)) {
+      const sql = literalSql(node.arguments[0])
+      if (sql && /^\s*UPDATE\b/i.test(sql) && (!/\bWHERE\b/i.test(sql) ||
+          /\bWHERE\s+(?:\w+\.)?\w+\s*=\s*\?\d*\s*(?:RETURNING\b.*)?;?\s*$/is.test(sql))) blind = true
+    }
+  }
+  if (!rejectServiceAssumption(invalid, conflict, random, blind)) return
+  return invalid ? "run() returns { id, changes }. Use result.id directly for a new numeric ID or one() with RETURNING for a row."
+    : "Do not decide a competing write randomly. Use one UPDATE with a condition on the current state. Return 409 if the change lost the race."
+}
 
 function claimWrite(statement: Statement, path: string) {
   if (statement.type !== "VariableDeclaration" || statement.kind !== "const" || statement.declarations.length !== 1) return

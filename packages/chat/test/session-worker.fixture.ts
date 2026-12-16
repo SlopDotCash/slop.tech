@@ -48,6 +48,21 @@ export async function verifySessionWorker(entry: string, sessions: string, migra
     if (groups.length) {
       assert.deepEqual(await (await send("GET", "plants/latest", 200)).json(), [plant])
       assert.deepEqual(await (await send("GET", "plants/total", 200)).json(), [{ total: 1 }])
+      const third = await join()
+      await send("PATCH", "plants/1/claim", 401)
+      await send("PATCH", "plants/1/claim", 403, first)
+      await send("PUT", "plants/1/complete", 403, first)
+      const attempts = await Promise.all([other, third].map(cookie => worker.dispatchFetch("https://catalog.invalid/api/plants/1/claim", {
+        method: "PATCH", headers: { cookie },
+      })))
+      assert.deepEqual(attempts.map(response => response.status).sort(), [200, 409])
+      const volunteer = attempts[0].status === 200 ? 2 : 3
+      await send("PATCH", "plants/1/claim", 409, other)
+      await send("PUT", "plants/1/complete", 403, other)
+      await send("PUT", "plants/1/complete", 403, third)
+      await send("PUT", "plants/1/complete", 200, first)
+      assert.deepEqual(await db.prepare("SELECT owner, volunteer, done FROM plants WHERE id=1").first(), { owner: 1, volunteer, done: 1 })
+      await send("POST", "leave", 204, third)
     }
     await send("DELETE", "plants/1", 403, other)
     assert.deepEqual(await (await send("GET", "plants", 200, other)).json(), [plant])

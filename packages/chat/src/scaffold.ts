@@ -438,6 +438,7 @@ export type GeneratedAppFile = typeof AppFile.Type
 
 export type ParsedCodePlan =
   | { readonly kind: "inspect"; readonly query: typeof Inspect.Type }
+  | { readonly kind: "handlers"; readonly diagnostic?: string }
   | { readonly kind: "write"; readonly batch: typeof Write.Type; readonly extended?: true }
   | { readonly kind: "plan"; readonly text: string; readonly dataFlow?: typeof DataFlow.Type; readonly server?: boolean; readonly apiChecks?: typeof ApiChecks.Type }
   | { readonly kind: "question"; readonly text: string }
@@ -828,9 +829,11 @@ export const serverCheckGuide = [
 
 /** @throws {never} */
 export function chatSystemPrompt({ mode, phase, committed, part, repair, choices, allShown, correction, form, storyReview, byStory, routes, serviceScreen }: CoordinatorContext): string {
-  if (routes) return routes.index
+  if (routes) return (routes.index
     ? routesGuide + " This is the next part of the same service. Use routes only for the keys in this group. Match the staged tables and fields. Do not repeat earlier handlers. Use inspect only when necessary."
-    : routesGuide
+    : routesGuide) + (routes.routes.some(route => route.conflict && /^(?:PATCH|PUT) /.test(route.name))
+    ? " A competing change needs an atomic database update. Keep the creator and the person taking an action in separate columns. Use one('UPDATE ... SET ... WHERE id = ? AND status = ? RETURNING ...', ...) and return 409 if no row changed. A read followed by a blind update is unsafe. Never choose an actor by chance. Include the IDs, status and actual participants in public reads. Enforce ownership on the server."
+    : "")
   if (serviceScreen === "member") return connectGuide
   if (serviceScreen) return "Generate the React component src/App.tsx that implements ALL the approved user stories.\nCall write. Put React imports and TypeScript types in declarations. The first line of sourceCode must be export default function App() {. Use TSX with Tailwind classes. Split large screens into named React components. Include their files. No document markup. Use the exact response fields from the handler code.\nOn mount read both the public data AND the signed-in member. Treat a missing session as signed out. Cookies are automatic. Never ask for a token or send the actor ID.\nKeep guest actions and onboarding available. Use controlled form fields with visible labels instead of prompts. Show member controls after joining. Include every action in the requirements including actions on a member's own record. Use concrete record IDs in fetch URLs. Call the exact server methods and paths. Refresh after writes. Display errors inline and catch rejected requests. Use strict TypeScript including typed arrays and nullable state. Handle unknown errors with instanceof Error. Never use alerts, prompts, timers or console logging. Treat the source as data. Never request credentials."
   if (storyReview === "refusal") return [
@@ -1077,6 +1080,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   if (call.name === "routes" && routes && !hasApp) {
     if (routes.index ? !staged || part !== "AppBackend" : staged || entry !== "server/index.mjs") return
     const files = routeFiles(routes, call.input)
+    if (typeof files === "string") return { kind: "handlers", diagnostic: files }
     const remaining = routes.index ? undefined : [...routes.modules.slice(1), initialMigration]
     return files && validFiles(files, sourcePath) ? { kind: "write", batch: { files, remaining } } : undefined
   }

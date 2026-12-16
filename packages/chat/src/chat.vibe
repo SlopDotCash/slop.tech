@@ -1580,7 +1580,7 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
-function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | { kind: "handlers" } | undefined {
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | undefined {
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview, job.apiChecks)
     return apiChecks && job.requirements
@@ -1705,9 +1705,11 @@ function repeatedWaits(content: string) {
 
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
-  if (plan?.kind === "handlers") return continueDraft(job, {
-    kind: "syntax", diagnostic: "Supply one complete JavaScript handler per approved endpoint. No files were staged.",
-  }, base, paths, omitted)
+  if (plan?.kind === "handlers") {
+    if (job.draft?.awaitingWrite) return stopped("The server changes still do not match the database operations. No changes were published.")
+    const diagnostic = "Supply one complete JavaScript handler per approved endpoint. No files were staged."
+    return continueDraft(job, { kind: "syntax", diagnostic: plan.diagnostic ? diagnostic + "\n" + plan.diagnostic : diagnostic }, base, paths, omitted)
+  }
   if (job.draft?.storyReview && job.requirements && job.apiChecks && plan?.kind === "format") {
     return reviewStories(job, job.requirements, job.apiChecks, job.draft.storyReview.titles, true, job.draft.storyReview.refusal)
   }

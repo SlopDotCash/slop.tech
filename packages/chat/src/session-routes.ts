@@ -2,6 +2,7 @@
 import type { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
+import { serviceIssue } from "./journey.ts"
 import { offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -90,13 +91,13 @@ export function routesTool({ routes }: SessionBatch) {
   }
 }
 
-function parses(code: string) {
+function parseHandler(code: string) {
   try {
     const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
     const [fn] = program.body
-    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement")
+    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement") ? program : undefined
   } catch {
-    return false
+    return undefined
   }
 }
 
@@ -104,12 +105,17 @@ function handlerSource(route: SessionRoute, input: unknown) {
   const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
   if (!handler) return
   let code = handler.javascriptBody.trim()
-  if (!parses(code)) {
+  let program = parseHandler(code)
+  if (!program) {
     const repaired = code.replace(/\b(?:one|all|run)\s*\(\s*(["'])(?:SELECT|UPDATE|DELETE|INSERT)\b[^"'\\]*\1(?=\s*[,)])/gi,
       sql => sql.replace(/\r?\n/g, "\\n"))
-    if (repaired === code || !parses(repaired)) return
+    if (repaired === code) return
+    program = parseHandler(repaired)
+    if (!program) return
     code = repaired
   }
+  const issue = serviceIssue(program, route.conflict)
+  if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
 }
@@ -124,6 +130,8 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const handlers = routes.map(route => handlerSource(route, data.handlers[route.name]))
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
+  const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
+  if (problems.length) return problems.join("\n")
   const table = "{\n" + handlers.join(",\n") + "\n}"
   const group = modules.length ? [{ path: modules[index], content: "export default " + table + "\n" }] : []
   if (index) return group

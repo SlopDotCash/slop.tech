@@ -1981,26 +1981,55 @@ export default async function check(request, site) {
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
-    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks]
-    const largePlan = planText + "\n### Browse collections\nRead the ordered collections and totals."
+    const claimChecks = [
+      ...[200, 403, 409].map(status => ({ story: "Volunteer", method: "PATCH", path: "/api/plants/:id/claim", status })),
+      ...[200, 403].map(status => ({ story: "Finish", method: "PUT", path: "/api/plants/:id/complete", status })),
+    ]
+    const claimPlan = planText + "\n### Volunteer\nOne other member can claim a plant.\n### Finish\nOnly the owner can confirm completion."
+    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks, ...claimChecks]
+    const largePlan = claimPlan + "\n### Browse collections\nRead the ordered collections and totals."
+    const largeSql = initialSql.replace("owner INTEGER NOT NULL", "owner INTEGER NOT NULL, volunteer INTEGER, done INTEGER NOT NULL DEFAULT 0")
     const queries = ["id DESC", "id ASC", "name", "name DESC", "id", "id ASC LIMIT 1", "id DESC LIMIT 1"]
     const reads = collectionChecks.map(({ path }, i) => ["GET " + path,
       { access: "public", javascriptBody: 'return json(await all("SELECT ' + (i === 4 ? "COUNT(*) AS total" : "id, name") + ' FROM plants ORDER BY ' + queries[i] + '"))' }] as const)
     const prior = (try serviceFile("src/App.tsx")).text
-    const verifyReads = checkedSteps.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
+    const verifyClaims = checkedSteps.replace("  const remove =", `  const third = request.session()
+  assert.equal((await third("/api/join", join)).status, 201)
+  const claim = member => member("/api/plants/" + id + "/claim", { method: "PATCH" })
+  assert.equal((await claim(first)).status, 403)
+  const attempts = await Promise.all([claim(second), claim(third)])
+  assert.deepEqual(attempts.map(response => response.status).sort(), [200, 409])
+  const complete = member => member("/api/plants/" + id + "/complete", { method: "PUT" })
+  assert.equal((await complete(second)).status, 403)
+  assert.equal((await complete(first)).status, 200)
+  assert.equal((await third("/api/leave", join)).status, 204)
+  const remove =`)
+    const verifyReads = verifyClaims.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
       ") assert.equal((await request(path)).status, 200)\n  const page = site.page")
     const deletion = handlers["DELETE /api/plants/:id"]
-    const secondGroup = { ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion }
+    const changes = {
+      "PATCH /api/plants/:id/claim": { access: "member", javascriptBody: `const saved = await one("UPDATE plants SET volunteer=? WHERE id=? AND owner<>? AND volunteer IS NULL RETURNING volunteer", userId, params.id, userId)
+if (saved) return json(saved)
+const plant = await one("SELECT owner FROM plants WHERE id=?", params.id)
+return empty(plant?.owner === userId ? 403 : 409)` },
+      "PUT /api/plants/:id/complete": { access: "member", javascriptBody: `const saved = await one("UPDATE plants SET done=1 WHERE id=? AND owner=? AND volunteer IS NOT NULL RETURNING done", params.id, userId)
+return saved ? json(saved) : empty(403)` },
+    }
+    const firstHandlers = {
+      ...Object.fromEntries(Object.entries(handlers).filter(([route]) => !route.startsWith("DELETE"))),
+      ...Object.fromEntries(reads.slice(0, 3)),
+    }
+    const badJoin = { access: "public", javascriptBody: `const result = await run("INSERT INTO members DEFAULT VALUES")
+return signIn(result.rows[0].id, result.rows[0])` }
+    const secondGroup = { ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion, ...changes }
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: largePlan, apiChecks: allChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
-      { kind: "tool_use", name: "routes", input: { handlers: {
-        ...Object.fromEntries(Object.entries(handlers).filter(([route]) => !route.startsWith("DELETE"))),
-        ...Object.fromEntries(reads.slice(0, 3)),
-      } } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...firstHandlers, "POST /api/join": badJoin } } },
+      { kind: "tool_use", name: "routes", input: { handlers: firstHandlers } },
       { kind: "tool_use", name: "routes", input: { handlers: { "DELETE /api/plants/:id": deletion } } },
       { kind: "tool_use", name: "routes", input: { handlers: secondGroup } },
-      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: initialSql }] } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: largeSql }] } },
       { kind: "tool_use", name: "write", input: {
         sourceCode: "export default function App() { return <main>{[1].map(value => (\n  <p>{value}</p>\n)))</main> }",
         files: [{ path: "src/Abandoned.tsx", content: "export default function Abandoned(){return null}" }],
@@ -2027,7 +2056,29 @@ export default async function check(request, site) {
     try same((try largeFile("src/App.tsx")).text, prior)
     try same((try largeFile("src/Abandoned.tsx")).status, 404)
     const largeService = (try largeFile(worker)).text
-    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + tables, [firstGroup, lastGroup]))
+    const largeTables = (try largeFile("server/migrations/0001_schema.sql")).text
+    try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
+    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup]))
+    const unsafe = { ...review, thread: ids.make("ThreadId") }
+    const unsafeChecks = [...firstChecks, ...addedChecks, ...claimChecks]
+    const randomClaim = { access: "member", javascriptBody: `if (Math.random() < 0.5) return empty(409)
+return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params.id))` }
+    const blindHandlers = { ...handlers, ...changes, "PATCH /api/plants/:id/claim": randomClaim }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: claimPlan, apiChecks: unsafeChecks } },
+      { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...blindHandlers, "POST /api/join": badJoin } } },
+      { kind: "tool_use", name: "routes", input: { handlers: blindHandlers } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...unsafe, mode: "Build", prompt: "Let members volunteer and owners confirm." },
+      ids.make("IdemKey")), "plan volunteer claims")
+    try garden.cells.deliverAll()
+    try done(try garden.transport.tool("chat_answer", { ...unsafe, answer: "Build it", approvePlan: true, expectedPlan: claimPlan, expectedChecks: unsafeChecks },
+      ids.make("IdemKey")), "approve volunteer claims")
+    try garden.cells.deliverAll()
+    const held = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", unsafe, ids.make("IdemKey")), "hold an unconditional claim")
+    try same([held.buildState.phase, try head(garden.repo, "thread/" + unsafe.thread)], ["failed", undefined])
+    try check(held.buildState.error?.includes("database operations") === true, "reject a repeated blind claim before staging it")
     const club = { ...review, thread: ids.make("ThreadId") }
     const clubPlan = planText.split("### Sign out")[0].trim()
     const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),

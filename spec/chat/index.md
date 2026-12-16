@@ -1050,6 +1050,15 @@ escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
 for the app schema. Match every table and column used by the handlers.
 A malformed group gets a single new attempt with the same route list.
+Check the database calls against the available helpers before staging a
+group. A run result exposes the row ID and change count, never rows or
+an alternate ID property. For a competing change, use the caller's
+session and make the database decide which update succeeds. Do not
+select the winner by chance or transfer the author's identity. If a
+conflict-sensitive handler uses a random draw with an unguarded update,
+reject the group. Name each affected route and the correction needed.
+Use a condition on the current state in the write itself. Confirm the
+winner and the original owner independently against the running app.
 A fresh server batch sometimes consists of a self-contained Worker
 placed under src/server. If it is the only file, has no imports and
 nothing else is pending, stage that entry at server/index.mjs directly.
@@ -1405,6 +1414,15 @@ pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bo
     (fresh and sameEntry and samePlan and 0 < done and done < groups)) and
   resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
   not(resumeHandlerGroup(true, true, true, 2, 2))
+
+pure def rejectServiceAssumption(invalidResult: bool, conflict: bool, randomDraw: bool, blindUpdate: bool): bool =
+  invalidResult or (conflict and randomDraw and blindUpdate)
+
+pure def lawEnforceServiceContract(invalidResult: bool, conflict: bool, randomDraw: bool, blindUpdate: bool): bool =
+  (rejectServiceAssumption(invalidResult, conflict, randomDraw, blindUpdate) iff
+    (invalidResult or (conflict and randomDraw and blindUpdate))) and
+  rejectServiceAssumption(true, false, false, false) and rejectServiceAssumption(false, true, true, true) and
+  not(rejectServiceAssumption(false, true, false, false))
 
 pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
   2 <= planned and planned <= 12 and planned == provided and matches and parses
