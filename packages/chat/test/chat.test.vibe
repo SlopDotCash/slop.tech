@@ -3388,6 +3388,45 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read("apps/reading-room/migrations/0001_books.sql")).text, "CREATE TABLE books(id INTEGER PRIMARY KEY);")
     try same((try read(taskList)).text, listingCode.replace("./NewTask", "./NewTask.tsx"))
     try same((try tip(repo, branch))?.parents, [readingBuild.buildState.sha])
+    const shelf = "apps/reading-room/src/Shelf.tsx"
+    const pageRead = "  return library.books.map(book => <li key={book.title}>{book.title} · {book.pages}</li>)"
+    const header = "type Book = { title: string }"
+    for (const sample of ["complete", "missing", "changed"]) {
+      const complete = sample === "complete"
+      const books = [
+        header, 'const data = { books: [{ title: "Ferns", pages: 28 }, { title: "Moss"' + (sample !== "missing" ? ", pages: 40" : "") + " }] }",
+        "const library: { books: Book[] } = data", ...(sample === "changed" ? ['library.books.push({ title: "Succulents" })'] : []),
+        "export function Shelf() {", pageRead, "}",
+      ].join("\n")
+      try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+        summary: "Show the number of pages.", files: [{ path: shelf, content: books }],
+      } })
+      try done(try transport.tool("chat_steer", { ...address, note: complete ? "List the books with page counts." :
+        "Let books without a count keep their titles." }, ids.make("IdemKey")), "add the reading list")
+      try cells.deliverAll()
+      const shelfBuild = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read the submitted list")
+      const shelfKey = shelfBuild.buildState.runKey as InstanceKey
+      const seq = complete ? 57 : sample === "missing" ? 58 : 59
+      const property = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+        runKey: shelfKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+        focus: { file: fingerprint([shelf]), code: "TS2339", line: sample === "changed" ? 6 : 5, column: pageRead.indexOf("pages") + 1 },
+      }, seq)
+      const annotation = complete ? "type Book = { pages: number, title: string }" : "type Book = { title: string, pages?: number }"
+      try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+        summary: "Declare the saved page count.", edits: complete ? [1] : [{ path: shelf, before: header, after: annotation }],
+      } })
+      try runtime.command({ kind: "signal", signal: { ...property, cause: { cell: from, area: "checks", key: shelfKey, seq } } })
+      try cells.deliverAll()
+      const repairedList = (try read(shelf)).text
+      try same(repairedList, books.replace(header, annotation))
+      try same((try tip(repo, branch))?.parents, [shelfBuild.buildState.sha])
+      const notes = try Effect.tryPromise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+      const corrections = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(notes.json)
+      const suggestion = corrections.messages.at(-1)?.prompt ?? ""
+      try check(suggestion.includes('"receiver":"book"') && suggestion.includes('"name":"pages"') &&
+        !suggestion.includes("At a value read on Element") && suggestion.includes("Review the type-only correction") === complete,
+        "pin the missing property to the verified access and require all records before suggesting a required field")
+    }
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'
