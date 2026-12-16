@@ -2182,13 +2182,18 @@ export default function App() {
     finally { setLoading(false) }
   }
   useEffect(() => { void load() }, [])
+  const savePlant = async (event: React.FormEvent) => {
+    event.preventDefault()
+    try {
+      const result = await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
+      if (!result.ok) throw new Error("Save failed")
+      setName("")
+      await load()
+    } catch { setError("Save failed") }
+  }
   return <main>{loading ? (<p>Reading</p>) : error ? (<p>{error}</p>) : (
     <section>
-      <form onSubmit={async event => {
-        event.preventDefault()
-        await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
-        await load()
-      }}>
+      <form onSubmit={savePlant}>
         <input id="name" value={name} onChange={e => setName(e.target.value)} />
         <button type="submit" disabled={loading || !name}>Save</button>
       </form>
@@ -2343,6 +2348,9 @@ export default function App() {
           } },
           { kind: "tool_use", name: "build", input: { summary: claim ? "Close the API case." : "Close the Worker export.", edits: [1] } },
         ] : []),
+        ...(scenario === "readBack" ? [
+          { kind: "tool_use", name: "build", input: { summary: "Keep the draft during the pending submission.", edits: [1] } },
+        ] : []),
         ...(scenario === "request" ? [
           { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
         ] : []),
@@ -2435,6 +2443,14 @@ export default function App() {
               const from: CellRef = { kind: "project", org: garden.org, project: garden.project }
               const runtime = try garden.cells.at(target)
               const runKey = state.buildState.runKey as InstanceKey
+              const earlier = try Effect.tryPromise(() => sendHttp("GET", garden.repo + "/file?ref=" + ref + "&path=src/App.tsx", { headers: repoHeaders }))
+              try check(earlier.text.includes("if (savingDraft) return") && earlier.text.includes("setSavingDraft(false)") &&
+                earlier.text.includes("disabled={savingDraft || (loading || !name)}") &&
+                earlier.text.includes("setName(current => current === name ? '' : current)") &&
+                earlier.text.includes("await load()") && earlier.text.includes('setError("Save failed")') &&
+                checked.text.includes("await pending.promise") && checked.text.includes("return route.fallback()") &&
+                checked.text.includes("assert.equal(guarded, true") && checked.text.includes("assert.equal(retained, true"),
+                "protect a submitted form and hold its real request to verify the second draft")
               const reload = wireSignal(from, target, address.thread as unknown as InstanceKey, "checksResultChat", {
                 runKey, threadId: address.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
               }, 85)
@@ -2442,7 +2458,7 @@ export default function App() {
               try runtime.command({ kind: "signal", signal: { ...reload, cause: { cell: from, area: "checks", key: runKey, seq: 85 } } })
               try garden.cells.deliverAll()
               const latest = (path: string) => Effect.tryPromise(() => sendHttp("GET", garden.repo + "/file?ref=" + ref + "&path=" + path, { headers: repoHeaders }))
-              try same((try latest("src/App.tsx")).text, withStatus.replace(") : (", ") : null}{ ("))
+              try same((try latest("src/App.tsx")).text, earlier.text.replace(") : (", ") : null}{ ("))
               try same([(try latest(worker)).text, (try latest(checkPath)).text], [saved.text, checked.text])
             }
           }

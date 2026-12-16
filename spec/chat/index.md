@@ -561,7 +561,13 @@ replace existing checks. Use only the methods, paths and statuses from
 the approved plan. Use distinct submitted values. Serialize every
 model-supplied string as data. Exercise the controls twice. Confirm
 both responses, the visible result after each save, a reload and a
-separate browser. Compare the displayed order when requested. The API
+separate browser. For a single text field on an ordinary list, hold the
+first outgoing write in the browser. Check that a second submit is
+blocked while it is pending. If the input is still editable, type the
+second value before releasing the request. The first save must preserve
+it. Release the original request through the real server and keep the
+other checks, including invalid data, unchanged. Never fake its response.
+Compare the displayed order when requested. The API
 may return the same values in a different order. Check the values and
 their counts independently of display order. Use a custom journey if
 the API itself promises an order. Test missing, empty, blank and non-text input directly
@@ -884,6 +890,14 @@ messages. Only split a parsed loading branch, with an optional error
 branch, around one form. The result must parse. Preserve the handlers,
 messages, disabled state, read and all checks. Never move an action
 out of an account or permission check.
+When a single public form clears the submitted text unconditionally,
+the agent can review a focused repair to keep edits made during the
+save. Match one controlled field, its setter, a submit handler and
+one approved write. Preserve validation and error handling. Guard both
+the handler and the submit button until the request finishes. Compare
+the current text with the value submitted before clearing it and release
+the guard on failure too. Recheck the parsed result. Leave other forms
+to the agent and never change a test to allow repeated saves.
 
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
@@ -1533,6 +1547,20 @@ pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: b
   inspectNewModule(AppBackend, "server/index.mjs", false, false) and
   inspectNewModule(AppJourney, "server/check.mjs", false, false) and
   not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
+
+pure def checkNextDraft(single: bool, conflict: bool): bool = single and not(conflict)
+
+pure def lawHoldOrdinarySave(single: bool, conflict: bool): bool =
+  (checkNextDraft(single, conflict) iff (single and not(conflict)))
+
+pure def protectSubmittedDraft(covered: bool, inputs: int, writes: int, controlled: bool, guarded: bool, parsed: bool): bool =
+  covered and inputs == 1 and writes == 1 and controlled and not(guarded) and parsed
+
+pure def lawPreserveNewTyping(covered: bool, inputs: int, writes: int, controlled: bool, guarded: bool, parsed: bool): bool =
+  (protectSubmittedDraft(covered, inputs, writes, controlled, guarded, parsed) implies
+    (covered and inputs == 1 and writes == 1 and controlled and not(guarded) and parsed)) and
+  protectSubmittedDraft(true, 1, 1, true, false, true) and not(protectSubmittedDraft(true, 1, 2, true, false, true)) and
+  not(protectSubmittedDraft(true, 1, 1, true, true, true))
 
 pure def offerMountedForm(publicList: bool, forms: int, guarded: bool, initialized: bool, parsed: bool): bool =
   publicList and forms == 1 and guarded and initialized and parsed

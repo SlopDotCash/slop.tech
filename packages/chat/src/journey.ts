@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -794,6 +794,71 @@ export function moduleIssue(path: string, source: string) {
 }
 
 /** @throws {never} */
+export function protectDraft(source: string, path: string, covered: boolean) {
+  if (!covered || !source.includes("useState") || /\b(?:savingDraft|setSavingDraft)\b/.test(source)) return
+  const forms = [...source.matchAll(/<form\b[^>]*\bonSubmit=\{(\w+)\}[^>]*>/g)]
+  const fields = [...source.matchAll(/<(?:input|textarea|select)\b[^>]*>/g)]
+  const buttons = source.match(/<button\b[^>]*>/g)
+  if (forms.length !== 1 || fields.length !== 1 || buttons?.length !== 1) return
+  const value = /\bvalue=\{(\w+)\}/.exec(fields[0][0])?.[1]
+  const disabled = /\bdisabled=\{([^{}\n]+)\}/.exec(buttons[0])
+  if (!value || !disabled || !/\btype=["']submit["']/.test(buttons[0]) || !disabled[1].includes(value)) return
+  try {
+    const body = parseScreen(source, { sourceType: "module", plugins: ["jsx", "typescript"] }).program.body
+    const entry = body.find(item => item.type === "ExportDefaultDeclaration")?.declaration
+    if (entry?.type !== "FunctionDeclaration") return
+    const declarations = entry.body.body.flatMap(line => line.type === "VariableDeclaration" ? [line] : [])
+    const field = declarations.find(line => line.declarations.length === 1 && line.declarations[0].id.type === "ArrayPattern" &&
+      line.declarations[0].id.elements[0]?.type === "Identifier" && line.declarations[0].id.elements[0].name === value)
+    const init = field?.declarations[0]
+    const setter = init?.id.type === "ArrayPattern" && init.id.elements[1]
+    if (!field || !setter || setter.type !== "Identifier" || init?.init?.type !== "CallExpression" ||
+      init.init.callee.type !== "Identifier" || init.init.callee.name !== "useState" ||
+      init.init.arguments[0]?.type !== "StringLiteral" || init.init.arguments[0].value !== "") return
+    const handler = declarations.flatMap(line => line.declarations)
+      .find(node => node.id.type === "Identifier" && node.id.name === forms[0][1])?.init
+    if (handler?.type !== "ArrowFunctionExpression" || !handler.async || handler.body.type !== "BlockStatement") return
+    const action = handler.body.body.at(-1)
+    if (action?.type !== "TryStatement" || !action.handler || action.finalizer || action.start == null || action.end == null) return
+    const block = action.block.body
+    const clear = block.find(node => node.type === "ExpressionStatement" && node.expression.type === "CallExpression" &&
+      node.expression.callee.type === "Identifier" && node.expression.callee.name === setter.name && node.expression.arguments.length === 1 &&
+      node.expression.arguments[0].type === "StringLiteral" && node.expression.arguments[0].value === "")
+    if (clear?.start == null || clear.end == null || field.start == null || field.end == null || handler.start == null) return
+    const before = source.slice(action.start, action.end)
+    const start = source.slice(handler.start, action.start)
+    const saving = source.slice(action.start, clear.start)
+    const calls = [...saving.matchAll(/\bawait\s+fetch\(\s*(["'])([^'"]+)\1\s*,\s*\{/g)]
+    if (!start.includes(".preventDefault()") || calls.length !== 1 || calls[0][2] !== path || !saving.includes("JSON.stringify(") ||
+      !saving.includes(value) || !/\bmethod:\s*['"]POST['"]/.test(saving) || before.length > 4096) return
+    const guarded = /\b(?:saving|posting|pending|submitting|busy|isSubmitting|isSaving|isPending|isPosting)\b/i.test(disabled[1])
+    const declaration = source.slice(field.start, field.end)
+    const indent = source.slice(0, action.start).split("\n").at(-1) ?? ""
+    if (indent.trim()) return
+    const first = "if (savingDraft) return\n" + indent + "setSavingDraft(true)\n" + indent
+    const current = value === "current" ? "stored" : "current"
+    const reset = setter.name + "(" + current + " => " + current + " === " + value + " ? '' : " + current + ");"
+    const last = " finally {\n" + indent + "  setSavingDraft(false)\n" + indent + "}"
+    const replacements: Array<[string, string]> = [
+      [declaration, declaration + "\n  const [savingDraft, setSavingDraft] = useState(false)"],
+      [before, first + saving + reset + source.slice(clear.end, action.end) + last],
+      [disabled[0], "disabled={savingDraft || (" + disabled[1] + ")}"],
+    ]
+    let next = source
+    for (const [from, to] of replacements) {
+      if (!next.includes(from) || next.indexOf(from) !== next.lastIndexOf(from)) return
+      next = next.replace(from, () => to)
+    }
+    const parsed = parseScreen(next, { sourceType: "module", plugins: ["jsx", "typescript"] })
+    const writes = source.match(/\bmethod:\s*['"]POST['"]/g)?.length ?? 0
+    const controlled = fields[0][0].includes("onChange=") && new RegExp("\\b" + value + "\\b").test(saving)
+    if (protectSubmittedDraft(covered, fields.length, writes, controlled, guarded, !parsed.errors?.length)) return replacements
+  } catch {
+    return undefined
+  }
+}
+
+/** @throws {never} */
 export function keepFormVisible(source: string, publicList: boolean): [string, string] | undefined {
   if (!publicList || !source.includes("<form")) return
   try {
@@ -827,7 +892,7 @@ export function keepFormVisible(source: string, publicList: boolean): [string, s
       const submits = form.match(/<button\b[^>]*>/g)
       if (!/<form\s/.test(form) || !/<(?:input|textarea|select)\b/.test(form) || submits?.length !== 1) continue
       const [button] = submits
-      const guard = /\bdisabled=\{\s*(\w+)\s*(?:\}|\|\|)/.exec(button)
+      const guard = /\bdisabled=\{\s*(?:savingDraft\s*\|\|\s*\()?(\w+)\s*(?:\}|\|\|)/.exec(button)
       const guarded = /\btype=["']submit["']/.test(button) && guard?.[1] === test.name
       const rows = [...form.matchAll(/\{(\w+)\.map\s*\(/g)]
       const initialized = rows.length > 0 && rows.length === form.split(".map(").length - 1 && rows.every(row => lists.has(row[1]))

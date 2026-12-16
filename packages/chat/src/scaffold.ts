@@ -7,7 +7,7 @@ import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./sessio
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -759,6 +759,14 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   if (form?.conflict && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
     const edit = claimListEdit(path, files[path], form.read.path, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
     if (edit) return [edit]
+  }
+  const exercise = submitted["server/check.mjs"] ?? ""
+  const awaiting = exercise.includes('assert.equal(guarded, true, "Block a second submit while saving")')
+  const failed = typeof focus !== "string" && "assertion" in focus && /^\s*assert.equal\((guarded|retained), true,/.test(exercise.split("\n")[focus.assertion - 1] ?? "")
+  const app = "src/App.tsx"
+  if (form && !form.conflict && files[app] && !submitted["server/session.mjs"] && awaiting && (focus === "backend" || failed)) {
+    const updates = protectDraft(files[app], form.saved.path, awaiting)
+    if (updates) return [updates.map(([before, after]) => ({ path: app, before, after }))]
   }
   if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])

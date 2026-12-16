@@ -982,7 +982,7 @@ function reviewCorrection(job: CoordinateJobInput) {
   return (issue === "visitor" || issue === "row" || issue === "request" || issue === "conflict") && applicationPart(job) === "AppReview" ? issue : undefined
 }
 
-const reviewSuggestions = "If the Worker is missing a closing brace, select the edit that closes the previous switch case or the export. Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
+const reviewSuggestions = "For a form, keep a second submit disabled until the first finishes. Only clear a draft that still matches the submitted value. If the Worker is missing a closing brace, select the edit that closes the previous switch case or the export. Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
 
 function plannedForm(job: CoordinateJobInput) {
   return formContract(true, !!job.shared, job.apiChecks, true)
@@ -1313,7 +1313,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Match the GET response to the page. If the page expects an array and the server returns a D1 .all() result, fix the server. The object from .all() is { results: Row[], success, meta }. Destructure it: const { results } = await stmt.all(); return Response.json(results). Never call map on the whole result. Keep all row fields and the query order. Preserve the checks. Prefer a short write edit.")
   }
   if (options.length) {
-    if (focus === "console" && plannedForm(input)?.conflict) {
+    if (options.some(changes => changes.some(change => change.after.includes("setSavingDraft(true)")))) {
+      lines.push("The form must protect an in-flight save and preserve typing after the submit. Review the guard and conditional reset together. Keep the delayed-save check.")
+    } else if (focus === "console" && plannedForm(input)?.conflict) {
       lines.push("The planned 409 reaches the exception path. Review the correction that displays the refusal, reads the current winner and prevents duplicate saves. Preserve the catch for other failures.")
     } else if (plannedForm(input)?.conflict && journey?.includes("await Promise.all(pages.map(submit))")) {
       lines.push("This claim check reads a list. Match its GET contract in the Worker. Return [] before a claim and [row] for the winner. Keep the POST response, conflict rules and tests unchanged.")

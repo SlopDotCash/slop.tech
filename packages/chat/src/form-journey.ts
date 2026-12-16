@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import type { ApiChecks } from "@vc/kit"
 import { Option, Schema } from "effect"
-import { formRouteCount, offerClaimJourney, offerFormJourney } from "../gen/chat.ts"
+import { checkNextDraft, formRouteCount, offerClaimJourney, offerFormJourney } from "../gen/chat.ts"
 
 const control = Schema.NonEmptyString.check(Schema.isMaxLength(160))
 const key = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/))
@@ -140,25 +140,52 @@ export function formJourney(contract: FormContract, input: unknown) {
   const order = [form.first.trim(), form.second.trim()]
   if (form.order === "newest") order.reverse()
   const sorted = form.order !== "unspecified"
+  const holdDraft = checkNextDraft(contract.single, !!contract.conflict)
+  const attempt = holdDraft ? `
+    const target = url => url.pathname === ${JSON.stringify(saved.path)}
+    const matches = request => request.method() === "POST" && target(new URL(request.url()))
+    const button = page.locator(${JSON.stringify(form.button)})
+    const input = page.locator(fields[0].selector)
+    const pending = Promise.withResolvers()
+    const hold = async route => {
+      if (matches(route.request())) await pending.promise
+      return route.fallback()
+    }
+    await page.route(target, hold)
+    const received = page.waitForResponse(r => matches(r.request()))
+    let editing
+    try {
+      await Promise.all([page.waitForRequest(matches), button.click()])
+      guarded &&= await button.isHidden() || await button.isDisabled()
+      editing = which === "first" && await input.isVisible() && await input.isEditable()
+      if (editing) await input.fill(fields[0].second)
+    } finally {
+      pending.resolve()
+    }
+    const response = await received
+    await page.unroute(target, hold)` : `
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === ${JSON.stringify(saved.path)}),
+      page.locator(${JSON.stringify(form.button)}).click()
+    ])`
+  const pendingChecks = holdDraft ? `
+  assert.equal(guarded, true, "Block a second submit while saving")
+  assert.equal(retained, true, "Keep typing during the save")` : ""
   return `import assert from "node:assert/strict"
 
 export default async function check(request, site) {
   const fields = ${JSON.stringify(fields)}
   const expected = ${JSON.stringify(order)}
-  const page = site.page
+  const page = site.page${holdDraft ? "\n  let guarded = true, retained = true" : ""}
 
   async function save(which) {
     for (const item of fields) {
       const control = page.locator(item.selector)
       if (item.action === "fill") await control.fill(item[which])
       else await control.selectOption(item[which])
-    }
-    const [response] = await Promise.all([
-      page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === ${JSON.stringify(saved.path)}),
-      page.locator(${JSON.stringify(form.button)}).click()
-    ])
+    }${attempt}
     assert.equal(response.status(), ${saved.status})
-    await page.getByText(fields[0][which].trim(), { exact: true }).waitFor()
+    await page.getByText(fields[0][which].trim(), { exact: true }).waitFor()${holdDraft ? "\n    if (editing) retained = await input.inputValue() === fields[0].second" : ""}
   }
 
   async function visible(reader) {
@@ -196,7 +223,7 @@ export default async function check(request, site) {
   }
   assert.deepEqual(await records(), before)
   await other.reload()
-  await visible(other)
+  await visible(other)${pendingChecks}
 }
 `
 }
