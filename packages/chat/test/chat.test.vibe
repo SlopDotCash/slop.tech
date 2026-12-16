@@ -4,7 +4,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRep
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifyEntries, verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyEntries, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -2260,6 +2260,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const squareEntry = (try squareFile(worker)).text
     const squareTables = (try squareFile("server/migrations/0001_schema.sql")).text
     try Effect.tryPromise(() => verifyEntries(squareEntry, sessions, sessionTables + "\n" + squareTables))
+    const assignmentScreens: string[] = []
     for (const actor of ["author", "assignee"] as const) {
       const volunteer = { ...review, thread: ids.make("ThreadId") }
       const owner = actor === "author"
@@ -2306,6 +2307,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       const requestFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
         garden.repo + "/file?ref=thread/" + volunteer.thread + "&path=" + path, { headers: repoHeaders }))
       const requestScreen = (try requestFile("src/App.tsx")).text
+      assignmentScreens.push(requestScreen)
       try check(requestScreen.includes("Volunteer") && requestScreen.includes("Mark done") && requestScreen.includes("Remove vote"),
         "keep the assignment and vote controls with each post")
       const requestApi = (try requestFile(worker)).text
@@ -2358,6 +2360,12 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const ideaTables = (try ideaFile("server/migrations/0001_schema.sql")).text
     const ideaBackend = (try ideaFile(worker)).text
     const ideaTest = (try ideaFile("server/check.mjs")).text
+    const views = [
+      { app: view }, { app: squareView }, { app: (try ideaFile("src/App.tsx")).text },
+      { app: (try lockerFile("src/App.tsx")).text, file: (try lockerFile("src/PersonalFile.tsx")).text },
+      ...assignmentScreens.map(app => ({ app })),
+    ]
+    try Effect.tryPromise(() => verifyScreens(views))
     try check(ideaTables.includes("CREATE TABLE marks") && !ideaTables.includes("replies") && !ideaBackend.includes("DELETE FROM marks") &&
       !ideaBackend.includes("INSERT INTO replies") && ideaTest.includes("visitor.setViewportSize("),
       "exercise the small screen and omit unused storage and operations")

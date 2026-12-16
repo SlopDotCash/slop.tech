@@ -1,6 +1,36 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { assert } from "vitest"
 import { Miniflare, Response as WorkerResponse, convertV4MiniflareOptions } from "miniflare"
+
+export async function verifyScreens(screens: readonly { app: string; file?: string }[]) {
+  const ts = await import("typescript")
+  const root = mkdtempSync(join(import.meta.dirname, "../node_modules/.slop-screen-"))
+  try {
+    const inputs = screens.flatMap(({ app, file }, index) => {
+      const directory = join(root, String(index))
+      mkdirSync(directory)
+      const entry = join(directory, "App.tsx")
+      writeFileSync(entry, app)
+      if (!file) return [entry]
+      const panel = join(directory, "PersonalFile.tsx")
+      writeFileSync(panel, file)
+      return [entry, panel]
+    })
+    const program = ts.createProgram(inputs, {
+      target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, strict: true, noEmit: true,
+      jsx: ts.JsxEmit.ReactJSX, allowImportingTsExtensions: true, skipLibCheck: true, types: [],
+    })
+    const diagnostics = ts.getPreEmitDiagnostics(program)
+    assert.deepEqual(diagnostics.map(issue => {
+      const line = issue.file?.getLineAndCharacterOfPosition(issue.start ?? 0).line ?? 0
+      return [issue.file?.fileName.slice(root.length + 1), line + 1, issue.code, ts.flattenDiagnosticMessageText(issue.messageText, " ")]
+    }), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
 
 function sessionWorker(entry: string, sessions: string, groups: readonly string[] = [], personal?: string) {
   return new Miniflare(convertV4MiniflareOptions({
