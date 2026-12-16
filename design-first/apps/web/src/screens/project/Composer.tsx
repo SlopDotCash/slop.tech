@@ -90,7 +90,7 @@ function Exchange({ place, shown, talk, turn, canEdit, viewer, people }: Exchang
         </div>
         {queued ? (
           <span className="flex items-center gap-2 text-xs text-muted-foreground">
-            Runs after the current change
+            {talk?.provisioning ? "Waiting for project setup" : "Runs after the current change"}
             {canEdit ? <button type="button" className="underline" onClick={cancel}>Cancel</button> : null}
           </span>
         ) : null}
