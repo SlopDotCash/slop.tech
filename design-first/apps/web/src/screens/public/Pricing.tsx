@@ -18,7 +18,7 @@ import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
 import { count, offerText, priceText, periodText } from "../account/words.ts"
-import { roomSaid, sizeHints } from "../project/words.ts"
+import { roomSaid, sizeHints, usesSaid } from "../project/words.ts"
 
 const gives = (plan: Plan) => plan === "Free"
   ? ["Surplus Normal", "Design, stories and version history", "Share with anyone"]
@@ -26,7 +26,7 @@ const gives = (plan: Plan) => plan === "Free"
     annualPlan(plan) ? "Points expire one month after your year ends" : "Unused points carry over one month",
     `${topUpPoints} extra points for $${topUpCents(plan) / 100}`]
 
-const never = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation using your own key"]
+const never = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions"]
 
 const answers: ReadonlyArray<readonly [string, string]> = [
   ["What happens when points run out?", "Paid work stops. Your designs, stories and existing artifacts stay available."],
@@ -166,7 +166,7 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
             {(["CreateApp", "UpdateApp"] as const).map((work) => (
               <li key={work} className="flex items-center gap-3 p-3">
                 <span className="flex grow flex-col"><strong>{work === "CreateApp" ? "Create app" : "Update app"}</strong><span className="text-sm text-muted-foreground">{work === "CreateApp" ? "Turns your design into a real app." : "Brings the app up to date with the design."}</span><span className="text-xs text-muted-foreground">On paid plans</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">Est. {count(pointCents(costOf(work, "Normal")) / 100)} points at estimated usage</span>
+                <span className="text-sm whitespace-nowrap tabular-nums">{usesSaid(costOf(work, "Normal"))} at estimated usage</span>
               </li>
             ))}
           </ul>
