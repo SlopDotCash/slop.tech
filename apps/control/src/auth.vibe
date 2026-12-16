@@ -607,6 +607,7 @@ function buildGenericOAuthConfigs(oauthBase: string, social: ReturnType<typeof s
 }
 
 const minuteS = 60
+const lastValidLinkMs = linkLifeMinutes * minuteS * 1_000 - 1
 
 export const signInLimits = {
   "/sign-in/magic-link": { window: 10 * minuteS, max: 5 },
@@ -778,7 +779,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       bindSession,
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock, setup.passkeyStepUps),
-      magicLink({ storeToken: "hashed", expiresIn: linkLifeMinutes * minuteS, sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
+      magicLink({ storeToken: "hashed", expiresIn: lastValidLinkMs / 1_000, sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
       organization({
         roles: orgRoles,
         schema: { invitation: { additionalFields: {

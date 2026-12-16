@@ -65,8 +65,8 @@ type Collection = { title: string, fields: { key: string, label: string }[], sub
 const raw = ${config}
 const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : linked ? ", links: Actions" : ""} } = raw
 
-async function list(collection: Collection) {
-  const response = await fetch(collection.list.path)
+async function list(collection: Collection, tag: string) {
+  const response = await fetch(collection.list.path, { headers: { "If-Match": tag } })
   if (!response.ok) throw Error("List failed")
   const rows: unknown = await response.json()
   if (!Array.isArray(rows)) throw Error("No list")
@@ -84,11 +84,12 @@ ${linked ? entryRows : ""}    return { id: row.id, status: row.status, owner: ro
 
 async function session() {
   const response = await fetch(plan.session.path)
-  if (response.status === 401) return { name: null, tag: version(response) }
+  if (response.status === 401) return { name: null, tag: version(response), expires: 0 }
   if (!response.ok) throw Error("Session failed")
   const member: unknown = await response.json()
   if (!member || typeof member !== "object" || !("name" in member) || typeof member.name !== "string") throw Error("Missing name")
-  return { name: member.name, tag: version(response) }
+  if (!("expires" in member) || typeof member.expires !== "number" || !Number.isSafeInteger(member.expires)) throw Error("Missing expiry")
+  return { name: member.name, tag: version(response), expires: member.expires }
 }
 
 function allowed(step: Change, row: Entry, user: string | null) {
@@ -105,26 +106,53 @@ const link = "text-sm font-medium text-stone-600 underline-offset-4 hover:underl
 ${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useState<string | null>(null)
   const [name, setName] = useState("")
   const [drafts, setDrafts] = useState<Record<number, Form>>({})
+  const [expires, setExpires] = useState(0)
   const [items, setItems] = useState<Entry[][]>([])
   const [busy, setBusy] = useState(true)
   const [stale, setStale] = useState(false)
   const [error, setError] = useState("")
 ${personal ? `  const [members, setMembers] = useState<string[]>([])
-  const [revision, setRevision] = useState(0)
   const [savingFile, setSavingFile] = useState(false)
 ` : ""}
+  useSessionCheck(plan.session.path, tag, busy || stale${personal ? " || savingFile" : ""}, reset)
+
+  function clear() {
+    setMember(null)
+    setTag("")
+    setExpires(0)
+    setName("")
+    setDrafts({})
+    setItems([])
+${personal ? "    setSavingFile(false)\n" : ""}  }
+
+  useEffect(() => {
+    if (!expires) return
+    const timer = window.setTimeout(() => {
+      clear()
+      setStale(true)
+      setError("Your session expired. Refresh to join again.")
+    }, Math.min(604800000, Math.max(0, expires * 1000 - Date.now())))
+    return () => window.clearTimeout(timer)
+  }, [expires])
+
   async function read(signal?: AbortSignal, message = signal ? notice : "") {
+    let sameSession = false
     try {
-      const [user, lists${personal ? ", names" : ""}] = await Promise.all([session(), Promise.all(plan.collections.map(list))${personal ? ", directory(plan.file)" : ""}])
+      const user = await session()
       if (signal?.aborted) return
-      if (tag && user.tag !== tag) setDrafts({})
+      sameSession = user.tag === tag
+      const [lists${personal ? ", names" : ""}] = await Promise.all([Promise.all(plan.collections.map(collection => list(collection, user.tag)))${personal ? ", directory(plan.file)" : ""}])
+      if (signal?.aborted) return
+      if (tag && !sameSession) setDrafts({})
       setTag(user.tag)
       setMember(user.name)
-${personal ? "      setMembers(names)\n      setRevision(count => count + 1)\n" : ""}      setItems(lists)
+      setExpires(user.expires)
+${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
       setStale(false)
       setError(message)
-${linked ? "      return true\n" : ""}    } catch {
+    } catch {
       if (signal?.aborted) return
+      if (!sameSession) clear()
       setStale(true)
       setError("Couldn’t get the latest changes. Refresh to try again.")
     } finally {
@@ -142,11 +170,13 @@ ${linked ? "      return true\n" : ""}    } catch {
     if (busy || stale${personal ? " || savingFile" : ""}) return
     setBusy(true)
     setError("")
+    if (route === plan.leave) clear()
     try {
       const response = await fetch(route.path, { method: route.method,
         headers: { "If-Match": tag, ...(body ? { "Content-Type": "application/json" } : {}) },
         body: body ? JSON.stringify(body) : undefined })
       if (response.status === 412) { switched(); return }
+      if (route === plan.leave && !response.ok) throw Error("Sign-out failed")
       if (!response.ok) {
         if (route === plan.join && response.status === 409) setError("That name is taken. Try another.")
         else if (response.status === 400) setError("Check the fields and try again.")
@@ -157,15 +187,18 @@ ${linked ? "      return true\n" : ""}    } catch {
       }
       if (route === plan.join || route === plan.leave) changes?.postMessage(null)
       if (route === plan.join) setName(current => current.trim() === body?.[plan.nameField] ? "" : current)
-      if (route === plan.leave) { setDrafts({}); setName(""); setMember(null) }
       if (index !== undefined && body) setDrafts(all => {
         const current = all[index] ?? {}
         if (!Object.keys(body).every(key => current[key]?.trim() === body[key])) return all
         return { ...all, [index]: {} }
       })
-      ${linked ? "return await" : "await"} read()
-    } catch {
-      setError("Check your connection and try again.")
+      await read()
+${linked ? "      return true\n" : ""}    } catch {
+      if (route === plan.leave) {
+        changes?.postMessage(null)
+        setStale(true)
+        setError("Couldn’t confirm sign-out. Refresh to check.")
+      } else setError("Check your connection and try again.")
     } finally {
       setBusy(false)
     }
@@ -182,7 +215,7 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
           <button className={link} disabled={${personal ? "working" : "busy"}} onClick={() => { setBusy(true); void read() }}>Refresh</button>
         </div>
       </header>
-      {!member && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
+      {!member && !busy && <form className="mt-9 flex flex-wrap items-end gap-3" onSubmit={event => {
         event.preventDefault()
         if (name.trim()) void save(plan.join, { [plan.nameField]: name.trim() })
       }}>
@@ -194,8 +227,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
 ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
-` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. A name alone can’t restore it.</p>}
-      {member && !stale && <PersonalFile key={revision} actions={plan.file} tag={tag} switched={switched} busy={busy || stale} block={setSavingFile} expired={() => {
+` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage. Your name alone can’t restore access.</p>}
+      {member && !stale && <PersonalFile key={tag} actions={plan.file} tag={tag} switched={switched} busy={busy} block={setSavingFile} expired={() => {
         reset("Your session ended.")
       }} />}
       {plan.file.directory && <section className="mt-9" aria-labelledby="directory-title">
@@ -238,7 +271,7 @@ ${linked ? "" : '                  <span data-status="" className="rounded-md bg
               {collection.transitions.map((step, j) => allowed(step, row, member) &&
                 <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
                   onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)) })}>{step.button}</button>)}
-${linked ? '              <Responses key={JSON.stringify(member)} member={member} row={row} locked={busy || stale} save={save} />\n' : ""}            </li>)}
+${linked ? '              <Responses key={tag} member={member} row={row} locked={busy || stale} save={save} />\n' : ""}            </li>)}
           </ul>
         </section>
       })}

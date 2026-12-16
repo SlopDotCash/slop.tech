@@ -256,7 +256,7 @@
         "f6a40a4cd519"
       ],
       "Story: Sign in and stay signed in / An emailed link signs in once, and only within 15 minutes of being sent": [
-        "ce1fa065226f",
+        "b564abfc305d",
         "274b342d8e5b",
         "f6a40a4cd519"
       ],
@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "6f27e86d763a",
-        "e8003a108290",
+        "99078f402af5",
+        "307f04a4ec8d",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "cc2958264f74",
+        "e1fa36fb7eac",
         "31e211cb2e0e",
         "74a1d395d6ee"
       ],
@@ -1667,7 +1667,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "c3ddb19b2592",
+        "8893638e030e",
         "0988d1230b14",
         "05362f5f4e73"
       ],
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "aef4f30c66b2"
+        "d614e6ba6ff4"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3137,7 +3137,7 @@
         "4480f172f858"
       ],
       "Story: Keep my work mine / A member can clone the repository from the moment it is set up until the project is purged": [
-        "e2bb9abf95f4",
+        "6d68b79d0259",
         "736e465bea6b",
         "452c418496e2"
       ],

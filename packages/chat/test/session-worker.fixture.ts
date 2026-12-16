@@ -16,6 +16,27 @@ function sessionWorker(entry: string, sessions: string, groups: readonly string[
   }))
 }
 
+async function workflowTag(worker: Miniflare, cookie: string, name: string) {
+  const session = await worker.dispatchFetch("https://catalog.invalid/api/session", { headers: { cookie } })
+  assert.equal(session.status, 200)
+  const db = await worker.getD1Database("DB")
+  const expires = await db.prepare("SELECT expires FROM _app_sessions JOIN members ON member = members.id WHERE name = ?").bind(name).first("expires")
+  assert.isNumber(expires)
+  assert.deepEqual(await session.json(), { name, expires })
+  const tag = session.headers.get("etag") ?? ""
+  assert.match(tag, /^"app-view-[0-9a-f]{64}"$/)
+  assert.isFalse(tag.includes(cookie.split("=")[1]))
+  return tag
+}
+
+function workflowClient(worker: Miniflare) {
+  return (method: string, route: string, cookie = "", body?: object, tag?: string) =>
+    worker.dispatchFetch("https://catalog.invalid/api/" + route, {
+      method, headers: { cookie, "content-type": "application/json", ...(tag ? { "if-match": tag } : {}) },
+      body: body && JSON.stringify(body),
+    })
+}
+
 export async function verifyPrivateDirectory(entry: string, sessions: string, migration: string, personal: string) {
   const worker = sessionWorker(entry, sessions, [], personal)
   try {
@@ -27,22 +48,12 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
       const response = await send("members", "POST", "", JSON.stringify({ name }))
       assert.equal(response.status, 201)
       const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? ""
-      assert.deepEqual(await (await send("session", "GET", cookie)).json(), { name })
-      return cookie
+      return { cookie, tag: await workflowTag(worker, cookie, name) }
     }
-    const first = await join("Zoe")
+    const { cookie: first, tag: expected } = await join("Zoe")
     assert.equal((await send("file", "PUT", first, "Zoe's drawing")).status, 204)
-    const second = await join("Amy")
-    const tagged = async (cookie: string) => {
-      const session = await send("session", "GET", cookie)
-      const tag = session.headers.get("etag") ?? ""
-      assert.match(tag, /^"app-view-[0-9a-f]{64}"$/)
-      assert.isFalse(tag.includes(cookie.split("=")[1]))
-      return tag
-    }
-    const expected = await tagged(first)
-    const now = await tagged(second)
-    assert.equal(await tagged(first), expected)
+    const { cookie: second, tag: now } = await join("Amy")
+    assert.equal(await workflowTag(worker, first, "Zoe"), expected)
     assert.notEqual(now, expected)
     const guarded = (path: string, method: string, tag: string, body?: string, cookie = second) =>
       worker.dispatchFetch("https://catalog.invalid/api/" + path, { method, headers: { cookie, "if-match": tag }, body })
@@ -55,12 +66,20 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
     assert.equal((await send("file", "GET", second)).status, 404)
     assert.equal((await send("file", "DELETE", second)).status, 404)
     assert.equal((await guarded("file", "PUT", now, "Amy's drawing")).status, 204)
+    assert.equal((await guarded("file", "PUT", expected, "Old replacement")).status, 412)
     assert.equal((await guarded("file", "DELETE", expected)).status, 412)
     assert.equal(await (await guarded("file", "GET", now)).text(), "Amy's drawing")
     assert.equal(await (await send("file", "GET", first)).text(), "Zoe's drawing")
     assert.deepEqual(await (await send("members")).json(), [{ name: "Amy" }, { name: "Zoe" }])
     assert.equal((await send("session", "DELETE", first)).status, 204)
     assert.equal((await send("file", "GET", first)).status, 401)
+    assert.equal((await guarded("file", "PUT", expected, "Old drawing", first)).status, 401)
+    assert.equal((await guarded("file", "DELETE", now)).status, 204)
+    assert.equal((await guarded("file", "GET", now)).status, 404)
+    await db.prepare("UPDATE _app_sessions SET expires = unixepoch()").run()
+    assert.equal((await guarded("session", "GET", now)).status, 401)
+    assert.equal((await guarded("file", "PUT", now, "Expired member")).status, 401)
+    assert.equal((await (await worker.getR2Bucket("UPLOADS")).list()).objects.length, 1)
   } finally {
     await worker.dispose()
   }
@@ -71,23 +90,16 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
   try {
     const db = await worker.getD1Database("DB")
     for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
-    const send = (method: string, route: string, cookie = "", body?: object) => worker.dispatchFetch("https://catalog.invalid/api/" + route, {
-      method, headers: { cookie, "content-type": "application/json" }, body: body && JSON.stringify(body),
-    })
+    const send = workflowClient(worker)
     async function join(name: string) {
-      const response = await send("POST", "members", "", { name })
+      const response = await send("POST", "members", "", { name }, '"app-view-out"')
       assert.equal(response.status, 201)
       const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? ""
-      assert.deepEqual(await (await send("GET", "session", cookie)).json(), { name })
-      return cookie
+      return { cookie, tag: await workflowTag(worker, cookie, name) }
     }
-    const me = await join("Ari")
-    const other = await join("Rue")
-    const oldTab = (await send("GET", "session", me)).headers.get("etag") ?? ""
-    const unsubmitted = await worker.dispatchFetch("https://catalog.invalid/api/entries", {
-      method: "POST", headers: { cookie: other, "if-match": oldTab, "content-type": "application/json" },
-      body: JSON.stringify({ text: "Unsent" }),
-    })
+    const { cookie: me, tag: oldTab } = await join("Ari")
+    const { cookie: other, tag: current } = await join("Rue")
+    const unsubmitted = await send("POST", "entries", other, { text: "Unsent" }, oldTab)
     assert.equal(unsubmitted.status, 412)
     assert.deepEqual(await (await send("GET", "entries")).json(), [])
     const forged = { author: "Ari", member: 1, userId: 1, entry: 2, text: "  When? " }
@@ -96,12 +108,13 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     assert.equal((await send("POST", "entries", me, { text: "Seed swap" })).status, 201)
     assert.equal((await send("POST", "entries", other, { text: "Watering" })).status, 201)
     for (const [method, action] of [["POST", "replies"], ["PUT", "mark"], ["DELETE", "mark"]]) {
+      assert.equal((await send(method, "entries/1/" + action, other, forged, oldTab)).status, 412)
       assert.equal((await send(method, "entries/1/" + action, "", forged)).status, 401)
       assert.equal((await send(method, "entries/3/" + action, other, forged)).status, 404)
       assert.equal((await send(method, "entries/01/" + action, other, forged)).status, 404)
     }
     assert.equal((await send("POST", "entries/1/replies", other, { text: " " })).status, 400)
-    assert.equal((await send("POST", "entries/1/replies", other, forged)).status, 201)
+    assert.equal((await send("POST", "entries/1/replies", other, forged, current)).status, 201)
     assert.equal((await send("POST", "entries/1/replies", me, { text: "Saturday" })).status, 201)
     const apply = (cookie: string) => send("PUT", "entries/1/mark", cookie, forged)
     const reactions = await Promise.all([apply(other), apply(other)])
@@ -115,6 +128,7 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       ])
     }
     await read("", 1, false)
+    assert.equal((await send("DELETE", "entries/1/mark", other, forged, oldTab)).status, 412)
     await read(other, 1, true)
     await read(me, 1, false)
     assert.equal((await apply(me)).status, 204)
@@ -135,36 +149,39 @@ export async function verifyWorkflow(entry: string, sessions: string, migration:
   try {
     const db = await worker.getD1Database("DB")
     for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
-    const send = (method: string, route: string, cookie = "", body?: object) => worker.dispatchFetch("https://catalog.invalid/api/" + route, {
-      method, headers: { cookie, "content-type": "application/json" }, body: body && JSON.stringify(body),
-    })
+    const send = workflowClient(worker)
     async function join(alias: string) {
       const response = await send("POST", "join", "", { alias })
       assert.equal(response.status, 201)
       const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? ""
-      assert.deepEqual(await (await send("GET", "session", cookie)).json(), { name: alias })
-      return cookie
+      return { cookie, tag: await workflowTag(worker, cookie, alias) }
     }
-    const owner = await join("Ari")
-    const first = await join("Rue")
-    const other = await join("Max")
+    const { cookie: owner, tag: ownerTag } = await join("Ari")
+    const { cookie: first, tag: firstTag } = await join("Rue")
+    const { cookie: other } = await join("Max")
     assert.equal((await send("POST", "join", "", { alias: "Ari" })).status, 409)
     assert.equal((await send("POST", "plants", owner, { name: "   " })).status, 400)
-    const created = await send("POST", "plants", owner, { name: "Fern", owner: "Max", status: "Cared for" })
+    assert.equal((await send("GET", "session", owner, undefined, firstTag)).status, 412)
+    assert.equal((await send("POST", "plants", owner, { name: "Oak" }, firstTag)).status, 412)
+    assert.deepEqual(await (await send("GET", "plants")).json(), [])
+    const created = await send("POST", "plants", owner, { name: "Fern", owner: "Max", status: "Cared for" }, ownerTag)
     assert.equal(created.status, 201)
     assert.deepEqual(await created.json(), { id: 1, name: "Fern", owner: "Ari", assignee: null, status: "Open" })
     const claim = (cookie: string) => send("PATCH", "plants/1/claim", cookie, { userId: 1 })
     const finish = (cookie: string) => send("PUT", "plants/1/complete", cookie)
     assert.equal((await claim(owner)).status, 403)
     assert.equal((await finish(owner)).status, 409)
+    assert.equal((await send("PATCH", "plants/1/claim", first, undefined, ownerTag)).status, 412)
     const pair = await Promise.all([claim(first), claim(other)])
     assert.deepEqual(pair.map(response => response.status).sort(), [200, 409])
     const assignee = pair[0].status === 200 ? "Rue" : "Max"
     assert.equal((await finish(first)).status, 403)
     assert.equal((await finish(other)).status, 403)
+    assert.equal((await send("PUT", "plants/1/complete", owner, undefined, firstTag)).status, 412)
     assert.equal((await finish(owner)).status, 200)
     assert.equal((await finish(owner)).status, 409)
-    assert.equal((await send("POST", "leave", owner)).status, 204)
+    assert.equal((await send("POST", "leave", owner, undefined, firstTag)).status, 412)
+    assert.equal((await send("POST", "leave", owner, undefined, ownerTag)).status, 204)
     assert.equal((await send("GET", "session", owner)).status, 401)
     assert.equal((await send("GET", "session", other)).status, 200)
     assert.deepEqual(await (await send("GET", "plants")).json(), [{ id: 1, name: "Fern", owner: "Ari", assignee, status: "Cared for" }])

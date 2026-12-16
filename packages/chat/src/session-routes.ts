@@ -208,7 +208,7 @@ async function session(db, request) {
   const cookies = (request.headers.get("Cookie") ?? "").split(";").map(field => field.trim()).filter(field => field.startsWith(cookie + "="))
   const value = cookies.length === 1 ? cookies[0].slice(cookie.length + 1) : ""
   const key = /^[a-f0-9]{64}$/.test(value) ? await hash(value) : ""
-  const actor = key && await db.prepare("SELECT member FROM _app_sessions WHERE digest = ? AND expires > unixepoch()").bind(key).first()
+  const actor = key && await db.prepare("SELECT member, expires FROM _app_sessions WHERE digest = ? AND expires > unixepoch()").bind(key).first()
   const signIn = async (id, data, status = 201) => {
     if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 256))) throw Error("Missing member ID")
     const token = hex(crypto.getRandomValues(new Uint8Array(32)))
@@ -225,7 +225,7 @@ async function session(db, request) {
     return new Response(null, { status: 204, headers: headers("") })
   }
   const version = async () => actor ? '"app-view-' + await hash("view:" + key) + '"' : '"app-view-out"'
-  return { userId: actor?.member ?? null, signIn, signOut, version }
+  return { userId: actor?.member ?? null, expires: actor?.expires ?? null, signIn, signOut, version }
 }
 
 function database(db) {

@@ -2415,7 +2415,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerPage", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage", "endOfModule"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerPage", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole", "mixedExplorer", "mixedTest", "nestedTest", "ambiguousTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage", "endOfModule"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2426,10 +2426,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
-              if (fault === "mixedTest" || fault === "noTestLocation") {
+              if (fault === "mixedTest" || fault === "nestedTest" || fault === "ambiguousTest" || fault === "noTestLocation") {
                 const finding = "testFinding" in outcome ? outcome.testFinding : undefined
                 try same([outcome.seconds.length, outcome.failedSeconds, finding], [7, 2, fault === "mixedTest"
-                  ? { file: fingerprint(["test/board.test.ts"]), line: 1, reason: "timeout" } : undefined])
+                  ? { file: fingerprint(["test/board.test.ts"]), line: 1, reason: "timeout" }
+                  : fault === "nestedTest" ? { file: fingerprint(["apps/reader.web/test/board.test.ts"]), line: 2, reason: "timeout" } : undefined])
                 continue
               }
               if (fault === "testFinding") {

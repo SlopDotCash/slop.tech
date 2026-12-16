@@ -104,7 +104,9 @@ pure def alwaysAPasskeyNeverMakesTheAccount(o: Org): bool = canSignIn(o, Passkey
 
 Email me a link sends a link to the address typed. It signs in once, on the
 device that opens it, and then stops working; a link not opened within 15
-minutes has expired and signs nobody in. Asking again sends a new link, and
+minutes has expired and signs nobody in. When the provider includes
+the expiration instant, use the last millisecond before the 15-minute
+cutoff. Asking again sends a new link, and
 the earlier one stops working. A deleted account is sent none.
 
 ```quint
