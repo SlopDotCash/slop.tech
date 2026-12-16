@@ -121,7 +121,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
     }
     setBusy(true)
     setError(undefined)
-    const trimmedPrompt = source === "prompt" ? prompt.trim() : ""
+    const trimmedPrompt = prompt.trim()
     const outcome = await createProjectAndThread(where.runtime, {
       person: where.viewer.id,
       org: where.org,
@@ -139,7 +139,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
     onOpenChange(false)
     toast({ title: `Started ${outcome.name}`, variant: "success" })
     navigate(
-      source === "github" ? to.spine(where.org, outcome.id, "build") : to.chat(where.org, outcome.id),
+      source === "github" && !trimmedPrompt ? to.spine(where.org, outcome.id, "build") : to.chat(where.org, outcome.id),
       outcome.threadStarted && trimmedPrompt
         ? { kept: { sentTurn: { text: trimmedPrompt, tier, attachments: [] } } }
         : trimmedPrompt || outcome.threadError
@@ -160,32 +160,31 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
           }}
         >
           {pauseReason ? <Alert variant="warn">{pauseReason}</Alert> : error ? <Alert variant="destructive">{error}</Alert> : null}
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="project-name">Project name{source === "github" ? " (optional)" : ""}</Label>
-            <Input id="project-name" placeholder="Harbor Booking" value={name} onChange={(e) => setName(e.target.value)} />
-          </div>
-          {source === "prompt" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="project-prompt">What do you want to build? (optional)</Label>
-              <Textarea
-                id="project-prompt"
-                placeholder="A marina berth booking app with deposits and daily reports"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-              />
-              <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} />
-            </div>
-          ) : (
+          {source === "github" ? (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="project-repo">Public GitHub repository</Label>
               <Input id="project-repo" required autoCapitalize="none" spellCheck={false} placeholder="owner/repository" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setError(undefined) }} />
             </div>
-          )}
+          ) : null}
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="project-name">Project name{source === "github" ? " (optional)" : ""}</Label>
+            <Input id="project-name" placeholder={source === "github" ? "Use repository name" : "Harbor Booking"} value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="project-prompt">{source === "github" ? "What should change?" : "What do you want to build?"} (optional)</Label>
+            <Textarea
+              id="project-prompt"
+              placeholder={source === "github" ? "Add a waitlist when a session fills up" : "A marina berth booking app with deposits and daily reports"}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+            {source === "prompt" || prompt.trim() ? <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} /> : null}
+          </div>
           <CardFooter>
             <DialogClose asChild>
               <Button type="button" variant="ghost">Cancel</Button>
             </DialogClose>
-            <Button type="submit" disabled={busy || !!pauseReason} loading={busy}>Create project</Button>
+            <Button type="submit" disabled={busy || !!pauseReason} loading={busy}>{source === "prompt" ? "Create project" : prompt.trim() ? "Import and plan" : "Import project"}</Button>
           </CardFooter>
         </form>
       </DialogContent>

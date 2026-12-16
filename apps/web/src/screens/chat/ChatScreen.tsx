@@ -817,7 +817,8 @@ function useThreadWorkspace(where: Where) {
 
   const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const live = valueOf(chatLive)
-  const needsDetails = build || project?.settingUp !== undefined || canShowImport(live?.threads[0], selectedThread)
+  const awaitingSource = !selectedThread && !live?.threads[0]?.buildState?.sha && live?.threads[0]?.state === "working"
+  const needsDetails = build || awaitingSource || project?.settingUp !== undefined || canShowImport(live?.threads[0], selectedThread)
   const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild && needsDetails ? projectStateOf(where.org, projectId) : undefined, "missing"))
   const projectActive = needsDetails ? projectLive?.phase === "Active" : project !== undefined
   const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
@@ -864,7 +865,15 @@ function useThreadWorkspace(where: Where) {
       !hostingLive?.paused && !hostingLive?.stopped && hostingFrame.kind !== "failed" &&
       (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
     ))
+  const setup = projectLive?.phase === "Provisioning" ? projectLive : undefined
+  const preparing = setup && (setup.importRepo && !setup.importRevision
+    ? `Importing ${setup.importRepo.replace("https://github.com/", "")}`
+    : `Setting up · ${setup.provisioned} of 4`)
+  const retryAt = setup?.retryAt ? new Date(setup.retryAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
+  const setupIssue = setup?.importError ?? (retryAt ? "Setup is delayed." : undefined)
+  const setupProblem = setupIssue && retryAt ? `${setupIssue} Next attempt ${retryAt}.` : setupIssue
   const progress = active.paused || active.stopped || active.setAside ? undefined
+    : preparing ? preparing
     : active.merging ? "Merging for release"
     : working && active.workerGoal !== undefined ? active.buildState?.currentStep ?? "Running task"
     : working ? active.mode === "plan" && active.buildState?.phase !== "writing" ? "Drafting your plan" : active.buildState?.phase === "container" || active.buildState?.phase === "provisioning" ? "Setting up your workspace" : active.buildState?.currentStep || "Making changes"
@@ -895,7 +904,7 @@ function useThreadWorkspace(where: Where) {
     checks, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
     refreshPreview: () => refreshFrame(where.runtime, hostingOf(where.org, projectId)),
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
-    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
+    working, progress, preparing, setupProblem, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   }
 }
 
@@ -922,7 +931,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
   const { failed: unmet, verified, showFailure } = backendStatus(backend ? active : undefined, workspace.chatLive, checkFrame)
-  const problem = branchChanged ? undefined : projectLive?.importError ?? (backend && active.checksFailed && !showFailure ? undefined : failure)
+  const problem = branchChanged ? undefined : workspace.setupProblem ?? projectLive?.importError ?? (backend && active.checksFailed && !showFailure ? undefined : failure)
   const storyFor = unmet.length && active.buildState?.requirements ? storyIndex(outline(active.buildState.requirements)) : undefined
   const first = unmet[0] && storyFor?.(unmet[0].story)
   const linked = first && unmet.every(check => storyFor?.(check.story) === first) ? first : undefined
@@ -936,6 +945,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const access = setup && checks.result === "Failed" && !workspace.stale && (!source || currentRun) && setup.org === where.org &&
     setup.project === projectId && setup.sha === revision && setup.ref === (source?.ref ?? `refs/heads/thread/${active.id}`) ? setup : undefined
   const status = access ? access.ref === "refs/heads/main" ? "Production needs access" : "Preview needs access"
+    : workspace.preparing ? workspace.preparing
     : problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
@@ -955,7 +965,6 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : active.state === "working" ? active.buildState?.currentStep ?? "Building"
     : active.merged ? "Checking merged revision"
     : source ? "Checking imported revision"
-    : projectLive?.phase === "Provisioning" ? "Setting up project"
     : active.state === "waiting" && managed ? "Retry this task in Chat"
     : active.state === "waiting" ? "Waiting for your reply"
     : preview.state === "Failed" ? "Preview unavailable"
@@ -970,7 +979,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
       <div className="flex min-w-0 flex-col gap-5">
         <div role="status" aria-live="polite" className="space-y-2">
           <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
-          {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
+          {projectLive?.importRepo && !workspace.preparing ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
         </div>
         {branchChanged ? revision && <p>Showing the latest Git push, <code>{revision.slice(0, 12)}</code>. Chat is reviewing a different commit.</p> : context}
         {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={to.spine(where.org, projectId, "prd", active.id,
@@ -980,7 +989,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {access ? <ConnectionRequest request={access} /> : problem ? <Alert variant="destructive">{problem}</Alert> : null}
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
-        {progress && !branchChanged ? <StepList steps={buildSteps} /> : null}
+        {progress && !workspace.preparing && !branchChanged ? <StepList steps={buildSteps} /> : null}
         <CheckResults checks={checks} />
         {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}
         {!setup && checks.failedStage ? <p>{failed?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
@@ -1167,11 +1176,16 @@ export function ChatScreen({ where }: { readonly where: Where }) {
                 </p>
               ) : null}
               {taskActions ? <div className="flex flex-wrap gap-2">{taskActions}{schedulingNotice}</div> : null}
+              {workspace.setupProblem ? <Alert variant="warn">{workspace.setupProblem}</Alert> : null}
               {progress ? (
                 <div className="flex items-start justify-between gap-2" aria-label="Build progress" role="status">
-                  <Disclosure summary={<span className="flex items-center gap-2"><StepIcon status="running" />{progress}</span>}>
-                    <StepList steps={buildSteps} />
-                  </Disclosure>
+                  {workspace.preparing ? (
+                    <span className="flex min-w-0 items-center gap-2 break-all"><StepIcon status="running" />{progress}</span>
+                  ) : (
+                    <Disclosure summary={<span className="flex items-center gap-2"><StepIcon status="running" />{progress}</span>}>
+                      <StepList steps={buildSteps} />
+                    </Disclosure>
+                  )}
                   {working && canBuild && !managed && (active.agents ?? 0) > 0 ? (
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped")}>
                       <Icon name="stop" />Stop
