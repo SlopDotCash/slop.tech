@@ -2155,6 +2155,8 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       { title: "Save", requirements: "Upload a private file of at most 8 MiB.", services: ["saveMyFile"], apiChecks: [] },
       { title: "Open", requirements: "Download my original bytes.", services: ["readMyFile"], apiChecks: [] },
       { title: "Replace", requirements: "Replace or delete only my own file.", services: ["saveMyFile", "deleteMyFile"], apiChecks: [] },
+      { title: "Size", requirements: "Reject oversized drawings.", services: [], apiChecks: [] },
+      { title: "Privacy", requirements: "Another member cannot read my drawing.", services: [], apiChecks: [] },
     ]
     const accept = (story: string, method: string, path: string, ...codes: number[]) => codes.map(status => ({ story, method, path, status }))
     const saves = (story: string) => accept(story, "PUT", "/api/file", 204, 400, 401, 413)
@@ -2162,6 +2164,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       ...accept("Members", "GET", "/api/members", 200), ...accept("Join", "POST", "/api/members", 201, 400, 409),
       ...accept("Join", "GET", "/api/session", 200, 401), ...accept("Sign out", "DELETE", "/api/session", 204, 401), ...saves("Save"),
       ...accept("Open", "GET", "/api/file", 200, 401, 404), ...saves("Replace"), ...accept("Replace", "DELETE", "/api/file", 204, 401, 404),
+      ...accept("Size", "PUT", "/api/file", 413, 204, 400, 401), ...accept("Privacy", "GET", "/api/file", 200, 401, 404),
     ]
     const lockerPlan = ["## Garden", ...services.flatMap(item => ["### " + item.title, item.requirements])].join("\n\n")
     const lockerForm = {
@@ -2172,6 +2175,9 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "thisBrowser", sections: [{ heading: "Garden", stories: services }] } },
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Garden", stories: services }] } },
+      { kind: "tool_use", name: "coverage", input: { covered: ["Size"], apiChecks: [], links: [{ story: "Privacy", action: "GET /api/file/:id" }] } },
+      { kind: "tool_use", name: "coverage", input: { covered: [], apiChecks: accept("Size", "PUT", "/api/file", 413),
+        links: [{ story: "Size", action: "PUT /api/file" }, { story: "Privacy", action: "GET /api/file" }] } },
       { kind: "tool_use", name: "workflow", input: { ...lockerForm, file: { ...lockerForm.file, directory: null } } },
       { kind: "tool_use", name: "workflow", input: {
         title: "Garden", nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out", fileTitle: "Private drawing",

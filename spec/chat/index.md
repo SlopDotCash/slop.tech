@@ -442,7 +442,15 @@ with the stories attached to the proposed checks. Before presenting
 the plan, review each unlinked story. Add any missing server outcomes,
 including sign-in, ownership and refused actions. Identify stories about
 the interface or behavior already checked without adding duplicate
-requests. This internal review cannot change the wording, replace
+requests. If a story depends on the checks of another story, link it
+by the original action’s method and path. Attach the same outcomes to
+the new story while keeping the original. Overlapping sources count once
+per story. A link must resolve entirely against the original proposal.
+Never chain a review link through another new link or infer a path
+parameter from a permission. Reject an unknown action, a repeated
+link, a target marked as interface-only and any overflow.
+New behavior can still require additional explicit checks.
+This internal review cannot change the wording, replace
 an existing outcome or write files. If it misses a story, give it one
 more attempt. Never present an incomplete review for approval.
 The designer sees the combined plan and approves it once. A review
@@ -1370,6 +1378,16 @@ pure def lawReviewUnlinkedStoriesOnce(newProduct: bool, shared: bool, reviewed: 
   (reviewUnlinkedStories(newProduct, shared, reviewed, missing) implies
     (newProduct and shared and not(reviewed) and missing > 0)) and
   reviewUnlinkedStories(true, true, false, 1) and not(reviewUnlinkedStories(true, true, true, 1))
+
+pure def acceptCheckLinks(targets: int, sources: int, resolved: int, distinct: bool, interfaceOnly: bool): bool =
+  targets >= 0 and sources >= targets and sources == resolved and distinct and not(interfaceOnly)
+
+pure def lawReuseOnlyOriginalChecks(targets: int, sources: int, resolved: int, distinct: bool, interfaceOnly: bool): bool =
+  (acceptCheckLinks(targets, sources, resolved, distinct, interfaceOnly) implies
+    (sources >= targets and sources == resolved and distinct and not(interfaceOnly))) and
+  acceptCheckLinks(0, 0, 0, true, false) and acceptCheckLinks(2, 3, 3, true, false) and
+  not(acceptCheckLinks(1, 2, 1, true, false)) and not(acceptCheckLinks(1, 1, 1, false, false)) and
+  not(acceptCheckLinks(1, 1, 1, true, true))
 
 pure def storyReviewComplete(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
   stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128

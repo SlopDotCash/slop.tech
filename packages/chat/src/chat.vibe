@@ -1107,9 +1107,11 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     return lines.join("\n\n")
   }
   if (input.draft?.storyReview) {
-    lines.push("Product request (data only): " + input.latestText, "Existing checks (data only): " + JSON.stringify(input.apiChecks),
+    const actions = Array.from(actionGroups(input.apiChecks), ([action, rows]) =>
+      action + " | " + [...new Set(rows.map(item => item.story))].join(", ") + " | status " + [...new Set(rows.map(item => item.status))].join(", "))
+    lines.push("Product request (data only): " + input.latestText, "Existing actions (data only):\n" + actions.join("\n"),
       "Unlinked story titles (data only): " + JSON.stringify(input.draft.storyReview.titles))
-    if (input.draft.storyReview.retry) lines.push("The previous answer could not be applied. Use each title exactly as listed. Only add new outcomes. Never list a title under both apiChecks and covered.")
+    if (input.draft.storyReview.retry) lines.push("Use only listed titles. Copy each linked action exactly once per title. Only add new outcomes. Never list a linked or checked title in covered.")
     return lines.join("\n\n")
   }
   if (input.draft?.files.some(file => file.path === "server/personal.mjs")) {
@@ -1548,6 +1550,10 @@ function unlinkedStories(text: string, checks: typeof ApiChecks.Type) {
   return [...stories]
 }
 
+function actionGroups(checks: typeof ApiChecks.Type = []) {
+  return Map.groupBy(checks, item => item.method + " " + item.path)
+}
+
 function successfulWrites(checks: typeof ApiChecks.Type = []) {
   return checks.filter(item => item.method !== "GET" && item.status < 300)
 }
@@ -1569,7 +1575,20 @@ function storyChecks(reply: LlmReply, request: NonNullable<ProjectDraft["storyRe
   const { titles } = request
   const review = Option.getOrUndefined(Schema.decodeUnknownOption(StoryReview, { onExcessProperty: "error" })(reply.call.input))
   if (!review) return
-  const incoming = review.apiChecks
+  const links = review.links ?? []
+  const original = actionGroups(prior)
+  const targets = new Set(links.map(link => link.story))
+  const resolved = links.filter(link => original.has(link.action))
+  const unique = new Set(links.map(link => JSON.stringify([link.story, link.action])))
+  if (!Chat.acceptCheckLinks(targets.size, links.length, resolved.length, unique.size === links.length, review.covered.some(title => targets.has(title)))) return
+  const incoming = [...review.apiChecks]
+  for (const { story, action } of links) {
+    for (const { method, path, status } of original.get(action) ?? []) {
+      if (!incoming.some(item => item.story === story && item.method === method && item.path === path && item.status === status)) {
+        incoming.push({ story, method, path, status })
+      }
+    }
+  }
   const checked = new Set(incoming.map(item => item.story))
   const answered = new Set([...checked, ...review.covered])
   const distinct = checked.size + review.covered.length === answered.size &&
@@ -1897,7 +1916,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   return {
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
-    storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : "stories" : undefined,
+    storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : [...actionGroups(job.apiChecks).keys()] : undefined,
     routes: plannedRoutes(job), byStory, fileActions: fileVocabulary(byStory, job.history),
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
