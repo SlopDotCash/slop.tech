@@ -758,8 +758,11 @@ Accept a summary alone only during a staged application review.
 For an existing application, review the exact staged changes across
 packages. An attempted submission may supply the last files or confirm
 those in view. Return unseen and changed files for review automatically,
-preserving the approved requirements, listing and API outcomes. A
-focused repair keeps its own review when no additional work is named.
+preserving the approved requirements, listing and API outcomes. In
+each follow-up review, include the outstanding modules first. Do not
+repeat already reviewed files or unrelated source unless the agent
+asks for context. Offer a write or a read while promised files are
+missing. A focused repair keeps its own review when no additional work is named.
 An optional selection can arrive as JSON null. Treat that as no
 selection during this review only. Never treat an empty or invalid
 selection as confirmation. If a submission includes edits, check and

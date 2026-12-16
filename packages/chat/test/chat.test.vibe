@@ -3184,7 +3184,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try check(reviews.some(message => message.prompt.includes("ALTER TABLE replies ADD COLUMN author TEXT;") &&
       message.prompt.includes("Show the latest 25 replies.")), "review the final files in an imported edit")
     try check(reviews.some(message => message.prompt.includes("export const topic = 0\\nexport const words") &&
-      message.prompt.includes("Add filters and raise the limit.")), "read back the earliest filters when the submission did not show them")
+      message.prompt.includes("Add filters and raise the limit.") && !message.prompt.includes(broken.content)), "read back the earliest filters when the submission did not show them")
     try check(history.messages[1].prompt.includes("The latest replies are bounded by maximumReplies.") &&
       history.messages[1].prompt.includes("export const maximumReplies = 10"), "search the imported PRD alongside source by literal text")
     try check(history.messages[3].prompt.includes("Story: See recent conversation") &&

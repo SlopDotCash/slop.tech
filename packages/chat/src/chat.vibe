@@ -901,7 +901,12 @@ function promptSource(input: CoordinateJobInput) {
   const assertion = focus && typeof focus !== "string" && "assertion" in focus ? focus : undefined
   const order = assertion?.order
   const expected = (focus === "backend" || assertion) && input.expectation && input.apiChecks?.[input.expectation - 1]
-  const visible = visibleSource(input.previousFiles, input.draft)
+  const draft = input.draft
+  const visible = visibleSource(input.previousFiles, draft)
+  if (draft?.base && draft.reviewed && !draft.query && !draft.remaining) {
+    const due = new Set(draft.files.filter((_, i) => !draft.reviewed?.includes(i)).map(file => file.path))
+    return Object.fromEntries(Object.entries(visible).filter(([path]) => due.has(path)))
+  }
   if (focus && typeof focus !== "string" && "code" in focus) {
     const path = Object.keys(visible).find(name => fingerprint([name]) === focus.file)
     if (Chat.firstCompilerRead(path !== undefined, !!input.draft?.query, !!input.draft?.files.length) && path) {
@@ -1490,7 +1495,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
     return stopped("The agent could not continue this draft. No partial changes were published.")
   }
   const staged = draft?.files ?? []
-  const edits = plan.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, draft)) : []
+  const edits = plan.kind === "write" ? applyEdits(plan.batch, draft?.base && draft.reviewed ? promptSource(job) : visibleSource(job.previousFiles, draft)) : []
   const candidate = edits?.length ? stageFiles(job, edits) : staged
   const retry = "The edit did not match exactly once. Inspect the file and retry using a unique excerpt."
   const repeated = plan.kind === "write" && edits !== undefined && (Chat.needsRepairEdit(Boolean(job.repairs), candidate.length > 0) ||
@@ -1517,7 +1522,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   }
   const input: CoordinateJobInput = {
     ...job, draft: {
-      step, base, files, paths, omitted, reviewed, operation: ids.make("IdemKey"),
+      step, base, files, paths, omitted, reviewed: reviewed ?? (base && draft?.remaining && !remaining.size ? [] : undefined), operation: ids.make("IdemKey"),
       extended: plan.kind === "write" && plan.extended ? true : files === staged ? draft?.extended : undefined,
       remaining: (part || base) && remaining.size ? { part: base ? undefined : part, paths: [...remaining] } : undefined,
       unresolved: !part || base ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),
@@ -2003,6 +2008,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
   const paragraphs = amendableStories(job)
   return {
+    unfinished: committed && !!job.draft?.remaining,
     amendable: paragraphs ? [...paragraphs.keys()] : undefined,
     control: !!job.changedStory && !job.draft && choices,
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
