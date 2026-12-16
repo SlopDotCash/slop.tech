@@ -4,7 +4,7 @@ import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, Or
 import { mayWriteSource } from "../gen/chat.effect.vibe"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
-import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, serverModule, sourcePath, type CoordinatorContext, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
+import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, referencePath, serverModule, sourcePath, type CoordinatorContext, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
 
 export interface LlmReply {
@@ -365,20 +365,20 @@ const snapshot = () => {
   const match = query?.match?.trim().toLowerCase();
   const hits = new Set();
   if (match) {
-    const result = spawnSync("git", ["grep", "--cached", "-l", "-z", "-I", "-i", "-F", "-e", match, "--", "src", "server", "migrations", "test", "apps", "packages"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    const result = spawnSync("git", ["grep", "--cached", "-l", "-z", "-I", "-i", "-F", "-e", match, "--", "src", "server", "migrations", "test", "apps", "packages", "spec"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
     if (result.status === 0) for (const name of result.stdout.split("\\0")) hits.add(name);
   }
   const primary = /^(?:(?:apps\\/app\\/)?(?:src\\/(?:App\\.tsx|main\\.tsx|server\\/(?:index|worker)\\.vibe)|server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)|index\\.html|package\\.json))$/;
   const lastMigration = names.filter(name => ${migrationPath}.test(name)).at(-1);
   const backend = focus === "backend" || focus === "database" || focus?.assertion || focus?.control;
   const rank = name => name === target ? -2 :
-    (focus?.order || focus?.control || focus === "reload") && (name === "src/App.tsx" || name === "apps/app/src/App.tsx") ? -2 :
+    (focus?.order || focus?.control || focus === "reload" || focus === "console") && (name === "src/App.tsx" || name === "apps/app/src/App.tsx") ? -2 :
     (focus === "sharing" || focus === "selector" || focus?.assertion || focus?.control || focus?.script) && (name === "server/check.mjs" || name === "apps/app/server/check.mjs") ? -1 :
     focus === "list" && /^(?:apps\\/app\\/)?(?:src\\/App\\.tsx|server\\/index\\.(?:mjs|ts))$/.test(name) ? -1 :
     backend && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :
     backend && ${serverModule}.test(name) ? 0 :
     requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
-    hits.has(name) ? 2 : name === lastMigration || primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
+    hits.has(name) ? 2 : name === lastMigration || primary.test(name) || name === "spec/index.md" || name === "spec/product/prd.md" ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));
   const project = tracked.has(projectPath) ? ordinary(projectPath) ? JSON.parse(git("show", ":" + projectPath)) : reject() : undefined;
   const files = {};
@@ -394,7 +394,7 @@ const snapshot = () => {
   const batch = (names, mode) => names.length ? execFileSync("git", ["cat-file", mode], {
     input: names.map(name => ":" + name + "\\n").join(""), maxBuffer: 8 * 1024 * 1024,
   }) : Buffer.alloc(0);
-  const candidates = paths.slice(0, 60).filter(name => !query || rank(name) <= 2);
+  const candidates = paths.filter(name => query ? rank(name) <= 2 : name === "spec/index.md" || !${referencePath}.test(name)).slice(0, 60);
   const sizes = batch(candidates, "--batch-check=%(objectsize)").toString().split("\\n").map(Number);
   let testExcerpt;
   const excerpt = source => {

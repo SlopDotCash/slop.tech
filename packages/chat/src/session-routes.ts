@@ -1,0 +1,195 @@
+// spec/chat/index.md, "Story: Talk to one chat per project"
+import type { ApiChecks } from "@vc/kit"
+import { parse } from "acorn"
+import { Option, Schema } from "effect"
+import { offerSessionRoutes, sessionHandlersComplete } from "../gen/chat.ts"
+
+const strict = { onExcessProperty: "error" } as const
+const Handler = Schema.Struct({
+  access: Schema.Literals(["public", "member"]),
+  javascriptBody: Schema.NonEmptyString.check(Schema.isMaxLength(12000)).annotate({
+    description: "JavaScript statements ending in return json(value, status), return signIn(id, value, status), return signOut() or return empty(204).",
+  }),
+})
+const args = "{ body, params, query, userId, signIn, signOut, one, all, run, json, empty }"
+const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT NULL, expires INTEGER NOT NULL);\n" +
+  "CREATE INDEX _app_session_expiration ON _app_sessions(expires);\n"
+
+export interface SessionRoute {
+  readonly name: string
+  readonly conflict: boolean
+}
+
+/** @throws {never} */
+export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = []) {
+  if (!firstWorker) return
+  const names = [...new Set(checks.map(check => check.method + " " + check.path))]
+  const shapes = names.map(name => name.replace(/:[A-Za-z]\w*/g, ":"))
+  const distinct = new Set(shapes).size === names.length && names.every(name => {
+    const params = name.match(/:[A-Za-z]\w*/g) ?? []
+    return new Set(params).size === params.length
+  })
+  const restricted = checks.some(check => check.status === 401 || check.status === 403)
+  if (!offerSessionRoutes(firstWorker, shared, restricted, names.length, distinct)) return
+  return names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
+    name, conflict: checks.some(check => check.method + " " + check.path === name && check.status === 409),
+  }))
+}
+
+export const routesGuide = [
+  "Implement only the approved API in this step. The app is new. Use routes for a JSON service with a private SQLite database and browser sessions. Use write for a different runtime, provider integration or other behavior that needs a custom Worker. Never request credentials or deployment access.",
+  "With routes, supply a JavaScript function body for each endpoint. Table definitions follow in the next step. Use one-line SQL strings. The platform handles routing, cookie sessions, JSON parsing and response headers. Each javascriptBody field MUST contain executable JavaScript with at least one return. A SQL string on its own is invalid. No imports or surrounding function. The available variables are body (the parsed JSON object), params (path names like params.id), userId (the current member ID, null when signed out) and query (URLSearchParams). Sessions already exist. For session recovery just check userId and fetch the public member fields by that ID. There is no request variable, cookies API, token or session table available to handlers. Choose access member to return 401 automatically when signed out. Use public for sign-in and anonymous reads.",
+  "Return json(value, status) for a response. Return empty(204) for deletion. After creating a member or verifying their credentials, return signIn(row.id, row, 201) to set the session cookie. Expose public fields only. Return signOut() to revoke the session. Never use tokens, headers, passwords or an ID from the request body as proof of identity. Derive ownership from userId and check it before changing a record. Use the path parameter value to find the record.",
+  "Every body must return a Response. Example read: const rows = await all(\"SELECT ...\"); return json(rows, 200); Use only these database functions. await one(sql, ...values) returns one row or null. await all(sql, ...values) returns an array. await run(sql, ...values) returns { id, changes } with id (new numeric ID after an insert) and changes. No db object, imports, bind, prepare or direct driver APIs. Use ? for each bound value, pass the values separately. Use await one(\"INSERT ... ON CONFLICT DO NOTHING RETURNING id, ...\", value) for new records and handle null with 409 where needed. Select only real columns. JOIN the author when displaying records. Trim user text before validation. Use INTEGER PRIMARY KEY for SQLite IDs. Use only userId for caller identity. Do not create a sessions table or use request.cookies. Use body fields only for data. For owner-only operations compare the saved owner's ID with userId and return 403 on mismatch. Always preserve every planned status and refusal.",
+].join(" ")
+
+/** @throws {never} */
+export function routesTool(routes: readonly SessionRoute[]) {
+  const handlers = Schema.Struct(Object.fromEntries(routes.map(route => [route.name, Handler])))
+  return {
+    name: "routes",
+    description: "Implement the listed JSON API endpoints. Return the JavaScript body for each request. Keep SQL strings on one line.",
+    input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ handlers }), strict).schema,
+  }
+}
+
+function parses(code: string) {
+  try {
+    const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
+    const [fn] = program.body
+    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement")
+  } catch {
+    return false
+  }
+}
+
+function handlerSource(route: SessionRoute, input: unknown) {
+  const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
+  if (!handler) return
+  let code = handler.javascriptBody.trim()
+  if (!parses(code)) {
+    const repaired = code.replace(/\b(?:one|all|run)\s*\(\s*(["'])(?:SELECT|UPDATE|DELETE|INSERT)\b[^"'\\]*\1(?=\s*[,)])/gi,
+      sql => sql.replace(/\r?\n/g, "\\n"))
+    if (repaired === code || !parses(repaired)) return
+    code = repaired
+  }
+  return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
+    ", async handle(" + args + ") {\n" + code + "\n  } }"
+}
+
+const Submission = Schema.Struct({ handlers: Schema.Record(Schema.String, Schema.Unknown) })
+
+/** @throws {never} */
+export function routeFiles(routes: readonly SessionRoute[], input: unknown) {
+  const data = Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
+  if (!data) return
+  const handlers = routes.map(route => handlerSource(route, data.handlers[route.name]))
+  const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
+  if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
+  const entry = 'import { service } from "./session.mjs"\n\nexport default service({\n' + handlers.join(",\n") + "\n})\n"
+  return [
+    { path: "server/index.mjs", content: entry },
+    { path: "server/session.mjs", content: sessionWorker },
+    { path: "server/resources.json", content: JSON.stringify({ sessionCookie: "__Host-app-session" }) },
+    { path: "server/migrations/0000_session.sql", content: schema },
+  ]
+}
+
+const sessionWorker = String.raw`const cookie = "__Host-app-session"
+const lifetime = 604800
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
+const hash = async text => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))))
+const headers = token => ({ "Set-Cookie": cookie + "=" + token + "; Path=/; Max-Age=" + (token ? lifetime : 0) + "; HttpOnly; Secure; SameSite=Strict", "Cache-Control": "no-store" })
+const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } })
+const empty = (status = 204) => new Response(null, { status })
+
+function match(pattern, segments) {
+  const keys = pattern.split("/")
+  if (keys.length !== segments.length) return
+  const params = Object.create(null)
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].startsWith(":")) {
+      if (!segments[i]) return
+      try {
+        const value = decodeURIComponent(segments[i])
+        if (value.includes("/") || value.includes("\\") || value.includes("\0")) return
+        params[keys[i].slice(1)] = value
+      } catch {
+        return
+      }
+    } else if (keys[i] !== segments[i]) return
+  }
+  return params
+}
+
+async function session(db, request) {
+  const cookies = (request.headers.get("Cookie") ?? "").split(";").map(field => field.trim()).filter(field => field.startsWith(cookie + "="))
+  const value = cookies.length === 1 ? cookies[0].slice(cookie.length + 1) : ""
+  const key = /^[a-f0-9]{64}$/.test(value) ? await hash(value) : ""
+  const actor = key && await db.prepare("SELECT member FROM _app_sessions WHERE digest = ? AND expires > unixepoch()").bind(key).first()
+  const signIn = async (id, data, status = 201) => {
+    if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.trim() && id.length <= 256))) throw Error("Missing member ID")
+    const token = hex(crypto.getRandomValues(new Uint8Array(32)))
+    const result = Response.json(data, { status, headers: headers(token) })
+    if (!result.ok) throw Error("Invalid sign-in response")
+    await db.batch([
+      db.prepare("DELETE FROM _app_sessions WHERE digest = ? OR expires <= unixepoch()").bind(key),
+      db.prepare("INSERT INTO _app_sessions(digest, member, expires) VALUES (?, ?, unixepoch() + ?)").bind(await hash(token), id, lifetime)
+    ])
+    return result
+  }
+  const signOut = async () => {
+    if (key) await db.prepare("DELETE FROM _app_sessions WHERE digest = ?").bind(key).run()
+    return new Response(null, { status: 204, headers: headers("") })
+  }
+  return { userId: actor?.member ?? null, signIn, signOut }
+}
+
+function database(db) {
+  const statement = (sql, args) => {
+    const values = args.length === 1 && Array.isArray(args[0]) ? args[0] : args
+    const prepared = db.prepare(sql)
+    return values.length ? prepared.bind(...values) : prepared
+  }
+  return {
+    one: (sql, ...args) => statement(sql, args).first(),
+    all: async (sql, ...args) => (await statement(sql, args).all()).results,
+    run: async (sql, ...args) => {
+      const { meta } = await statement(sql, args).run()
+      return { id: meta.changes ? meta.last_row_id : null, changes: meta.changes }
+    }
+  }
+}
+
+export function service(handlers) {
+  return { async fetch(request, env) {
+    const url = new URL(request.url)
+    const segments = url.pathname.split("/")
+    for (const [route, handler] of Object.entries(handlers)) {
+      const [method, pattern] = route.split(" ")
+      if (method !== request.method) continue
+      const params = match(pattern, segments)
+      if (!params) continue
+      const account = await session(env.DB, request)
+      if (handler.member && account.userId === null) return json({ error: "Sign in first" }, 401)
+      let body = {}
+      if (request.body) {
+        try {
+          const raw = await request.text()
+          if (raw) body = JSON.parse(raw)
+          if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Expected an object" }, 400)
+        } catch {
+          return json({ error: "Invalid JSON" }, 400)
+        }
+      }
+      try {
+        return await handler.handle({ ...database(env.DB), ...account, body, params, query: url.searchParams, json, empty })
+      } catch (error) {
+        if (handler.conflict && /UNIQUE constraint failed:/i.test(error.message)) return json({ error: "Already in use" }, 409)
+        throw error
+      }
+    }
+    return empty(404)
+  } }
+}
+`

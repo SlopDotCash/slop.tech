@@ -561,7 +561,12 @@ Spec: [checks](../checks/). Prototype: `#build`.
   unexpectedly, show the stage and safe diagnostic on either attempt.
 - Chat requests one action at a time. A new empty project has no files
   to inspect. The coordinator can propose a plan, start work or ask
-  a blocking question. Only the latest proposed plan can be approved.
+  a blocking question. For a new plan, each story and its expected server
+  responses are drafted together so the designer can review them by action.
+  Before presenting a new shared app’s plan, Chat
+  looks for stories missing from the server checks. It accounts for each
+  one and adds missing actions and permissions in the same proposal.
+  Only the latest proposed plan can be approved.
   Ask before staging files. Once writing starts, the coordinator can
   reread staged paths even before the first commit and finish the build.
   It accepts omitted and null optional arguments
@@ -572,9 +577,15 @@ Spec: [checks](../checks/). Prototype: `#build`.
   batch and ask the model for the application files only. Leave imported
   projects free to use their existing setup.
 - Chat reads the project's actual source, including imported workspaces.
-  It can edit screens, server modules and their tests independently in
-  one revision. The agent builds and exercises shared behavior against an
+  It can look up the product brief, stories, models and proofs across
+  packages and follow those requirements into the code. These references
+  remain read-only. Chat can edit screens, server modules and their tests
+  independently in one revision. The agent builds and exercises shared behavior against an
   isolated database and private file storage before a preview is ready.
+  For a new member-based service, the agent can use the approved routes
+  directly to create the handlers, session storage and sign-in support.
+  People should be able to return to their own session without exposing
+  their data or editing server settings.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
@@ -587,6 +598,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   revision. Show which real services still need authorization. Confirm that
   a post arrives live in The Feed before reloading the preview.
   For a failed test, explain what went wrong in plain language. The
+  browser distinguishes logged errors from a screen with no actions.
+  Expected rejections need clear feedback and recovery. The
   agent can find the failing test in the submitted revision and repair
   the code it exercises. Keep private test data out of the report.
   If a completed test missed several required API results, show the
@@ -596,6 +609,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Before submitting a new shared app, have the agent revisit a check
   that forgot the other visitor. Keep the work in Chat. The running
   browser check still has to show the saved change across sessions.
+  If only one person can reserve a place, test two people competing
+  for it. Confirm that the app shows the same winner to both people
+  after a refresh and that later attempts cannot replace that winner.
   Explain when a save failed because the database and the application
   disagree. Guide the agent to the query and migrations, preserving
   existing records. Keep private database details out of Build.

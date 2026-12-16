@@ -4,6 +4,7 @@ import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRep
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
+import { verifySessionWorker } from "./session-worker.fixture.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   ChatProviders,
@@ -1690,7 +1691,7 @@ export default function App() {
       const request = messages.messages.at(-1)?.prompt ?? ""
       try check(request.includes("That whole batch was discarded"), "reject an unavailable or repeated suggestion atomically")
       if (seq === 38) try check(request.includes("Response.json(plants)") && request.includes("plants.map") &&
-        request.includes("submit handler") && request.includes("server query"), "compare the page and server ordering in one repair")
+        request.includes("submit handler") && request.includes("server query") && request.includes("Tests are read-only"), "compare the page and server ordering in one repair")
       else try check(request.includes("assertion failed in server/check.mjs at line 5") && request.includes("rendered control") &&
         request.includes("rows={3}"), "identify the failing control separately from the previous list check")
     }
@@ -1835,6 +1836,167 @@ export default function App() {
   }
 })
 
+it.live(`Review a shared catalog by story and test its saved member sessions (${storyChat}; ${storyDecide})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const worker = "server/index.mjs"
+    const submitReview = { kind: "tool_use", name: "build", input: { summary: "Check the catalog." } }
+    const garden = try editorSession()
+    const planText = [
+      "## Shared plants", "### List plants", "Show all saved plants.", "### Add a plant", "Reject blank names.",
+      "### Join", "Keep each member signed in.", "### Delete my plant", "Only I can delete my entries.",
+      "### Sign out", "Forget only my session.", "### Mobile layout", "Use one column.", "```", "### Example heading", "```",
+    ].join("\n")
+    const firstChecks = [
+      { story: "List plants", method: "GET", path: "/api/plants", status: 200 },
+      { story: "Add a plant", method: "POST", path: "/api/plants", status: 201 },
+      { story: "Add a plant", method: "POST", path: "/api/plants", status: 400 },
+    ]
+    const addedChecks = [
+      { story: "Join", method: "POST", path: "/api/join", status: 201 },
+      { story: "Join", method: "GET", path: "/api/session", status: 200 },
+      { story: "Delete my plant", method: "DELETE", path: "/api/plants/:id", status: 204 },
+      { story: "Delete my plant", method: "DELETE", path: "/api/plants/:id", status: 403 },
+      { story: "Sign out", method: "POST", path: "/api/leave", status: 204 },
+    ]
+    const review = { org: garden.org, project: garden.project, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: planText, apiChecks: firstChecks } },
+      { kind: "tool_use", name: "coverage", input: { apiChecks: addedChecks.slice(0, 2), covered: ["Join", "Mobile layout"] } },
+      { kind: "tool_use", name: "coverage", input: { apiChecks: addedChecks, covered: ["Mobile layout"] } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...review, prompt: "Let members share plants and delete their own entries.", mode: "Plan" }, ids.make("IdemKey")), "plan a shared collection")
+    try garden.cells.deliverAll()
+    const proposal = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", review, ids.make("IdemKey")), "review all actions together")
+    try same([proposal.buildState.requirements, proposal.buildState.apiChecks], [planText, [...firstChecks, ...addedChecks]])
+    try same(try head(garden.repo, "thread/" + review.thread), undefined)
+    const handlers = {
+      "POST /api/leave": { access: "member", javascriptBody: "return signOut()" },
+      "POST /api/join": { access: "public", javascriptBody: `const row = await one("INSERT INTO members DEFAULT VALUES RETURNING id")
+return signIn(row.id, row)` },
+      "GET /api/session": { access: "member", javascriptBody: `return json({ id: userId })` },
+      "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name\\nFROM plants ORDER BY id"))` },
+      "POST /api/plants": { access: "member", javascriptBody: `if (!body.name?.trim()) return empty(400)
+return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id, name", body.name.trim(), userId), 201)` },
+      "DELETE /api/plants/:id": { access: "member", javascriptBody: `const removed = await run("DELETE FROM plants WHERE id = ? AND owner = ?", params.id, userId)
+return empty(removed.changes ? 204 : 403)` },
+    }
+    const initialSql = `CREATE TABLE members (id INTEGER PRIMARY KEY);
+CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL);`
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "routes", input: { handlers: { ...handlers, "GET /wrong": handlers["GET /api/plants"] } } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...handlers,
+        "GET /api/plants": { access: "public", javascriptBody: 'return json(await all("SELECT id, name\nFROM plants ORDER BY id"))' },
+      } } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: initialSql }] } },
+      { kind: "tool_use", name: "write", input: { sourceCode: `import { useEffect, useState } from "react"
+export default function App() {
+  const [plants, setPlants] = useState<{ id: number, name: string }[]>([])
+  const [name, setName] = useState("")
+  const [ready, setReady] = useState(false)
+  async function load() { setPlants(await (await fetch("/api/plants")).json()) }
+  useEffect(() => { void load() }, [])
+  return <main>
+    <button onClick={async () => setReady((await fetch("/api/join", { method: "POST" })).ok)}>Join</button>
+    <input id="plant" value={name} onChange={event => setName(event.target.value)} />
+    <button disabled={!ready || !name.trim()} onClick={async () => {
+      await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
+      await load()
+    }}>Save</button>{plants.map(plant => <p key={plant.id}>{plant.name}</p>)}
+  </main>
+}` } },
+      { kind: "tool_use", name: "write", input: { sourceCode: `import assert from "node:assert/strict"
+export default async function check(request, site) {
+  const first = request.session()
+  const second = request.session()
+  const join = { method: "POST" }
+  assert.equal((await request("/api/session")).status, 401)
+  assert.equal((await first("/api/join", join)).status, 201)
+  assert.equal((await second("/api/join", join)).status, 201)
+  const a = await first("/api/session")
+  const b = await second("/api/session")
+  assert.equal(a.status, 200)
+  assert.notEqual((await a.json()).id, (await b.json()).id)
+  const post = name => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) })
+  assert.equal((await first("/api/plants", post(" "))).status, 400)
+  const saved = await first("/api/plants", post("Rose"))
+  assert.equal(saved.status, 201)
+  const { id } = await saved.json()
+  const remove = { method: "DELETE" }
+  assert.equal((await second("/api/plants/" + id, remove)).status, 403)
+  assert.deepEqual(await (await request("/api/plants")).json(), [{ id, name: "Rose" }])
+  assert.equal((await first("/api/plants/" + id, remove)).status, 204)
+  assert.deepEqual(await (await request("/api/plants")).json(), [])
+  assert.equal((await first("/api/leave", join)).status, 204)
+  assert.equal((await first("/api/session")).status, 401)
+  assert.equal((await second("/api/session")).status, 200)
+  const page = site.page
+  await page.getByRole("button", {name:"Join"}).click()
+  await page.locator("#plant").fill("Fern")
+  await page.getByRole("button", {name:"Save"}).click()
+  await page.getByText("Fern", {exact:true}).waitFor()
+  await page.reload()
+  await page.getByText("Fern", {exact:true}).waitFor()
+  const visitor = await site.open()
+  await visitor.getByText("Fern", {exact:true}).waitFor()
+}` } },
+      submitReview,
+    )
+    try done(try garden.transport.tool("chat_answer", { ...review, approvePlan: true, answer: "Build it", expectedPlan: planText,
+      expectedChecks: [...firstChecks, ...addedChecks] }, ids.make("IdemKey")), "build the shared service")
+    try garden.cells.deliverAll()
+    const service = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", review, ids.make("IdemKey")), "check the submitted service")
+    try same([service.buildState.error, service.buildState.phase, service.buildState.apiChecks], [undefined, "checking", [...firstChecks, ...addedChecks]])
+    const serviceFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + review.thread + "&path=" + path, { headers: repoHeaders }))
+    const serviceRoutes = (try serviceFile(worker)).text
+    for (const [name, handler] of Object.entries(handlers)) try check(serviceRoutes.includes(name) && serviceRoutes.includes(handler.javascriptBody), "keep " + name)
+    const sessions = (try serviceFile("server/session.mjs")).text
+    const sessionTables = (try serviceFile("server/migrations/0000_session.sql")).text
+    const tables = (try serviceFile("server/migrations/0001_schema.sql")).text
+    try check(sessions.includes("crypto.getRandomValues"), "session storage is part of the revision")
+    try check(tables.endsWith(initialSql), "keep the complete schema")
+    try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
+    try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
+    const draft = { ...review, thread: ids.make("ThreadId") }
+    const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "api/plants", status: 200 }] }
+    const addition = { title: "Add a plant", requirements: "Reject blank names.", apiChecks: [
+      { method: "POST", path: "/api/plants", status: 201 }, { method: "POST", path: "/api/plants", status: 400 },
+    ] }
+    const deleteOwn = { title: "Delete my plant", requirements: "Keep other plants.", apiChecks: [
+      { method: "DELETE", path: "/api/plants/{id}", status: 204 }, { method: "DELETE", path: "api/plants/:id", status: 403 },
+    ] }
+    const planFor = (title: string) => ({ kind: "tool_use" as const, name: "plan", input: {
+      dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories: [listing, { ...addition, title }, deleteOwn] }],
+    } })
+    try scriptReplies(garden.endpoints.llm, planFor("list plants"), planFor("Add a plant"))
+    try done(try garden.transport.tool("chat_startThread", { ...draft, prompt: "Save and list plants together and delete only my own.", mode: "Plan" }, ids.make("IdemKey")), "draft by story")
+    try garden.cells.deliverAll()
+    const grouped = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", draft, ids.make("IdemKey")), "check the exact story links")
+    try same([grouped.buildState.requirements, grouped.buildState.apiChecks], [
+      ["## Plants", "### List plants", listing.requirements, "### Add a plant", addition.requirements, "### Delete my plant", deleteOwn.requirements].join("\n\n"),
+      [...firstChecks, ...addedChecks.filter(check => check.story === "Delete my plant")],
+    ])
+    try same(try head(garden.repo, "thread/" + draft.thread), undefined)
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "write", input: { files: [
+        { path: "src/server/index.mjs", content: "export default { async fetch(request, env) { const = 1 } }" },
+      ] } },
+      { kind: "tool_use", name: "routes", input: { handlers: { "GET /api/plants": handlers["GET /api/plants"] } } },
+    )
+    try done(try garden.transport.tool("chat_answer", { ...draft, approvePlan: true, answer: "Build it", expectedPlan: grouped.buildState.requirements,
+      expectedChecks: grouped.buildState.apiChecks }, ids.make("IdemKey")), "review the rejected server entry")
+    try garden.cells.deliverAll()
+    const denied = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", draft, ids.make("IdemKey")), "read the incomplete service")
+    try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
+    const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
+    const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),
+      "use all handlers when drafting the application schema")
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Invalid JavaScript in server/index.mjs") && prompt.includes("const = 1")),
+      "check the misplaced single Worker at its actual runtime entry")
+  }
+})
+
 it.live(`Correct a shared catalog without changing other files or weakening its checks (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const checkPath = "server/check.mjs"
@@ -1842,9 +2004,7 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     const submitReview = { kind: "tool_use", name: "build", input: { summary: "Check the catalog." } }
     const garden = try editorSession()
-    const story = "Save a plant in the shared catalog."
-    const checks = [{ method: "GET", status: 200 }, { method: "POST", status: 201 }, { method: "POST", status: 400 }]
-      .map(outcome => ({ ...outcome, path: "/api/plants", story }))
+    const catalog = "Save a plant in the shared catalog."
     const insert = "INSERT INTO plants(name) VALUES (?)"
     const schemaPath = "server/migrations/0001_schema.sql"
     const savePlant = 'await site.page.getByRole("button").click()'
@@ -1853,15 +2013,19 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
       'const saved = await site.page.request.post("/api/plants", { data, headers: { Accept: "application/json" } }); assert.equal(saved.status(), 201)'
     const expectedFetch = 'assert.equal((await request("/api/plants")).status, 200); ' +
       'const saved = await request("/api/plants", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(data) }); assert.equal(saved.status, 201)'
-    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "form", "text", "row"]) {
-      const structured = scenario === "form"
+    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "form", "claim", "text", "row"]) {
+      const claim = scenario === "claim"
+      const structured = scenario === "form" || claim
+      const story = claim ? "Save the first plant for a single planter. Do not replace it." : catalog
+      const checks = [{ method: "GET", status: 200 }, { method: "POST", status: 201 }, { method: "POST", status: 400 },
+        ...(claim ? [{ method: "POST", status: 409 }] : [])].map(outcome => ({ ...outcome, path: "/api/plants", story }))
       const inspect = scenario === "row"
       const automatic = scenario === "observe" || scenario === "unknown"
       const visitor = automatic || scenario === "visitor" || scenario === "mixed"
       const relative = scenario === "request" || scenario === "dropped"
       const address = { org: garden.org, project: garden.project, thread: ids.make("ThreadId") }
       const plants = Array.from({ length: inspect ? 7200 : 1 }, (_, index) => "Plant" + index)
-      const schema = migration + "\nINSERT INTO plants(name) VALUES " + plants.map(name => "('" + name + "')").join(",") + ";"
+      const schema = claim ? migration : migration + "\nINSERT INTO plants(name) VALUES " + plants.map(name => "('" + name + "')").join(",") + ";"
       const source = `const known = new Set(${JSON.stringify(plants)})
 export default { async fetch(request, env) {
   if (request.method === "GET") return Response.json((await env.DB.prepare("SELECT name FROM plants").all()).results)
@@ -1888,8 +2052,14 @@ export default { async fetch(request, env) {
         .replace('case "/api/plants"', 'case "POST /api/plants"').replace('case "/api/plants"', 'case "GET /api/plants"')
         : scenario === "visitor"
         ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
+        : claim ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
+          .replace('  if (request.method === "GET")', '  switch (new URL(request.url).pathname) {\n    case "/api/plants": { break\n    } default: return new Response(null, {status:404})\n  }\n  if (request.method === "GET")')
+          .replace("!name || known.has(name)", 'typeof name !== "string" || !name.trim()')
+          .replace(insert, "INSERT INTO plants(id,name) VALUES (1, ?) ON CONFLICT(id) DO NOTHING")
+          .replace("return Response.json(plant,", "if (!plant) return new Response(null, { status: 409 })\n  return Response.json(plant,")
         : structured ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
           .replace("!name ||", 'typeof name !== "string" || !name.trim() ||') : savedRow
+      const incomplete = claim ? returningRow.replace("} default:", "default:").replace("if (!plant)", "if (plant)") : returningRow.slice(0, -1)
       const checkSource = automatic
         ? `export default async function check(request, site) {
   const submit = async () => {
@@ -1914,7 +2084,7 @@ export default { async fetch(request, env) {
       try scriptReplies(garden.endpoints.llm,
         { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: story, apiChecks: checks } },
         ...(structured ? [{
-          kind: "tool_use", name: "write", input: { sourceCode: returningRow.slice(0, -1), initialSql: null },
+          kind: "tool_use", name: "write", input: { sourceCode: incomplete, initialSql: claim ? schema : null },
         }] : []),
         ...(scenario === "observe" ? [{
           kind: "tool_use", name: "write", input: { files: [
@@ -1935,8 +2105,8 @@ export default { async fetch(request, env) {
           ] },
         }] : []),
         { kind: "tool_use", name: "write", input: { files: [
-          { path: worker, content: scenario === "observe" ? routeSource : structured ? returningRow.slice(0, -1) : visitor || relative ? returningRow : source },
-          ...(scenario === "request" || structured ? [] : [{ path: schemaPath, content: schema }]),
+          { path: worker, content: scenario === "observe" ? routeSource : structured ? incomplete : visitor || relative ? returningRow : source },
+          ...(scenario === "request" || (structured && !claim) ? [] : [{ path: schemaPath, content: schema }]),
           { path: "src/App.tsx", content: structured ? `import { useEffect, useState } from "react"
 export default function App() {
   const [plants, setPlants] = useState<{name:string}[]>([])
@@ -1952,12 +2122,12 @@ export default function App() {
           ...(structured ? [] : [{ path: checkPath, content: checkSource }]),
         ] } },
         ...(structured ? [
-          { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
+          ...(claim ? [] : [{ kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } }]),
           { kind: "tool_use", name: "exercise", input: {
-            selector: "#name", button: "button", field: "name", display: "name", order: "oldest",
+            selector: "#name", field: "name", display: "name", ...(claim ? { button: "Save" } : { button: "button", order: "oldest" }),
             first: 'Fern "Lady"', second: "Water Lily",
           } },
-          { kind: "tool_use", name: "build", input: { summary: "Close the Worker export.", edits: [1] } },
+          { kind: "tool_use", name: "build", input: { summary: claim ? "Close the API case." : "Close the Worker export.", edits: [1] } },
         ] : []),
         ...(scenario === "request" ? [
           { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
@@ -1965,7 +2135,11 @@ export default function App() {
         ...(scenario === "observe" ? [
           { kind: "tool_use", name: "build", input: { summary: "Dispatch both methods.", edits: [1] } },
         ] : []),
-        structured ? { kind: "tool_use", name: "build", input: { summary: "Rechecked the whole form.", edits: null } } : submitReview,
+        ...(claim ? [
+          submitReview,
+          { kind: "tool_use", name: "write", input: { files: [], edits: [{ path: worker, before: "if (plant)", after: "if (!plant)" }] } },
+        ] : []),
+        structured ? { kind: "tool_use", name: "build", input: { summary: claim ? "Tests confirm concurrent submissions work as expected." : "Rechecked the whole form.", edits: null } } : submitReview,
         ...(relative ? [
           { kind: "tool_use", name: "write", input: { files: [], edits: [
             { path: checkPath, before: assertion, after: scenario === "request" ? expectedFetch : 'await request("/api/plants")' },
@@ -2003,7 +2177,16 @@ export default function App() {
         try same(saved.text, returningRow)
         if (structured) {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
-          try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
+          if (claim) {
+            try check(state.messages.some(turn => turn.text === "I prepared the changes for checks.") &&
+              !state.messages.some(turn => turn.text.includes("Tests confirm")), "save the repair without promising a result before checking it")
+            try check(checked.text.includes('getByRole("button", { name: "Save", exact: true })') &&
+              checked.text.includes("await Promise.all(pages.map(submit))") && checked.text.includes("await site.open()") &&
+              checked.text.includes("sort(), [201, 409]") && checked.text.includes("response.status, 400") &&
+              checked.text.includes("later.status, 409") && checked.text.includes("await records(), before") &&
+              checked.text.includes("await page.reload()") && checked.text.includes("await visible(page)"),
+              "race two visitors and verify the winner after a later conflict")
+          } else try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
             checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&
             checked.text.includes("await records(), before") && checked.text.includes("assert.equal(lists.length, 1)") &&
             checked.text.includes("response.status(), 201") &&
@@ -2027,6 +2210,9 @@ export default function App() {
     const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
     try check(schemas.length === 2 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
       "finish the missing database schema before reviewing a new application")
+    const conflicts = prompts.messages.filter(({ prompt }) => prompt.includes("the next condition rejects it"))
+    try check(conflicts.length === 1 && conflicts[0].prompt.includes("if (plant)") && conflicts[0].prompt.includes("ON CONFLICT(id)"),
+      "review a returned row that reports a conflict before submitting the claim")
     const routes = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated route in server/index.mjs"))
     try check(routes.length === 1 && routes[0]?.prompt.includes("at lines 3 and 4") && routes[0]?.prompt.includes("write.sourceCode") &&
       routes[0]?.prompt.includes("request.method === method"), "review handlers that compete for the same switch label")
@@ -2057,6 +2243,13 @@ it.live(`Edit an imported application across packages without replacing the fron
       cd "$work"
       git init -q -b main
       mkdir -p apps/app/src/worker packages/feed/src packages/feed/test packages/feed/gen server migrations
+      mkdir -p spec/product spec/frontend spec/gen packages/feed/spec apps/app/spec
+      printf '%s' 'The latest replies are bounded by maximumReplies.' > spec/product/prd.md
+      printf '%s' 'Story: See recent conversation' > spec/frontend/replyList.md
+      printf '%s' 'pure def visibleLimit = 25' > apps/app/spec/limits.qnt
+      printf '%s' 'lemma PageFits() {}' > packages/feed/spec/limits.proof.dfy
+      printf '%s' 'maximumReplies private generated details' > spec/gen/limits.md
+      ln -s ../../outside spec/product/private.md
       printf '%s' 'export const maximum = 30' > packages/feed/gen/limits.ts
       printf '%s' '${baseline}' > ${coveragePath}
       printf '%s' 'export const fits = (size: number) => size < 30' > packages/feed/src/page.ts
@@ -2088,7 +2281,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
       { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
-      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: null } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs", "spec/frontend/replyList.md", "apps/app/spec/limits.qnt", "packages/feed/spec/limits.proof.dfy"], match: null } },
       { kind: "tool_use", name: "build", input: { server: true, listing: null, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
         { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
@@ -2107,6 +2300,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read(path)).text, "export const maximumReplies = 25")
     try same((try read("migrations/0001_replies.sql")).text, "CREATE TABLE replies (id INTEGER PRIMARY KEY);")
     try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
+    try same((try read("spec/product/prd.md")).text, "The latest replies are bounded by maximumReplies.")
     try same((try read("package.json")).text, '{"name":"community","private":true}')
     try same((try read("apps/app/index.html")).text, '<title>Community</title><script src="/custom.js"></script>')
     try same((try read("apps/app/src/link159.ts")).text, 'export const topic159 = "159"')
@@ -2242,6 +2436,13 @@ it.live(`Edit an imported application across packages without replacing the fron
     const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
+    try check(history.messages[1].prompt.includes("The latest replies are bounded by maximumReplies.") &&
+      history.messages[1].prompt.includes("export const maximumReplies = 10"), "search the imported PRD alongside source by literal text")
+    try check(history.messages[3].prompt.includes("Story: See recent conversation") &&
+      history.messages[3].prompt.includes("pure def visibleLimit = 25") && history.messages[3].prompt.includes("lemma PageFits()"),
+      "inspect stories, models and proofs by path across packages")
+    try check(history.messages.every(message => !message.prompt.includes("spec/product/private.md") && !message.prompt.includes("spec/gen/limits.md")),
+      "omit symlinks and generated references from both paths and content")
     try check(history.messages.some(message => message.prompt.includes("Retry inspect with up to 12 relative paths") &&
       !message.prompt.includes("check".repeat(21))), "reject an invalid query and ask for one corrected read")
     const excerpt = history.messages.find(message => message.prompt.includes("Read-only test excerpt"))?.prompt ?? ""
@@ -2314,6 +2515,30 @@ it.live(`Edit an imported application across packages without replacing the fron
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
     try check(location.includes(JSON.stringify({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
+    const refresh = "const refresh = async () => { await fetch('/api/messages') };"
+    const save = "  const save = async () => { await fetch('/api/messages', { method: 'POST' }); await refresh() }"
+    const mount = "  useEffect(() => {"
+    const withRefresh = (lines: readonly string[]) => [
+      'import { useEffect } from "react"', "export function Messages() {", ...lines, "    refresh()", "  }, [])", save,
+      "  return <button onClick={save}>Save</button>", "}",
+    ].join("\n")
+    const panel = "apps/app/src/Messages.tsx"
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Refresh messages after posting.", files: [{ path: panel, content: withRefresh([mount, "    " + refresh]) }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Refresh the list after posting." }, ids.make("IdemKey")), "Add a message panel")
+    try cells.deliverAll()
+    const added = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the new panel")
+    const panelKey = added.buildState.runKey as InstanceKey
+    const scope = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: panelKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([panel]), code: "TS2552", line: 7, column: save.indexOf("refresh") + 1 },
+    }, 52)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Share the loader across both reads.", edits: [1] } })
+    try runtime.command({ kind: "signal", signal: { ...scope, cause: { cell: from, area: "checks", key: panelKey, seq: 52 } } })
+    try cells.deliverAll()
+    try same((try read(panel)).text, withRefresh(["  " + refresh, "", mount]))
+    try same((try tip(repo, branch))?.parents, [added.buildState.sha])
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'
@@ -2513,9 +2738,10 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }], unexpected: true }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
+      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "spec/product/prd.md", content: "Changed requirements" }] }) },
     ]
     try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
-    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write"]) {
+    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write", "requirements write"]) {
       try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
       const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
       try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])

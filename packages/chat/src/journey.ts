@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerDirectCases, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -204,27 +204,87 @@ function databaseStatement(node: Expression | undefined) {
 /** @throws {never} */
 export function draftWorker(path: string, source: string) {
   try {
-    return { program: parse(source, moduleOptions), close: false }
+    return { program: parse(source, moduleOptions), close: undefined }
   } catch (error) {
     if (!(error instanceof SyntaxError)) return
+    const at = "pos" in error && typeof error.pos === "number" ? error.pos : -1
     try {
+      if (at > 0 && /^(?:case\b|default\s*:)/.test(source.slice(at))) {
+        const program = parse(source.slice(0, at) + "}" + source.slice(at), moduleOptions)
+        for (const node of syntaxNodes(program)) {
+          if (node.type !== "SwitchStatement") continue
+          const index = node.cases.findIndex(label => label.start === at + 1)
+          if (index < 1) continue
+          const previous = node.cases[index - 1]
+          const label = previous.test
+          const block = previous.consequent.at(-1)
+          const api = label?.type === "Literal" && typeof label.value === "string" && /^\/api(?:\/|$)/.test(label.value)
+          if (block?.type === "BlockStatement" && offerCaseClosure(path, at, node.cases[index].start, block.end, api)) {
+            return { program, close: at }
+          }
+        }
+        return
+      }
       const program = parse(source + "}", moduleOptions)
       const last = program.body.at(-1)
       const entry = last?.type === "ExportDefaultDeclaration" && last.declaration
       const closes = !!entry && entry.type === "ObjectExpression" && entry.end === source.length + 1 &&
         entry.properties.some(field => field.type === "Property" && !field.computed && field.key.type === "Identifier" &&
           field.key.name === "fetch" && field.value.type === "FunctionExpression")
-      if (offerWorkerEnd(path, true, closes)) return { program, close: true }
+      if (offerWorkerEnd(path, true, closes)) return { program, close: source.length }
     } catch {
       return undefined
     }
   }
 }
 
+const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
+  : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+
+function returnedInsert(statement: Statement) {
+  if (statement.type !== "VariableDeclaration" || statement.declarations.length !== 1) return
+  const { id, init } = statement.declarations[0]
+  if (id.type !== "Identifier" || init?.type !== "AwaitExpression") return
+  const query = receiver(init.argument, "first")
+  const prepared = receiver(query, "bind") ?? query
+  if (prepared?.type !== "CallExpression" || !databaseStatement(prepared)) return
+  const sql = literalSql(prepared.arguments[0])
+  if (sql && /^\s*insert\s+into\s+\w+\s*\([\w,\s]{1,384}\)\s+values\s*\([^();]{1,1536}\)\s+on\s+conflict\s*(?:\([\w,\s]+\)\s*)?do\s+nothing\s+returning\s+/i.test(sql)) return id.name
+}
+
+function rejectsRow(statement: Statement, name: string) {
+  if (statement.type !== "IfStatement" || statement.test.type !== "Identifier" || statement.test.name !== name) return false
+  const branch = statement.consequent
+  const outcome = branch.type === "BlockStatement" && branch.body.length === 1 ? branch.body[0] : branch
+  const value = outcome.type === "ReturnStatement" ? outcome.argument : undefined
+  if (value?.type !== "CallExpression" && value?.type !== "NewExpression") return false
+  const target = value.type === "NewExpression" ? value.callee : receiver(value, "json")
+  const options = value.arguments[1]
+  if (target?.type !== "Identifier" || target.name !== "Response" || options?.type !== "ObjectExpression") return false
+  const status = fields(options)?.get("status")
+  return status?.type === "Literal" && status.value === 409
+}
+
+/** @throws {never} */
+export function invertedConflict(path: string, source: string, planned: boolean, correcting: boolean) {
+  if (!planned || !/\bon\s+conflict\b/i.test(source)) return
+  const worker = draftWorker(path, source)
+  if (!worker || worker.close !== undefined) return
+  for (const node of syntaxNodes(worker.program)) {
+    if (node.type !== "BlockStatement") continue
+    for (let i = 1; i < node.body.length; i++) {
+      const name = returnedInsert(node.body[i - 1])
+      const branch = node.body[i]
+      if (revisitInsertedRow(path, planned, !!name, !!name && rejectsRow(branch, name), correcting)) {
+        return "The insert returns a saved row and the next condition rejects it. See " + path + " at line " +
+          source.slice(0, branch.start).split("\n").length + ". Returned row variable (data): " + JSON.stringify(name)
+      }
+    }
+  }
+}
+
 /** @throws {never} */
 export function writesTable(source: string) {
-  const sql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
-    : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
   const mutation = (value?: string | null) =>
     !!value && /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+\S/i.test(value)
   try {
@@ -234,12 +294,12 @@ export function writesTable(source: string) {
     for (const node of syntaxNodes(worker.program)) {
       if (node.type === "VariableDeclaration" && node.kind === "const") {
         for (const { id, init } of node.declarations) {
-          if (id.type === "Identifier") constants.set(id.name, mutation(sql(init)))
+          if (id.type === "Identifier") constants.set(id.name, mutation(literalSql(init)))
         }
       }
       if (node.type !== "CallExpression" || !databaseStatement(node)) continue
       const query = node.arguments[0]
-      if (query?.type === "Identifier" ? constants.get(query.name) : mutation(sql(query))) return true
+      if (query?.type === "Identifier" ? constants.get(query.name) : mutation(literalSql(query))) return true
     }
   } catch {
     return false
@@ -438,6 +498,44 @@ export function observeInput(source: string, choice: number, reviewingVisitor: b
   const value = JSON.stringify(visit.inputs[choice - 1])
   const check = "\n  const otherVisitor = await site.open()\n  await otherVisitor.getByText(" + value + ", { exact: true }).first().waitFor()\n"
   return source.slice(0, visit.end) + check + source.slice(visit.end)
+}
+
+/** @throws {never} */
+export function sharedLoader(path: string, source: string, focus: { code: string; line: number; column: number }) {
+  const { code, line, column } = focus
+  if (code !== "TS2304" && code !== "TS2552") return
+  const rows = source.split("\n")
+  if (!rows[line - 1] || column < 1 || column > rows[line - 1].length) return
+  const offset = rows.slice(0, line - 1).reduce((at, row) => at + row.length + 1, column - 1)
+  const start = [...source.slice(0, offset).matchAll(/^([ \t]*)(?:React\.)?useEffect\s*\(/gm)].at(-1)
+  if (!start) return
+  const end = source.indexOf("\n" + start[1] + "return", offset)
+  if (end < 0 || end - start.index > 32000) return
+  const part = source.slice(start.index, end)
+  try {
+    const program = parse(part, moduleOptions)
+    const first = program.body[0]
+    if (first?.type !== "ExpressionStatement" || first.expression.type !== "CallExpression") return
+    const [effect, deps] = first.expression.arguments
+    if (effect?.type !== "ArrowFunctionExpression" || effect.body.type !== "BlockStatement" || deps?.type !== "ArrayExpression") return
+    const [declaration, initial] = effect.body.body
+    if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const" || declaration.declarations.length !== 1 ||
+      initial?.type !== "ExpressionStatement") return
+    const { init, id } = declaration.declarations[0]
+    const call = initial.expression.type === "UnaryExpression" && initial.expression.operator === "void" ? initial.expression.argument : initial.expression
+    if (id.type !== "Identifier" || init?.type !== "ArrowFunctionExpression" || !init.async || init.params.length ||
+      call.type !== "CallExpression" || call.callee.type !== "Identifier" || call.callee.name !== id.name || call.arguments.length) return
+    const same = syntaxNodes(program).some(node => node.type === "CallExpression" && !node.arguments.length &&
+      node.callee.type === "Identifier" && node.callee.name === id.name && node.start > first.end && start.index + node.callee.start === offset)
+    const before = part.slice(first.start, declaration.end)
+    if (before.length > 4096 || source.indexOf(before) !== source.lastIndexOf(before)) return
+    const after = part.slice(declaration.start, declaration.end) + "\n\n" + start[1] + part.slice(first.start, declaration.start).trimEnd()
+    const changed = parse(part.slice(0, first.start) + after + part.slice(declaration.end), moduleOptions)
+    const isolated = !deps.elements.length && !effect.params.length && !effect.async && effect.body.body.length === 2 && first.expression.arguments.length === 2
+    if (offerSharedLoader(code, /\.[jt]sx$/.test(path), same, isolated, changed.body.length === program.body.length + 1)) return [{ path, before, after }]
+  } catch {
+    return undefined
+  }
 }
 
 /** @throws {never} */

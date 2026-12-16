@@ -846,6 +846,9 @@ importers:
       '@vc/twins':
         specifier: workspace:*
         version: link:../twins
+      miniflare:
+        specifier: 5.20261113.0-beta
+        version: 5.20261113.0-beta(@types/node@26.6.11)
       vibelang:
         specifier: 'catalog:'
         version: 0.0.13(@babel/core@7.29.17)(effect@4.1.1)(typescript@6.0.3)
