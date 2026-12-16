@@ -10,7 +10,7 @@ import { nativeWorkflow } from "@vc/builds";
 import { applicationVerificationSource, checksWorkflow } from "@vc/checks";
 import type { DispatchNamespaceBinding } from "@vc/dispatch";
 import { deleteDispatchWorker, uploadDispatchWorker, type DispatchConfig } from "@vc/hosting";
-import { ApiChecks, describeProbe, ServerProbe, type CompilerFinding } from "@vc/kit";
+import { ApiChecks, AppResources, describeProbe, ServerProbe, type CompilerFinding } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -411,7 +411,7 @@ export function checkBrowserControls(prepare: string, pack: Pack) {
 }
 
 export function checkBrowserFailures(prepare: string, pack: Pack) {
-  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+  return withWorkspace(prepare, pack, ({ failed, requirements, cwd, dist, env }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
@@ -489,6 +489,56 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
+    rmSync(join(dist, "_worker.js"));
+    rmSync(join(dist, "notify.js"));
+    writeFileSync(requirements, JSON.stringify({ requirements: "Download my original", apiChecks: [
+      { story: "Save", method: "PUT", path: "/api/file", status: 204 },
+      { story: "Download", method: "GET", path: "/api/file", status: 200 },
+    ] }));
+    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ sessionCookie: "__Host-files", buckets: ["UPLOADS"] }));
+    writeFileSync(join(cwd, "server/index.mjs"), `export default { async fetch(request, { UPLOADS }) {
+      if (request.method === "PUT" && request.headers.get("if-match") === '"app-view-out"') {
+        await UPLOADS.put("original", await request.arrayBuffer())
+        return new Response(null, { status: 204, headers: { "Set-Cookie": "__Host-files=active; Secure; HttpOnly; Path=/" } })
+      }
+      if (request.headers.get("cookie") !== "__Host-files=active") return new Response(null, { status: 401 })
+      const body = new URL(request.url).search
+        ? new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(2048)) } })
+        : (await UPLOADS.get("original")).body
+      return new Response(body, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment" } })
+    } }`);
+    const exercise = (last: string) => `import assert from "node:assert/strict"
+      export default async (request, { page }) => {
+        await page.evaluate(async () => {
+          await fetch("/api/file", { method: "PUT", headers: { "if-match": '"app-view-out"' }, body: new Uint8Array([0, 42, 255]) })
+          const saved = await (await fetch("/api/file")).blob()
+          const changed = new Blob([new Uint8Array([0, 43, 255])])
+          for (const [id, href] of [["saved", URL.createObjectURL(saved)], ["changed", URL.createObjectURL(changed)], ["pending", "/api/file?pending"]]) {
+            const link = document.createElement("a")
+            Object.assign(link, { id, href, download: "original.bin", textContent: id })
+            document.body.append(link)
+          }
+        })
+        async function save(id) {
+          const event = page.waitForEvent("download")
+          await page.locator("#" + id).click()
+          return event
+        }
+        const chunks = []
+        for await (const part of await (await save("saved")).createReadStream()) chunks.push(part)
+        assert.deepEqual(Buffer.concat(chunks), Buffer.from([0, 42, 255]))
+        ${last}
+      }`;
+    writeFileSync(join(cwd, "server/check.mjs"), exercise('await (await save("saved")).path()'));
+    execFileSync("sh", ["-ec", pack("downloads.bin", import.meta.dirname)], { cwd, env });
+    const artifact = readFileSync(join(cwd, "downloads.bin"));
+    const manifest = Schema.fromJsonString(Schema.Struct({ server: AppResources }));
+    const { server } = Schema.decodeUnknownSync(manifest)(artifact.toString("utf8", 4, 4 + artifact.readUInt32BE(0)));
+    assert.equal(server.downloads, true);
+    assert.ok(server.checkedApi);
+    for (const last of ['await (await save("changed")).path()', 'await (await save("pending")).cancel()']) {
+      assert.match(failed(exercise(last)), /Every download must match a complete attachment for that visitor/);
+    }
   });
 }
 

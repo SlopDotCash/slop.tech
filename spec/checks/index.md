@@ -293,11 +293,14 @@ from the other session. Tell the agent which interaction is missing.
 When a member app offers private file downloads, exercise an upload
 and download in the running browser. Compare the saved bytes to the
 original. Allow a browser check to try a download only for a session
-app with object storage and a planned successful API read. A completed
-journey can record download support for this exact build when the same
-browser received an approved binary attachment with its app cookie
-and initiated a download. Keep the result with the checked API for this
-revision. Never infer download support from a declaration in the source,
+app with object storage and a planned successful API read. Every observed
+download must finish and match the bytes of an approved binary attachment
+received with that browser's app cookie. Fail the journey on any mismatch,
+interrupted transfer or download that cannot be verified, even after a
+successful download. Verify up to 16 downloads per journey and fail if
+that limit is exceeded. Record support for this exact build only after
+at least one verified download. Keep the result with the checked API for
+this revision. Never infer download support from a declaration in the source,
 a different visitor's request or a server-only probe.
 Tell the agent when the browser never read the saved change. Distinguish
 waiting too long from a single browser action matching several elements.

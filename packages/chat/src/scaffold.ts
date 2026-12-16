@@ -338,7 +338,7 @@ function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined
   if (stories.some(item => !item.apiChecks && (vocabulary !== "entries" || !item.services?.length))) return
   if (!servicePlanFits(vocabulary, draft.dataFlow === "sharedChanges", stories.flatMap(item => item.services ?? []))) {
     if (!vocabulary) return
-    if (vocabulary === "entries") return { kind: "format", diagnostic: "Use sharedChanges with joinAndResume, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark. For other behavior give custom apiChecks." }
+    if (vocabulary === "entries") return { kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark. For other behavior give custom apiChecks." }
     return { kind: "format", diagnostic: "Check the service choices. Any service needs dataFlow sharedChanges. A personal file needs both saveMyFile and readMyFile. Include deleteMyFile only if requested. Use empty services for a device-only app." }
   }
   const titles = new Set(stories.map(item => cleanStoryTitle(item.title).toLowerCase()))
