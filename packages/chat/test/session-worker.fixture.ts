@@ -2,14 +2,16 @@
 import { assert } from "vitest"
 import { Miniflare, Response as WorkerResponse, convertV4MiniflareOptions } from "miniflare"
 
-function sessionWorker(entry: string, sessions: string, groups: readonly string[] = []) {
+function sessionWorker(entry: string, sessions: string, groups: readonly string[] = [], personal?: string) {
   return new Miniflare(convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", logRequests: false, compatibilityDate: "2026-01-01",
     modules: [
       { type: "ESModule", path: "server/index.mjs", contents: entry },
       { type: "ESModule", path: "server/session.mjs", contents: sessions },
+      ...(personal ? [{ type: "ESModule" as const, path: "server/personal.mjs", contents: personal }] : []),
       ...groups.map((contents, i) => ({ type: "ESModule" as const, path: "server/routes/group-" + (i + 1) + ".mjs", contents })),
     ],
+    ...(personal ? { r2Buckets: ["UPLOADS"] } : {}),
     d1Databases: ["DB"], outboundService: () => new WorkerResponse(null, { status: 403 }),
   }))
 }
@@ -57,8 +59,8 @@ export async function verifyWorkflow(entry: string, sessions: string, migration:
   }
 }
 
-export async function verifySessionWorker(entry: string, sessions: string, migration: string, groups: readonly string[] = []) {
-  const worker = sessionWorker(entry, sessions, groups)
+export async function verifySessionWorker(entry: string, sessions: string, migration: string, groups: readonly string[] = [], personal?: string) {
+  const worker = sessionWorker(entry, sessions, groups, personal)
   try {
     const db = await worker.getD1Database("DB")
     for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
@@ -109,7 +111,43 @@ export async function verifySessionWorker(entry: string, sessions: string, migra
       await send("PUT", "plants/1/complete", 403, third)
       await send("PUT", "plants/1/complete", 200, first)
       assert.deepEqual(await db.prepare("SELECT owner, volunteer, done FROM plants WHERE id=1").first(), { owner: 1, volunteer, done: 1 })
+      if (personal) {
+        const upload = (cookie: string, body: Uint8Array<ArrayBuffer>, slot = "1") =>
+          worker.dispatchFetch("https://catalog.invalid/api/drawings/" + slot + "?userId=1", {
+            method: "PUT", headers: { cookie, "Content-Type": "text/html", "X-User-ID": "1" }, body,
+          })
+        const read = async (cookie: string, data: number[], slot = "1") => {
+          const response = await send("GET", "drawings/" + slot, 200, cookie)
+          assert.equal(response.headers.get("content-type"), "application/octet-stream")
+          assert.equal(response.headers.get("content-disposition"), "attachment")
+          assert.equal(response.headers.get("x-content-type-options"), "nosniff")
+          assert.equal(response.headers.get("cache-control"), "private, no-store")
+          assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], data)
+        }
+        const bytes = new Uint8Array([0, 255, 195, 10, 13, 128])
+        await send("GET", "drawings/1", 401)
+        assert.equal((await upload("", bytes)).status, 401)
+        assert.equal((await upload(first, bytes)).status, 204)
+        await send("GET", "drawings/1", 404, other)
+        await send("DELETE", "drawings/1", 404, other)
+        assert.equal((await upload(other, new Uint8Array([1]))).status, 204)
+        assert.equal((await upload(first, new Uint8Array([2]), "2")).status, 204)
+        assert.equal((await upload(first, new Uint8Array())).status, 400)
+        assert.equal((await upload(first, new Uint8Array(8 * 1024 * 1024 + 1))).status, 413)
+        await read(first, [...bytes], "%31")
+        const bucket = await worker.getR2Bucket("UPLOADS")
+        const { objects } = await bucket.list()
+        assert.lengthOf(objects, 3)
+        for (const object of objects) assert.match(object.key, /^[a-f0-9]{64}$/)
+        assert.equal((await upload(first, new Uint8Array([3]))).status, 204)
+        await read(first, [3])
+        await send("DELETE", "drawings/1", 204, first)
+        await send("GET", "drawings/1", 404, first)
+        await read(first, [2], "2")
+        await read(other, [1])
+      }
       await send("POST", "leave", 204, third)
+      if (personal) await send("GET", "drawings/1", 401, third)
     }
     await send("DELETE", "plants/1", 403, other)
     assert.deepEqual(await (await send("GET", "plants", 200, other)).json(), [plant])
@@ -130,6 +168,7 @@ export async function verifySessionWorker(entry: string, sessions: string, migra
     await send("GET", "session", 200, other)
     await db.prepare("UPDATE _app_sessions SET expires = unixepoch()").run()
     await send("GET", "session", 401, other)
+    if (personal) await send("GET", "drawings/1", 401, other)
   } finally {
     await worker.dispose()
   }

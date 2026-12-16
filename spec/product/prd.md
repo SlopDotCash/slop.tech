@@ -676,6 +676,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
+  For a personal file, verify that a second member cannot see or replace
+  it, including when they choose the same filename. Confirm that the
+  correct bytes are still there after a rejected update. Check sign-out,
+  removal and the actual download before offering the preview.
 - Builds exercise database setup and the project's API before preview.
   After upload, a backend preview must serve this revision's page.
   Where the journey established a signed-out API read on a clean database,

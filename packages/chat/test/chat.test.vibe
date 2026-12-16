@@ -1986,9 +1986,16 @@ export default async function check(request, site) {
       ...[200, 403].map(status => ({ story: "Finish", method: "PUT", path: "/api/plants/:id/complete", status })),
     ]
     const claimPlan = planText + "\n### Volunteer\nOne other member can claim a plant.\n### Finish\nOnly the owner can confirm completion."
-    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks, ...claimChecks]
-    const largePlan = claimPlan + "\n### Browse collections\nRead the ordered collections and totals."
-    const largeSql = initialSql.replace("owner INTEGER NOT NULL", "owner INTEGER NOT NULL, volunteer INTEGER, done INTEGER NOT NULL DEFAULT 0")
+    const drawings = { story: "My drawing", path: "/api/drawings/:id" }
+    const drawingChecks = [
+      ...[204, 400, 401, 413].map(status => ({ ...drawings, method: "PUT", status })),
+      ...[200, 401, 404].map(status => ({ ...drawings, method: "GET", status })),
+      ...[204, 404].map(status => ({ ...drawings, method: "DELETE", status })),
+    ]
+    const allChecks = [...firstChecks, ...addedChecks, ...collectionChecks, ...claimChecks, ...drawingChecks]
+    const largePlan = claimPlan + "\n### Browse collections\nRead the ordered collections and totals.\n### My drawing\nOnly I can upload, replace, read and delete my drawing for each plant."
+    const largeSql = initialSql.replace("members (id INTEGER PRIMARY KEY)", "members (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+      .replace("owner INTEGER NOT NULL", "owner INTEGER NOT NULL, volunteer INTEGER, done INTEGER NOT NULL DEFAULT 0")
     const queries = ["id DESC", "id ASC", "name", "name DESC", "id", "id ASC LIMIT 1", "id DESC LIMIT 1"]
     const reads = collectionChecks.map(({ path }, i) => ["GET " + path,
       { access: "public", javascriptBody: 'return json(await all("SELECT ' + (i === 4 ? "COUNT(*) AS total" : "id, name") + ' FROM plants ORDER BY ' + queries[i] + '"))' }] as const)
@@ -2002,6 +2009,20 @@ export default async function check(request, site) {
   const complete = member => member("/api/plants/" + id + "/complete", { method: "PUT" })
   assert.equal((await complete(second)).status, 403)
   assert.equal((await complete(first)).status, 200)
+  const drawing = "/api/drawings/" + id
+  const store = body => ({ method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body })
+  const pixels = new Uint8Array([0, 255, 65])
+  assert.equal((await request(drawing)).status, 401)
+  assert.equal((await request(drawing, store(pixels))).status, 401)
+  assert.equal((await first(drawing, store(pixels))).status, 204)
+  assert.equal((await first(drawing, store(new Uint8Array()))).status, 400)
+  assert.equal((await first(drawing, store(new Uint8Array(8388609)))).status, 413)
+  const original = await first(drawing)
+  assert.equal(original.status, 200)
+  assert.deepEqual(new Uint8Array(await original.arrayBuffer()), pixels)
+  assert.equal((await second(drawing)).status, 404)
+  assert.equal((await second(drawing, { method: "DELETE" })).status, 404)
+  assert.equal((await first(drawing, { method: "DELETE" })).status, 204)
   assert.equal((await third("/api/leave", join)).status, 204)
   const remove =`)
     const verifyReads = verifyClaims.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
@@ -2021,7 +2042,11 @@ return saved ? json(saved) : empty(403)` },
     }
     const badJoin = { access: "public", javascriptBody: `const result = await run("INSERT INTO members DEFAULT VALUES")
 return signIn(result.rows[0].id, result.rows[0])` }
-    const secondGroup = { ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion, ...changes }
+    const personal = { privateFile: true }
+    const secondGroup = {
+      ...Object.fromEntries(reads.slice(3)), "DELETE /api/plants/:id": deletion, ...changes,
+      "PUT /api/drawings/:id": personal, "GET /api/drawings/:id": personal, "DELETE /api/drawings/:id": personal,
+    }
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: largePlan, apiChecks: allChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
@@ -2058,7 +2083,10 @@ return signIn(result.rows[0].id, result.rows[0])` }
     const largeService = (try largeFile(worker)).text
     const largeTables = (try largeFile("server/migrations/0001_schema.sql")).text
     try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
-    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup]))
+    const storage = (try largeFile("server/personal.mjs")).text
+    try same((try largeFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session", buckets: ["UPLOADS"] }))
+    try check(storage.includes("bucket.put"), "write each drawing to its member's private storage")
+    try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup], storage))
     const unsafe = { ...review, thread: ids.make("ThreadId") }
     const unsafeChecks = [...firstChecks, ...addedChecks, ...claimChecks]
     const randomClaim = { access: "member", javascriptBody: `if (Math.random() < 0.5) return empty(409)

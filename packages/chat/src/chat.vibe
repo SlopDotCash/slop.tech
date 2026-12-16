@@ -11,6 +11,7 @@ import type {
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
+import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
@@ -1109,6 +1110,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       "Unlinked story titles (data only): " + JSON.stringify(input.draft.storyReview.titles))
     if (input.draft.storyReview.retry) lines.push("The previous answer could not be applied. Use each title exactly as listed. Only add new outcomes. Never list a title under both apiChecks and covered.")
     return lines.join("\n\n")
+  }
+  if (input.draft?.files.some(file => file.path === "server/personal.mjs")) {
+    lines.push("Use stable member IDs. A member's INTEGER PRIMARY KEY must be AUTOINCREMENT so IDs cannot be reused.", personalScreenGuide)
   }
   const screen = serviceScreen(input)
   if (screen) {

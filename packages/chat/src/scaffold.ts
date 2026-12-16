@@ -3,6 +3,7 @@ import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, 
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
+import { personalGuide } from "./personal-files.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
 import { canDescribeWorkflow, workflowTool, workflowFiles, workflowGuide } from "./workflow.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
@@ -832,7 +833,7 @@ export const serverCheckGuide = [
 
 /** @throws {never} */
 export function chatSystemPrompt({ mode, phase, committed, part, repair, choices, allShown, correction, form, storyReview, byStory, routes, serviceScreen }: CoordinatorContext): string {
-  if (routes) return (canDescribeWorkflow(routes) ? workflowGuide + "\n" : "") + (routes.index
+  if (routes) return (routes.personal?.size ? personalGuide + "\n" : "") + (canDescribeWorkflow(routes) ? workflowGuide + "\n" : "") + (routes.index
     ? routesGuide + " This is the next part of the same service. Use routes only for the keys in this group. Match the staged tables and fields. Do not repeat earlier handlers. Use inspect only when necessary."
     : routesGuide) + (routes.routes.some(route => route.conflict && /^(?:PATCH|PUT) /.test(route.name))
     ? " A competing change needs an atomic database update. Keep the creator and the person taking an action in separate columns. Use one('UPDATE ... SET ... WHERE id = ? AND status = ? RETURNING ...', ...) and return 409 if no row changed. A read followed by a blind update is unsafe. Never choose an actor by chance. Include the IDs, status and actual participants in public reads. Enforce ownership on the server."

@@ -912,6 +912,28 @@ identify the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
+When a new session service needs personal files, the agent can bind an
+approved upload and read on the same path to private storage. Support
+a named slot or a path with a single identifier. Keep every planned
+outcome. The selection must agree on all methods of that path, including
+a planned deletion. Never combine an ordinary public read with a private
+upload or replace an existing module. The same service can have other
+handlers and routes. Keep ordinary services free of file storage when no
+file path was selected. Use a custom Worker for shared files, uploads
+requiring processing, external providers or a different permission model.
+
+Authenticate before reading the body. Key objects by the verified,
+non-reusable member ID, route and decoded slot. Keep all three out of
+object names. Ignore attempted identity overrides and never treat a
+filename as authorization. Store only nonempty binary uploads of at
+most eight MiB. Reject a bad body before writing or replacing anything.
+Stream downloads as private attachments, independent of the supplied
+content type. A signed-out visitor gets a refusal. A member without
+a file sees it as missing even when another member has one in the
+same slot. Test exact byte recovery, independent replacement, sign-out
+and deletion using real storage. The designer manages none of the
+bucket or session configuration.
+
 Exercise the main action through the compiled interface, reload and
 confirm the result. When the product has live updates, keep a second
 reader connected and check what that reader sees after the change.
@@ -1504,6 +1526,25 @@ pure def lawEnforceServiceContract(invalidResult: bool, conflict: bool, randomDr
     (invalidResult or (conflict and randomDraw and blindUpdate))) and
   rejectServiceAssumption(true, false, false, false) and rejectServiceAssumption(false, true, true, true) and
   not(rejectServiceAssumption(false, true, false, false))
+
+pure def offerPersonalFile(parameters: int, reads: int, writes: int, supported: bool): bool =
+  parameters >= 0 and parameters <= 1 and reads == 1 and writes == 1 and supported
+
+pure def lawPersonalFilePairsMethods(parameters: int, reads: int, writes: int, supported: bool): bool =
+  (offerPersonalFile(parameters, reads, writes, supported) implies
+    (parameters <= 1 and reads == 1 and writes == 1 and supported)) and
+  offerPersonalFile(0, 1, 1, true) and offerPersonalFile(1, 1, 1, true) and
+  not(offerPersonalFile(1, 1, 2, true)) and not(offerPersonalFile(2, 1, 1, true))
+
+pure def fileChoicesAgree(methods: int, selected: int, prior: int, privatePrior: int): bool =
+  selected + privatePrior == 0 or (methods == selected and prior == privatePrior)
+
+pure def lawFileScopeCoversRoute(methods: int, selected: int, prior: int, privatePrior: int): bool =
+  ((methods >= selected and selected >= 0 and prior >= privatePrior and privatePrior >= 0 and
+    fileChoicesAgree(methods, selected, prior, privatePrior)) implies
+    ((selected == 0 and privatePrior == 0) or (methods == selected and prior == privatePrior))) and
+  fileChoicesAgree(2, 2, 0, 0) and fileChoicesAgree(1, 1, 1, 1) and
+  not(fileChoicesAgree(1, 1, 1, 0)) and not(fileChoicesAgree(2, 1, 0, 0))
 
 pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
   2 <= planned and planned <= 12 and planned == provided and matches and parses
