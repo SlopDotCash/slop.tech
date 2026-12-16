@@ -62,7 +62,11 @@ const stats = { bytes: count, files: count, pack: text }
 const receipt = Struct({
   sha,
   hosting: Struct({ files: count, input: Schema.Literals(["accepted manifest", "direct assets"]) }),
-  verification: Struct({ summary: text, checks: list(Struct({ name: text, result: text })) }),
+  verification: Struct({
+    summary: text,
+    checks: list(Struct({ name: text, result: text })),
+    deployment: optional(Struct({ workflow: text, job: text, result: text })),
+  }),
   blank: list(text),
   warnings: list(text),
   errors: list(text),

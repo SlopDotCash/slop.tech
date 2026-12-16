@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "9cf4f9ba689d",
-        "63d2f22a9367",
+        "85746399c3bc",
+        "50ac93aae389",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "d7bab0675467",
+        "ac5fc3d4176b",
         "b4b51e845809",
         "74a1d395d6ee"
       ],
@@ -1667,7 +1667,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "ac8cb701b564",
+        "5fed9d48fd25",
         "0988d1230b14",
         "05362f5f4e73"
       ],
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "1917f1e48c23"
+        "25401ff1bcb1"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",

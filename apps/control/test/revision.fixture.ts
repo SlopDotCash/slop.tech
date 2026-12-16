@@ -783,7 +783,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "importFinding" | "listResponse" | "mixedExplorer") {
+function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "importFinding" | "listResponse" | "mixedExplorer") {
   const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
   try {
     const browser = {
@@ -817,7 +817,11 @@ function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" 
         'import "missing-dependency";',
       ].join("\n"));
     }
-    if (testFailure || fault === "importFinding") {
+    if (fault === "endOfModule") {
+      mkdirSync(join(cwd, "server"));
+      writeFileSync(join(cwd, "server/index.mjs"), "export default { async fetch() {\n  return Response.json([])\n}\n");
+    }
+    if (testFailure || fault === "importFinding" || fault === "endOfModule") {
       const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
       git("init", "-q");
       git("add", testFailure ? "test/board.test.ts" : "server/index.mjs");
@@ -830,7 +834,9 @@ function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" 
       " AssertionError: private expected value",
       " ❯ test/board.test.ts:2:30",
     ].join("\n");
-    const report = { ok: false, results: testFailure
+    const report = { ok: false, results: fault === "endOfModule"
+      ? [...results.slice(0, 3), { stage: "types", ok: false, summary: "Syntax error", detail: "server/index.mjs(4,1): error TS1005: '}' expected." }]
+      : testFailure
       ? [...results.slice(0, -1), { stage: "tests", ok: false, summary: "Tests failed", detail }]
       : [...results, ...failures] };
     writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
@@ -844,12 +850,12 @@ function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" 
       cwd, encoding: "utf8", input: `import fs from "node:fs"
         import { spawnSync } from "node:child_process"
         ${applicationVerificationSource}
-        const report = await verifyApplication(["./spec.mjs"], ".")
+        const report = await verifyApplication(["./spec.mjs"], ${JSON.stringify(import.meta.dirname)})
         console.log(JSON.stringify(report))
         if (!report.ok) process.exitCode = 1`,
     });
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "importFinding" || fault === "explorerEmpty" || failures.includes(violation) ? "+" : "++");
+    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "endOfModule" || fault === "importFinding" || fault === "explorerEmpty" || failures.includes(violation) ? "+" : "++");
     assert.notInclude(run.stdout, "private expected value");
     assert.notInclude(run.stdout, "private-");
     return { success: false, exitCode: 1, stdout: run.stdout };
@@ -884,7 +890,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -1174,7 +1180,7 @@ export function stubBoatRevision(
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, testFinding }],
           }) });
         }
-        if (observations.failure === "importFinding" || observations.failure === "explorerEmpty" ||
+        if (observations.failure === "endOfModule" || observations.failure === "importFinding" || observations.failure === "explorerEmpty" ||
             observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
             observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
             observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {

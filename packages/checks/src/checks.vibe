@@ -473,7 +473,9 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const step = fault?.check === "disabled" || fault?.check === "wait" ? fault.at : undefined
   const control = useJourneyStep(stage, started, !!step) && step
     ? { control: step.line, ...(fault?.check === "disabled" && { disabled: true as const }) } : undefined
-  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? control ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
+  const script = (fault?.check === "import" || fault?.check === "syntax" || fault?.check === "name" || fault?.check === "type") &&
+    useJourneyStep(stage, started, !!fault.at) && fault.at ? { script: fault.check, line: fault.at.line, column: fault.at.column } : undefined
+  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? script ?? control ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line, ...(fault.unseen && { unseen: fault.unseen }) }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
     : issue === "listResponse" ? "list" : issue === "explorerReload" || issue === "explorerEmpty" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)

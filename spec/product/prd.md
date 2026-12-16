@@ -484,6 +484,12 @@ Spec: [checks](../checks/). Prototype: `#build`.
   error messages cannot restart the count. The four repairable stages
   allow at most twelve repairs per instruction.
   The agent looks up the failing module at the checked revision.
+  It investigates technical failures without asking the designer to
+  debug them. A compiler location leads to the affected file. Other
+  files remain available when the agent needs more context. Before
+  checking a new backend, it reviews duplicate routes that could hide
+  a read behind a write. A form keeps drafts separate from saved data
+  and shows the server's version of a successful change.
   While checks run, Chat and Build show the current activity on the
   assigned machine. Ignore a late update from an earlier attempt.
   Build explains the type of failure without exposing private logs.
@@ -491,7 +497,16 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If the journey stops early, distinguish steps it did not reach from
   steps that failed. Keep the original actions and expected results.
   When the plan calls for shared data, finish the repair by checking
-  what a second visitor can see.
+  what a second visitor can see. The agent can repeat a check for text
+  the first visitor entered and then waited to see. For example, a
+  visitor should see the saved message after opening the guestbook.
+  If the second visitor needs to sign in or navigate, write those steps.
+  A locator alone does not establish that the result appeared.
+  For shared lists, the agent can describe how to submit two records.
+  The builder turns that into reviewable tests using the planned API
+  and actual form. Check visible order, rejection without data loss,
+  persistence on reload and what a second visitor can see. Keep custom
+  journeys for permissions, multiple screens and other behavior.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
   Start a workspace with a verified owner, a paid builder seat through
@@ -515,6 +530,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   returns the intended record and that other readers can see it. When
   a write expects a row without returning one, have the agent review
   the query and the fields that the caller can see before submission.
+  Check that each database statement receives its values together.
+  If a new Worker chains parameter bindings, return the batch to the
+  agent once. Keep the plan, previous work and browser checks intact.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger

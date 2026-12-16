@@ -293,7 +293,11 @@ requirement to check first, such as a missing field or a pending load.
 Only a failed preview with a matching step can direct this repair.
 A timeout without that evidence cannot identify a disabled control.
 Locate the failing step in the journey without copying the selector,
-page content or URL. Never attribute a browser error to a successful
+page content or URL. If the check itself fails to import, has a syntax
+error, refers to an undefined name or uses an unexpected type, forward
+the category and its checked line and column to Chat. Only do this for
+a located failure in the preview. Send no stack or private values.
+Never attribute a browser error to a successful
 request. Reserve request context for failed responses and assertions.
 For a failed assertion in the journey, retain its line and column.
 Include the last observed request number, method and status as context
@@ -673,8 +677,10 @@ agent no new permission to read or change files.
 For a missing token (TS1005), the verifier can also report a closing
 parenthesis, square bracket or brace and whether to insert it or replace
 an existing closing character. Only consider a tracked JavaScript or
-TypeScript file of at most 128 KiB with up to four such locations. Parse
-the original file and trial changes in memory without running them or
+TypeScript file of at most 128 KiB with up to four such locations.
+Column one of an empty line, including a final newline at the end of
+the file, is a valid insertion point. Reject positions beyond it.
+Parse the original file and trial changes in memory without running them or
 writing to disk. If the original parses, or zero or multiple corrections
 parse, omit the hint. Apply the same trial to every reported TS1005 in
 the file. If either the captured log or the list of related locations

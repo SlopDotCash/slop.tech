@@ -535,7 +535,7 @@ function ComponentView({ id, example }: { id: string; example: string }) {
         </div>
         {selected && audit.errors.includes(selected.id) && (
           <p className={styles.note}>
-            The automated check ran before the opening animation finished. It passes with reduced motion.{" "}
+            The browser check for this example failed.{" "}
             <a href="#build">Build details</a>
           </p>
         )}
@@ -859,6 +859,9 @@ function Chat({ preview }: { preview: string }) {
 function Build({ preview }: { preview: string }) {
   const { item, audit, applicationCheck, record, scenes, url } = useLibrary()
   const { pack, hosting, errors, warnings } = audit
+  const { deployment } = audit.verification
+  const failedJob = deployment && item.ci.some(run => run.html_url === deployment.workflow && run.conclusion === "failure") &&
+    deployment.job.startsWith(deployment.workflow + "/job/")
   const counts = item.audit
   const missing = item.docs.length - counts.stored
   const previews = item.components.filter((c) => c.stories.length).length
@@ -960,8 +963,7 @@ function Build({ preview }: { preview: string }) {
             <h2>Sample data gaps</h2>
             <p>
               This preview uses the app’s development build with recorded sample data. Rankings and test projects cover
-              different repositories. Five views have partial data and two fee records return the original
-              missing-record response.
+              different repositories. These views have partial data. Two fee records were missing during capture.
             </p>
             <div className={styles.tools}>
               {scenes.map(
@@ -982,7 +984,7 @@ function Build({ preview }: { preview: string }) {
         </p>
         {errors.length > 0 && (
           <>
-            <p>Two checks read a panel before its opening animation finished. Both passed with reduced motion.</p>
+            <p>Browser checks failed for {pretty(errors.length)} of the imported examples.</p>
             <div className={styles.tools}>
               {item.components.flatMap((c) =>
                 c.stories
@@ -1029,19 +1031,7 @@ function Build({ preview }: { preview: string }) {
             </a>
           ))}
         </div>
-        {item.id === "cash" && (
-          <p>
-            The{" "}
-            <a
-              href="https://github.com/SlopDotCash/slopdotcash/actions/runs/48920914442/job/150473904527"
-              target="_blank"
-              rel="noreferrer"
-            >
-              repository check
-            </a>{" "}
-            failed on prize and monthly settlement proofs. Browser and Worker checks passed.
-          </p>
-        )}
+        {failedJob && <p>{external("Deployment check", deployment.job)} · {deployment.result}</p>}
         <p>GitHub Actions at the imported revision. These results can change on rerun.</p>
         <a
           className={styles.out}

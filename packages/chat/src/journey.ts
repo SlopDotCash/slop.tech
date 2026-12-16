@@ -1,5 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
+import { mayObserveInput, mayRepeatRead, offerDirectCases, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -119,7 +120,7 @@ function steps(program: Program) {
   const entry = program.body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
   if (entry?.type === "FunctionDeclaration" || entry?.type === "FunctionExpression" || entry?.type === "ArrowFunctionExpression") {
     const site = entry.params[1]
-    if (entry.body.type === "BlockStatement" && site?.type === "Identifier") return { site: site.name, body: entry.body.body }
+    if (entry.body.type === "BlockStatement" && site?.type === "Identifier") return { site: site.name, body: entry.body.body, end: entry.body.end - 1 }
   }
 }
 
@@ -146,6 +147,14 @@ function removeVisit(program: Program, originalLength: number) {
   return waitsForPage(body.splice(index, body.length - originalLength).slice(1), page.name)
 }
 
+function waitsForVisible(call: CallExpression, index: number) {
+  const options = call.arguments[index]
+  if (options && options.type !== "ObjectExpression") return false
+  const args = fields(options)
+  const state = args?.get("state")
+  return !!args && (!state || (state.type === "Literal" && state.value === "visible"))
+}
+
 function waitsForPage(actions: Program["body"], page: string) {
   let waited = false
   for (const action of actions) {
@@ -154,18 +163,190 @@ function waitsForPage(actions: Program["body"], page: string) {
     const call = action.expression.argument
     const method = pageMethod(call, page)
     if (!method) return false
-    if (method === "waitFor" || method === "waitForSelector") {
-      const options = call.arguments[method === "waitFor" ? 0 : 1]
-      if (options && options.type !== "ObjectExpression") continue
-      const args = fields(options)
-      const state = args?.get("state")
-      if (args && (!state || (state.type === "Literal" && state.value === "visible"))) waited = true
-    }
+    if (method === "waitFor" && waitsForVisible(call, 0)) waited = true
+    if (method === "waitForSelector" && waitsForVisible(call, 1)) waited = true
   }
   return waited
 }
 
 const moduleOptions = { ecmaVersion: "latest", sourceType: "module" } as const
+
+function receiver(node: Expression | undefined, method: string) {
+  if (node?.type !== "CallExpression" || node.optional) return
+  const member = node.callee
+  if (member.type === "MemberExpression" && !member.computed && !member.optional &&
+    member.property.type === "Identifier" && member.property.name === method && member.object.type !== "Super") return member.object
+}
+
+function syntaxNodes(program: Program) {
+  const nodes: AnyNode[] = []
+  const astNode = (value: unknown): value is AnyNode =>
+    !!value && typeof value === "object" && "type" in value && typeof value.type === "string"
+  function visit(value: unknown) {
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child)
+    } else if (astNode(value)) {
+      nodes.push(value)
+      for (const child of Object.values(value)) visit(child)
+    }
+  }
+  visit(program)
+  return nodes
+}
+
+function databaseStatement(node: Expression | undefined) {
+  const database = receiver(node, "prepare")
+  return database?.type === "MemberExpression" && !database.computed && !database.optional &&
+    database.object.type === "Identifier" && database.object.name === "env" &&
+    database.property.type === "Identifier" && database.property.name === "DB"
+}
+
+/** @throws {never} */
+export function draftWorker(path: string, source: string) {
+  try {
+    return { program: parse(source, moduleOptions), close: false }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return
+    try {
+      const program = parse(source + "}", moduleOptions)
+      const last = program.body.at(-1)
+      const entry = last?.type === "ExportDefaultDeclaration" && last.declaration
+      const closes = !!entry && entry.type === "ObjectExpression" && entry.end === source.length + 1 &&
+        entry.properties.some(field => field.type === "Property" && !field.computed && field.key.type === "Identifier" &&
+          field.key.name === "fetch" && field.value.type === "FunctionExpression")
+      if (offerWorkerEnd(path, true, closes)) return { program, close: true }
+    } catch {
+      return undefined
+    }
+  }
+}
+
+/** @throws {never} */
+export function writesTable(source: string) {
+  const sql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
+    : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
+  const mutation = (value?: string | null) =>
+    !!value && /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+\S/i.test(value)
+  try {
+    const worker = draftWorker("server/index.mjs", source)
+    if (!worker) return false
+    const constants = new Map<string, boolean>()
+    for (const node of syntaxNodes(worker.program)) {
+      if (node.type === "VariableDeclaration" && node.kind === "const") {
+        for (const { id, init } of node.declarations) {
+          if (id.type === "Identifier") constants.set(id.name, mutation(sql(init)))
+        }
+      }
+      if (node.type !== "CallExpression" || !databaseStatement(node)) continue
+      const query = node.arguments[0]
+      if (query?.type === "Identifier" ? constants.get(query.name) : mutation(sql(query))) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+function workerIssue(program: Program, path: string, source: string) {
+  const line = (offset: number) => source.slice(0, offset).split("\n").length
+  for (const node of syntaxNodes(program)) {
+    if (node.type === "SwitchStatement") {
+      const labels = new Map<string, number>()
+      for (const { test } of node.cases) {
+        if (test?.type !== "Literal" || typeof test.value !== "string") continue
+        const previous = labels.get(test.value)
+        const route = /^(?:\/api(?:\/|$)|(?:GET|HEAD|POST|PATCH|PUT|DELETE|OPTIONS)$)/.test(test.value)
+        if (previous !== undefined && reviewRouteLabel(path, route, true)) {
+          return { kind: "route" as const, diagnostic: "Repeated route in " + path + " at lines " + line(previous) +
+            " and " + line(test.start) + ". Switch label (data): " + JSON.stringify(test.value.slice(0, 160)) }
+        }
+        labels.set(test.value, test.start)
+      }
+    }
+    if (node.type !== "CallExpression") continue
+    const first = receiver(node, "bind")
+    if (!first) continue
+    const base = receiver(first, "bind")
+    if (reviewBindings(path, databaseStatement(base ?? first), !!base)) {
+      const offset = node.callee.end
+      const excerpt = source.slice(Math.max(0, offset - 115), offset + 80)
+      return { kind: "bindings" as const, diagnostic: "Repeated D1 bind in " + path + " at line " + line(offset) + ". Source (data): " + JSON.stringify(excerpt) }
+    }
+  }
+}
+
+/** @throws {never} */
+export function methodRoutes(path: string, source: string) {
+  if (!source.includes("switch")) return
+  try {
+    const entry = parse(source, moduleOptions).body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
+    if (entry?.type !== "ObjectExpression") return
+    const method = entry.properties.find(field => field.type === "Property" && !field.computed &&
+      field.key.type === "Identifier" && field.key.name === "fetch")
+    const handler = method?.type === "Property" && method.value
+    if (!handler || handler.type !== "FunctionExpression" || handler.params[0]?.type !== "Identifier" || handler.params[0].name !== "request") return
+    const node = handler.body.body.find(row => row.type === "SwitchStatement")
+    if (!node || node.discriminant.type !== "Identifier" || node.cases.at(-1)?.test !== null) return
+    const cases = node.cases.slice(0, -1)
+    const paths = new Set<string>()
+    const pairs = new Set<string>()
+    const edits = [{ path, before: source.slice(node.start, node.discriminant.end),
+      after: source.slice(node.start, node.discriminant.start) + 'request.method + " " + ' + node.discriminant.name }]
+    for (const branch of cases) {
+      const label = branch.test
+      const [guard, end] = branch.consequent
+      if (label?.type !== "Literal" || typeof label.value !== "string" || !label.value.startsWith("/api/") ||
+        branch.consequent.length !== 2 || end.type !== "BreakStatement" || end.label ||
+        guard.type !== "IfStatement" || guard.alternate || guard.test.type !== "BinaryExpression") return
+      const { left, operator, right } = guard.test
+      if (operator !== "===" || source.slice(left.start, left.end) !== "request.method" ||
+        right.type !== "Literal" || typeof right.value !== "string" || !/^(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS)$/.test(right.value)) return
+      const pair = right.value + " " + label.value
+      paths.add(label.value)
+      pairs.add(pair)
+      edits.push({ path, before: source.slice(branch.start, guard.test.end),
+        after: source.slice(branch.start, label.start) + JSON.stringify(pair) + source.slice(label.end, guard.test.end) })
+    }
+    if (offerMethodRoutes(path, cases.length, paths.size, pairs.size) &&
+      edits.every(({ before }) => before.length <= 240 && source.indexOf(before) === source.lastIndexOf(before))) return edits
+  } catch {
+    return undefined
+  }
+}
+
+function filledInputs(program: Program) {
+  const inputs = new Map<string, number>()
+  const waits = new Map<string, number>()
+  for (const node of syntaxNodes(program)) {
+    if (node.type !== "BlockStatement") continue
+    const constants = new Map<string, string>()
+    for (const statement of node.body) {
+      if (statement.type === "VariableDeclaration" && statement.kind === "const") {
+        for (const { id, init } of statement.declarations) {
+          if (id.type === "Identifier" && init?.type === "Literal" && typeof init.value === "string") constants.set(id.name, init.value)
+        }
+      }
+      if (statement.type !== "ExpressionStatement" || statement.expression.type !== "AwaitExpression") continue
+      const call = statement.expression.argument
+      if (call.type !== "CallExpression") continue
+      const target = receiver(call, "fill")
+      const wait = receiver(call, "waitFor")
+      const locator = receiver(wait, "first") ?? wait
+      const byText = locator?.type === "CallExpression" && receiver(locator, "getByText") && waitsForVisible(call, 0)
+      const selector = receiver(call, "waitForSelector") && waitsForVisible(call, 1)
+      const helper = call.callee.type === "Identifier" && call.callee.name === "waitForText"
+      if (!target && !byText && !selector && !helper) continue
+      const field = byText ? locator.arguments[0] : call.arguments[target && target.type !== "CallExpression" ? 1 : 0]
+      const text = field?.type === "Literal" ? field.value : field?.type === "Identifier" ? constants.get(field.name) : undefined
+      if (typeof text !== "string" || (selector && !text.startsWith("text="))) continue
+      const value = selector ? text.slice(5) : text
+      if (!value.trim() || value.length > 140) continue
+      if (target) inputs.set(value, Math.min(inputs.get(value) ?? call.start, call.start))
+      else waits.set(value, Math.max(waits.get(value) ?? call.start, call.start))
+    }
+  }
+  return [...inputs.keys()].filter(value => mayRepeatRead(inputs.get(value) ?? -1, waits.get(value) ?? -1)).slice(0, 6)
+}
 
 /** @throws {never} */
 export function checksOtherPage(visit: string) {
@@ -238,17 +419,77 @@ export function keepsInterruptedSteps(prior: string, changed: string, line: numb
 }
 
 /** @throws {never} */
-export function moduleSyntaxIssue(path: string, source: string) {
+export function visitChoices(source: string) {
   try {
-    parse(source, moduleOptions)
+    const program = parse(source, moduleOptions)
+    const entry = steps(program)
+    if (!entry || entry.site !== "site" || /\botherVisitor\b/.test(source) ||
+      entry.body.some(row => row.type === "ReturnStatement" || row.type === "ThrowStatement")) return
+    const inputs = filledInputs(program)
+    return inputs.length ? { inputs, end: entry.end } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function observeInput(source: string, choice: number, reviewingVisitor: boolean) {
+  const visit = visitChoices(source)
+  if (!visit || !mayObserveInput(reviewingVisitor, visit.inputs.length, choice)) return
+  const value = JSON.stringify(visit.inputs[choice - 1])
+  const check = "\n  const otherVisitor = await site.open()\n  await otherVisitor.getByText(" + value + ", { exact: true }).first().waitFor()\n"
+  return source.slice(0, visit.end) + check + source.slice(visit.end)
+}
+
+/** @throws {never} */
+export function standaloneCases(path: string, source: string, kind: string, line: number, column: number) {
+  if (!source || /\brunCase\b/.test(source)) return
+  const rows = source.split("\n")
+  if (!rows[line - 1] || column > rows[line - 1].length) return
+  const offset = rows.slice(0, line - 1).reduce((at, row) => at + row.length + 1, column - 1)
+  try {
+    const program = parse(source, moduleOptions)
+    const entry = program.body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
+    if (!entry || (entry.type !== "FunctionDeclaration" && entry.type !== "FunctionExpression" && entry.type !== "ArrowFunctionExpression") ||
+      !entry.async || entry.body.type !== "BlockStatement") return
+    const edits: Array<{ path: string; before: string; after: string }> = []
+    let matches = false
+    for (const statement of entry.body.body) {
+      if (statement.type !== "ExpressionStatement" || statement.expression.type !== "CallExpression") continue
+      const { callee, arguments: args, optional } = statement.expression
+      const [title, body] = args
+      if (optional || callee.type !== "Identifier" || !["it", "test"].includes(callee.name) || args.length !== 2 ||
+        title.type !== "Literal" || typeof title.value !== "string" ||
+        body.type !== "ArrowFunctionExpression" || !body.async || body.params.length) continue
+      const before = source.slice(callee.start, body.start)
+      if (before.length > 2048 || source.indexOf(before) !== source.lastIndexOf(before)) return
+      if (callee.start === offset) matches = true
+      const helper = edits.length ? "" : "const runCase = async (_title, action) => action()\n" +
+        (source.slice(source.lastIndexOf("\n", callee.start) + 1, callee.start).match(/^[ \t]*/)?.[0] ?? "")
+      edits.push({ path, before, after: helper + "await runCase" + source.slice(callee.end, body.start) })
+    }
+    const refs = syntaxNodes(program).filter(node => node.type === "Identifier" && (node.name === "it" || node.name === "test"))
+    if (offerDirectCases(kind, matches, edits.length, refs.length)) return edits
+  } catch {
+    return undefined
+  }
+}
+
+/** @throws {never} */
+export function moduleIssue(path: string, source: string) {
+  try {
+    const program = parse(source, moduleOptions)
+    if (source.includes("bind") || source.includes("switch")) return workerIssue(program, path, source)
   } catch (error) {
     const match = error instanceof SyntaxError && /\((\d+):(\d+)\)$/.exec(error.message)
     if (!match) return undefined
     const line = Number(match[1])
     const offset = Number(match[2])
     const reason = error.message.includes("already been declared") ? "Duplicate declaration" : "Invalid JavaScript"
-    const excerpt = source.split("\n")[line - 1]?.slice(Math.max(0, offset - 100), offset + 100)
-    return reason + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
+    const lines = source.split("\n")
+    const atEnd = line === lines.length && offset === lines[line - 1].length
+    const excerpt = atEnd ? source.slice(-200) : lines[line - 1]?.slice(Math.max(0, offset - 100), offset + 100)
+    const diagnostic = (atEnd ? "Unexpected end of file. Check every closing brace, bracket and parenthesis" : reason) + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
+    return { kind: "syntax" as const, diagnostic }
   }
   return undefined
 }
