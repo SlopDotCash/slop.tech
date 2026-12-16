@@ -921,8 +921,13 @@ a mount effect that defines and calls the loader. Offer to move the
 declaration just before the effect only when the effect has no arguments
 or dependencies, has no other work or cleanup and the original and
 changed blocks parse. Preserve both calls and the body verbatim. Never
-suggest a change in a test or from a different file. Let the agent
-select it and check the whole revision again.
+suggest a change in a test or from a different file. If TypeScript
+between the effect and an isolated call prevents parsing the entire
+block, parse the complete mount effect and the exact statement at
+the reported location separately. Require both to be in the same
+component. Include related loader and form errors together when the
+edits do not conflict. Let the agent select the changes and check
+the whole revision again.
 For a syntax error with a verified closing character, offer the agent
 one group of exact replacements in the matching, fully read source.
 Use only the reported columns. Replace only another closing character,

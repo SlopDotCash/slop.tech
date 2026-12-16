@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
+import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
 import { mayObserveInput, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
@@ -511,9 +511,25 @@ export function sharedLoader(path: string, source: string, focus: { code: string
   if (!start) return
   const end = source.indexOf("\n" + start[1] + "return", offset)
   if (end < 0 || end - start.index > 32000) return
-  const part = source.slice(start.index, end)
+  let part = source.slice(start.index, end)
+  let calledAt = offset - start.index
   try {
-    const program = parse(part, moduleOptions)
+    let program: Program
+    try {
+      program = parse(part, moduleOptions)
+    } catch {
+      const statement = rows[line - 1]
+      if (!path.endsWith(".tsx") || !/^\s*(?:(?:await|void)\s+)?[A-Za-z_$][\w$]*\(\);?\s*$/.test(statement)) return
+      const mount = parseExpressionAt(part, start[1].length, moduleOptions)
+      const between = part.slice(mount.end, calledAt - column + 1)
+      if (!/^;?\s*\n/.test(between) || /^(?:}|\s*(?:export\b|function\s+[A-Z]))/m.test(between)) return
+      const effect = part.slice(0, mount.end)
+      const isolated = parse(statement, moduleOptions)
+      if (isolated.body.length !== 1) return
+      calledAt = effect.length + 2 + column - 1
+      part = effect + ";\n" + statement
+      program = parse(part, moduleOptions)
+    }
     const first = program.body[0]
     if (first?.type !== "ExpressionStatement" || first.expression.type !== "CallExpression") return
     const [effect, deps] = first.expression.arguments
@@ -526,7 +542,7 @@ export function sharedLoader(path: string, source: string, focus: { code: string
     if (id.type !== "Identifier" || init?.type !== "ArrowFunctionExpression" || !init.async || init.params.length ||
       call.type !== "CallExpression" || call.callee.type !== "Identifier" || call.callee.name !== id.name || call.arguments.length) return
     const same = syntaxNodes(program).some(node => node.type === "CallExpression" && !node.arguments.length &&
-      node.callee.type === "Identifier" && node.callee.name === id.name && node.start > first.end && start.index + node.callee.start === offset)
+      node.callee.type === "Identifier" && node.callee.name === id.name && node.start > first.end && node.callee.start === calledAt)
     const before = part.slice(first.start, declaration.end)
     if (before.length > 4096 || source.indexOf(before) !== source.lastIndexOf(before)) return
     const after = part.slice(declaration.start, declaration.end) + "\n\n" + start[1] + part.slice(first.start, declaration.start).trimEnd()

@@ -696,8 +696,16 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
-      const edits = sharedLoader(matched, files[matched], focus) ?? fieldRepairs(matched, files[matched], focus)
-      if (edits) return [edits]
+      const source = files[matched]
+      const edits = fieldRepairs(matched, source, focus) ?? []
+      const calls = new Set<string>()
+      for (const place of [focus, ...(focus.related ?? [])]) {
+        for (const edit of sharedLoader(matched, source, place) ?? []) {
+          if (!calls.has(edit.before)) edits.push(edit)
+          calls.add(edit.before)
+        }
+      }
+      if (edits.length && applyEdits({ files: [], edits }, files)) return [edits]
     }
     if (focus.code === "TS1128" && matched === "server/index.mjs" && Object.hasOwn(files, matched)) {
       return workerClosure(matched, files[matched], focus) ?? []
