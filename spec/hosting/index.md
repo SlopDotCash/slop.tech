@@ -99,9 +99,11 @@ or forward visitor credentials. A missing dispatcher, bad response or
 different revision keeps the previous preview in place. Retry a
 temporary dispatch failure within the check's existing retry limit.
 Report the failing step without returning tenant headers or bodies.
+Thread numbers start at one. A thread push with number zero must leave
+main and every preview unchanged.
 
 ```quint
-pure val threadValues = Set(1, 2)
+pure val threadValues = Set(0, 1, 2)
 pure val eval_refuse_canPush = { thread: 0 }
 
 pure def canPush(a: App, thread: int): bool = thread > 0
@@ -167,11 +169,12 @@ pure val eval_witness_sometimesRebasedAfterConflict = (
 
 ### Days pass, and a preview was last deployed on a day that has come
 
-A day ends every open request: see "An approval lasts one day".
+A day ends every open request as described in "An approval lasts one day".
+An interval of zero days is refused and keeps open requests intact.
 
 ```quint
 pure val previewDays = 7
-pure val daysValues = Set(1, 7, 31)
+pure val daysValues = Set(0, 1, 7, 31)
 pure val eval_refuse_canElapse = { days: 0 }
 
 pure def canElapse(a: App, days: int): bool = days > 0
