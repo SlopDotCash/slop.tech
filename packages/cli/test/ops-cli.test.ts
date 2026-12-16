@@ -284,10 +284,25 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "propagating" | "none" = "links";
     const stale = new Set<string>();
     const revision = "ab".repeat(20);
-    const shell = '<html><head><script type="module" src="/assets/studio.js"></script></head><body><div id="root"></div>';
+    const shell = '<html><head><script type="module" src="/assets/studio.js"></script><link rel="modulepreload" href="/assets/ui.js"><link rel="stylesheet" href="/assets/theme.css"></head><body><div id="root"></div>';
+    const files = new Map([
+      ["/assets/studio.js", "import './ui.js'"],
+      ["/assets/ui.js", "export const ui = 1"],
+      ["/assets/theme.css", "body { margin: 0 }"],
+      ["/assets/Guest.js", "export default 'example'"],
+    ]);
     const downloads = new Map<string, Buffer>();
     const broken = new Map<string, number>();
     const server = await startServer(({ path, headers }, _req, res) => {
+      if (path.startsWith("/assets/")) {
+        const body = files.get(path);
+        if (stale.delete(path)) return res.writeHead(503).end();
+        const status = broken.get(path);
+        if (status === 302) return res.writeHead(status, { location: "/" }).end();
+        if (status === 200) return res.writeHead(status, { "content-type": "text/html" }).end(shell + "</body></html>");
+        if (status || body === undefined) return res.writeHead(status ?? 404).end();
+        return res.writeHead(200, { "content-type": path.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/css" }).end(body);
+      }
       const pack = downloads.get(path);
       if (pack) {
         if (stale.delete(path)) return res.writeHead(503).end();
@@ -364,9 +379,19 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       const success = Schema.Struct({ ok: Schema.Literal(true), data: Schema.Struct({ receipt: Schema.Struct({ ok: Schema.Literal(true), probes }) }) });
       const { data } = Schema.decodeUnknownSync(success)(propagated.json);
       expect(data.receipt.probes.find(item => item.url === server.url + "/api/v1/health")).toMatchObject({ attempts: 2, ok: true });
+      for (const [file, code] of [["/assets/studio.js", 404], ["/assets/ui.js", 302], ["/assets/theme.css", 200]] as const) {
+        broken.set(file, code);
+        expect(await failures()).toMatchObject([{ url: server.url + "/", status: code, error: "Invalid download at " + file }]);
+        broken.clear();
+      }
+      files.set("/assets/studio.js", "");
+      expect(await failures()).toMatchObject([{ url: server.url + "/", status: 200, error: "Invalid download at /assets/studio.js" }]);
+      files.set("/assets/studio.js", "import './ui.js'");
       const dist = fs.mkdtempSync(path.join(os.tmpdir(), "studio-release-"));
       tempDirs.push(dist);
       fs.writeFileSync(path.join(dist, "index.html"), shell + "</body></html>");
+      fs.mkdirSync(path.join(dist, "assets"));
+      for (const [file, body] of files) fs.writeFileSync(path.join(dist, file), body);
       const checkBuild = () => execCli(["deploy", "--verify", "--url", server.url, "--dist", dist, "--json"]);
       const missingManifest = await checkBuild();
       expect(missingManifest.code).toBe(1);
@@ -411,14 +436,21 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         }));
       }
       broken.clear();
+      files.set("/assets/Guest.js", "export default 'changed'");
+      expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/", status: 200, error: "Invalid download at /assets/Guest.js" }]);
+      files.set("/assets/Guest.js", "export default 'example'");
       const preview = "/guest/operator/prototype.pack";
       const good = fs.readFileSync(path.join(dist, preview));
       downloads.set(preview, Buffer.alloc(good.length));
       expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/examples/operator", status: 200, error: `Invalid download at ${preview}` }]);
       downloads.set(preview, good);
+      stale.add("/assets/ui.js");
       stale.add(preview);
       const recovered = Schema.decodeUnknownSync(success)((await checkBuild()).json);
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/examples/operator")).toMatchObject({ attempts: 2, ok: true });
+      expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/")).toMatchObject({ attempts: 2, ok: true });
+      fs.unlinkSync(path.join(dist, "assets/studio.js"));
+      expect(await checkBuild()).toMatchObject({ code: 1, out: expect.stringContaining("assets/studio.js") });
       expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
     } finally {
       vi.unstubAllEnvs();

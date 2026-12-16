@@ -392,7 +392,7 @@ function makeServer(options: ServerOptions = {}) {
           : { org, project, key, activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }
         const current = nativeTarget(key, target, state, metadata)
         if (key === "windows") current.storeFile.version = windows.version
-        return jsonResponse({ kind: "done", seq: 1, value: { ...current, deviceAvailable: true } })
+        return jsonResponse({ kind: "done", seq: 1, value: { ...current, deviceConfigured: true, deviceAvailable: true } })
       }
 
       if (tool === "hosting_readHosting") {

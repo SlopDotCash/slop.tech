@@ -735,6 +735,12 @@ registration. Show the client ID, approval date and scopes so the person
 can distinguish installations. An authorization says nothing about a
 computer's availability, a vendor subscription or remaining usage.
 
+Hosted Studio uses Surplus for generation, including requests from a
+connected client. Connecting an agent does not make hosted generation
+free. Explain the use of workspace prompts or points before approval.
+The external provider
+accounts separately for work that stays in its own harness.
+
 Personal vendor accounts, usage windows, cloud boxes and failover below are
 modeled in the prototype. Studio offers those controls only when the
 harness supplies the corresponding data and can carry out the change.

@@ -372,6 +372,7 @@ function approval(meta: TargetMetadata, input: SubmitForReviewInput | PublishDow
 
 export interface NativeBuildConfig extends NativeServices {
   readonly usage?: UsageSink
+  readonly deviceConfigured?: (target: Platform) => boolean
   readonly externalSigning?: (project: ProjectId) => (GitHubNativeBinding | false | undefined)!!CellStore
   readonly admit?: (org: OrgId, project: ProjectId, action: "start" | "continue" | "device", approval: NativeApproval) => boolean!!
   readonly checked: (org: OrgId, project: ProjectId) => (typeof CheckedRevision.Type | undefined)!!CellStore
@@ -952,6 +953,7 @@ const nativeToolInputs = {
 
 function buildTools(config?: NativeBuildConfig) {
   const vault = config?.vault
+  const deviceConfigured = (target: Platform) => config?.deviceConfigured?.(target) === true
   return bindTools(
     nativeToolDefinitions,
     nativeToolInputs,
@@ -968,7 +970,7 @@ function buildTools(config?: NativeBuildConfig) {
           const runner = Result.isFailure(signing) ? "UnconfiguredGitHub" : signing.success ? "GitHubNative" : "InternalNative"
           const metadata = buildsVault.view(input.org as OrgId, input.project as ProjectId, k)
           const device = try deviceSource(state, meta, platform)
-          const deviceAvailable = device !== undefined
+          const configured = deviceConfigured(platform)
           const candidate = retained(state) && meta.candidate?.build === state.tracked ? meta.candidate : undefined
           const release = (purpose: "store" | "preview") => {
             const file = candidate && nativeArtifact(candidate, purpose)
@@ -982,7 +984,8 @@ function buildTools(config?: NativeBuildConfig) {
             runner: builtOn(platform),
             engine: runner,
             deviceKind: triedOn(platform),
-            deviceAvailable,
+            deviceConfigured: configured,
+            deviceAvailable: configured && device !== undefined,
             revision: (try currentSource(meta, config))?.sha,
             browserUrl: device?.url,
             storeFile: release("store"),
@@ -1125,6 +1128,7 @@ function buildTools(config?: NativeBuildConfig) {
           const choices = { browser: "Web", ios: "Ios", android: "Android", desktop: "MacOs" } as const
           const target = input.target ?? (current.added || !input.device ? current.platform : choices[input.device])
           if (input.device && input.device !== devicePlatformOf(target)) throw { kind: "NotAnInput", issues: "Device does not match the target" } satisfies ToolError
+          if (!deviceConfigured(target)) throw { kind: "NotAnInput", issues: "Remote testing is not configured for this target." } satisfies ToolError
           const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting), { owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },

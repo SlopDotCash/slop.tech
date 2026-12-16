@@ -5,6 +5,7 @@ import { useId, useState } from "react"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
+import { hostedGeneration } from "./catalog.ts"
 import { decideConsent, reviewConsent, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
 import type { ConsentRequest } from "./consentReturn.ts"
@@ -38,6 +39,7 @@ function Review({ runtime, viewer, request }: { readonly runtime: AppRuntime; re
         {request.scopes.includes("offline_access") ? <li>Keep access after you close this page.</li> : null}
       </ul>
       <p className="text-sm">Only approve if you started this request and trust the app. Anyone can choose an app name.</p>
+      <p className="text-sm">{hostedGeneration}</p>
       <div className="flex justify-end gap-2">
         <Button variant="outline" disabled={submitting !== undefined} loading={submitting === false} onClick={() => void choose(false)}>Deny</Button>
         <Button disabled={submitting !== undefined} loading={submitting === true} onClick={() => void choose(true)}>Approve</Button>

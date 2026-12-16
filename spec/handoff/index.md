@@ -13,6 +13,10 @@ counted, not kept. Why:
 > command and a short code, so that I build on VibeCloud from where I
 > already work and my vendor login never leaves its harness.
 
+Before granting terminal or agent access, explain that a request to
+generate in Studio uses the workspace's free prompts or points. The
+external agent's own work is billed by its provider.
+
 Writing connector settings only prepares the client. Browser approval grants
 access for one person and client. Studio lists those grants from the sign-in
 service, separately from the paired computer that can drive a thread. Only
@@ -25,6 +29,18 @@ and cannot replay earlier results. Git limits follow the person across clients.
 Clients registered through public device sign-in receive the agent tool set,
 including project lookup. Naming a client after the CLI gives it no extra
 access. Use Studio for archive exports from these accounts.
+
+`slop status --org <id> --project <id>` reads the project's latest
+[checks](../checks/) and shows each stage. Pass `--run <key>` to look up
+a specific check run. A saved computer pairing can supply the project in
+its own organization. A run that has not arrived shows no checks yet.
+A failed or unrecognized response is an error. The CLI never infers
+container activity from check results.
+
+Hosted Control returns check summaries. Only servers that stream logs
+support `slop logs`. When the server returns a summary, explain that logs
+are unavailable and point to `slop status`. A run key always selects
+checks. It cannot select a container.
 
 The sign-in service owns these credentials and the browser's authorization
 directory. The terminal model below describes the additional computer

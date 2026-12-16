@@ -210,7 +210,7 @@ Opening this thread must not send the task to another coordinator.
 The person starts one in the web app or through their own agent's connector,
 and the project chat only in Build; starting one from push, Telegram or email
 is [Later](../product/prd.md#later).
-A start or stop asked for through the connector by the person's own agent is
+A start, steer or stop requested through the person's authorized connector is
 the person's
 ([Handoff](../handoff/index.md#from-the-agent-the-person-may-create-a-project-edit-the-prd-start-and-stop-threads-read-checks-open-a-preview-ask-for-production-and-read-usage-and-nothing-else));
 a thread's agent never starts one. The checks start none either. No thread
@@ -219,10 +219,12 @@ limit is taken. A start or a goal asked for through the connector is
 refused, or waits for a free place, exactly when one asked for in the web
 app is, and the person's agent is told the reason the web app shows (why
 builds are paused, or that it waits for a free place); nothing else
-changes. A thread
-runs only on an account of the person who starts it, never on a teammate's;
-a person with no account of their own sees "Connect your agent to start" in
-place of the composer, and nothing starts until they connect one.
+changes. A connector needs its current grant and the person's Build
+permission. Keep the connector as the source in activity. Hosted generation
+uses the same builder, trial and workspace points as a request in Studio.
+Connecting a personal agent is optional. The connector cannot use a thread
+start to undo or restore a revision. Those actions require the person's
+own session.
 
 ```quint
 pure def canStartThread(t: Thread, by: Actor): bool =

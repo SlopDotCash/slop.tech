@@ -281,7 +281,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   if (live.kind !== "value" || !live.value || (!browser && !live.value.native)) return <Alert variant="destructive">
     Could not verify this device session. <Button size="sm" variant="outline" onClick={retry}>Check again</Button>
   </Alert>
-  const { state, metadata, deviceAvailable, native } = live.value
+  const { state, metadata, deviceConfigured, deviceAvailable, native } = live.value
   const thread = valueOf(frame)?.threads.find((row) => row.id === selected)
   const merged = thread?.merged ? thread.buildState?.sha : undefined
   const intended = revision ?? merged
@@ -306,12 +306,13 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
         <CardTitle>Device test</CardTitle>
         {state.device === "Live" && session ? (
           <Button size="sm" variant="destructive" disabled={act.busy} onClick={() => void act.run("builds_endRun", { key, session }, "Stop requested")}>Stop</Button>
-        ) : ready && !state.paused && deviceAvailable && canPreview ? (
+        ) : ready && !state.paused && deviceConfigured && deviceAvailable && canPreview ? (
           <Button size="sm" variant="outline" disabled={act.busy} onClick={() => void act.run("builds_openDevice", { key, target, device }, "Session requested")}>{action}</Button>
         ) : null}
       </div>
-      <p className="text-sm text-muted-foreground">{rate}, billed by the second for confirmed usage. Sessions end after {SESSION_IDLE_LIMIT} idle minutes.</p>
+      {deviceConfigured || !ready ? <p className="text-sm text-muted-foreground">{rate}, billed by the second for confirmed usage. Sessions end after {SESSION_IDLE_LIMIT} idle minutes.</p> : null}
       {state.paused ? <p>Device billing is paused. New sessions are disabled and live sessions incur no charge.</p>
+        : ready && !deviceConfigured ? <p>{deviceConfigured === false ? "Remote testing is not configured for this target." : "Could not verify remote testing for this target."}</p>
         : ready && !deviceAvailable ? <p>{device === "browser" ? "Publish a live release before testing in a browser." : "Build this target before starting a device test."}</p>
         : null}
       <div role="status" className="text-sm">

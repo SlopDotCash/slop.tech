@@ -581,6 +581,10 @@ function actorFor(acting: Acting): Actor {
   return "Person"
 }
 
+function turnActor(acting: Acting): Actor {
+  return acting.principal.kind === "agent" && acting.principal.scopes.has("mcp") ? "Person" : actorFor(acting)
+}
+
 function baseDetail(acting: Acting, input: { readonly org: string; readonly project: string; readonly thread: string }): ThreadDetail {
   return { org: input.org, project: input.project, thread: input.thread, person: builderPerson(acting), owner: acting.owner }
 }
@@ -2533,8 +2537,8 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const actor = actorFor(acting)
-        if (input.recovery && (actor !== "Person" || !Schema.is(SourceRecovery)(input.recovery) || !ids.parse("ThreadId", input.thread))) {
+        const actor = turnActor(acting)
+        if (input.recovery && (acting.principal.kind !== "person" || !Schema.is(SourceRecovery)(input.recovery) || !ids.parse("ThreadId", input.thread))) {
           throw { kind: "Rejected" as const, event: "startThread" }
         }
         const detail: ThreadDetail = { ...baseDetail(acting, input), section: input.section, storyId: input.storyId, recovery: input.recovery }
@@ -2556,7 +2560,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         try requireAvailableRevision(key)
-        const actor = actorFor(acting)
+        const actor = turnActor(acting)
         const detail = baseDetail(acting, input)
         const current = try readThreadState(key, acting)
         try requireFreeTurn(key)

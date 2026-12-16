@@ -22,7 +22,7 @@ schema DeviceMetadata {
   lastDeviceSeconds?: Count
   lastRecordingUrl?: string
 }
-schema DeviceReceipt { state: DeviceState; platform: string; deviceAvailable: boolean; metadata: DeviceMetadata; browserUrl?: string }
+schema DeviceReceipt { state: DeviceState; platform: string; deviceConfigured?: boolean; deviceAvailable: boolean; metadata: DeviceMetadata; browserUrl?: string }
 
 export type Track = typeof NativeTrack.Type
 const Submission = Schema.Struct({
