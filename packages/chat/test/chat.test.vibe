@@ -1948,7 +1948,8 @@ export default async function check(request, site) {
   assert.equal((await second("/api/session")).status, 200)
   const page = site.page
   await page.getByRole("button", {name:"Join"}).click()
-  await page.locator("#plant").fill("Fern")
+  await page.locator("input[id="plant"]").click()
+  await page.locator("input[id="plant"]").fill("Fern")
   await page.getByRole("button", {name:"Save"}).click()
   await page.getByText("Fern", {exact:true}).waitFor()
   await page.reload()
@@ -1965,6 +1966,9 @@ export default async function check(request, site) {
     try same([service.buildState.error, service.buildState.phase, service.buildState.apiChecks], [undefined, "checking", [...firstChecks, ...addedChecks]])
     const serviceFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
       garden.repo + "/file?ref=thread/" + review.thread + "&path=" + path, { headers: repoHeaders }))
+    const checkedSteps = (try serviceFile("server/check.mjs")).text
+    try check(checkedSteps.split(`page.locator('input[id="plant"]')`).length === 3 && checkedSteps.includes('.fill("Fern")'),
+      "quote both selectors without losing either browser step")
     const serviceRoutes = (try serviceFile(worker)).text
     for (const [name, handler] of Object.entries(handlers)) try check(serviceRoutes.includes(name) && serviceRoutes.includes(handler.javascriptBody), "keep " + name)
     const sessions = (try serviceFile("server/session.mjs")).text

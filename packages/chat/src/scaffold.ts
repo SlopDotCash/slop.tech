@@ -6,7 +6,7 @@ import { claimExercise, exercise, formJourney, singleExercise, type FormContract
 import { routeFiles, routesGuide, routesTool, type SessionRoute } from "./session-routes.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { checksOtherPage, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -983,6 +983,11 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
         files.push({ path: initialMigration, content: source.initialSql })
       }
       batch = { files: [...files, ...(source.files ?? [])], remaining: source.remaining, next: source.next }
+    }
+    if (batch && entry === "server/check.mjs" && part === "AppJourney" && batch.files.length === 1) {
+      const file = batch.files[0]
+      const content = quoteSelectors(file.path === entry && !batch.edits?.length, file.content)
+      if (content !== file.content) batch = { ...batch, files: [{ path: entry, content }] }
     }
     if (batch?.files.length === 1 && batch.files[0].path === "src/server/index.mjs") {
       const file = batch.files[0]

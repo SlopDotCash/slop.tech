@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -569,6 +569,36 @@ export function standaloneCases(path: string, source: string, kind: string, line
     if (offerDirectCases(kind, matches, edits.length, refs.length)) return edits
   } catch {
     return undefined
+  }
+}
+
+/** @throws {never} */
+export function quoteSelectors(firstEntry: boolean, source: string) {
+  if (!firstEntry || !source.includes("[")) return source
+  try {
+    parse(source, moduleOptions)
+    return source
+  } catch {
+    const selectors = new Map<number, string>()
+    const candidate = source.replace(/(["'])([a-zA-Z][\w-]*\[[\w-]+=\1[\w -]+\1\])\1/g,
+      (_all, quote: string, value: string, offset: number) => {
+        selectors.set(offset, value)
+        const outer = quote === "'" ? '"' : "'"
+        return outer + value + outer
+      })
+    if (!selectors.size) return source
+    try {
+      const program = parse(candidate, moduleOptions)
+      let confirmed = 0
+      for (const node of syntaxNodes(program)) {
+        if (node.type !== "CallExpression" || !["locator", "click", "fill", "waitForSelector", "selectOption"].some(method => receiver(node, method))) continue
+        const arg = node.arguments[0]
+        if (arg?.type === "Literal" && typeof arg.value === "string" && selectors.get(arg.start) === arg.value) confirmed++
+      }
+      return quoteNewSelectors(firstEntry, true, selectors.size, confirmed) ? candidate : source
+    } catch {
+      return source
+    }
   }
 }
 

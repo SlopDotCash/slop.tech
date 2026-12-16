@@ -610,6 +610,12 @@ file, a staged edit or a previous retry without progress. Leave the
 compiler and application checks authoritative, including when this
 early parser does not recognize the syntax. When the error is inside
 a browser selector, show a valid selector with a distinct quote style.
+For the first journey entry only, a simple attribute selector sometimes
+uses the same quote for the string and its value. If the original module
+does not parse, change just the outer quotes. Require the entire result
+to parse and every change to be the exact first argument of a browser
+selector call. Preserve the selector, steps and assertions. Never change
+a valid module, unrelated text, staged checks or a submitted revision.
 
 A Worker passes all the values for a prepared D1 query in one bind
 call. A second call on the same result can lose the first value. In the
@@ -1345,6 +1351,15 @@ pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: b
   inspectNewModule(AppBackend, "server/index.mjs", false, false) and
   inspectNewModule(AppJourney, "server/check.mjs", false, false) and
   not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
+
+pure def quoteNewSelectors(firstEntry: bool, broken: bool, found: int, confirmed: int): bool =
+  firstEntry and broken and found > 0 and found == confirmed
+
+pure def lawOnlyQuoteSelectorArguments(firstEntry: bool, broken: bool, found: int, confirmed: int): bool =
+  (quoteNewSelectors(firstEntry, broken, found, confirmed) implies
+    (firstEntry and broken and found > 0 and found == confirmed)) and
+  quoteNewSelectors(true, true, 4, 4) and not(quoteNewSelectors(true, true, 2, 1)) and
+  not(quoteNewSelectors(false, true, 1, 1)) and not(quoteNewSelectors(true, false, 1, 1))
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6
