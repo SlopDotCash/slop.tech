@@ -484,6 +484,12 @@ Spec: [checks](../checks/). Prototype: `#build`.
   error messages cannot restart the count. The four repairable stages
   allow at most twelve repairs per instruction.
   The agent looks up the failing module at the checked revision.
+  It investigates technical failures without asking the designer to
+  debug them. A compiler location leads to the affected file. Other
+  files remain available when the agent needs more context. Before
+  checking a new backend, it reviews duplicate routes that could hide
+  a read behind a write. A form keeps drafts separate from saved data
+  and shows the server's version of a successful change.
   While checks run, Chat and Build show the current activity on the
   assigned machine. Ignore a late update from an earlier attempt.
   Build explains the type of failure without exposing private logs.

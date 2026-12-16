@@ -130,7 +130,7 @@ const WorkerEntry = Schema.Struct({
   ...Entry.fields,
   files: Schema.optional(Write.fields.files).annotate({ description: "Extra backend modules or migrations only, under server/. Omit if none." }),
   sourceCode: SourceCode.annotate({
-    description: "Complete JavaScript Worker. D1 requires no imports. Use one bind call per statement with all values. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. To save and return a row include RETURNING with the permitted columns in the SQL, then use const row = await env.DB.prepare(sql).bind(value).first(). Only .all() puts the list in results.",
+    description: "Start with export default { async fetch(request, env) { ... } }. D1 requires no imports. Use .bind(a, b) once with all values, in placeholder order. For each path and method use an if that returns a Response. Validate strings with value.trim(). To save and return a row include RETURNING with the permitted columns in the SQL, then use const row = await env.DB.prepare(sql).bind(value).first(). Only .all() puts the list in results.",
   }),
 })
 const InterfaceEntry = Schema.Struct({
@@ -139,7 +139,7 @@ const InterfaceEntry = Schema.Struct({
   }),
   ...Entry.fields,
   sourceCode: SourceCode.annotate({
-    description: "Rest of the module starting with export default function App(). Connect each input to state. Submit the typed value. Reload the server data after a successful save.",
+    description: "Rest of the module starting with export default function App(). Give each input its own draft state. Keep saved records separate. Disable submit only while pending or invalid. Refetch from the server after saving, then clear the draft.",
   }),
 })
 const JourneyEntry = Schema.Struct({
@@ -303,7 +303,7 @@ export interface CoordinatorContext {
   readonly allShown?: boolean
   readonly observations?: boolean
   readonly correction?: "row" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
-  readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form"
+  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form"
 }
 
 /** @throws {never} */
@@ -326,7 +326,8 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
     : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
     : phase === "staged" && part === "AppReview" ? [review, stage]
-    : phase === "staged" ? [stage, committed && repair ? review : build] : [stage, submit, question]
+    : phase === "staged" ? [stage, committed && repair ? review : build]
+    : committed && repair ? [stage, submit] : [stage, submit, question]
   return offerInspection(committed, phase === "staged", !!allShown) ? [...tools, inspect] : tools
 }
 
@@ -600,7 +601,8 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
   if (repair && committed && mode === "Build") return [
     guard,
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
-    repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
+    repair === "verification" ? "Diagnose the failure from the project. Inspect the code you need. Trace page startup, each fetch and its matching route. Verify every branch returns the expected result. Correct the cause. Keep visible errors and checks intact."
+      : repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
       : repair === "database" ? "Compare the failing operation with the actual schema. Preserve stored records and existing test expectations. Read the migrations and handlers."
       : repair === "test" ? "Trace the reported test through the code it exercises. Read that implementation. Fix the cause and keep every existing check."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."

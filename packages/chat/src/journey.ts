@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayRepeatRead, mayObserveInput, reviewBindings } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -194,8 +194,22 @@ function syntaxNodes(program: Program) {
   return nodes
 }
 
-function bindingIssue(program: Program, path: string) {
+function workerIssue(program: Program, path: string, source: string) {
+  const line = (offset: number) => source.slice(0, offset).split("\n").length
   for (const node of syntaxNodes(program)) {
+    if (node.type === "SwitchStatement") {
+      const labels = new Map<string, number>()
+      for (const { test } of node.cases) {
+        if (test?.type !== "Literal" || typeof test.value !== "string") continue
+        const previous = labels.get(test.value)
+        const route = /^(?:\/api(?:\/|$)|(?:GET|HEAD|POST|PATCH|PUT|DELETE|OPTIONS)$)/.test(test.value)
+        if (previous !== undefined && reviewRouteLabel(path, route, true)) {
+          return { kind: "route" as const, diagnostic: "Repeated route in " + path + " at lines " + line(previous) +
+            " and " + line(test.start) + ". Switch label (data): " + JSON.stringify(test.value.slice(0, 160)) }
+        }
+        labels.set(test.value, test.start)
+      }
+    }
     if (node.type !== "CallExpression") continue
     const first = receiver(node, "bind")
     if (!first) continue
@@ -204,7 +218,11 @@ function bindingIssue(program: Program, path: string) {
     const d1 = database?.type === "MemberExpression" && !database.computed && !database.optional &&
       database.object.type === "Identifier" && database.object.name === "env" &&
       database.property.type === "Identifier" && database.property.name === "DB"
-    if (reviewBindings(path, d1, !!base)) return node.callee.end
+    if (reviewBindings(path, d1, !!base)) {
+      const offset = node.callee.end
+      const excerpt = source.slice(Math.max(0, offset - 115), offset + 80)
+      return { kind: "bindings" as const, diagnostic: "Repeated D1 bind in " + path + " at line " + line(offset) + ". Source (data): " + JSON.stringify(excerpt) }
+    }
   }
 }
 
@@ -338,12 +356,7 @@ export function observeInput(source: string, choice: number, reviewingVisitor: b
 export function moduleIssue(path: string, source: string) {
   try {
     const program = parse(source, moduleOptions)
-    const offset = source.includes("bind") ? bindingIssue(program, path) : undefined
-    if (offset !== undefined) {
-      const line = source.slice(0, offset).split("\n").length
-      const excerpt = source.slice(Math.max(0, offset - 115), offset + 80)
-      return { kind: "bindings" as const, diagnostic: "Repeated D1 bind in " + path + " at line " + line + ". Source (data): " + JSON.stringify(excerpt) }
-    }
+    if (source.includes("bind") || source.includes("switch")) return workerIssue(program, path, source)
   } catch (error) {
     const match = error instanceof SyntaxError && /\((\d+):(\d+)\)$/.exec(error.message)
     if (!match) return undefined

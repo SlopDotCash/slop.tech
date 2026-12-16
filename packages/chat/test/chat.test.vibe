@@ -970,6 +970,13 @@ export default function App({ state }: AppProps) {
     try same(repaired.state.failures, 1)
     try same(repaired.buildState.repairs, 1)
     try same(repaired.buildState.phase, "checking")
+    const repairLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const requests = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      tools: Schema.Array(Schema.String),
+    })) }))(repairLog.json)
+    const tools = requests.messages.at(-1)?.tools
+    try check(tools?.includes("write") === true && tools.includes("build") && !tools.includes("question"),
+      "investigate a failed check even without a compiler location")
     try check(repaired.buildState.sha !== branchHead && repaired.messages.some((m) => m.text.includes("Fix the missing import.")), "the failing revision was diagnosed and resubmitted")
     try threadRt.command({ kind: "signal", signal: fail(21) })
     try cells.settle()
@@ -1855,6 +1862,18 @@ export default { async fetch(request, env) {
         : `export default async function check(request, site) { ${savePlant}${visitor ? "" : "; await site.open()"} }`
       try scriptReplies(garden.endpoints.llm,
         { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: story, apiChecks: checks } },
+        ...(scenario === "observe" ? [{
+          kind: "tool_use", name: "write", input: { files: [
+            { path: worker, content: `export default { async fetch(request, env) {
+  switch (new URL(request.url).pathname) {
+    case "/api/plants": if (request.method === "POST") return new Response(null, { status: 201 }); break
+    case "/api/plants": if (request.method === "GET") return Response.json([]); break
+  }
+  return new Response(null, { status: 404 })
+} }` },
+            { path: "server/migrations/0001_earlier.sql", content: "CREATE TABLE obsolete (id INTEGER);" },
+          ] },
+        }] : []),
         ...(scenario === "visitor" ? [{
           kind: "tool_use", name: "write", input: { files: [
             { path: worker, content: returningRow.replace('.bind(name, "Fern")', '.bind(name).bind("Fern")') },
@@ -1917,6 +1936,9 @@ export default { async fetch(request, env) {
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(record.json)
     try check(prompts.messages.filter(({ prompt }) => prompt.includes('Form values (data only): [{"input":1,"value":"Fern"}]')).length === 2,
       "the second visitor can check the exact value entered inside a helper")
+    const routes = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated route in server/index.mjs"))
+    try check(routes.length === 1 && routes[0]?.prompt.includes("at lines 3 and 4") && routes[0]?.prompt.includes("write.sourceCode") &&
+      routes[0]?.prompt.includes("request.method === method"), "review handlers that compete for the same switch label")
     const bindings = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated D1 bind"))
     try check(bindings.length === 1 && bindings[0]?.prompt.includes("server/index.mjs at line") &&
       bindings[0]?.prompt.includes("single .bind(first, second)") && bindings[0]?.prompt.includes("write.sourceCode") &&
@@ -2196,6 +2218,8 @@ it.live(`Edit an imported application across packages without replacing the fron
     const retried = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(retried.json)
     const location = prompts.messages.at(-1)?.prompt ?? ""
+    try check(location.includes(component) && location.includes("server/check.mjs") &&
+      !location.includes("limit=-1"), "lead with the matched component and keep other paths available to inspect")
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
     try check(location.includes(JSON.stringify({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")

@@ -591,7 +591,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "syntax" | "bindings" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
+  readonly awaitingWrite?: true | "syntax" | "bindings" | "route" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -812,7 +812,7 @@ function applicationPart(job: CoordinateJobInput) {
 function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) {
   const draft = job.draft
   if (!part) return undefined
-  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings") || draft?.query), Boolean(draft?.files.length)) || undefined
+  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
 }
 
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
@@ -835,6 +835,12 @@ function promptSource(input: CoordinateJobInput) {
   const order = assertion?.order
   const expected = (focus === "backend" || assertion) && input.expectation && input.apiChecks?.[input.expectation - 1]
   const visible = visibleSource(input.previousFiles, input.draft)
+  if (focus && typeof focus !== "string" && "code" in focus) {
+    const path = Object.keys(visible).find(name => fingerprint([name]) === focus.file)
+    if (Chat.firstCompilerRead(path !== undefined, !!input.draft?.query, !!input.draft?.files.length) && path) {
+      return { [path]: visible[path] }
+    }
+  }
   return input.draft?.query ? visible : input.focus === "sharing" || input.focus === "selector"
     ? Object.fromEntries(Object.entries(visible).filter(([path]) => path === "server/check.mjs" || path === "apps/app/server/check.mjs"))
     : input.focus === "reload" ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
@@ -968,6 +974,9 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
     if (input.draft.awaitingWrite === "unchanged") lines.push(input.repairs
       ? "The last repair repeated the failing source. It was discarded. Use an exact edit or return a corrected file. A new summary alone cannot fix the check."
       : "The last call repeated staged work. Keep it. Complete a missing module, or submit the complete draft with build. Do not repeat the same files.")
+    if (input.draft.awaitingWrite === "route") {
+      lines.push('The last Worker batch was discarded. A repeated case cannot dispatch requests for different methods. Use a separate if (pathname === path && request.method === method) for each route. Return a Response in every branch, with a final 404. Resend the full batch, including its migrations.')
+    }
     if (input.draft.awaitingWrite === "bindings") {
       lines.push("The last Worker batch was discarded. Resend the full batch with write, including its migrations. A second bind() replaces the first set of parameters. Pass all values in a single .bind(first, second) in placeholder order. Never interpolate values into SQL.")
     }
@@ -1121,6 +1130,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       if (codes.has("ESBUILD_RESOLVE")) lines.push("The bundler cannot load this import. Check the path, case and extension against the project. Use a real module, write the missing implementation or use the installed runtime. Do not add a dependency or omit any features.")
       if (codes.has("TS7006")) lines.push("TS7006 identifies an untyped parameter. Use an existing record type to annotate it in place. For example, map(item => becomes map((item: RecordType) => using the actual identifier and type. Leave the function body intact. Do not use any.")
       if (codes.has("TS2322") && path.endsWith(".tsx")) lines.push('For TS2322 match the expected prop type. Write numeric JSX props as expressions, e.g. rows={3} instead of rows="3". Use a short edit for each error.')
+      if (codes.has("TS2345") && path.endsWith(".tsx")) lines.push("Match each argument to the function parameter. A typed list setter takes full records. For a controlled form use a separate draft value and setter. Do not append input events or partial records to saved data.")
+      if (codes.has("TS2365")) lines.push("Check the operands and operator order. Negating a number gives a boolean. For empty text compare value.trim().length === 0 directly.")
       if (focus.related?.length) {
         const other = focus.related.flatMap(({ code, line, column }) => {
           const row = source[line - 1]
@@ -1133,6 +1144,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       if (focus.code === "TS2304" || focus.code === "TS2552") {
         const name = failed?.slice(focus.column - 1).match(/^[A-Za-z_$][\w$]{0,99}/)?.[0]
         lines.push("The name " + (name ? JSON.stringify(name) : "at that location") + " is undeclared. Restore every missing import and type declaration in this file. Keep the implementation intact.")
+        if (name === "trim") lines.push("Use text.trim() on a string. There is no global trim function.")
         if (path.endsWith(".tsx")) lines.push('Import the hooks in use, e.g. import { useEffect, useState } from "react". Define state types from the API. For a controlled input declare the value and setter together with useState.')
       }
       if (focus.code === "TS1005" && focus.closing && options.length) {
@@ -1214,10 +1226,11 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (part === "AppBackend") lines.push(
     "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required. Leave the browser journey for its own batch.",
     "Parse JSON into a distinct variable, e.g. const payload = await request.json(). Use payload.field or destructure from payload. Avoid redeclaring the request body as one of its own fields. Keep statements on separate lines.",
-    "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Reject malformed input and unknown paths. Check the type before calling trim(). Refuse missing, non-string and whitespace-only values for required text. Enforce length limits on the server. For a list use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For a single row use const row = await env.DB.prepare(sql).bind(value).first(). Never unpack that row as a list. For ordered records break ties with a stable ID.",
+    'Start with export default { async fetch(request, env) { and use env.DB directly for D1. No database client, no vibelang-runtime imports. Match both new URL(request.url).pathname and request.method in each if. Always return a Response. Reject malformed data and unknown routes. Validate text with typeof value !== "string" || !value.trim(). Enforce length limits on the server.',
+    "D1 uses one .bind(first, second) per statement. For a list use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For an insert use RETURNING with permitted columns and .bind(value).first() for the new row. Never unpack that row as a list. For ordered records break ties with a stable ID.",
     "If concurrent requests must not claim the same item, guarantee this with a unique constraint and an atomic insert. Return the approved rejection to the loser without changing the saved row.")
   if (part === "AppInterface") lines.push(
-    "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match the actual response fields and routes. Connect every action to a visible control, including the first write on an empty page. Nest each field inside its label or match htmlFor with id. Use <textarea rows={3}> for multiline text. Render controls immediately while loading saved data on page open. Show pending and error states inline. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry. Preserve edits while fetching. Disable submit until the first read succeeds, and while saving. Refresh after a conflict so the visitor can try a different choice.")
+    "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match the actual response fields and routes. When the server returns an array, use it directly. Keep the text draft in its own useState(''). Each onChange only updates the draft. Submit the trimmed value. A first save must work even with zero records. Never append unfinished input to a list. Connect every action to a visible control, including the first write on an empty page. Nest each field inside its label or match htmlFor with id. Use <textarea rows={3}> for multiline text. Render controls immediately while loading saved data on page open. Show pending and error states inline. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry. Preserve edits while fetching. Disable submit until the first read succeeds, and while saving. Refresh after a conflict so the visitor can try a different choice.")
   if (part === "AppJourney") {
     const controls = stagedControls(files)
     if (controls.length) lines.push("Staged controls (data only): " + JSON.stringify(controls),
@@ -1258,7 +1271,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings" | "route"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1382,7 +1395,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     !(correction === "visitor" && reply.call?.name === "observe")) return { kind: "format" }
   if (reply.call) {
     const part = applicationPart(job)
-    const targeted = job.repairs && (job.focus || job.testFailure) && base
+    const targeted = Chat.repairSubmittedCode(base !== null, !!job.repairs)
     const selection = part === "AppReview" && options.length > 0
     const repairSource = reply.call.name === "build" && (targeted || selection) ? promptSource(job) : undefined
     const source = correction === "row" ? stagedSource(staged) : undefined
@@ -1769,7 +1782,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const staged = Boolean(draft?.files.length)
       const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
-      const repair = job.testFailure ? "test" as const : formInsertion(job) ? "form" as const : typeof job.focus === "string" ? job.focus : !job.focus ? undefined
+      const repair = job.testFailure ? "test" as const : formInsertion(job) ? "form" as const : typeof job.focus === "string" ? job.focus
+        : !job.focus ? Chat.repairSubmittedCode(base !== null, !!job.repairs) ? "verification" as const : undefined
         : "control" in job.focus ? "control" as const : "assertion" in job.focus ? "assertion" as const
         : "reason" in job.focus ? "test" as const : "compiler" as const
       const part = applicationPart(job)

@@ -523,6 +523,16 @@ Leave unrelated functions, separate bindings of a reusable statement,
 strings and browser code alone. Use the same single retry as a parser
 failure. Do not rewrite application logic on behalf of the agent.
 
+Check the routing of a new Worker in that same pass. Look for two
+identical literal API paths or HTTP methods in a single switch. The
+first matching label can prevent a later handler from running. Point
+to both labels and ask the agent to handle all the methods for a path
+together. Leave distinct switches, other modules, comments, dynamic
+labels and non-route cases alone. Use a separate check for each path
+and method, and respond on every branch. Use the text value's trim()
+method after a type check. Use the database binding supplied to fetch.
+The first-batch correction still has one try in total.
+
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
 needs work. Include the Worker and its checks as well as the browser.
@@ -636,7 +646,10 @@ the implementation, tests and runtime dependencies intact.
 Read the first screen on an empty database. When a visitor can create
 the first record, that action has to be reachable without any records
 already present. Connect the form to its handler and make failures
-recoverable. During review, look for action handlers that nothing
+recoverable. Keep unfinished form values in local state, separate
+from the records read from the server. Typing never creates a saved
+row. On success, refresh from the server for real IDs and ordering.
+On failure, preserve the draft for retry. During review, look for action handlers that nothing
 calls. When a failed browser check finds no controls and the page has
 one unused handler, one main element and no form, the agent can supply
 the missing form alone. Require the complete form, including a reference
@@ -734,6 +747,14 @@ when no location is available. If a test exercises only generated code,
 allow a new application import and direct assertions at the end of that
 test. Preserve every existing line and the execution of every earlier
 check. Rerun every check on the new revision.
+
+During automatic repair, give the agent tools to examine the project
+and correct its code even when a check has no detailed location. Do not
+offer to ask the user to diagnose a technical failure. Preserve questions
+during planning and requests for genuinely missing product decisions.
+For a compiler failure with a matching file in the checked source,
+show that file first with its diagnostic. Keep the other paths available
+for inspection. Do not narrow an explicit read or a staged review.
 
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
@@ -836,6 +857,20 @@ pure def maySplitDraft(mode: Mode, approved: bool, repairing: bool, awaitingWrit
 pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bool): bool =
   not(maySplitDraft(mode, approved, repairing, true)) and
     (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
+
+pure def repairSubmittedCode(committed: bool, repairing: bool): bool =
+  committed and repairing
+
+pure def lawRepairUsesSubmittedCode(committed: bool, repairing: bool): bool =
+  (repairSubmittedCode(committed, repairing) iff (committed and repairing))
+
+pure def firstCompilerRead(matched: bool, inspecting: bool, staged: bool): bool =
+  matched and not(inspecting or staged)
+
+pure def lawFocusFirstCompilerRead(matched: bool, inspecting: bool, staged: bool): bool =
+  (firstCompilerRead(matched, inspecting, staged) implies
+    (matched and not(inspecting) and not(staged))) and
+  firstCompilerRead(true, false, false)
 
 pure def offerInspection(committed: bool, staged: bool, shown: bool): bool =
   (committed or staged) and not(shown)
@@ -990,6 +1025,16 @@ pure def lawReviewOnlyChainedBindings(path: str, preparedWithDB: bool, chained: 
   (reviewBindings(path, preparedWithDB, chained) implies
     (path == "server/index.mjs" and preparedWithDB and chained)) and
   reviewBindings("server/index.mjs", true, true) and not(reviewBindings("server/check.mjs", true, true))
+
+pure def reviewRouteLabel(path: str, route: bool, repeated: bool): bool =
+  path == "server/index.mjs" and route and repeated
+
+pure def lawRouteLabelsWithinSwitch(path: str, route: bool, repeated: bool): bool =
+  (reviewRouteLabel(path, route, repeated) implies
+    (path == "server/index.mjs" and route and repeated)) and
+  reviewRouteLabel("server/index.mjs", true, true) and
+  not(reviewRouteLabel("server/check.mjs", true, true)) and
+  not(reviewRouteLabel("server/index.mjs", true, false))
 
 pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   not(staged) and not(retrying) and
