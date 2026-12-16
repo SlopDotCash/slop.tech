@@ -21,7 +21,7 @@ import {
   verifyDispatchWorker,
   type HostingDetailRow,
 } from "../src/index.ts"
-import type { App } from "../gen/hosting.ts"
+import type { App, Event } from "../gen/hosting.ts"
 import { memberOf, memberWithPasskey } from "./session.auth.vibe"
 import { driver } from "./drivers/hosting.ts"
 
@@ -535,16 +535,33 @@ it.live(`${storyWires} — standalone preview bundle, billing wires, and conform
 
     try Effect.tryPromise(async () => {
       await driver.reset()
+      const refused = async (event: Event) => {
+        const before = await driver.observe("app1")
+        assert.strictEqual(await driver.dispatch("app1", event, "Owner"), "refused")
+        assert.deepStrictEqual(await driver.observe("app1"), before)
+      }
       assert.strictEqual(await driver.dispatch("app1", { type: "push", thread: 1 }, "Developer"), "accepted")
       assert.strictEqual(await driver.dispatch("app1", { type: "passChecks", thread: 1 }, "Developer"), "accepted")
       assert.strictEqual(await driver.dispatch("app1", { type: "setReady", thread: 1, on: true }, "Developer"), "accepted")
       assert.strictEqual(await driver.dispatch("app1", { type: "requestApproval", branch: 1 }, "Developer"), "accepted")
+      await refused({ type: "push", thread: 0 })
+      await refused({ type: "elapse", days: 0 })
       assert.strictEqual(await driver.dispatch("app1", { type: "approve", branch: 1 }, "Developer"), "refused")
       assert.strictEqual(await driver.dispatch("app1", { type: "approve", branch: 1 }, "Owner"), "accepted")
       assert.strictEqual(await driver.dispatch("app1", { type: "promote", branch: 1 }, "Owner"), "accepted")
       const obs = (await driver.observe("app1")) as App
       assert.strictEqual(obs.production, 1)
       assert.strictEqual(await driver.receive!("app1", { type: "invalidEvent" }, "Owner"), "refused")
+      assert.strictEqual(await driver.dispatch("app1", { type: "pauseBuilds" }, "Owner"), "accepted")
+      await refused({ type: "pauseBuilds" })
+      assert.strictEqual(await driver.dispatch("app1", { type: "stopProduction" }, "Owner"), "accepted")
+      await refused({ type: "stopProduction" })
+      for (const pushed of [obs.pushed + 1, obs.pushed + 2]) {
+        assert.strictEqual(await driver.dispatch("app1", { type: "receiveMainPush" }, "Owner"), "accepted")
+        const current = await driver.observe("app1")
+        assert.deepStrictEqual([current.pushed, current.newest[0], current.checked, current.production, current.stopped, current.paused],
+          [pushed, pushed, obs.checked, obs.production, true, true])
+      }
     })
   },
 )

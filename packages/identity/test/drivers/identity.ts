@@ -110,6 +110,6 @@ export const driver: Driver<Org> = {
 
 export const options: Options<Org> = {
   keys: ["org-a", "org-b"],
-  walks: 20,
+  walks: 80,
   steps: 30,
 };

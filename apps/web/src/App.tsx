@@ -11,11 +11,15 @@ import { Gallery, GalleryLink, OpeningExample } from "./screens/public/Showcase.
 import { identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
 
+function ReloadPage() {
+  return <Button variant="outline" onClick={() => window.location.reload()}>Reload page</Button>
+}
+
 function PageUnavailable() {
   const { route } = useHere()
   return (
     <div className="flex flex-wrap items-center justify-center gap-4 p-8">
-      <Button onClick={() => window.location.reload()}>Reload page</Button>
+      <ReloadPage />
       {route?.place === "example" ? <GalleryLink>All projects</GalleryLink> : null}
     </div>
   )
@@ -66,7 +70,12 @@ function Site({ runtime }: { readonly runtime: AppRuntime }) {
           {route.place === "home" ? <Home runtime={runtime} person={user?.id} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
         </PublicLayout>
       ) : (
-        <Suspense fallback={<Bare><PageLoading>{here.kept.person && route?.place === "signin" ? "Workspace" : route?.title}</PageLoading></Bare>}>
+        <Suspense fallback={
+          <Bare>
+            <PageLoading>{here.kept.person && route?.place === "signin" ? "Workspace" : route?.title}</PageLoading>
+            {route?.place === "signin" ? <div className="mx-auto mt-6 max-w-3xl"><ReloadPage /></div> : null}
+          </Bare>
+        }>
           <SessionPage runtime={runtime} here={here} viewer={account} retry={checkAgain} />
         </Suspense>
       )}
