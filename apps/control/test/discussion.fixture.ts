@@ -301,8 +301,7 @@ export function discussionCreation(server = discussionProject.server, ...modules
   const first = `export default async function check(request, site) { if (!site.page) throw new Error("Missing browser check"); ${save}
 }`;
   const shared = first.replace("\n}", `
-  await site.page.request.get("/api/board")
-  const visitor = await site.open()
+  const visitor = await site.open(); await visitor.goto("/api/board")
   await visitor.getByRole("button", {name:"Read"}).click()
   await visitor.getByText("First post", {exact:true}).waitFor()
 }`);
@@ -342,7 +341,7 @@ export function discussionCreation(server = discussionProject.server, ...modules
     ] } },
     { kind: "tool_use", name: "build", input: { summary: "Read a board through the browser request client." } },
     { kind: "tool_use", name: "write", input: { files: [], edits: [
-      { path: "server/check.mjs", before: "site.page.request.get", after: "request" },
+      { path: "server/check.mjs", before: 'visitor.goto("/api/board")', after: "visitor.reload()" },
     ] } },
     { kind: "tool_use", name: "write", input: {
       files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],

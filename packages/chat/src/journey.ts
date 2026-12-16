@@ -1,50 +1,158 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import { parse, type AnyNode, type CallExpression, type Program } from "acorn"
+import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program } from "acorn"
 
-function requestCall(call: CallExpression) {
+function fields(object?: ObjectExpression, headers = false) {
+  const result = new Map<string, Expression>()
+  for (const field of object?.properties ?? []) {
+    if (headers && !result.size && field.type === "SpreadElement") {
+      result.set("", field.argument)
+      continue
+    }
+    if (field.type !== "Property" || field.kind !== "init" || field.computed || field.method) return
+    const name = field.key.type === "Identifier" ? field.key.name : field.key.type === "Literal" ? field.key.value : null
+    if (typeof name !== "string" || !name) return
+    const key = headers ? name.toLowerCase() : name
+    if (result.has(key)) return
+    result.set(key, field.value)
+  }
+  return result
+}
+
+function serialized(body?: Expression) {
+  if (body?.type !== "CallExpression" || body.optional || body.arguments.length !== 1) return
+  const target = body.callee
+  if (target.type === "MemberExpression" && !target.computed && !target.optional &&
+    target.object.type === "Identifier" && target.object.name === "JSON" &&
+    target.property.type === "Identifier" && target.property.name === "stringify") return body.arguments[0]
+}
+
+function requestCall(call: CallExpression, browser?: ReadonlySet<string>) {
   const target = call.callee
   const [path, init] = call.arguments
-  if (target.type !== "MemberExpression" || target.computed || target.property.type !== "Identifier" ||
-    path?.type !== "Literal" || typeof path.value !== "string" || !/^\/api(?:[/?]|$)/.test(path.value)) return
-  const method = target.property.name
-  if (method === "goto") return { ...call, callee: { ...target, property: { type: "Identifier", name: "reload" } }, arguments: [] }
-  const source = target.object
-  if (source.type !== "MemberExpression" || source.property.type !== "Identifier" || source.property.name !== "request" ||
-    !["get", "post", "put", "patch", "delete", "fetch"].includes(method)) return
-  const callee = { type: "Identifier", name: "request" }
-  if (method === "get" || method === "fetch") return { ...call, callee }
-  if (init && init.type !== "ObjectExpression") return
-  const properties = init?.properties ?? []
-  if (properties.some(p => p.type !== "Property" || p.key.type !== "Identifier" || p.key.name === "method")) return
-  const verb = { type: "Property", method: false, shorthand: false, computed: false,
-    key: { type: "Identifier", name: "method" }, value: { type: "Literal", value: method.toUpperCase() }, kind: "init" }
-  return { ...call, callee, arguments: [path, { type: "ObjectExpression", properties: [verb, ...properties] }] }
+  const prefix = path?.type === "Literal" ? path.value : path?.type === "TemplateLiteral" ? path.quasis[0].value.cooked : null
+  if (call.optional || call.arguments.length > 2 || typeof prefix !== "string" || !/^\/api(?:[/?]|$)/.test(prefix)) return
+  let method = "fetch"
+  if (browser) {
+    if (target.type !== "MemberExpression" || target.computed || target.optional || target.property.type !== "Identifier") return
+    method = target.property.name
+    if (method === "goto") {
+      if (init || (path.type === "TemplateLiteral" && path.expressions.length)) return
+      return { ...call, callee: { ...target, property: { type: "Identifier", name: "reload" } }, arguments: [] }
+    }
+    const source = target.object
+    if (source.type !== "MemberExpression" || source.computed || source.optional ||
+      source.property.type !== "Identifier" || source.property.name !== "request" ||
+      !["get", "post", "put", "patch", "delete", "fetch"].includes(method)) return
+    const owner = source.object
+    if (owner.type === "Identifier" ? !browser.has(owner.name)
+      : owner.type !== "MemberExpression" || owner.computed || owner.optional || owner.object.type !== "Identifier" ||
+        owner.property.type !== "Identifier" || owner.property.name !== "page") return
+  } else if (target.type !== "Identifier" || target.name !== "request") return
+  const request = path.type === "TemplateLiteral" && path.expressions.length ? path : prefix
+  if (init && init.type !== "ObjectExpression") {
+    if (method === "get" || method === "fetch") return { request, init }
+    return
+  }
+  const options = fields(init)
+  if (!options || (method !== "fetch" && options.has("method"))) return
+  const verb = method === "fetch" ? options.get("method") : { type: "Literal", value: method.toUpperCase() }
+  const data = options.get("data")
+  const body = options.get("body")
+  const headers = options.get("headers")
+  if (data && (!browser || body)) return
+  const plain = data?.type === "TemplateLiteral" || (data?.type === "Literal" && typeof data.value === "string")
+  const json = serialized(data ?? body) ?? (plain ? undefined : data)
+  const entries = !headers || headers.type === "ObjectExpression" ? fields(headers, true) : new Map([["", headers]])
+  if (!entries) return
+  const contentType = entries.get("content-type") ?? (json && (data || entries.has("")) ? { type: "Literal", value: "application/json" } : undefined)
+  entries.delete("content-type")
+  for (const key of ["method", "data", "body", "headers"]) options.delete(key)
+  return {
+    request, verb: verb ?? { type: "Literal", value: "GET" }, headers: [...entries], contentType,
+    json, body: json ? undefined : data ?? body, options: [...options],
+  }
+}
+
+function response(value: Expression | null | undefined, pages: ReadonlySet<string>) {
+  if (value?.type !== "AwaitExpression" || value.argument.type !== "CallExpression") return false
+  const call = requestCall(value.argument, pages)
+  return !!call && "request" in call
 }
 
 function comparable(program: Program, adapt = false) {
-  const bindings = new Set<string>()
+  const pages = new Set(["page"])
+  const scopes = [{ end: program.end, bindings: new Set<string>() }]
   return JSON.stringify(program, (key: string, node: AnyNode | null | string | number | boolean | bigint) => {
     if (key === "start" || key === "end" || key === "raw") return undefined
     if (typeof node === "bigint") return { bigint: String(node) }
-    if (!adapt || !node || typeof node !== "object") return node
-    if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.init?.type === "AwaitExpression" &&
-      node.init.argument.type === "CallExpression" && requestCall(node.init.argument)) bindings.add(node.id.name)
+    if (!node || typeof node !== "object") return node
+    if (node.type === "CallExpression" && node.callee.type === "Identifier") return requestCall(node) ?? node
+    if (!adapt) return node
+    while (scopes.length > 1 && node.start >= scopes[scopes.length - 1].end) scopes.pop()
+    const bindings = scopes[scopes.length - 1].bindings
+    if (node.type === "BlockStatement") scopes.push({ end: node.end, bindings: new Set(bindings) })
+    if (node.type === "VariableDeclarator" && node.id.type === "Identifier") {
+      const init = node.init
+      if ((init?.type === "MemberExpression" && init.property.type === "Identifier" && init.property.name === "page") ||
+        (init?.type === "AwaitExpression" && init.argument.type === "CallExpression" &&
+          init.argument.callee.type === "MemberExpression" && init.argument.callee.property.type === "Identifier" &&
+          init.argument.callee.property.name === "open")) pages.add(node.id.name)
+      if (response(node.init, pages)) bindings.add(node.id.name)
+      else bindings.delete(node.id.name)
+    }
+    if (node.type === "AssignmentExpression" && node.left.type === "Identifier") {
+      if (node.operator === "=" && response(node.right, pages)) bindings.add(node.left.name)
+      else bindings.delete(node.left.name)
+    }
     if (node.type !== "CallExpression") return node
     const member = node.callee
-    if (!node.arguments.length && member.type === "MemberExpression" && member.property.type === "Identifier" && ["status", "ok"].includes(member.property.name)) {
+    if (!node.arguments.length && member.type === "MemberExpression" && !member.computed &&
+      member.property.type === "Identifier" && ["status", "ok"].includes(member.property.name)) {
       const receiver = member.object
-      if ((receiver.type === "AwaitExpression" && receiver.argument.type === "CallExpression" && requestCall(receiver.argument)) ||
-        (receiver.type === "Identifier" && bindings.has(receiver.name))) return member
+      if ((receiver.type === "Identifier" && bindings.has(receiver.name)) || (receiver.type !== "Super" && response(receiver, pages))) return member
     }
-    return requestCall(node) ?? node
+    return requestCall(node, pages) ?? node
   })
 }
 
 function steps(program: Program) {
   const entry = program.body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
   if (entry?.type === "FunctionDeclaration" || entry?.type === "FunctionExpression" || entry?.type === "ArrowFunctionExpression") {
-    if (entry.body.type === "BlockStatement") return entry.body.body
+    const site = entry.params[1]
+    if (entry.body.type === "BlockStatement" && site?.type === "Identifier") return { site: site.name, body: entry.body.body }
   }
+}
+
+function pageMethod(call: CallExpression, page: string) {
+  const member = call.callee
+  if (member.type !== "MemberExpression" || member.computed || member.property.type !== "Identifier") return
+  let root = member.object
+  while (root.type === "CallExpression" && root.callee.type === "MemberExpression") root = root.callee.object
+  return root.type === "Identifier" && root.name === page ? member.property.name : undefined
+}
+
+function removeVisit(program: Program, originalLength: number) {
+  const extended = steps(program)
+  if (!extended || extended.body.length < originalLength + 2) return false
+  const { site, body } = extended
+  const index = body.findIndex(statement => statement.type === "VariableDeclaration" && statement.declarations.length === 1 &&
+    statement.declarations.some(({ init }) => init?.type === "AwaitExpression" && init.argument.type === "CallExpression" &&
+      !init.argument.arguments.length && pageMethod(init.argument, site) === "open"))
+  if (index < 1 || body.slice(0, index).some(row => row.type === "ReturnStatement" || row.type === "ThrowStatement")) return false
+  const declaration = body[index]
+  if (declaration?.type !== "VariableDeclaration") return false
+  const page = declaration.declarations[0].id
+  if (page.type !== "Identifier") return false
+  const actions = body.splice(index, body.length - originalLength).slice(1)
+  let waited = false
+  for (const action of actions) {
+    if (action.type !== "ExpressionStatement" || action.expression.type !== "AwaitExpression" ||
+      action.expression.argument.type !== "CallExpression") return false
+    const method = pageMethod(action.expression.argument, page.name)
+    if (!method) return false
+    if (method === "waitFor" || method === "waitForSelector") waited = true
+  }
+  return waited
 }
 
 /** @throws {never} */
@@ -58,15 +166,7 @@ export function keepsJourney(prior: string, changed: string, issue: "visitor" | 
       return comparable(before) !== expected && expected === comparable(after)
     }
     const original = steps(before)
-    const extended = steps(after)
-    if (!original || !extended || extended.length <= original.length) return false
-    const visit = extended.findIndex(statement => statement.type === "VariableDeclaration" &&
-      statement.declarations.some(({ init }) => init?.type === "AwaitExpression" && init.argument.type === "CallExpression" &&
-        init.argument.callee.type === "MemberExpression" && init.argument.callee.property.type === "Identifier" &&
-        init.argument.callee.property.name === "open"))
-    if (visit < 0) return false
-    extended.splice(visit, extended.length - original.length)
-    return comparable(before) === comparable(after)
+    return !!original && removeVisit(after, original.body.length) && comparable(before) === comparable(after)
   } catch {
     return false
   }
