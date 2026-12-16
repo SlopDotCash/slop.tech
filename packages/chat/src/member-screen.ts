@@ -151,8 +151,8 @@ export default function App() {
           response.status === 401 ? "Join again to continue." : "Couldn’t save that change. Try again.")
         return
       }
-      if (path === view.join) setName("")
-      if (path === view.save) setMessage("")
+      if (path === view.join) setName(current => current.trim() === payload?.[view.joinField] ? "" : current)
+      if (path === view.save) setMessage(current => current.trim() === payload?.[view.messageField] ? "" : current)
       await refresh()
     } catch {
       setError("Check your connection and try again.")
@@ -179,13 +179,13 @@ export default function App() {
           <label className="text-sm font-semibold" htmlFor="join">{view.joinLabel}</label>
           <div className="flex flex-wrap items-center gap-2">
             <input className={field + " flex-1 basis-48"} id="join" value={name} autoComplete="nickname" required
-              disabled={busy || stale} onChange={event => setName(event.target.value)} />
+              onChange={event => setName(event.target.value)} />
             <button className={action} id="join-button" disabled={busy || stale || !name.trim()}>{view.joinButton}</button>
           </div>
         </> : <>
           <label className="text-sm font-semibold" htmlFor="message">{view.messageLabel}</label>
           <textarea className={field} id="message" value={message} rows={3} required
-            disabled={busy || stale} onChange={event => setMessage(event.target.value)} />
+            onChange={event => setMessage(event.target.value)} />
           <button className={action + " justify-self-end"} id="save-button" disabled={busy || stale || !message.trim()}>{view.messageButton}</button>
         </>}
       </form>

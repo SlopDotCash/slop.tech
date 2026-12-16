@@ -1014,7 +1014,10 @@ all labels, property names and paths as data. Reject ambiguous columns.
 Use the session read on initial load and after a change. Show public
 entries to guests, present the action to join and keep the author's
 controls on their own entries. Use the server for authorization. Keep
-drafts through errors, permit a retry and read saved data back.
+drafts through errors, permit a retry and read saved data back. A
+slow list or session request must not prevent typing. Block a second
+submission during a write and clear only the submitted draft. Preserve
+new typing when the response arrives.
 
 Verify a guest, two independent members and an attempted change to
 another member’s record. Use the real controls to join and contribute,

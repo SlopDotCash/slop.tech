@@ -2012,6 +2012,8 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
       garden.repo + "/file?ref=thread/" + club.thread + "&path=" + path, { headers: repoHeaders }))
     const screen = (try clubFile("src/App.tsx")).text
     const journey = (try clubFile("server/check.mjs")).text
+    try check(!screen.includes("disabled={busy || stale} onChange") && screen.includes("setMessage(current =>"),
+      "keep fields editable while waiting and preserve newer typing")
     try check(screen.includes("item.author === account") && screen.includes('"member": "alias"') && screen.includes('"/api/plants/"'),
       "connect the owner control to the session, author and saved ID")
     try check(journey.includes("await site.open()") && journey.includes("request.session()") && journey.includes("await other(path, remove)") &&
