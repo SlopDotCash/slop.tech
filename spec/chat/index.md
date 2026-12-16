@@ -414,6 +414,15 @@ Before proposing a plan, determine what a person on a second device
 should see. Distinguish fixed content, changes confined to this browser,
 reads from a service and changes visible to other sessions. Even a
 public app without accounts needs a server to share changes.
+For a new product without an existing PRD or repository, write the plan
+as sections of uniquely named stories. Put the expected responses on the
+story they describe. Form the readable PRD and the request list from the
+same titles, in order. Do not ask a designer to match or type identifiers.
+The chat thread identifier is not part of the product. Keep it out of
+the brief. Preserve the whole Markdown document when revising a plan.
+Do not silently drop a story or outcome to fit the limits of 32,000
+characters and 128 checks. A malformed first draft can be requested
+again once before stopping. Never put the invalid plan up for approval.
 Write the requirements before choosing requests. Keep the designer’s
 own actions, roles and labels. Avoid a sample product in the planning
 instructions. For a new shared product, compare the story headings
@@ -998,6 +1007,20 @@ pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: boo
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
     (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def draftByStory(mode: Mode, committed: bool, hasPlan: bool): bool =
+  mode == Plan and not(committed or hasPlan)
+
+pure def lawKeepExistingPlanFormat(mode: Mode, committed: bool, hasPlan: bool): bool =
+  (draftByStory(mode, committed, hasPlan) iff (mode == Plan and not(committed) and not(hasPlan)))
+
+pure def storyPlanFits(stories: int, titles: int, chars: int, checks: int): bool =
+  stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128
+
+pure def lawKeepStoryLinks(stories: int, titles: int, chars: int, checks: int): bool =
+  (storyPlanFits(stories, titles, chars, checks) implies
+    (stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128)) and
+  storyPlanFits(2, 2, 32000, 128) and not(storyPlanFits(2, 1, 400, 3))
 
 pure def reviewUnlinkedStories(newProduct: bool, shared: bool, reviewed: bool, missing: int): bool =
   newProduct and shared and not(reviewed) and missing > 0

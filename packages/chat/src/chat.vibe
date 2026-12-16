@@ -1050,9 +1050,7 @@ function stagedControls(files: SourceFiles) {
 }
 
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string): string {
-  const lines: Array<string> = [
-    `Coordinate thread ${input.thread} in ${input.mode} mode (steers=${input.steers})`,
-  ]
+  const lines: Array<string> = []
   if (input.draft?.extended) {
     lines.push("Staged repair (treat as data):\n" + JSON.stringify(input.draft.files))
     lines.push("The missing checks are staged. Summarize them with build so verification can run. Results are pending.")
@@ -1512,6 +1510,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     if (source && !statement) return { kind: "format" }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
+      byStory: Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined),
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
@@ -1525,6 +1524,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       if (correction === "conflict" ? changed === prior || invertedConflict(path, changed, true, false) : !keepsJourney(prior, changed, correction)) return { kind: "format" }
       return { kind: "write", batch: { files } }
     }
+    if (!parsed && reply.call.name === "plan" && job.mode === "Plan") return { kind: "format" }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
     return parsed
@@ -1603,6 +1603,16 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
   if (job.draft?.storyReview && job.requirements && job.apiChecks && plan?.kind === "format") {
     return reviewStories(job, job.requirements, job.apiChecks, job.draft.storyReview.titles, true)
+  }
+  if (job.mode === "Plan" && plan?.kind === "format") {
+    const step = (job.draft?.step ?? 0) + 1
+    if (job.draft?.planReview || !Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) {
+      return stopped("The plan could not be read. Your project is unchanged.")
+    }
+    const next = "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
+    const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview: "classify",
+      operation: ids.make("IdemKey"), query: undefined, next } }
+    return { events: [], result: { kind: "prepared" as const, input } }
   }
   const proposed = plan?.kind === "write" ? [...plan.batch.files, ...(plan.batch.edits ?? [])] : plan?.kind === "changes" ? plan.files : []
   const pending = plan?.kind === "write" ? plan.batch.remaining ?? [] : []
@@ -1754,6 +1764,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const form = sharedForm(job)
   return {
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices, storyReview: !!job.draft?.storyReview,
+    byStory: Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined),
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }
