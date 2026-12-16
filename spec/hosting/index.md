@@ -1507,6 +1507,11 @@ pure def comeDue(a: App): App = { ...a, domain: RenewalDue }
 pure def canRenewCertificate(a: App): bool = a.domain == RenewalDue
 pure def renewCertificate(a: App): App = { ...a, domain: Serving }
 
+pure val eval_witness_canRenewCertificate = (
+  ("acceptDomainFee", Owner), ("addDomain", "app.example.org", Owner), ("seeRecord", Owner),
+  ("comeDue", Owner), ("renewCertificate", Owner)
+)
+
 pure def leadsToCertificateRenewed(a: App, later: App): bool =
   a.domain == RenewalDue implies (later.domain == Serving or later.domain == NoDomain)
 

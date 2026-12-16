@@ -450,7 +450,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/examples/operator")).toMatchObject({ attempts: 2, ok: true });
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/")).toMatchObject({ attempts: 2, ok: true });
       fs.unlinkSync(path.join(dist, "assets/studio.js"));
-      expect(await checkBuild()).toMatchObject({ code: 1, out: expect.stringContaining("assets/studio.js") });
+      const missingScript = await checkBuild();
+      expect(missingScript.code).toBe(1);
+      expect(missingScript.out).toContain("assets/studio.js");
       expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
     } finally {
       vi.unstubAllEnvs();

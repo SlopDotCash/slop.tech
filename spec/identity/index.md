@@ -833,6 +833,12 @@ pure def stop(o: Org, resource: Resource): Org =
 pure def canSignInInBox(o: Org): bool = builds(o.watched) and o.boxes > 0
 pure def signInInBox(o: Org): Org = { ...o, boxLogins: o.boxLogins + 1 }
 
+pure val eval_witness_canSignInInBox =
+  (("foundOrganization", Staff), ("start", CloudBox, Owner), ("signInInBox", Owner))
+
+pure val eval_witness_canStop =
+  (("foundOrganization", Staff), ("start", Container, Owner), ("stop", Container, Owner))
+
 pure def alwaysOnlyBuildersRunAnything(o: Org): bool =
   o.sessions >= 0 and o.containers >= 0 and o.boxes >= 0 and o.boxLogins >= 0 and
   (not(builds(o.watched)) implies (o.sessions == 0 and o.containers == 0 and o.boxes == 0 and o.boxLogins == 0))

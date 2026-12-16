@@ -1046,7 +1046,9 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect(requests.at(-1)).toEqual({ org, project, key, tail: 50 });
       const logsJson = await execCli(["logs", ...target, "--json"], options);
       expect(logsJson.code).toBe(1);
-      expect(JSON.parse(logsJson.stdout)).toMatchObject({ ok: false, error: expect.stringContaining("slop status") });
+      const failure: unknown = JSON.parse(logsJson.stdout);
+      expect(failure).toMatchObject({ ok: false });
+      expect(failure).toHaveProperty("error", expect.stringContaining("slop status"));
       saveSession({
         controlUrl: server.url, accessToken: "vc_run_tok", tokenType: "Bearer",
         computer: { name: "Laptop", id: ids.make("ComputerId"), pairedAt: "2026-12-16T12:00:00Z", target: { org, project, thread: ids.make("ThreadId") } },
