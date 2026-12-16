@@ -340,12 +340,32 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
 
   async function join(page, name) {
     await page.locator("#join").fill(name)
+    await finishJoining(page, name)
+  }
+  async function finishJoining(page, name) {
     await page.locator("#join-button").click()
     await page.locator("[data-account]").waitFor()
     assert.equal(await page.locator("[data-account]").textContent(), name)
   }
   const page = site.page
-  await join(page, "Ari")
+  const visiting = url => url.pathname === plan.session.path
+  const firstRead = Promise.withResolvers()
+  const holdSession = async route => {
+    await firstRead.promise
+    return route.fallback()
+  }
+  await page.route(visiting, holdSession)
+  try {
+    await Promise.all([page.waitForRequest(r => visiting(new URL(r.url()))), page.reload()])
+    await page.locator("#join").fill("Ari")
+    assert.ok(await page.locator("#join-button").isDisabled())
+  } finally {
+    firstRead.resolve()
+  }
+  await page.locator("#join-button:enabled").waitFor()
+  await page.unroute(visiting, holdSession)
+  assert.equal(await page.locator("#join").inputValue(), "Ari")
+  await finishJoining(page, "Ari")
   await page.reload()
   await page.locator("[data-account]").waitFor()
   assert.equal(await page.locator("[data-account]").textContent(), "Ari")

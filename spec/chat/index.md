@@ -1413,7 +1413,10 @@ Use the session read on initial load and after a change. Show public
 entries to guests, present the action to join and keep the author's
 controls on their own entries. Use the server for authorization. Keep
 drafts through errors, permit a retry and read saved data back. A
-slow list or session request must not prevent typing. Block a second
+slow list or session request must not prevent typing. On the first
+screen, let a visitor start typing their name while the account is
+being checked. Wait for that read before enabling Join. Keep the
+draft for a guest and drop it if a member returns. Block a second
 submission during a write and clear only the submitted draft. Preserve
 new typing when the response arrives.
 
