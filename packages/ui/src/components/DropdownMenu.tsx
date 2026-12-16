@@ -233,6 +233,7 @@ export function DropdownMenuContent({
     <div
       ref={bindMenu}
       role="menu"
+      tabIndex={-1}
       id={menuId}
       aria-labelledby={triggerId}
       onKeyDown={handleKeyDown}

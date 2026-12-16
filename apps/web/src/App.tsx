@@ -1,9 +1,12 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Button } from "@repo/ui"
 import { Stream } from "effect"
-import { lazy, Suspense, useReducer } from "react"
+import { lazy, Suspense, useReducer, useState } from "react"
+import { verifySignInDraft } from "./drafts.vibe"
+import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
-import { useHere } from "./location.ts"
+import { trackVisit, useHere } from "./location.ts"
+import { attempt } from "./run.ts"
 import { Connect } from "./screens/public/Connect.tsx"
 import { Home } from "./screens/public/Home.tsx"
 import { Bare, NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
@@ -11,15 +14,32 @@ import { Gallery, GalleryLink, OpeningExample } from "./screens/public/Showcase.
 import { identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
 
-function ReloadPage() {
-  return <Button variant="outline" onClick={() => window.location.reload()}>Reload page</Button>
+function ReloadPage({ runtime }: { readonly runtime: AppRuntime }) {
+  const [checking, setChecking] = useState(false)
+  const [problem, setProblem] = useState<string>()
+  const reload = async (button: HTMLButtonElement) => {
+    const stillHere = trackVisit()
+    setChecking(true)
+    setProblem(undefined)
+    const draft = await attempt(runtime, verifySignInDraft())
+    setChecking(false)
+    if (!button.isConnected || !stillHere()) return
+    if (draft.kind === "failed") return setProblem(draft.error ?? "Could not save your draft. Keep this tab open.")
+    window.location.reload()
+  }
+  return (
+    <>
+      <Button variant="outline" loading={checking} onClick={(event) => void reload(event.currentTarget)}>Reload page</Button>
+      {problem ? <p role="alert">{problem} <Link to="/">Back to draft</Link></p> : null}
+    </>
+  )
 }
 
-function PageUnavailable() {
+function PageUnavailable({ runtime }: { readonly runtime: AppRuntime }) {
   const { route } = useHere()
   return (
     <div className="flex flex-wrap items-center justify-center gap-4 p-8">
-      <ReloadPage />
+      <ReloadPage runtime={runtime} />
       {route?.place === "example" ? <GalleryLink>All projects</GalleryLink> : null}
     </div>
   )
@@ -73,7 +93,7 @@ function Site({ runtime }: { readonly runtime: AppRuntime }) {
         <Suspense fallback={
           <Bare>
             <PageLoading>{here.kept.person && route?.place === "signin" ? "Workspace" : route?.title}</PageLoading>
-            {route?.place === "signin" ? <div className="mx-auto mt-6 max-w-3xl"><ReloadPage /></div> : null}
+            {route?.place === "signin" ? <div className="mx-auto mt-6 max-w-3xl"><ReloadPage runtime={runtime} /></div> : null}
           </Bare>
         }>
           <SessionPage runtime={runtime} here={here} viewer={account} retry={checkAgain} />

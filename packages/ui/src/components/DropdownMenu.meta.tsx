@@ -53,7 +53,12 @@ export const meta: ComponentMeta<DropdownMenuProps> = {
       await expect(canvas.queryByRole("menu")).toBeNull();
       await expect(document.activeElement).toBe(trigger);
       await userEvent.click(trigger);
-      await expect(canvas.getByRole("menu")).toBeTruthy();
+      const menu = canvas.getByRole("menu");
+      await expect(menu).toBeTruthy();
+      onOpenChange.mockClear();
+      await userEvent.click(canvas.getByText("Environment"));
+      await expect(canvas.getByRole("menu")).toBe(menu);
+      await expect(onOpenChange).not.toHaveBeenCalled();
       await userEvent.keyboard("{Escape}");
       await expect(canvas.queryByRole("menu")).toBeNull();
       await expect(document.activeElement).toBe(trigger);
