@@ -608,6 +608,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   interface and storage. Test simultaneous claims and confirm the
   result as a different visitor after a refresh. Include denied actions
   and stale changes in the checks. No designer has to draw a state diagram.
+  When people reply or vote, keep each reply with its entry. Show the
+  count and the current member’s choice. Confirm that double submission
+  cannot create an extra vote and that one person cannot undo another
+  person’s choice. Test both in the browser and against the service.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash
