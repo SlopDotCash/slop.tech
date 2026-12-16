@@ -288,8 +288,8 @@ export function claimRecovery(source: string, route: string) {
       const loader = call.callee.name
       const insert = [
         "if (" + name + ".status === 409) {",
-        '  setError("Already claimed.")',
         "  await " + loader + "()",
+        '  setError("Already claimed.")',
         "  return",
         "}",
         "",

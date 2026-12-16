@@ -2303,6 +2303,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const load = async () => {
+    setError(null)
     const response = await fetch("/api/plants")
     setPlants(await response.json())
     setLoading(false)
@@ -2422,6 +2423,8 @@ export default function App() {
             try garden.cells.deliverAll()
             const latest = (path: string) => Effect.tryPromise(() => sendHttp("GET", garden.repo + "/file?ref=" + ref + "&path=" + path, { headers: repoHeaders }))
             const corrected = (try latest("src/App.tsx")).text
+            try check(/if \(result\.status === 409\) \{\s*await load\(\)\s*setError\("Already claimed\."\)/.test(corrected),
+              "keep the conflict visible when refreshing the winner clears earlier errors")
             try check(corrected.includes("if (result.status === 409)") && corrected.includes('setError("Already claimed.")') &&
               corrected.includes("setLoading(true)") && corrected.includes("finally {") && corrected.includes("disabled={loading}") &&
               corrected.includes("if (loading) return") && corrected.includes("setError(null)") && corrected.includes("console.error(problem)") &&
