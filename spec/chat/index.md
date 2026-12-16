@@ -452,6 +452,11 @@ the submitted Worker. Let it finish any named modules first. Look for
 a write prepared on env.DB using a literal SQL statement or a local
 constant. Skip this request if the server already creates its tables,
 the app has a migration, or the change is to an existing project.
+A repeated draft can still lack the last brace of the exported Worker.
+When the original fails to parse but appending one brace closes the
+default export containing fetch, use that parse to identify missing
+tables. Offer the single insertion in the review of a new Worker.
+Only the agent can select the edit. Keep the same full checks.
 The running app must still pass its data checks.
 For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
@@ -476,6 +481,20 @@ that delegate to a helper module or a second recovery without progress.
 When drafting the browser journey, identify the form controls that have
 simple, distinct IDs in the staged screens. Use them as suggestions.
 The browser must still find those controls and exercise the form.
+For a new shared list with one successful read, one write and a
+validation refusal, the agent can specify the form, two sets of
+input values, the field to read back and the expected display order.
+Use this only with concrete API paths, a JSON list and a required text
+field. Keep the full journey editor available for any other behavior.
+Make an ordinary, reviewable check file from those choices. Never
+replace existing checks. Use only the methods, paths and statuses from
+the approved plan. Use distinct submitted values. Serialize every
+model-supplied string as data. Exercise the controls twice. Confirm
+both responses, the visible result after each save, a reload and a
+separate browser. Compare order when requested. Read the saved data
+through the API, test missing, empty, blank and non-text input directly
+and verify the refusals leave the saved values unchanged. All of this
+must pass against the running application before it counts as tested.
 When a missing visitor needs a correction, the agent can select one
 of up to six short values the first visitor enters and then waits to
 see as text in the submitted journey. Exclude unconfirmed input, earlier
@@ -996,6 +1015,15 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
 
+pure def offerFormJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
+  fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused
+
+pure def lawFormJourneyNeedsPlan(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
+  (offerFormJourney(fresh, shared, concrete, outcomes, readOk, writeOk, refused) implies
+    (fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused)) and
+  offerFormJourney(true, true, true, 3, true, true, true) and
+  not(offerFormJourney(true, true, false, 3, true, true, true))
+
 pure def mayRepeatRead(fill: int, read: int): bool =
   fill >= 0 and read > fill
 
@@ -1106,6 +1134,14 @@ pure def lawEntryOnlyForMissingPart(part: ApplicationPart, continuing: bool, sta
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
     (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
+
+pure def offerWorkerEnd(path: str, failedParse: bool, closesWorker: bool): bool =
+  path == "server/index.mjs" and failedParse and closesWorker
+
+pure def lawOnlyCloseWorkerExport(path: str, failedParse: bool, closesWorker: bool): bool =
+  (offerWorkerEnd(path, failedParse, closesWorker) implies
+    (path == "server/index.mjs" and failedParse and closesWorker)) and
+  offerWorkerEnd("server/index.mjs", true, true) and not(offerWorkerEnd("server/index.mjs", false, true))
 
 pure def needsInitialSchema(part: ApplicationPart, pending: bool, writesD1: bool, supplied: bool): bool =
   part == AppBackend and not(pending) and writesD1 and not(supplied)

@@ -502,6 +502,11 @@ Spec: [checks](../checks/). Prototype: `#build`.
   visitor should see the saved message after opening the guestbook.
   If the second visitor needs to sign in or navigate, write those steps.
   A locator alone does not establish that the result appeared.
+  For shared lists, the agent can describe how to submit two records.
+  The builder turns that into reviewable tests using the planned API
+  and actual form. Check visible order, rejection without data loss,
+  persistence on reload and what a second visitor can see. Keep custom
+  journeys for permissions, multiple screens and other behavior.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
   Start a workspace with a verified owner, a paid builder seat through

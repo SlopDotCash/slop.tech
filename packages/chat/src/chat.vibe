@@ -17,6 +17,7 @@ import {
   AppFile,
   applyEdits,
   repairOptions,
+  reviewWorker,
   entryWithListing,
   initialMigration,
   migrationPath,
@@ -40,6 +41,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
+import { formContract } from "./form-journey.ts"
 import { keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices, writesTable } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
@@ -823,6 +825,10 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
   return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings" && draft.awaitingWrite !== "route") || draft?.query), Boolean(draft?.files.length)) || undefined
 }
 
+function sharedForm(job: CoordinateJobInput) {
+  return formContract(applicationEntry(job) === "server/check.mjs", !!job.shared, job.apiChecks)
+}
+
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
   if (draft.query) return "Reading project files"
   if (draft.planReview) return "Checking how data is shared"
@@ -938,12 +944,12 @@ function reviewCorrection(job: CoordinateJobInput) {
   return (issue === "visitor" || issue === "row" || issue === "request") && applicationPart(job) === "AppReview" ? issue : undefined
 }
 
-const reviewSuggestions = "Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
+const reviewSuggestions = "If the final Worker brace is missing, select the closing edit to complete the export. Repeated route labels hide later handlers. Select the correction matching both method and path when both handlers are required. D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding."
 
 function offeredRepairs(job: CoordinateJobInput) {
   if (reviewCorrection(job)) return []
   if (applicationPart(job) === "AppReview" && !job.draft?.unresolved && !job.draft?.remaining) {
-    return repairOptions(promptSource(job), "backend")
+    return reviewWorker(promptSource(job))
   }
   const focus = job.focus
   if (!job.repairs || !focus || job.draft?.files.length) return []
@@ -1248,6 +1254,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     if (controls.length) lines.push("Staged controls (data only): " + JSON.stringify(controls),
       "Use these exact selectors for the matching controls. Fill text inputs and textareas with page.locator(selector).fill(value). Use selectOption for selects. Do not guess a combobox role.")
   }
+  if (sharedForm(input)) {
+    lines.push("If a submitted text field appears in the JSON list and on the page, use exercise for two saves and all three planned API outcomes. The selector and button must be CSS, e.g. textarea and button[type=submit]. Use list: null for an array. Give the write property in field and the saved property in display. Use order: newest when the second entry goes first. Omit additional unless there are other required fields. For behavior this does not cover, write the complete journey.")
+    return lines.join("\n\n")
+  }
   if (part === "AppJourney") lines.push(
     "Use getByLabel for labeled fields and getByRole for buttons. For controls with an id, use a simple selector like page.locator('#title'). Avoid nested quotes. Send invalid data directly through request when the form blocks submission. Verify the rejection status, then read back the saved records. For shared data open the other page after saving unless live delivery is required.",
     "Use write for server/check.mjs only. Start with an actual user filling fields and clicking on site.page. Wait for saved content, reload and wait again. Exercise every planned success and rejection. Group related validation cases in a loop. Do not invent extra cases. Factor repeated browser checks into a helper. A waitFor call already checks visibility and returns void. Never wrap it in assert.ok. Test missing, non-string and whitespace-only values for required text. For a length limit of N use 'x'.repeat(N) for success and 'x'.repeat(N + 1) for rejection. Never send the number as text. Use distinct descriptive values for each write. Read back the saved data. Check the requested controls, visible results and persistence after reload. When order matters, save two different items. Wait for both values before every allTextContents(). Use assert.deepEqual on their visible order after saving, on reload and in the second browser. Checking that both appear does not prove order. When competing for an exclusive item, send two requests with Promise.all for a different available item. Check a single winner and the unchanged saved value. For shared changes, const other = await site.open() returns a Page. Use await other.getByText(value, { exact: true }).waitFor() to verify what the first user saved.")
@@ -1420,7 +1430,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     if (source && !statement) return { kind: "format" }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
-      visitor: correction === "visitor" ? visitSource(job) : undefined,
+      visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
     if ((correction === "visitor" || correction === "request") && parsed?.kind === "write") {
       const path = "server/check.mjs"
@@ -1431,7 +1441,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       return { kind: "write", batch: { files } }
     }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
-    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "observe")) return { kind: "format" }
+    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
     return parsed
   }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
@@ -1645,7 +1655,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const source = visitSource(job)
   return {
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
-    schema: schemaStep(job), observations: Boolean(source && visitChoices(source)),
+    schema: schemaStep(job), form: !!sharedForm(job), observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }
 }

@@ -1819,7 +1819,8 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
       'const saved = await site.page.request.post("/api/plants", { data, headers: { Accept: "application/json" } }); assert.equal(saved.status(), 201)'
     const expectedFetch = 'assert.equal((await request("/api/plants")).status, 200); ' +
       'const saved = await request("/api/plants", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(data) }); assert.equal(saved.status, 201)'
-    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "text", "row"]) {
+    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "form", "text", "row"]) {
+      const structured = scenario === "form"
       const inspect = scenario === "row"
       const automatic = scenario === "observe" || scenario === "unknown"
       const visitor = automatic || scenario === "visitor" || scenario === "mixed"
@@ -1853,7 +1854,8 @@ export default { async fetch(request, env) {
         .replace('case "/api/plants"', 'case "POST /api/plants"').replace('case "/api/plants"', 'case "GET /api/plants"')
         : scenario === "visitor"
         ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
-        : savedRow
+        : structured ? savedRow.replace("const name = await request.text()", "const { name } = await request.json()")
+          .replace("!name ||", 'typeof name !== "string" || !name.trim() ||') : savedRow
       const checkSource = automatic
         ? `export default async function check(request, site) {
   const submit = async () => {
@@ -1877,6 +1879,9 @@ export default { async fetch(request, env) {
         : `export default async function check(request, site) { ${savePlant}${visitor ? "" : "; await site.open()"} }`
       try scriptReplies(garden.endpoints.llm,
         { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: story, apiChecks: checks } },
+        ...(structured ? [{
+          kind: "tool_use", name: "write", input: { sourceCode: returningRow.slice(0, -1), initialSql: null },
+        }] : []),
         ...(scenario === "observe" ? [{
           kind: "tool_use", name: "write", input: { files: [
             { path: worker, content: `export default { async fetch(request, env) {
@@ -1896,11 +1901,30 @@ export default { async fetch(request, env) {
           ] },
         }] : []),
         { kind: "tool_use", name: "write", input: { files: [
-          { path: worker, content: scenario === "observe" ? routeSource : visitor || relative ? returningRow : source },
-          ...(scenario === "request" ? [] : [{ path: schemaPath, content: schema }]),
-          { path: "src/App.tsx", content: 'export default function App() { return <button onClick={() => fetch("/api/plants", {method:"POST",body:"Fern"})}>Save</button> }' },
-          { path: checkPath, content: checkSource },
+          { path: worker, content: scenario === "observe" ? routeSource : structured ? returningRow.slice(0, -1) : visitor || relative ? returningRow : source },
+          ...(scenario === "request" || structured ? [] : [{ path: schemaPath, content: schema }]),
+          { path: "src/App.tsx", content: structured ? `import { useEffect, useState } from "react"
+export default function App() {
+  const [plants, setPlants] = useState<{name:string}[]>([])
+  const [name, setName] = useState("")
+  async function load() { setPlants(await (await fetch("/api/plants")).json()) }
+  useEffect(() => { void load() }, [])
+  return <main><input id="name" value={name} onChange={e => setName(e.target.value)} />
+    <button onClick={async () => {
+      await fetch("/api/plants", { method: "POST", body: JSON.stringify({ name }) })
+      await load()
+    }}>Save</button>{plants.map(item => <p key={item.name}>{item.name}</p>)}</main>
+}` : 'export default function App() { return <button onClick={() => fetch("/api/plants", {method:"POST",body:"Fern"})}>Save</button> }' },
+          ...(structured ? [] : [{ path: checkPath, content: checkSource }]),
         ] } },
+        ...(structured ? [
+          { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
+          { kind: "tool_use", name: "exercise", input: {
+            selector: "#name", button: "button", field: "name", display: "name", list: null, order: "oldest",
+            first: 'Fern "Lady"', second: "Water Lily",
+          } },
+          { kind: "tool_use", name: "build", input: { summary: "Close the Worker export.", edits: [1] } },
+        ] : []),
         ...(scenario === "request" ? [
           { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
         ] : []),
@@ -1922,7 +1946,7 @@ export default { async fetch(request, env) {
             edits: [{ path: checkPath, before: savePlant, after: sharedStep }],
           } },
           ...(scenario === "visitor" ? [submitReview] : []),
-        ] : inspect ? [
+        ] : structured ? [] : inspect ? [
           submitReview,
           { kind: "tool_use", name: "inspect", input: { paths: [schemaPath] } },
           { kind: "tool_use", name: "write", input: { returning: ["id", "name"] } },
@@ -1943,6 +1967,13 @@ export default { async fetch(request, env) {
         try same([state.buildState.error, state.buildState.phase], [undefined, "checking"])
         const saved = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${worker}`, { headers: repoHeaders }))
         try same(saved.text, returningRow)
+        if (structured) {
+          const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
+          try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
+            checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&
+            checked.text.includes("await records(), before") && checked.text.includes("response.status(), 201") &&
+            checked.text.includes("response.status, 400"), "stage the two values, both browsers and planned checks for ordinary review")
+        }
         if (visitor || relative) {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
           const expected = automatic ? checkSource.slice(0, -1) +
@@ -1959,7 +1990,7 @@ export default { async fetch(request, env) {
     try check(prompts.messages.filter(({ prompt }) => prompt.includes('Form values (data only): [{"input":1,"value":"Fern"}]')).length === 2,
       "the second visitor can check the exact value entered inside a helper")
     const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
-    try check(schemas.length === 1 && schemas[0]?.prompt.includes(schemaPath) && schemas[0]?.prompt.includes(insert),
+    try check(schemas.length === 2 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
       "finish the missing database schema before reviewing a new application")
     const routes = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated route in server/index.mjs"))
     try check(routes.length === 1 && routes[0]?.prompt.includes("at lines 3 and 4") && routes[0]?.prompt.includes("write.sourceCode") &&

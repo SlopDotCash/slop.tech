@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, mayRepeatRead, offerMethodRoutes, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { mayObserveInput, mayRepeatRead, offerMethodRoutes, offerWorkerEnd, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -202,14 +202,36 @@ function databaseStatement(node: Expression | undefined) {
 }
 
 /** @throws {never} */
+export function draftWorker(path: string, source: string) {
+  try {
+    return { program: parse(source, moduleOptions), close: false }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return
+    try {
+      const program = parse(source + "}", moduleOptions)
+      const last = program.body.at(-1)
+      const entry = last?.type === "ExportDefaultDeclaration" && last.declaration
+      const closes = !!entry && entry.type === "ObjectExpression" && entry.end === source.length + 1 &&
+        entry.properties.some(field => field.type === "Property" && !field.computed && field.key.type === "Identifier" &&
+          field.key.name === "fetch" && field.value.type === "FunctionExpression")
+      if (offerWorkerEnd(path, true, closes)) return { program, close: true }
+    } catch {
+      return undefined
+    }
+  }
+}
+
+/** @throws {never} */
 export function writesTable(source: string) {
   const sql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
     : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
   const mutation = (value?: string | null) =>
     !!value && /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+\S/i.test(value)
   try {
+    const worker = draftWorker("server/index.mjs", source)
+    if (!worker) return false
     const constants = new Map<string, boolean>()
-    for (const node of syntaxNodes(parse(source, moduleOptions))) {
+    for (const node of syntaxNodes(worker.program)) {
       if (node.type === "VariableDeclaration" && node.kind === "const") {
         for (const { id, init } of node.declarations) {
           if (id.type === "Identifier") constants.set(id.name, mutation(sql(init)))
