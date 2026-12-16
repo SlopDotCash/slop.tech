@@ -37,7 +37,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
-import { keepsJourney, moduleSyntaxIssue } from "./journey.ts"
+import { keepsJourney, moduleIssue } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
@@ -591,7 +591,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "syntax" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
+  readonly awaitingWrite?: true | "syntax" | "bindings" | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -812,7 +812,7 @@ function applicationPart(job: CoordinateJobInput) {
 function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) {
   const draft = job.draft
   if (!part) return undefined
-  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax") || draft?.query), Boolean(draft?.files.length)) || undefined
+  return Chat.applicationEntry(part, Boolean(draft?.remaining || (draft?.awaitingWrite && draft.awaitingWrite !== "syntax" && draft.awaitingWrite !== "bindings") || draft?.query), Boolean(draft?.files.length)) || undefined
 }
 
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
@@ -963,8 +963,12 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
     if (input.draft.awaitingWrite === "unchanged") lines.push(input.repairs
       ? "The last repair repeated the failing source. It was discarded. Use an exact edit or return a corrected file. A new summary alone cannot fix the check."
       : "The last call repeated staged work. Keep it. Complete a missing module, or submit the complete draft with build. Do not repeat the same files.")
+    if (input.draft.awaitingWrite === "bindings") {
+      lines.push("The last Worker batch was discarded. Resend the full batch with write, including its migrations. A second bind() replaces the first set of parameters. Pass all values in a single .bind(first, second) in placeholder order. Never interpolate values into SQL.")
+    }
     if (input.draft.awaitingWrite === "syntax") {
       lines.push("The JavaScript parser rejected the last batch before staging. Resend the complete batch with write, including any migrations. See the previous note for the location. Fix the same mistake throughout the file. Keep every required behavior and check.")
+      if (applicationPart(input) === "AppJourney") lines.push('Use selectors without nested quotes, e.g. page.locator("input[name=title]") or page.locator("#title"). Use getByLabel for names with spaces.')
     }
     if (input.draft.awaitingWrite === "visitor") lines.push("The staged check never opens the second browser. Use write to extend server/check.mjs now. Keep the existing checks exactly as written. Make one insertion after the successful save with const other = await site.open() and verify that visitor can see the exact saved value. Keep the first visitor's actions and reload checks.")
     if (input.draft.awaitingWrite === "journey") lines.push("That batch repeated a browser wait in a loop and was discarded. Keep the staged app. Send one short server/check.mjs using write with files. Use a helper to verify the visible result once per state. Cover all planned outcomes, reload and sharing. Stop when they are verified.")
@@ -1224,7 +1228,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "syntax" | "bindings"; diagnostic: string } | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1260,9 +1264,9 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
       remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
       unresolved: !part ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),
       planReview: draft?.planReview,
-      awaitingWrite: plan.kind === "split" ? true : plan.kind === "syntax" || plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" || plan.kind === "visitor" || plan.kind === "request" || plan.kind === "row" ? plan.kind :
+      awaitingWrite: plan.kind === "split" ? true : "diagnostic" in plan || plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" || plan.kind === "visitor" || plan.kind === "request" || plan.kind === "row" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
-      next: plan.kind === "syntax" ? plan.diagnostic : !edits ? retry : repeated || plan.kind === "review" ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
+      next: "diagnostic" in plan ? plan.diagnostic : !edits ? retry : repeated || plan.kind === "review" ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
     },
   }
@@ -1462,8 +1466,8 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   if (part && base === null) {
     const fresh = proposed.find(file => "content" in file && Chat.inspectNewModule(part, file.path,
       !!job.draft?.files.some(staged => staged.path === file.path), !!job.draft?.awaitingWrite))
-    const diagnostic = fresh && "content" in fresh && moduleSyntaxIssue(fresh.path, fresh.content)
-    if (diagnostic) return continueDraft(job, { kind: "syntax", diagnostic }, base, paths, omitted)
+    const issue = fresh && "content" in fresh && moduleIssue(fresh.path, fresh.content)
+    if (issue) return continueDraft(job, issue, base, paths, omitted)
   }
   if (plan?.kind === "inspect" || plan?.kind === "write") return continueDraft(job, plan, base, paths, omitted)
   if (job.mode === "Plan" && plan?.kind === "changes") return stopped("Plan mode cannot write project files.")

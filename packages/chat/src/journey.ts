@@ -1,5 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program } from "acorn"
+import { reviewBindings } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -157,10 +158,41 @@ function removeVisit(program: Program, originalLength: number) {
 
 const moduleOptions = { ecmaVersion: "latest", sourceType: "module" } as const
 
+function receiver(node: Expression | undefined, method: string) {
+  if (node?.type !== "CallExpression" || node.optional) return
+  const member = node.callee
+  if (member.type === "MemberExpression" && !member.computed && !member.optional &&
+    member.property.type === "Identifier" && member.property.name === method && member.object.type !== "Super") return member.object
+}
+
+function bindingIssue(program: Program, path: string) {
+  let position: number | undefined
+  JSON.stringify(program, (_key: string, node: AnyNode | null | string | number | boolean | bigint) => {
+    if (position !== undefined || typeof node === "bigint") return undefined
+    if (!node || typeof node !== "object" || node.type !== "CallExpression") return node
+    const first = receiver(node, "bind")
+    if (!first) return node
+    const base = receiver(first, "bind")
+    const database = receiver(base ?? first, "prepare")
+    const d1 = database?.type === "MemberExpression" && !database.computed && !database.optional &&
+      database.object.type === "Identifier" && database.object.name === "env" &&
+      database.property.type === "Identifier" && database.property.name === "DB"
+    if (reviewBindings(path, d1, !!base)) position = node.callee.end
+    return node
+  })
+  return position
+}
+
 /** @throws {never} */
-export function moduleSyntaxIssue(path: string, source: string) {
+export function moduleIssue(path: string, source: string) {
   try {
-    parse(source, moduleOptions)
+    const program = parse(source, moduleOptions)
+    const offset = source.includes("bind") ? bindingIssue(program, path) : undefined
+    if (offset !== undefined) {
+      const line = source.slice(0, offset).split("\n").length
+      const excerpt = source.slice(Math.max(0, offset - 115), offset + 80)
+      return { kind: "bindings" as const, diagnostic: "Repeated D1 bind in " + path + " at line " + line + ". Source (data): " + JSON.stringify(excerpt) }
+    }
   } catch (error) {
     const match = error instanceof SyntaxError && /\((\d+):(\d+)\)$/.exec(error.message)
     if (!match) return undefined
@@ -168,7 +200,8 @@ export function moduleSyntaxIssue(path: string, source: string) {
     const offset = Number(match[2])
     const reason = error.message.includes("already been declared") ? "Duplicate declaration" : "Invalid JavaScript"
     const excerpt = source.split("\n")[line - 1]?.slice(Math.max(0, offset - 100), offset + 100)
-    return reason + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
+    const diagnostic = reason + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
+    return { kind: "syntax" as const, diagnostic }
   }
   return undefined
 }

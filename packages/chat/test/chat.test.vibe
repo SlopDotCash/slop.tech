@@ -1825,12 +1825,21 @@ export default { async fetch(request, env) {
   const plant = await env.DB.prepare("${insert}").bind(name).first()
   return Response.json(plant, { status: 201 })
 } }`
-      const returningRow = source.replace(insert, insert + " RETURNING [id], [name]")
+      const savedRow = source.replace(insert, insert + " RETURNING [id], [name]")
+      const returningRow = scenario === "visitor"
+        ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
+        : savedRow
       const checkSource = relative
         ? `import assert from "node:assert/strict"; export default async function check(request, site) { ${sharedStep}; const data = { name: "Tulip" }; ${assertion}; await site.page.getByText("Fern").waitFor() }`
         : `export default async function check(request, site) { ${savePlant}${visitor ? "" : "; await site.open()"} }`
       try scriptReplies(garden.endpoints.llm,
         { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: story, apiChecks: checks } },
+        ...(scenario === "visitor" ? [{
+          kind: "tool_use", name: "write", input: { files: [
+            { path: worker, content: returningRow.replace('.bind(name, "Fern")', '.bind(name).bind("Fern")') },
+            { path: "server/migrations/0001_earlier.sql", content: "CREATE TABLE obsolete (id INTEGER);" },
+          ] },
+        }] : []),
         { kind: "tool_use", name: "write", input: { files: [
           { path: worker, content: visitor || relative ? returningRow : source }, { path: schemaPath, content: schema },
           { path: "src/App.tsx", content: 'export default function App() { return <button onClick={() => fetch("/api/plants", {method:"POST",body:"Fern"})}>Save</button> }' },
@@ -1879,6 +1888,11 @@ export default { async fetch(request, env) {
     }
     const record = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(record.json)
+    const bindings = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated D1 bind"))
+    try check(bindings.length === 1 && bindings[0]?.prompt.includes("server/index.mjs at line") &&
+      bindings[0]?.prompt.includes("single .bind(first, second)") && bindings[0]?.prompt.includes("write.sourceCode") &&
+      !prompts.messages.some(({ prompt }) => prompt.includes("0001_earlier.sql") || prompt.includes("CREATE TABLE obsolete")),
+      "resend all values in one D1 call without staging a sibling migration")
     const reread = prompts.messages.at(-2)?.prompt ?? ""
     try check(reread.includes("Use the results above") && reread.includes("CREATE TABLE plants") && !reread.includes("const known = new Set") &&
       reread.includes(insert) && reread.includes("write.returning"), "keep the original SQL visible when the migration fills the source window")

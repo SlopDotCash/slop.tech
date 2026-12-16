@@ -512,6 +512,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   returns the intended record and that other readers can see it. When
   a write expects a row without returning one, have the agent review
   the query and the fields that the caller can see before submission.
+  Check that each database statement receives its values together.
+  If a new Worker chains parameter bindings, return the batch to the
+  agent once. Keep the plan, previous work and browser checks intact.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger

@@ -499,7 +499,17 @@ Keep prior batches, including the approved outcomes, and request the
 complete corrected batch once. Never apply this retry to a committed
 file, a staged edit or a previous retry without progress. Leave the
 compiler and application checks authoritative, including when this
-early parser does not recognize the syntax.
+early parser does not recognize the syntax. When the error is inside
+a browser selector, show a valid selector with a distinct quote style.
+
+A Worker passes all the values for a prepared D1 query in one bind
+call. A second call on the same result can lose the first value. In the
+same first-batch review, identify a direct chain of binds on a query
+prepared with env.DB. Point to the location and ask for one call with
+the values in placeholder order. Never join values into the SQL.
+Leave unrelated functions, separate bindings of a reusable statement,
+strings and browser code alone. Use the same single retry as a parser
+failure. Do not rewrite application logic on behalf of the agent.
 
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
@@ -941,6 +951,14 @@ pure def lawReturnedColumnsStayOnOneWrite(matches: int, columns: int, distinctNa
   (mayReturnColumns(matches, columns, distinctNames) implies
     (matches == 1 and distinctNames == columns and 1 <= columns and columns <= 32)) and
   mayReturnColumns(1, 1, 1) and mayReturnColumns(1, 32, 32)
+
+pure def reviewBindings(path: str, preparedWithDB: bool, chained: bool): bool =
+  path == "server/index.mjs" and preparedWithDB and chained
+
+pure def lawReviewOnlyChainedBindings(path: str, preparedWithDB: bool, chained: bool): bool =
+  (reviewBindings(path, preparedWithDB, chained) implies
+    (path == "server/index.mjs" and preparedWithDB and chained)) and
+  reviewBindings("server/index.mjs", true, true) and not(reviewBindings("server/check.mjs", true, true))
 
 pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   not(staged) and not(retrying) and

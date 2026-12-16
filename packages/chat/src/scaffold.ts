@@ -129,7 +129,7 @@ const WorkerEntry = Schema.Struct({
   ...Entry.fields,
   files: Schema.optional(Write.fields.files).annotate({ description: "Extra backend modules or migrations only, under server/. Omit if none." }),
   sourceCode: SourceCode.annotate({
-    description: "Complete JavaScript Worker. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. To save and return a row include RETURNING with the permitted columns in the SQL, then use const row = await env.DB.prepare(sql).bind(value).first(). Only .all() puts the list in results.",
+    description: "Complete JavaScript Worker. D1 requires no imports. Use one bind call per statement with all values. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. To save and return a row include RETURNING with the permitted columns in the SQL, then use const row = await env.DB.prepare(sql).bind(value).first(). Only .all() puts the list in results.",
   }),
 })
 const InterfaceEntry = Schema.Struct({
@@ -144,7 +144,7 @@ const InterfaceEntry = Schema.Struct({
 const JourneyEntry = Schema.Struct({
   ...Entry.fields,
   sourceCode: SourceCode.annotate({
-    description: "Complete test file. Exercise each planned HTTP result including rejections. Use a distinct multi-word value for each save with site.page. Assert any required list order before and after reload. For shared changes also verify it on the Page returned by await site.open().",
+    description: "Complete test file. Use page.getByLabel('Title') or a selector like '#title' without nested quotes. Exercise each planned HTTP result including rejections. Use a distinct multi-word value for each save with site.page. Assert any required list order before and after reload. For shared changes also verify it on the Page returned by await site.open().",
   }),
 })
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
@@ -674,7 +674,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     ] : []),
     ...(complete || part === "AppBackend" ? [
       "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs with export default { async fetch(request, env, ctx) { ... } }. Implement the actual fetch body here with routes under /api/. Match each method, path and status in the plan. Check the type and size of user input, trim required text and reject invalid changes before writing. Import local .mjs modules for complex logic.",
-      "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use const row = await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING followed by the permitted columns. That returns the saved row itself or null. Return Response.json(row, {status:201}) on success. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
+      "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Use one .bind(first, second) for two placeholders, in order. Never chain bind calls or pass a single array. Use const row = await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING followed by the permitted columns. That returns the saved row itself or null. Return Response.json(row, {status:201}) on success. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
       "env.DB is a private Cloudflare D1 database. Add numbered migrations like server/migrations/0001_posts.sql. When the project already has migrations, append to its existing folder after the last numbered file. Never edit a migration in Git. Use prepared statements with bound parameters and atomic conditional updates or DB.batch. Enforce permissions, ownership and valid transitions on the server. Never trust an actor ID from the client. When accounts are required, authenticate app sessions with opaque random tokens in X-App-Token. No fake persistence, auth, payments or sample responses presented as live data.",
       "For exclusive claims, enforce uniqueness in the database. Validate the chosen item, then INSERT ... ON CONFLICT (...) DO NOTHING RETURNING * using .first(). An empty result means another user won. Return the planned conflict status. Never overwrite a winner or rely on a separate read to reserve an item.",
       "For an ordinary D1 app omit server/resources.json. Do not request optional settings, secrets or services unless required by the approved plan.",
