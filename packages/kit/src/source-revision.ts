@@ -2,7 +2,8 @@
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
-import { coordinate, ServerProbe } from "@repo/check-report"
+import { fingerprint } from "./store.ts"
+import { AdditionalExpectations, coordinate, ServerProbe } from "@repo/check-report"
 
 export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "@repo/check-report"
 export const ApiChecks = Schema.Array(Schema.Struct({
@@ -14,6 +15,11 @@ export const ApiChecks = Schema.Array(Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 499 })),
   ]),
 })).check(Schema.isMinLength(1), Schema.isMaxLength(128))
+
+/** @throws {never} */
+export function checkedApiKey(sha: string, requirements: string, checks: typeof ApiChecks.Type) {
+  return fingerprint([sha, requirements, ...checks.flatMap(({ story, method, path, status }) => [story, method, path, String(status)])])
+}
 
 export const ListingSchema = Schema.Struct({
   title: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
@@ -143,6 +149,7 @@ export const AppResources = Schema.Struct({
   origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
   readOnly: Schema.optionalKey(Schema.Literal(true)),
   sessionCookie: Schema.optionalKey(AppCookie),
+  checkedApi: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   previewRead: Schema.optionalKey(Schema.Struct({
     path: Schema.String.check(Schema.isPattern(/^\/api(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/), Schema.isMaxLength(180)),
     status: Schema.Union([Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })), Schema.Literals([401, 403])]),
@@ -190,6 +197,7 @@ export const RevisionArtifactSchema = Schema.Struct({
   etag: Schema.NonEmptyString,
   storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles", "postgres", "postgresAndFiles"])),
   connections: Schema.optionalKey(Schema.Union([AppConnectionPin, AppConnectionPin.fields.stamp])),
+  checkedApi: AppResources.fields.checkedApi,
   schedules: AppResources.fields.schedules,
   sessionCookie: AppResources.fields.sessionCookie,
   migrations: AppResources.fields.migrations,
@@ -226,7 +234,7 @@ export const RevisionActivity = Schema.Struct({
 })
 export const RepairFocus = Schema.Union([
   CompilerFinding, TestFinding,
-  Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }),
+  Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)), unseen: Schema.optionalKey(AdditionalExpectations) }),
   Schema.Struct({ control: coordinate, disabled: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload"]),
 ])

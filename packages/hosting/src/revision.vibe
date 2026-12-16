@@ -260,6 +260,7 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
   return {
     revision, scriptName, etag: output.etag,
     ...(server ? { storage } : {}), ...(connections ? { connections } : {}),
+    ...(server?.checkedApi ? { checkedApi: server.checkedApi } : {}),
     ...(server?.schedules?.length ? { schedules: server.schedules } : {}),
     ...(server?.sessionCookie ? { sessionCookie: server.sessionCookie } : {}),
     ...(server?.migrations ? { migrations: true } : {}),

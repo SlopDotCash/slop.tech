@@ -349,6 +349,15 @@ export function checkApiFailures(prepare: string, pack: Pack) {
     const ambiguous = mismatch();
     assert.match(ambiguous, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":4,"column":\d+\},"last":\{"request":1,"method":"POST","status":200\}\}/);
     assert.ok(!/private-assertion|private-value|token=hidden/.test(linked + ambiguous));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Save a post", method: "POST", path: "/api/posts", status: 200 },
+      rejectedPost,
+      { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
+    ] }));
+    const interrupted = mismatch();
+    assert.match(interrupted, /"expectation":2,"unseen":\[3\]/);
+    assert.ok(!/private-value|token=hidden|private-assertion|alsoMissing/.test(interrupted));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const compare = (values: string[]) => failed(`import assert from "node:assert/strict"
       export default async () => {
         assert.deepEqual(${JSON.stringify(values)}, ["hidden-first", "hidden-second", "hidden-first"])

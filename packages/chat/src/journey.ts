@@ -155,12 +155,29 @@ function removeVisit(program: Program, originalLength: number) {
   return waited
 }
 
+const moduleOptions = { ecmaVersion: "latest", sourceType: "module" } as const
+
+/** @throws {never} */
+export function moduleSyntaxIssue(path: string, source: string) {
+  try {
+    parse(source, moduleOptions)
+  } catch (error) {
+    const match = error instanceof SyntaxError && /\((\d+):(\d+)\)$/.exec(error.message)
+    if (!match) return undefined
+    const line = Number(match[1])
+    const offset = Number(match[2])
+    const reason = error.message.includes("already been declared") ? "Duplicate declaration" : "Invalid JavaScript"
+    const excerpt = source.split("\n")[line - 1]?.slice(Math.max(0, offset - 100), offset + 100)
+    return reason + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
+  }
+  return undefined
+}
+
 /** @throws {never} */
 export function keepsJourney(prior: string, changed: string, issue: "visitor" | "request") {
   try {
-    const options = { ecmaVersion: "latest", sourceType: "module" } as const
-    const before = parse(prior, options)
-    const after = parse(changed, options)
+    const before = parse(prior, moduleOptions)
+    const after = parse(changed, moduleOptions)
     if (issue === "request") {
       const expected = comparable(before, true)
       return comparable(before) !== expected && expected === comparable(after)

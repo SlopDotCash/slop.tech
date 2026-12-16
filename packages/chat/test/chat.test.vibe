@@ -1421,7 +1421,7 @@ it.live(`Finish imported modules, review every batch and repair the submitted ca
     try check(bareNames.every(name => serverBuiltin(false, name) && !serverBuiltin(true, name)),
       "only server and test modules can use Node built-ins without installing a package")
     const brief = "Read the plant catalog."
-    const apiChecks = [{ method: "GET", path: "/api/plants", status: 200, story: brief }]
+    const apiChecks = ["/api/plants", "/api/plants/latest"].map(path => ({ method: "GET", path, status: 200, story: brief }))
     const catalogPage = (title: string) => ({
       path: "src/App.tsx",
       content: `import "./theme"
@@ -1434,7 +1434,7 @@ export default function App() {
 }`,
     })
     const submitReview = (title?: string) => ({
-      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
+      kind: "tool_use", name: "build", input: { summary: "All checks passed. The app is live.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
     const repeatedScreen = 'import "missing-router"\n' + catalogPage("Load").content
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
@@ -1443,6 +1443,11 @@ export default function App() {
     const handler = { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' + "\n" + latest }
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
+      { kind: "tool_use", name: "write", input: {
+        sourceCode: 'export default { async fetch(request) { const body = await request.json(); const { body } = body } }',
+        initialSql: "CREATE TABLE discarded (id INTEGER PRIMARY KEY);",
+        files: [{ path: "server/old-worker.mjs", content: "export const stale = true" }],
+      } },
       { kind: "tool_use", name: "write", input: {
         sourceCode: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
         initialSql: migration,
@@ -1491,6 +1496,8 @@ export default function App() {
     try fresh.cells.deliverAll()
     const catalogState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the submitted catalog")
     try same([catalogState.buildState.error, catalogState.buildState.phase], [undefined, "checking"])
+    try check(!catalogState.messages.some(turn => turn.text.includes("All checks passed")), "a model cannot report a pass before the checks run")
+    try check(catalogState.messages.some(turn => turn.text === "I prepared the changes for checks."), "the submission stays visible")
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
       prompt: Schema.String, tools: Schema.Array(Schema.String),
@@ -1505,6 +1512,10 @@ export default function App() {
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
       corrections[5]?.prompt.includes("@plants/unavailable/database") && corrections[5]?.prompt.includes(handler.path),
       "resolve missing test and service packages before review while accepting built-in Node modules")
+    const syntax = calls.messages.filter(({ prompt }) => prompt.includes("JavaScript parser rejected"))
+    try check(syntax.length === 1 && syntax[0]?.prompt.includes("Duplicate declaration in server/index.mjs at line 1, column") &&
+      syntax[0]?.prompt.includes("write.sourceCode") && !calls.messages.some(({ prompt }) => prompt.includes("server/old-worker.mjs") ||
+      prompt.includes("CREATE TABLE discarded")), "discard a malformed first Worker and its sibling files before staging")
     try check(calls.messages.some(({ prompt }) => prompt.includes("That whole batch was discarded")) &&
       !calls.messages.some(({ prompt }) => prompt.includes("server/discarded.mjs")), "a path cannot replace source or stage sibling files")
     try check(calls.messages.filter(({ prompt }) => prompt.includes("repeated a browser wait")).length === 1 &&
@@ -1542,7 +1553,7 @@ export default function App() {
     const from: CellRef = { kind: "project", org: catalog.org, project: catalog.project }
     const runKey = catalogState.buildState.runKey as InstanceKey
     const signal = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
-      runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2 }, expectation: 1,
+      runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2, unseen: [2] }, expectation: 1,
       diagnostic: "The last request was GET with HTTP 201.",
     }, 33)
     const worker = "server/index.mjs"
@@ -1557,13 +1568,20 @@ export default function App() {
       { kind: "tool_use", name: "build", input: {
         summary: "Return the expected response for the plant catalog.", edits: [correction],
       } },
+      { kind: "tool_use", name: "write", input: { files: [], edits: [{
+        path: "server/check.mjs", before: "await site.page.getByRole", after: 'assert.equal((await request("/api/plants/latest")).status, 200); await site.page.getByRole',
+      }] } },
+      { kind: "tool_use", name: "build", input: { summary: "Check the newest plant as well." } },
     )
     const runtime = try fresh.cells.at(target)
     try runtime.command({ kind: "signal", signal: { ...signal, cause: { cell: from, area: "checks", key: runKey, seq: 33 } } })
     try fresh.cells.deliverAll()
     const requests = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const repair = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(requests.json)
-    const focus = repair.messages.at(-1)?.prompt ?? ""
+    const focus = repair.messages.at(-3)?.prompt ?? ""
+    const rest = repair.messages.at(-2)?.prompt ?? ""
+    try check(rest.includes("Review the remaining backend checks") && rest.includes("GET /api/plants/latest → HTTP 200") &&
+      !rest.includes("GET /api/plants → HTTP 200"), "review only later checks in the same repair")
     try check(focus.includes("assertion failed in server/check.mjs at line 2") && focus.includes("HTTP 201") &&
       focus.includes("assert.equal") && focus.includes("GET /api/plants → HTTP 200") && !focus.includes("D1 .all()"), "locate the submitted assertion and repair its cause")
     try check(focus.includes("That whole batch was discarded") && focus.includes("Preserve the expected status"),
@@ -1591,7 +1609,7 @@ export default function App() {
       try fresh.cells.deliverAll()
       if (seq === 34) {
         const saved = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/check.mjs`, { headers: repoHeaders }))
-        try check(saved.text.includes('getByText("Fern", { exact: true })') && saved.text.includes('request("/api/plants")'),
+        try check(saved.text.includes('getByText("Fern", { exact: true })') && saved.text.includes('request("/api/plants")') && saved.text.includes('request("/api/plants/latest")'),
           "narrow the browser match without dropping the approved API check")
       }
       if (seq === 36) {
@@ -2220,6 +2238,76 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
     try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
+
+    const messages = { org, project, thread: ids.make("ThreadId") }
+    const sharing = "A reply is visible in another browser. Prevent a duplicate submission."
+    const results = [201, 200, 409].map(status => ({
+      story: sharing, path: "/api/messages", method: status === 200 ? "GET" : "POST", status,
+    }))
+    const checkFile = "server/check.mjs"
+    const beforeVisit = [
+      'import assert from "node:assert/strict"',
+      "export default async function check(request, site) {",
+      '  const send = text => request("/api/messages", {method:"POST", body:text})',
+      '  const value = "On my way"',
+      '  await site.page.getByLabel("Reply").fill(value)',
+      '  await site.page.getByRole("button", {name:"Send"}).click()',
+      "  await site.page.getByText(value).waitFor()",
+      "  await site.page.reload()",
+      '  const response = await request("/api/messages")',
+      "  assert.ok((await response.json()).some(row => row.name === value))",
+      "}",
+    ].join("\n")
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: sharing, apiChecks: results } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Check shared replies.", files: [{ path: checkFile, content: beforeVisit }],
+      } },
+    )
+    try done(try transport.tool("chat_startThread", { ...messages, prompt: sharing, mode: "Plan" }, ids.make("IdemKey")), "Plan shared replies")
+    try cells.deliverAll()
+    try done(try transport.tool("chat_answer", {
+      ...messages, approvePlan: true, expectedPlan: sharing, expectedChecks: results, answer: "Build it",
+    }, ids.make("IdemKey")), "Approve the shared check")
+    try cells.deliverAll()
+    const sharedSubmission = try done<ThreadSnapshot>(try transport.tool("chat_readThread", messages, ids.make("IdemKey")), "Read the submitted journey")
+    try same([sharedSubmission.buildState.phase, sharedSubmission.buildState.shared], ["checking", true])
+    const submittedKey = sharedSubmission.buildState.runKey as InstanceKey
+    const destination: CellRef = { kind: "thread", ...messages }
+    const unfinished = wireSignal(from, destination, messages.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: submittedKey, threadId: messages.thread, passed: false, failedStage: "Preview", repairable: true,
+      focus: { assertion: 10, unseen: [3] },
+    }, 51)
+    const visit = "await other.getByText(value, { exact: true }).waitFor()"
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "build", input: {
+        summary: "Read the reply text.", edits: [{ path: checkFile, before: "row.name", after: "row.text" }],
+      } },
+      { kind: "tool_use", name: "write", input: { responses: [], visit } },
+      { kind: "tool_use", name: "write", input: { responses: ["send(value)"], visit } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Send the request again.", edits: [{ path: checkFile, before: "send(value)", after: "send(another)" }],
+      } },
+      { kind: "tool_use", name: "build", input: { summary: "Check duplicate replies and confirm the original in a second browser." } },
+    )
+    const delivery = try cells.at(destination)
+    try delivery.command({ kind: "signal", signal: { ...unfinished, cause: { cell: from, area: "checks", key: submittedKey, seq: 51 } } })
+    try cells.deliverAll()
+    const next = try done<ThreadSnapshot>(try transport.tool("chat_readThread", messages, ids.make("IdemKey")), "Read the completed journey")
+    const confirmation = try Effect.tryPromise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+    const reviews = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      prompt: Schema.String, tools: Schema.Array(Schema.String),
+    })) }))(confirmation.json)
+    const finalReviews = reviews.messages.slice(-2)
+    try same(finalReviews.map(message => message.tools), [["build"], ["build"]])
+    try check(finalReviews.every(message => message.prompt.includes(visit.replaceAll('"', '\\"')) &&
+      !message.prompt.includes("Review the remaining backend checks")), "preserve the extension and wait for fresh evidence before editing again")
+    const nextBranch = "thread/" + messages.thread
+    const extendedCheck = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=${nextBranch}&path=${checkFile}`, { headers: repoHeaders }))
+    try same([next.buildState.phase, next.buildState.repairs, (try tip(repo, nextBranch))?.parents], ["checking", 1, [sharedSubmission.buildState.sha]])
+    try same(extendedCheck.text, beforeVisit.replace("row.name", "row.text").slice(0, -1) + [
+      "  assert.equal((await send(value)).status, 409)", "  {", "    const other = await site.open()", "    " + visit, "  }", "}",
+    ].join("\n"))
   }
 }, 180_000)
 

@@ -782,11 +782,12 @@ const JOURNEYS = [
     if (await has('button:has-text("Review failed check in Plan"),a:has-text("Review failed check in Plan"),button:has-text("failed checks in Plan")')) throw new Error("An obsolete failure links to a current requirement");
     await press("2 backend checks in Plan");
     if (await has('#prd-booking li:has-text("Needs attention")')) throw new Error("The successful retry did not clear the failed outcome");
-    at("inspect the daily report's expected backend checks");
+    at("inspect the daily report's verified backend checks");
     await open("build?run=r-481");
-    await press("3 backend checks in Plan");
+    await press("3 passed backend checks in Plan");
     await route("prd");
     await expect('#prd-report .prd-story:has-text("Deny non-staff access")');
+    await expect('#prd-report .prd-story:has-text("Backend checks passed")');
     await tap('.prd-index [data-go="prd/report"]');
     await see("GET /api/arrivals · 403");
     at("keep the checks visible after removing their section");
@@ -794,7 +795,7 @@ const JOURNEYS = [
     await press("Remove section");
     await tap('.dialog [data-act="prd-remove"]');
     await open("build?run=r-481");
-    await press("3 backend checks in Plan");
+    await press("3 passed backend checks in Plan");
     await expect('.prd-row li:has-text("Run the day"):has-text("GET /api/arrivals · 403")');
     await see("GET /api/departures · 200", "GET /api/arrivals · 200");
   }],

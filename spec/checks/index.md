@@ -198,10 +198,21 @@ identify every missing result by its number in the approved plan, in
 plan order. Report the expected method
 and status of the first one and how many more are missing. Keep the
 report bounded to the 128 approved outcomes. Do not infer any remaining
-failures when the journey itself stopped early. For a failed API call, report the
+failures when the journey itself stopped early. If an assertion interrupts
+the journey after some responses were seen, send the positions of the
+remaining unobserved results to the agent for review. Exclude a result
+already tied to the assertion. Keep pending responses separate from
+failed checks in Plan. Never send the values used in the assertion.
+For a failed API call, report the
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
+When all the approved responses were observed and the journey passed,
+include a digest of the revision, submitted requirements and ordered
+story, method, path and status for each outcome in the checked server
+package. Preserve it through upload and successful verification. Only
+a report from that run can tell Chat which checks passed. An older
+package without this digest carries no evidence for individual outcomes.
 When the check itself cannot run, distinguish a missing import, invalid
 syntax, an undefined name and calling an unsupported method. Recognize
 a browser wrapper reporting an invalid URL when the check uses its
@@ -330,8 +341,12 @@ just the uploaded page. Keep the full isolated journey mandatory.
 To reproduce a check on a trusted checkout, run
 `pnpm cli app-check --directory <checkout> --json` on an isolated builder
 with Node 26, pnpm, Git and Chromium's system dependencies. Use the
-committed revision in an independent repository. Never copy an uncommitted
-change, an origin credential or a private environment into the check.
+committed revision in an independent repository. Give the checkout,
+tool install and browser setup a short private directory outside the
+invoking workspace. A nested temporary directory may inherit dependency
+settings or exceed the browser socket path limit before tests start.
+Never copy an uncommitted change, an origin credential or a private
+environment into the check.
 Run the same workflow and validate the same receipt and artifact used
 by hosted verification. A source snapshot or an earlier bundle cannot
 stand in for this run.

@@ -197,6 +197,7 @@
   });
 
   const plannedChecks = (t, run) => (t?.apiChecks || []).map(([result, request, story = t.checkStory], i) => ({
+    verified: run?.state === "ok" && run.trigger === "push" && t.state === "review",
     story, result, request, failed: run?.state === "fail" && (run.failedExpectation === i + 1 || run.alsoMissing?.includes(i + 1)),
   }));
   const resolveStory = (s) => {
@@ -228,7 +229,7 @@
     if (!expected) return "";
     const detail = unassigned || VC.route().seg;
     const outcomes = Map.groupBy(expected, ({ story, request }) => JSON.stringify([story, request]));
-    return `<div class="small"><b>Expected backend checks</b><ul class="quiet">
+    return `<div class="small"><b>${expected.every((item) => item.verified) ? "Backend checks passed" : "Expected backend checks"}</b><ul class="quiet">
       ${Array.from(outcomes.values(), (rows) => {
         const [{ story, result, request }] = rows;
         const missed = rows.filter((row) => row.failed).length;

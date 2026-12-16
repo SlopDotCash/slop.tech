@@ -399,6 +399,12 @@ Link the plan's backend stories to expected API outcomes. Include
 permission denials where access differs by person. Keep these expectations
 through implementation and automatic repairs. A new approved plan can
 replace them. Save the plan and the expectations with the source.
+Before checks finish, describe the edits. If the model claims that tests,
+verification or publication already succeeded, use a factual submission
+message instead. Record the passed backend checks only on a successful
+server build of the submitted plan. Require a matching digest for the
+revision, requirements and every expected response in order. Discard
+evidence for a local checkpoint or a different submission.
 Before proposing a plan, determine what a person on a second device
 should see. Distinguish fixed content, changes confined to this browser,
 reads from a service and changes visible to other sessions. Even a
@@ -484,6 +490,16 @@ but cannot clear a path by omitting it. A submission that supplies the
 last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
+
+While writing the first server app, parse the new JavaScript Worker
+and the new browser check before staging their first batches. Never
+execute the source to do this. On a syntax error discard that batch
+and give the agent the module, line, column and nearby source as data.
+Keep prior batches, including the approved outcomes, and request the
+complete corrected batch once. Never apply this retry to a committed
+file, a staged edit or a previous retry without progress. Leave the
+compiler and application checks authoritative, including when this
+early parser does not recognize the syntax.
 
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
@@ -622,7 +638,26 @@ value and retain the original browser interactions. Never select an arbitrary ma
 fails, show the agent its exact location and the immediately preceding
 steps from the submitted journey. Separate the failed expression from
 the earlier steps so an unrelated successful assertion cannot misdirect
-the repair. For a rendered control, start with its element and component
+the repair. For a direct API read, trace the returned fields through the
+handler and saved data. Changing a browser type cannot repair a direct
+request. If a submitted assertion interrupts the journey after some
+expected results were seen, give the agent the remaining positions as
+a checklist. Review the first proposed correction against these remaining
+outcomes before resubmitting. Preserve prior assertions. Verify shared
+data in a second browser. Only checks can confirm which results failed.
+Keep this review inside the same repair attempt. A self-contained
+journey with one clear end and no second visitor can add steps there.
+Keep every preceding line, including the first visitor's actions.
+Take one response expression per remaining position in order, or an
+empty slot for an existing step. Compare each new response with the
+status from the approved plan. Open an independent page and let the
+agent check the original saved value there. Decline partial lists and
+steps with no second-page check. Return a valid extension for a summary
+and submission only. Keep the staged source intact until checks run
+again. Never present the previous failure as a fresh result.
+For a journey that delegates or already opens another page, let the
+agent inspect and correct the actual source.
+For a rendered control, start with its element and component
 types. For small corrections prefer a few unique tokens over a copy of
 a long indented block. If the assertion points to a planned
 response, prioritize that endpoint and its required status. Check the
@@ -858,6 +893,15 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
 
+pure def reviewInterruptedJourney(repair: bool, staged: bool, pending: int, count: int): bool =
+  repair and not(staged) and pending > 0 and pending < count
+
+pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: int, count: int): bool =
+  (reviewInterruptedJourney(repair, staged, pending, count) implies
+    (repair and not(staged) and 0 < pending and pending < count)) and
+  reviewInterruptedJourney(true, false, 1, 2) and
+  not(reviewInterruptedJourney(true, true, pending, count))
+
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
 
@@ -865,6 +909,16 @@ pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: b
   (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
     (shared and standalone and not(mentionsOpen) and not(retrying))) and
   revisitSharing(true, true, false, false)
+
+pure def mayAddJourneySteps(remaining: int, planned: int, responses: int, otherPage: bool): bool =
+  remaining > 0 and remaining < planned and responses == remaining and otherPage
+
+pure def lawPreserveJourneyOutcomes(remaining: int, planned: int, responses: int, otherPage: bool): bool =
+  (mayAddJourneySteps(remaining, planned, responses, otherPage) implies
+    (0 < responses and responses < planned and responses == remaining and otherPage)) and
+  mayAddJourneySteps(1, 2, 1, true) and
+  not(mayAddJourneySteps(2, 3, 1, true)) and
+  not(mayAddJourneySteps(1, 2, 1, false))
 
 pure def revisitRequest(standalone: bool, relative: bool, retrying: bool): bool =
   standalone and relative and not(retrying)
@@ -887,6 +941,18 @@ pure def lawReturnedColumnsStayOnOneWrite(matches: int, columns: int, distinctNa
   (mayReturnColumns(matches, columns, distinctNames) implies
     (matches == 1 and distinctNames == columns and 1 <= columns and columns <= 32)) and
   mayReturnColumns(1, 1, 1) and mayReturnColumns(1, 32, 32)
+
+pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  not(staged) and not(retrying) and
+    ((part == AppBackend and path == "server/index.mjs") or
+      (part == AppJourney and path == "server/check.mjs"))
+
+pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  (inspectNewModule(part, path, staged, retrying) implies
+    (not(staged) and not(retrying) and (part == AppBackend or part == AppJourney))) and
+  inspectNewModule(AppBackend, "server/index.mjs", false, false) and
+  inspectNewModule(AppJourney, "server/check.mjs", false, false) and
+  not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6
@@ -1497,6 +1563,14 @@ pure def repairStage(stage: str): int =
   else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
 
 type RepairProgress = { furthest: int, attempts: int }
+
+pure def recordBackendChecks(passed: bool, submitted: bool, server: bool, matched: bool, count: int): bool =
+  passed and submitted and server and matched and count > 0
+
+pure def lawBackendResultsNeedSubmission(passed: bool, submitted: bool, server: bool, matched: bool, count: int): bool =
+  (recordBackendChecks(passed, submitted, server, matched, count) implies
+    (passed and submitted and server and matched and count > 0)) and
+  (count > 0 implies recordBackendChecks(true, true, true, true, count))
 
 pure def marksOutcome(passed: bool, setup: bool, position: int, count: int): bool =
   not(passed) and not(setup) and position > 0 and position <= count

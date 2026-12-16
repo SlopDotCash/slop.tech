@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -34,6 +34,7 @@ export interface ThreadBuildStep {
   readonly id: ThreadBuildStepId
   readonly label: string
   readonly status: ThreadBuildStepStatus
+  readonly checkedApi?: string
   readonly detail?: string
   readonly startedAt?: number
   readonly finishedAt?: number
@@ -226,6 +227,15 @@ export function unresolvedImport(files: ReadonlyArray<GeneratedAppFile>): DraftI
   }
   return undefined
 }
+const journeySteps = (remaining: number) => Schema.Struct({
+  responses: Schema.Array(Schema.NullOr(Schema.NonEmptyString.check(Schema.isMaxLength(4096))))
+    .check(Schema.isBetweenLength(remaining, remaining)),
+  visit: Schema.NonEmptyString.check(Schema.isMaxLength(16384)),
+})
+const extendJourney = (remaining: number) => ({
+  name: "write", description: "Supply one response expression per remaining outcome and check the original save in an independent browser.",
+  input_schema: Schema.toJsonSchemaDocument(journeySteps(remaining), strict).schema,
+})
 const SavedColumns = Schema.Struct({
   returning: Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/)))
     .check(Schema.isMinLength(1), Schema.isMaxLength(32))
@@ -284,7 +294,7 @@ export interface CoordinatorContext {
   readonly entry?: string
   readonly choices?: boolean
   readonly allShown?: boolean
-  readonly correction?: "row" | "visitor" | "request"
+  readonly correction?: "row" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
   readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form"
 }
 
@@ -297,8 +307,9 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
     input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
-  if (correction) {
-    const edit = correction === "row" ? returnRow : write
+  if (correction === "confirm") return [{ ...confirmReview, description: "Summarize the staged checks and submit them for verification." }]
+  if (correction && correction !== "outcomes") {
+    const edit = correction === "row" ? returnRow : typeof correction === "object" ? extendJourney(correction.remaining) : write
     return allShown ? [edit] : [edit, inspect]
   }
   const review = choices ? reviewChoices : confirmReview
@@ -324,7 +335,7 @@ export type GeneratedAppFile = typeof AppFile.Type
 
 export type ParsedCodePlan =
   | { readonly kind: "inspect"; readonly query: typeof Inspect.Type }
-  | { readonly kind: "write"; readonly batch: typeof Write.Type }
+  | { readonly kind: "write"; readonly batch: typeof Write.Type; readonly extended?: true }
   | { readonly kind: "plan"; readonly text: string; readonly dataFlow?: typeof DataFlow.Type; readonly server?: boolean; readonly apiChecks?: typeof ApiChecks.Type }
   | { readonly kind: "question"; readonly text: string }
   | { readonly kind: "changes"; readonly batched?: true; readonly server?: boolean; readonly apiChecks?: typeof ApiChecks.Type; readonly listing?: typeof ListingSchema.Type; readonly requirements?: string; readonly summary: string; readonly files: ReadonlyArray<GeneratedAppFile> }
@@ -568,6 +579,15 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     : phase === "staged" ? "Use inspect with explicit staged paths to reread files. There is no commit to search."
     : "This is a new project. There are no files to inspect. Use the brief."
   const guard = source + " Never request or write credentials."
+  if (correction === "confirm") return guard + " Review the extended journey. Use build once with a short summary of the changes. Checks have not run yet."
+  if (typeof correction === "object") return [
+    guard,
+    "Finish the interrupted browser check. Write only missing steps. The existing journey already saved a record in the UI and read it back after reload. For each remaining HTTP outcome, supply one JavaScript expression that sends the missing request and returns its Response. Use the form's field names with their actual test values. For a POST use post({ ... }) if the test defines post. For a conflict keep the selected resource, use a different person. No status or assertion. Use only request or an HTTP helper. Use null only if that request already has a step later in the existing check. Slop verifies the planned status and opens a second independent Page named other. For visit supply the JavaScript to wait for the original value on that page, for example await other.getByText(value, { exact: true }).waitFor(). Use other directly. Omit imports and declarations for other or page.",
+  ].join("\n")
+  if (correction === "outcomes") return [
+    guard,
+    "Review the interrupted journey. Use write to cover any missing outcomes. Keep the original actions and approved results. Confirm the staged changes with build only after every outcome has a step. Summarize only the edits. Checks run after submission.",
+  ].join("\n")
   if (repair && committed && mode === "Build") return [
     guard,
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
@@ -704,7 +724,9 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
 
 /** @throws {never} */
 export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false,
-  { entry, part, repairSource, options, insertion, statement }: {
+  { entry, part, repairSource, options, insertion, statement, extension, confirm }: {
+    confirm?: boolean
+    extension?: { readonly path: string; readonly source: string; readonly statuses: readonly number[]; readonly total: number }
     statement?: { readonly path: string; readonly sql: string; readonly source: string }
     insertion?: { readonly path: string; readonly tag: string; readonly handler: string }
     entry?: string
@@ -713,6 +735,11 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     options?: ReadonlyArray<ReadonlyArray<typeof Edit.Type>>
   } = {},
 ): ParsedCodePlan | undefined {
+  if (confirm) {
+    if (call.name !== build.name || !staged) return undefined
+    const confirmation = Option.getOrUndefined(Schema.decodeUnknownOption(Confirmation)(call.input, strict))
+    return confirmation?.summary.trim() ? validatedChanges({ files: [], summary: confirmation.summary }, hasApp, staged) : undefined
+  }
   if (call.name === question.name) {
     const text = Option.getOrUndefined(Schema.decodeUnknownOption(Question)(call.input, strict))?.question.trim()
     return text ? { kind: "question", text } : undefined
@@ -720,6 +747,27 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   if (call.name === inspect.name) {
     const query = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Inspect))(call.input, strict))
     return query && (query.paths.length || query.match?.trim()) ? { kind: "inspect", query } : undefined
+  }
+  if (extension) {
+    if (call.name !== write.name) return undefined
+    const addition = Option.getOrUndefined(Schema.decodeUnknownOption(journeySteps(extension.statuses.length))(call.input, strict))
+    if (!addition) return undefined
+    const { source, path, statuses, total } = extension
+    const visit = addition.visit.trim()
+    const usesPage = /\bawait\s+other\./.test(visit) && !/\bother\.page\b|\bsite\.open\b|\b(?:const|let|var)\s+other\b/.test(visit)
+    if (!mayAddJourneySteps(statuses.length, total, addition.responses.length, usesPage)) return undefined
+    const extra: string[] = []
+    for (const [index, expression] of addition.responses.entries()) {
+      if (expression === null) continue
+      const send = expression.trim().replace(/^await\s+/, "").replace(/;$/, "")
+      if (!/^[\w$]+\s*\([\s\S]*\)$/.test(send) || /^(?:assert|other|page|site)\b/.test(send)) return undefined
+      extra.push("  assert.equal((await " + send + ").status, " + statuses[index] + ")")
+    }
+    extra.push("  {", "    const other = await site.open()", "    " + visit, "  }")
+    const end = source.lastIndexOf("}")
+    const content = source.slice(0, end) + extra.join("\n") + "\n" + source.slice(end)
+    const files = [{ path, content }]
+    return content.length <= 128 * 1024 && validFiles(files, sourcePath) ? { kind: "write", batch: { files }, extended: true } : undefined
   }
   if (call.name === write.name) {
     if (statement) {

@@ -180,6 +180,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   For a backend plan, Build links the number of expected API outcomes to
   Plan. Each proposed story shows the responses it expects, including
   denied actions. Approval covers those outcomes and the proposed wording.
+  Once the current review has verified every expected response, Plan and
+  Build show that those backend checks passed. A new draft, a changed
+  requirement or a different revision needs its own result. Keep test and
+  publication status out of the model's pre-check summary.
   A missing outcome identifies the affected story in Chat. While the
   submission is failed, Build links to that story in Plan and the affected
   outcome says “Needs attention”. If the story is missing or ambiguous,
@@ -481,6 +485,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   assigned machine. Ignore a late update from an earlier attempt.
   Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
+  If the journey stops early, distinguish steps it did not reach from
+  steps that failed. Keep the original actions and expected results.
+  When the plan calls for shared data, finish the repair by checking
+  what a second visitor can see.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
   Start a workspace with a verified owner, a paid builder seat through

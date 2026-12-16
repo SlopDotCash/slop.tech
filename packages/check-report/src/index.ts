@@ -21,6 +21,7 @@ export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   check: Schema.Literals(["assertion", "order"]),
   at: Schema.Struct({ line: coordinate, column: coordinate }),
   last: Schema.optionalKey(Observation),
+  unseen: Schema.optionalKey(AdditionalExpectations),
   expectation: Schema.optionalKey(ExpectationIndex),
 }), MissingOutcomes, Schema.Struct({
   check: Schema.Literal("disabled"),

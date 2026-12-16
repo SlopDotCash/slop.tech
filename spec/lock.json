@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "710c50464d7c",
-        "3cc440605175",
+        "f851d8418409",
+        "63d2f22a9367",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1486,7 +1486,7 @@
       ],
       "Story: Decide what waits on me / An automatic repair uses the builder who submitted the failed revision and stops after three attempts": [
         "e69b417c1762",
-        "84655308069d"
+        "3a7f6dfca1bc"
       ],
       "Story: Decide what waits on me / A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work": [
         "00f9f9af93dc",
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "8bae81a920c3",
+        "d7bab0675467",
         "b4b51e845809",
         "74a1d395d6ee"
       ],
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "ffc28fcd8a72"
+        "76b2b730db37"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",

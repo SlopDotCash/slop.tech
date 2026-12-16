@@ -188,6 +188,15 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(result.out + result.err).not.toContain("uncommitted-token");
       expect(status()).toEqual(before);
       if (process.platform !== "win32") {
+        const nested = path.join(dir, "private-application-workspace".repeat(3), "tmp");
+        vi.stubEnv("TMPDIR", nested);
+        const isolated = await execCli(["app-check", "--json", "--case", "feed", "--directory", dir]);
+        expect(isolated.code).toBe(1);
+        expect(isolated.json).toHaveProperty("data.stage", expect.stringMatching(/[0-9a-f]{40}/));
+        expect(isolated.out + isolated.err).not.toContain(nested);
+        expect(fs.existsSync(nested)).toBe(false);
+        expect(status()).toEqual(before);
+        vi.stubEnv("TMPDIR", temp);
         const worker = 'require("node:net").createServer().listen(0, "127.0.0.1", () => process.stdout.write(String(process.pid)))';
         const job = spawn(process.execPath, ["-e", `
           require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], { stdio: "inherit", detached: true })

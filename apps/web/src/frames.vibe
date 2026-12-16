@@ -422,6 +422,7 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
       id,
       label,
       status,
+      ...(typeof step.checkedApi === "string" ? { checkedApi: step.checkedApi } : {}),
       ...(typeof step.startedAt === "number" ? { startedAt: step.startedAt } : {}),
       ...(typeof step.finishedAt === "number" ? { finishedAt: step.finishedAt } : {}),
     }]

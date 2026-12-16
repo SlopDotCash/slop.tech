@@ -596,7 +596,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
                     expectation: 3, method: "GET", status: 404, alsoMissing, url: "private-token",
                   } : checkFault ? {
                     check: checkFault, at: { line: 3, column: 21 }, stack: "private-token",
-                    ...(checkFault === "assertion" ? { expectation: 2, last: { request: 5, method: "POST", status: 201, body: "private-token" } } : {}),
+                    ...(checkFault === "assertion" ? { expectation: 2, unseen: [3, 7], last: { request: 5, method: "POST", status: 201, body: "private-token" } } : {}),
                   }
                     : { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
                   ...(issue === "serverBinding" ? { missing: [
@@ -672,9 +672,11 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         try cells.settle()
         const observed = notices.find(entry => entry.message.includes(mismatch))?.message ?? ""
         const diagnosis = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
-          diagnostic: Schema.NonEmptyString, focus: Schema.Struct({ assertion: Schema.Int }), expectation: Schema.Int,
+          diagnostic: Schema.NonEmptyString, focus: Schema.Struct({ assertion: Schema.Int, unseen: Schema.Array(Schema.Int) }), expectation: Schema.Int,
         })))(observed)
         try same([diagnosis.focus.assertion, diagnosis.expectation], [3, 2])
+        try same(diagnosis.focus.unseen, [3, 7])
+        try check(!observed.includes("alsoMissing"), "an interrupted check does not mark later outcomes failed")
         try check(diagnosis.diagnostic.includes("server/check.mjs at line 3") && diagnosis.diagnostic.includes("Last request 5 (POST, HTTP 201)") &&
           !observed.includes("private-token"), "report the failing assertion without copying its values or a response body")
         const ordering = try fail(failures.length + 6, "serverJourney", 9, undefined, "order")

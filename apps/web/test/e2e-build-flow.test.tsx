@@ -3,7 +3,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
-import { ids, threadNumberOf } from "@vc/kit"
+import { checkedApiKey, ids, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime } from "effect"
 import { TestClock } from "effect/testing"
 import { act } from "react"
@@ -1219,7 +1219,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     { story: "Story: Share a task", method: "DELETE", path: "/api/tasks/:id", status: 403 },
     { story: "Invite a member", method: "POST", path: "/api/invitations", status: 201 },
     { story: "Share a task", method: "GET", path: "/api/tasks/:id", status: 200 },
-  ]
+  ] as const
   const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "a4", role: "assistant", kind: "question", mode: "Plan", text: revised, createdAt: 6 }],
     buildState: { phase: "waiting", requirements: revised, apiChecks, currentStep: "Waiting for plan confirmation", steps: [] } }]))
@@ -1335,7 +1335,45 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
   await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  reportAt(sha)
+  const receipt = checkedApiKey(sha, revised, apiChecks)
+  const passedPlan = (checkedApi?: string, threadSha = sha) => act(() => srv.publish(chatSub,
+    { ...waitingPlan, stage: "Review", mode: "Build", need: "NoNeed", checksPassed: true },
+    [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [], turns: [], buildState: {
+      phase: "ready", sha, runKey, threadSha, branch: `thread/${threadId}`, currentStep: "Ready", requirements: revised, apiChecks,
+      steps: [{ id: "checks", label: "Check revision", status: "done", checkedApi }],
+    } }]))
+  passedPlan(receipt)
+  await page.shows("Backend checks passed")
+  assert.strictEqual(markedChecks().length, 0)
+  const expectedOnly = async () => {
+    await page.shows("Expected backend checks")
+    assert.notInclude(document.querySelector("main")?.textContent ?? "", "Backend checks passed")
+  }
+  reportAt(otherSha)
+  await expectedOnly()
+  reportAt(sha, "Running", [])
+  await expectedOnly()
+  reportAt(sha, "Passed", completedStages().slice(0, -1))
+  await expectedOnly()
+  reportAt(sha)
+  await page.shows("Backend checks passed")
+  passedPlan(checkedApiKey(sha, repeated, apiChecks))
+  await expectedOnly()
+  passedPlan(checkedApiKey(sha, revised, apiChecks.toReversed()))
+  await expectedOnly()
+  passedPlan(receipt, otherSha)
+  await expectedOnly()
+  passedPlan()
+  await expectedOnly()
+  passedPlan(receipt)
+  visit("Build")
+  await page.shows("6 passed backend checks in Plan")
+  const passedLink = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "6 passed backend checks in Plan")
+  act(() => passedLink?.click())
+  await page.shows("Backend checks passed")
   publishRevised()
+  await expectedOnly()
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   visit("Chat")
   const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }

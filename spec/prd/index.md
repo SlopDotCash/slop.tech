@@ -257,7 +257,13 @@ Show expected backend checks under the proposed story they belong to.
 Describe the intended result and show the request and expected status
 when opening its section. If a story heading is absent or ambiguous,
 keep those checks visible with their original name in the full PRD.
-These are expectations until a build of this revision verifies them.
+Label these “Expected backend checks” until the current review has a
+successful result for the same submitted revision, requirements and
+ordered checks. Check the latest thread branch in both views. A new
+push, pending run or missing report hides the previous success. Then show “Backend checks passed” and link the count from
+Build. A new draft, an older submission or a report without those results
+shows expectations again. This status says which API calls were observed.
+It does not prove the whole story.
 When the current build stops on an expected backend result, put “Needs
 attention” beside that result. Use the submitted check's place in the
 approved plan, even if several checks use the same route. In Build, let the
