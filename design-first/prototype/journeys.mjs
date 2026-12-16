@@ -140,6 +140,19 @@ const JOURNEYS = [
     await w.route("project/design");
     await w.see("Linden Lane");
     await w.expect('.canvas-wait[aria-busy="true"]', "no placeholder shapes while the first screens are made");
+    await w.side("chat");
+    await w.see("Setting up · 0 of 4", "Waiting for project setup", "33.33 points left");
+    await w.count('[data-act="chat-stop"]', 0);
+    await say(w, "Add a second location");
+    await w.count('[data-act="chat-cancel"]', 2);
+    await w.tap('.msg.ask:last-child [data-act="chat-cancel"]');
+    await w.value("#chat-input", "Add a second location");
+    await w.fill("#chat-input", "");
+    for (const n of [1, 2, 3]) {
+      await w.wait(1);
+      await w.see(`Setting up · ${n} of 4`, "Waiting for project setup", "33.33 points left");
+    }
+    await w.side("canvas");
     await w.wait(4);
     await w.text(".canvas .proto h1", "Fresh cut, no waiting");
     await w.count(".strip-item", 3);
@@ -349,7 +362,12 @@ const JOURNEYS = [
     await w.press("Create project");
     await w.route("project/design");
     await w.see("Book Club");
-    await w.wait(4);
+    await w.tap('[aria-label="Back to Projects"]');
+    await w.wait(2);
+    await w.text(".pcard >> nth=0", "Setting up · 2 of 4");
+    await w.count(`[aria-label="Book Club, project menu"]`, 0);
+    await w.tap(`[data-act="open-project"][data-id="${id}"]`);
+    await w.wait(5);
     await w.side("canvas");
     await w.text(".canvas .proto h1", "Our book club picks the next book");
     await w.tap('[aria-label="Back to Projects"]');
@@ -445,7 +463,7 @@ const JOURNEYS = [
     await w.fill("#start-prompt", "A booking page for my yoga studio");
     await w.press("Start");
     await w.route("project/design");
-    await w.wait(4);
+    await w.wait(7);
     await w.see("33 points left");
     w.at("the last message");
     await w.demo("last-call");

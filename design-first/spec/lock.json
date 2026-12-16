@@ -2713,7 +2713,7 @@
         "560b1bc89fcf"
       ],
       "Story: Find and manage my projects / The owner may rename, duplicate or delete a live project and restore a deleted one, someone who can edit may rename or duplicate it, and someone who can view has no card menu": [
-        "c198e334409a",
+        "07fa921a46af",
         "b091bd49086b",
         "560b1bc89fcf"
       ],
@@ -2858,6 +2858,11 @@
       ],
       "## Story: Send from the workspace": [
         "b199da819ce4"
+      ],
+      "Story: Send from the workspace / The owner can queue messages while a project is being set up": [
+        "cd6882cdf37e",
+        "97ce7a971f90",
+        "7dfe0c88fe3d"
       ],
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",

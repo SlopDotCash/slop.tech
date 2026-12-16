@@ -16,6 +16,7 @@ import { modelPrices } from "../../account.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
+import { SetupProgress } from "../projects/SetupProgress.tsx"
 import { dayText } from "../account/words.ts"
 import { acted, type Place, sent } from "./acting.tsx"
 import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints } from "./words.ts"
@@ -40,6 +41,7 @@ export function Composer({ place, shown, talk, account, unloaded, canEdit, viewe
   const turns = talk === undefined ? [] : turnsOf(talk)
   return (
     <section aria-label="Chat" data-loaded={loaded ? "" : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
+      {talk?.provisioning ? <div className="px-3 pt-3 text-sm text-muted-foreground"><SetupProgress runtime={place.runtime} org={place.org} project={place.project} /></div> : null}
       <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-y-auto p-3">
         {!loaded && unloaded === null ? (
           <div aria-busy="true" aria-label="Loading the conversation" className="flex flex-col gap-3">
