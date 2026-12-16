@@ -292,8 +292,10 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   const left: Array<string> = []
   const signedOut = open(twin, "/pricing")
   await shows("No Slop usage charge")
+  await hides("Generation using your own key")
   await shows("Surplus Normal")
   await shows("Est. 83.33 points at estimated usage")
+  await shows("Est. 16.67 points at estimated usage")
   await shows("In Plan and billing, choose Cancel plan. Your access lasts through the paid period.")
   await choose("#plan-points", "10000")
   await choose("#plan-interval", "year")

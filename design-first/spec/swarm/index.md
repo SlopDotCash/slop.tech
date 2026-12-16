@@ -169,9 +169,11 @@ container that is gone. A container lost while its task is being merged
 fails nothing: the work passed its checks and the merge needs no container,
 so the task only forgets the container and is merged as it would have been;
 should that merge then fail, the task waits to start again in a new
-container. Repair needs no
-person and spends nothing the person sees. A task that has been repaired
-twice and fails again fails the goal, and the task ends there.
+container. Repairs start automatically. Each new model or compute operation
+reserves funds before it starts and settles actual usage even on failure,
+as described in [Billing](../billing/#story-use-credits). Replaying the same
+operation does not charge it twice. A task that has been repaired twice and
+fails again fails the goal, and the task ends there.
 
 ```quint
 pure val repairLimit = 2
