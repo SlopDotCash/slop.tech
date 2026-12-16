@@ -4,7 +4,7 @@ import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
 import { mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { observeInput } from "./journey.ts"
+import { checksOtherPage, observeInput, requestExpression } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -772,13 +772,13 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     if (!addition) return undefined
     const { source, path, statuses, total } = extension
     const visit = addition.visit.trim()
-    const usesPage = /\bawait\s+other\./.test(visit) && !/\bother\.page\b|\bsite\.open\b|\b(?:const|let|var)\s+other\b/.test(visit)
+    const usesPage = checksOtherPage(visit)
     if (!mayAddJourneySteps(statuses.length, total, addition.responses.length, usesPage)) return undefined
     const extra: string[] = []
     for (const [index, expression] of addition.responses.entries()) {
       if (expression === null) continue
       const send = expression.trim().replace(/^await\s+/, "").replace(/;$/, "")
-      if (!/^[\w$]+\s*\([\s\S]*\)$/.test(send) || /^(?:assert|other|page|site)\b/.test(send)) return undefined
+      if (!requestExpression(send)) return undefined
       extra.push("  assert.equal((await " + send + ").status, " + statuses[index] + ")")
     }
     extra.push("  {", "    const other = await site.open()", "    " + visit, "  }")

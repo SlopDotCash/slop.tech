@@ -673,7 +673,11 @@ Take one response expression per remaining position in order, or an
 empty slot for an existing step. Compare each new response with the
 status from the approved plan. Open an independent page and let the
 agent check the original saved value there. Decline partial lists and
-steps with no second-page check. Return a valid extension for a summary
+steps with no visible wait on the second page. Opening, navigating or
+reading a page title alone does not verify a saved result. The original
+steps stay in order across the first repair and later additions. The
+failed assertion may read a corrected field while retaining its expected
+value. Return a valid extension for a summary
 and submission only. Keep the staged source intact until checks run
 again. Never present the previous failure as a fresh result.
 For a journey that delegates or already opens another page, let the

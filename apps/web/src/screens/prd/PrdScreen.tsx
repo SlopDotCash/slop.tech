@@ -20,7 +20,7 @@ import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { outline, storyIndex } from "../../headings.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
-import { backendVerified, chatOf, checksOf, currentChecks, failedOutcomes, followsBranch, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
+import { backendStatus, chatOf, checksOf, followsBranch, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -393,11 +393,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const active = valueOf(chat)?.threads.find((item) => !thread || item.id === thread)
   const watching = (active?.checksFailed || active?.checksPassed) && active.buildState?.apiChecks && followsBranch(active)
   const head = useFrame(where.runtime, watching ? checksOf(where.org, projectId, threadId, active, true) : undefined, "missing")
-  const backend = {
-    failed: !watching || (chat.kind === "value" && !chat.refreshing && head.kind === "value" && !head.refreshing && currentChecks(active, head.value, undefined)?.result === "Failed")
-      ? failedOutcomes(active) : [],
-    verified: chat.kind === "value" && !chat.refreshing && head.kind === "value" && !head.refreshing && backendVerified(active, head.value),
-  }
+  const backend = backendStatus(active, chat, head)
   const [selection, setSelection] = useState<{ thread: string; tier: SurplusTier }>()
   const tier = selection?.thread === threadId ? selection.tier : (active && messagesFromThread(active).findLast((msg) => msg.from === "user")?.tier) ?? "Normal"
   const [filter, setFilter] = useState("")

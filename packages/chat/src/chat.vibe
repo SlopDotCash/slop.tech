@@ -37,7 +37,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
-import { keepsJourney, moduleIssue, visitChoices } from "./journey.ts"
+import { keepsInterruptedSteps, keepsJourney, moduleIssue, visitChoices } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
@@ -1440,13 +1440,17 @@ function addsTestCoverage(prior: string, content: string, line: number) {
 
 function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>) {
   const focus = job.focus && typeof job.focus !== "string" && "reason" in job.focus ? job.focus : undefined
-  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database")) return true
+  const interrupted = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && pendingOutcomes(job).length ? job.focus : undefined
+  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database" && !interrupted)) return true
   const changes = plan?.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, job.draft))
     : plan?.kind === "changes" ? plan.files : []
   return changes?.every(({ path, content }) => {
     const testFile = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i.test(path)
-    const prior = job.previousFiles[path]
+    const prior = job.draft?.files.find(file => file.path === path)?.content ?? job.previousFiles[path]
     if (prior === content) return true
+    if (interrupted && (path === "server/check.mjs" || path === "apps/app/server/check.mjs")) {
+      return !!prior && ((plan?.kind === "write" && plan.extended === true) || keepsInterruptedSteps(prior, content, interrupted.assertion))
+    }
     const coverageOnly = focus?.reason === "generatedOnly" && fingerprint([path]) === focus.file && Boolean(prior)
     const keptLines = coverageOnly && addsTestCoverage(prior, content, focus.line)
     return Chat.mayRepairTest(true, testFile, coverageOnly, keptLines)
