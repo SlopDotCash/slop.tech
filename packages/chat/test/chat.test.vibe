@@ -2340,6 +2340,58 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       expectedChecks: squareChecks }, ids.make("IdemKey")) |> Effect.map(%, () => "ok") catch (err) => err.kind
     try same(oldApproval, "NotAnInput")
     try same((try squareFile("server/check.mjs")).text, squareJourney)
+    const combined = { ...review, thread: ids.make("ThreadId") }
+    const draftStories = [
+      { title: "Upload", services: ["saveMyFile"] }, { title: "Fetch", services: ["readMyFile"] },
+      { title: "Discard", services: ["deleteMyFile"] },
+    ]
+    const jointStories = [
+      { title: "Member", services: ["membership"] }, ...interactions.slice(1, 5).map(({ title, services }) => ({ title, services })),
+      { title: "Take", services: ["claimEntry"] }, { title: "Finish", services: ["completeByAuthor"] },
+    ]
+    const combinedPlan = (stories: typeof draftStories) => ({ kind: "tool_use" as const, name: "plan", input: {
+      dataFlow: "sharedChanges", entryName: "request", markName: "vote", sections: [{ heading: "Critique", stories }],
+    } })
+    const combinedWords = {
+      ...words, title: "Critique", fileTitle: "Private draft", saveButton: "Save", downloadButton: "Download", removeButton: "Delete",
+      claimButton: "Take", completeButton: "Finish",
+    }
+    try scriptReplies(garden.endpoints.llm,
+      combinedPlan([...jointStories.slice(0, 1), ...draftStories, { title: "Vote", services: ["saveMyFile"] }]),
+      combinedPlan([...jointStories, ...draftStories.slice(0, 2)]),
+      combinedPlan([...jointStories, ...draftStories]),
+      { kind: "tool_use", name: "workflow", input: combinedWords }, submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", {
+      ...combined, mode: "Plan", prompt: "Members join a public board to post requests, reply, vote and undo a vote. " +
+        "Another member can claim an open request. Only the author can mark it done. Each member can upload a private draft file, download it or delete it.",
+    }, ids.make("IdemKey")), "plan public conversations and private files together")
+    try garden.cells.deliverAll()
+    const mixedPlan = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", combined, ids.make("IdemKey")),
+      "inspect the mixed plan")).buildState
+    const mixedChecks = [
+      ...squareChecks.slice(0, 21), ...accept("Take", "POST", "/api/entries/:id/claim", 200, 401, 403, 404, 409),
+      ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409), ...saves("Upload"),
+      ...accept("Fetch", "GET", "/api/file", 200, 401, 404), ...accept("Discard", "DELETE", "/api/file", 204, 401, 404),
+    ]
+    try same(mixedPlan.apiChecks, mixedChecks)
+    try check(mixedPlan.requirements?.includes("It never appears in a public post.") === true, "explain the boundary before approval")
+    const partial = sessionRoutes(true, true, mixedPlan.apiChecks?.filter(row => row.path !== "/api/file" || row.status !== 401))
+    try check(!!partial && !workflowFiles(partial, combinedWords), "never apply a shortcut when a later group lacks its private refusals")
+    try done(try garden.transport.tool("chat_answer", { ...combined, answer: "Build it", approvePlan: true,
+      expectedPlan: mixedPlan.requirements, expectedChecks: mixedChecks }, ids.make("IdemKey")), "approve public and private actions")
+    try garden.cells.deliverAll()
+    const mixedStatus = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", combined, ids.make("IdemKey")), "inspect the combined app")
+    try same([mixedStatus.buildState.error, mixedStatus.buildState.phase], [undefined, "checking"])
+    const combinedFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + combined.thread + "&path=" + path, { headers: repoHeaders }))
+    const combinedEntry = (try combinedFile(worker)).text
+    const combinedSchema = (try combinedFile("server/migrations/0001_schema.sql")).text
+    const combinedStorage = (try combinedFile("server/personal.mjs")).text
+    const combinedPage = (try combinedFile("src/App.tsx")).text
+    try same(combinedStorage, storage)
+    try same(combinedPage.split("Access lasts up to seven days").length, 2)
+    try Effect.tryPromise(() => verifyEntries(combinedEntry, sessions, sessionTables + "\n" + combinedSchema, "author", undefined, false, combinedStorage))
     const assignmentScreens: string[] = []
     for (const actor of ["author", "assignee"] as const) {
       const volunteer = { ...review, thread: ids.make("ThreadId") }
@@ -2556,6 +2608,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const views = [
       { app: view }, { app: squareView }, { app: (try ideaFile("src/App.tsx")).text },
       { app: (try lockerFile("src/App.tsx")).text, file: (try lockerFile("src/PersonalFile.tsx")).text },
+      { app: combinedPage, file: (try combinedFile("src/PersonalFile.tsx")).text },
       ...assignmentScreens.map(app => ({ app })),
     ]
     try Effect.tryPromise(() => verifyScreens(views))

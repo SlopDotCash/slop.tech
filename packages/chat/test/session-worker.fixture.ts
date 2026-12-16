@@ -115,8 +115,8 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
   }
 }
 
-export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee", limit?: number, deletion = false) {
-  const worker = sessionWorker(entry, sessions)
+export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee", limit?: number, deletion = false, personal?: string) {
+  const worker = sessionWorker(entry, sessions, [], personal)
   try {
     const db = await worker.getD1Database("DB")
     for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
@@ -129,6 +129,14 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     }
     const { cookie: me, tag: oldTab } = await join("Ari")
     const { cookie: other, tag: current } = await join("Rue")
+    const draft = (method: string, cookie: string, tag: string, body?: string) =>
+      worker.dispatchFetch("https://catalog.invalid/api/file", { method, headers: { cookie, "if-match": tag }, body })
+    if (personal) {
+      assert.equal((await draft("PUT", me, oldTab, "Ari’s first draft")).status, 204)
+      assert.equal((await draft("GET", other, current)).status, 404)
+      assert.equal((await draft("PUT", other, current, "Rue’s copy")).status, 204)
+      assert.equal((await draft("PUT", other, oldTab, "Unsent")).status, 412)
+    }
     const unsubmitted = await send("POST", "entries", other, { text: "Unsent" }, oldTab)
     assert.equal(unsubmitted.status, 412)
     assert.deepEqual(await (await send("GET", "entries")).json(), [])
@@ -199,6 +207,15 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       assert.equal((await attempt("claim", loser)).status, 409)
       finalStatus = "Done"
       await read(me, 1, true, finalStatus, winnerName)
+      await read("", 1, false, finalStatus, winnerName)
+    }
+    if (personal) {
+      assert.equal((await draft("GET", me, oldTab)).status, 200)
+      assert.equal(await (await draft("GET", me, oldTab)).text(), "Ari’s first draft")
+      assert.equal((await draft("DELETE", other, oldTab)).status, 412)
+      assert.equal((await draft("DELETE", me, oldTab)).status, 204)
+      assert.equal((await draft("GET", me, oldTab)).status, 404)
+      assert.equal(await (await draft("GET", other, current)).text(), "Rue’s copy")
       await read("", 1, false, finalStatus, winnerName)
     }
     if (deletion) assert.equal((await send("DELETE", "entries/1/replies/1", me, forged)).status, 403)
