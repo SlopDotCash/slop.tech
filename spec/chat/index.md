@@ -928,6 +928,13 @@ drop a custom check, including when the agent also selected a standard
 operation. If two stories depend on one action, retain both links.
 Keep the original request format available for other products.
 
+When one approved action unambiguously admits members, one recovers
+the session and one lists the directory, and the only other non-file
+action is an optional sign-out, reuse those exact routes. Ask the
+agent just for visible labels. A directory is a read, never a second
+registration form. Do not infer a binding for an ambiguous or unclaimed
+action. Keep the full form for combinations with custom collections.
+
 Bind a personal file to a member workflow only when the approved
 methods, statuses and access agree. Only include the public directory
 when approved. Return display names in alphabetical order and nothing
@@ -1533,6 +1540,15 @@ pure def lawOnlyResumePendingHandlers(fresh: bool, sameEntry: bool, samePlan: bo
     (fresh and sameEntry and samePlan and 0 < done and done < groups)) and
   resumeHandlerGroup(true, true, true, 1, 2) and not(resumeHandlerGroup(true, false, true, 1, 2)) and
   not(resumeHandlerGroup(true, true, true, 2, 2))
+
+pure def bindMemberActions(joins: int, sessions: int, lists: int, leaves: int, others: int): bool =
+  joins == 1 and sessions == 1 and lists == 1 and (leaves == 0 or leaves == 1) and others == 0
+
+pure def lawBindOnlyUnambiguousActions(joins: int, sessions: int, lists: int, leaves: int, others: int): bool =
+  (bindMemberActions(joins, sessions, lists, leaves, others) implies
+    (joins == 1 and sessions == 1 and lists == 1 and leaves <= 1 and others == 0)) and
+  bindMemberActions(1, 1, 1, 0, 0) and bindMemberActions(1, 1, 1, 1, 0) and
+  not(bindMemberActions(1, 2, 1, 1, 0)) and not(bindMemberActions(1, 1, 1, 0, 1))
 
 pure def offerFileActions(fresh: bool, concrete: bool, pairs: int, reads: int, joins: int): bool =
   fresh and concrete and pairs == 1 and reads >= 3 and joins >= 1

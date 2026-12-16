@@ -2172,7 +2172,10 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Garden", stories: services }] } },
       { kind: "tool_use", name: "workflow", input: { ...lockerForm, file: { ...lockerForm.file, directory: null } } },
-      { kind: "tool_use", name: "workflow", input: lockerForm }, submitReview,
+      { kind: "tool_use", name: "workflow", input: {
+        title: "Garden", nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out", fileTitle: "Private drawing",
+        saveButton: "Save", downloadButton: "Download", removeButton: "Delete", directoryTitle: "Members",
+      } }, submitReview,
     )
     try done(try garden.transport.tool("chat_startThread", { ...locker, mode: "Plan", prompt: "List members. Let each member upload a private drawing." },
       ids.make("IdemKey")), "plan a private file alongside the public directory")

@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
+import { bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
 import { workflowScreen } from "./workflow-screen.ts"
@@ -40,6 +40,11 @@ const WithFile = Schema.Struct({
   }),
 })
 
+const FileLabels = Schema.Struct({
+  title: label, nameLabel: label, joinButton: label, leaveButton: label, directoryTitle: label,
+  fileTitle: label, saveButton: label, downloadButton: label, removeButton: label,
+})
+
 function fileBindings(batch: SessionBatch) {
   if (!batch.checks || !batch.personal?.size || batch.modules.length) return
   const names = batch.routes.map(route => route.name)
@@ -53,10 +58,37 @@ function fileBindings(batch: SessionBatch) {
   return { save: uploads[0], read: "GET " + path, remove: names.includes(remove) ? remove : undefined }
 }
 
+function directoryActions(batch: SessionBatch) {
+  const file = fileBindings(batch)
+  if (!file || !batch.checks) return
+  const names = batch.routes.map(route => route.name).filter(name => ![file.read, file.save, file.remove].includes(name))
+  const statuses = (name: string) => batch.checks?.filter(row => row.method + " " + row.path === name).map(row => row.status) ?? []
+  const join = names.filter(name => name.startsWith("POST ") && statuses(name).some(n => n === 200 || n === 201))
+  const session = names.filter(name => name.startsWith("GET ") && statuses(name).includes(401))
+  const directory = names.filter(name => name.startsWith("GET ") && statuses(name).every(status => status === 200))
+  const leave = names.filter(name => /^(POST|DELETE) /.test(name) && statuses(name).includes(204))
+  const other = names.length - new Set([...join, ...session, ...directory, ...leave]).size
+  if (!bindMemberActions(join.length, session.length, directory.length, leave.length, other)) return
+  return { join: join[0], session: session[0], leave: leave[0] ?? null, directory: directory[0] }
+}
+
+function fileForm(batch: SessionBatch, input: unknown) {
+  const actions = directoryActions(batch)
+  const labels = actions && Option.getOrUndefined(Schema.decodeUnknownOption(FileLabels)(input, strict))
+  if (!actions || !labels) return Option.getOrUndefined(Schema.decodeUnknownOption(WithFile)(input, strict))
+  const { directory, ...routes } = actions
+  const { title, nameLabel, joinButton, leaveButton, directoryTitle, fileTitle, saveButton, downloadButton, removeButton } = labels
+  return Option.getOrUndefined(Schema.decodeUnknownOption(WithFile)({
+    title, nameLabel, joinButton, leaveButton, ...routes, nameField: "name", collections: [],
+    file: { directory, directoryTitle, title: fileTitle, save: saveButton, download: downloadButton, remove: removeButton },
+  }, strict))
+}
+
 /** @throws {never} */
 export function fileWorkflowGuide(batch: SessionBatch) {
   const file = fileBindings(batch)
   if (!file) return ""
+  if (directoryActions(batch)) return "Use workflow to implement this member directory and personal file in full. The approved methods, database, sign-in, storage and checks are already bound. Return only visible titles and short button labels in plain language. Do not put code or URLs in the labels. Use write only for different requirements.\n"
   return "Prefer workflow for a unique display name, optional public alphabetical directory, one private file per member and optional shared collections. It implements the Worker, storage, React screen and tests. " +
     "The private file automatically handles " + [file.save, file.read, file.remove].filter(Boolean).join(", ") +
     ". Supply only its control labels. For file.directory use the public member list route when requested. This is not a collection. For a file and directory alone use collections: []. " +
@@ -66,6 +98,10 @@ export function fileWorkflowGuide(batch: SessionBatch) {
 /** @throws {never} */
 export function workflowTool(batch: SessionBatch) {
   const file = fileBindings(batch)
+  if (directoryActions(batch)) return {
+    name: "workflow", description: "Implement the approved member and file operations. Choose the visible labels. No route declarations.",
+    input_schema: Schema.toJsonSchemaDocument(FileLabels, strict).schema,
+  }
   const deletion = batch.routes.find(route => route.name.startsWith("DELETE ") && !route.name.includes(":") && route.name !== file?.remove)
   const schema = file ? WithFile : Workflow
   const fields = deletion ? Schema.Struct({ ...schema.fields, leave: Schema.Literal(deletion.name) }) : schema
@@ -178,7 +214,7 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
 /** @throws {never} */
 export function workflowFiles(batch: SessionBatch, input: unknown) {
   if (!canDescribeWorkflow(batch)) return
-  const form = fileBindings(batch) ? Option.getOrUndefined(Schema.decodeUnknownOption(WithFile)(input, strict))
+  const form = fileBindings(batch) ? fileForm(batch, input)
     : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
   const plan = compile(batch, form)
