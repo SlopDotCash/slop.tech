@@ -859,6 +859,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     const requests: unknown[] = [];
     let streaming = false;
     let trigger = "Push";
+    let revision: { runKey: string; ref: string; sha: string } | undefined;
     let checkResult = "Running";
     let position = 7;
     const finish = Promise.withResolvers<void>();
@@ -941,7 +942,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         }));
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
           kind: "done",
-          value: { run: { trigger, result: checkResult, position }, nextStage: checks[position] ?? "Preview", stages },
+          value: { run: { trigger, result: checkResult, position }, revision, nextStage: checks[position] ?? "Preview", stages },
         }));
         return;
       }
@@ -1001,6 +1002,8 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const failed = await execCli(["status", ...target, "--run", key], options);
       expect(failed.stdout).toContain("Checks: Failed");
       expect(failed.stdout).toContain("Tests: failed");
+      expect(failed.stdout).toContain("Revision unavailable.");
+      expect(failed.stdout).not.toContain(key);
       expect(requests.at(-1)).toEqual({ org, project, key });
       checkResult = "Cancelled";
       expect((await execCli(["status", ...target], options)).stdout).toContain("Tests: cancelled");
@@ -1008,6 +1011,28 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       expect((await execCli(["status", ...target], options)).code).toBe(1);
       position = 10;
       expect((await execCli(["status", ...target], options)).stdout).toContain("Deploy preview: passed");
+      const ref = `refs/heads/thread/${ids.make("ThreadId")}`;
+      const sha = "b".repeat(40);
+      revision = { runKey: checksRunKey(ref, sha), ref, sha };
+      const latest = await execCli(["status", ...target], options);
+      expect(latest.stdout).toContain("Latest project run (Push)");
+      expect(latest.stdout).toContain(revision.runKey);
+      expect(latest.stdout).not.toContain("main");
+      const latestJson = await execCli(["status", ...target, "--json"], options);
+      expect(JSON.parse(latestJson.stdout)).toMatchObject({ scope: "latest-project", trigger: "Push", result: "Passed", revision });
+      expect((await execCli(["status", ...target, "--run", key], options)).code).toBe(1);
+      revision = { runKey: key, ref, sha };
+      expect((await execCli(["status", ...target], options)).code).toBe(1);
+      revision = { runKey: key, ref: "refs/heads/main", sha: "a".repeat(40) };
+      expect((await execCli(["status", ...target], options)).code).toBe(1);
+      trigger = "Merge";
+      checkResult = "Failed";
+      position = 7;
+      const pinned = await execCli(["status", ...target, "--run", key], options);
+      expect(pinned.stdout).toContain("Pinned run (Merge)");
+      expect(pinned.stdout).toContain(key);
+      expect(pinned.stdout).toContain("Checks: Failed");
+      revision = undefined;
       position = 0;
       checkResult = "Running";
       trigger = "NotArrived";

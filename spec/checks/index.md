@@ -22,6 +22,12 @@ checked version, which production takes once a thread is
 merged ([Hosting](../hosting/index.md#story-ship-to-production-safely)), is
 a merge whose run on main passed.
 
+A project check summary describes the latest reported run across branches.
+When a person selects a revision or run, report the attempt that selection
+resolves to. Include its run key, Git ref and commit together only when
+the saved push matches the project, attempt and trigger. A passing thread
+check gives no result for main.
+
 If an active build goes quiet for 30 seconds, Chat and Build reopen the
 affected live view to read the current result. Refreshing never submits
 another prompt or reruns checks. Settled results stay subscribed without

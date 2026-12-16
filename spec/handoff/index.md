@@ -33,7 +33,11 @@ access. Use Studio for archive exports from these accounts.
 `slop status --org <id> --project <id>` reads the project's latest
 [checks](../checks/) and shows each stage. Pass `--run <key>` to look up
 a specific check run. A saved computer pairing can supply the project in
-its own organization. A run that has not arrived shows no checks yet.
+its own organization. Distinguish the latest project run from a selected
+run, show the trigger and identify the checked revision by its resolved
+key, including the Git ref and commit. If an older server lacks that
+identity, say the revision is unavailable. Never infer it from the
+request. A run that has not arrived shows no checks yet.
 A failed or unrecognized response is an error. The CLI never infers
 container activity from check results.
 

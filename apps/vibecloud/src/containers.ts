@@ -1,6 +1,6 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/checks/index.md, "Story: Check every change"
 import { Option, Schema } from "effect";
-import { callControlTool, loadIds, streamControlTool, type FetchLike, type StreamCallbacks, type StreamedRunResult } from "./client.ts";
+import { callControlTool, loadIds, loadKit, streamControlTool, type FetchLike, type StreamCallbacks, type StreamedRunResult } from "./client.ts";
 import { loadSession } from "./config.ts";
 
 export interface ContainerRunOptions extends StreamCallbacks {
@@ -70,6 +70,11 @@ const readSummary = Schema.decodeUnknownOption(Schema.Struct({
     result: Schema.Literals(["Running", "Passed", "Failed", "Cancelled"]),
     position: Schema.Int,
   }),
+  revision: Schema.optional(Schema.Struct({
+    runKey: Schema.NonEmptyString,
+    ref: Schema.String.check(Schema.isPattern(/^refs\/heads\/[A-Za-z0-9._/-]+$/)),
+    sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  })),
   nextStage: stageName,
   stages: Schema.Array(Schema.Struct({
     index: Schema.Int,
@@ -102,8 +107,16 @@ export async function getContainerStatus(options: ContainerStatusOptions = {}) {
   const summary = readSummary(outcome.value);
   const invalid = new Error("Control did not return a valid checks summary.");
   if (Option.isNone(summary)) throw invalid;
-  const { run, nextStage, stages: checks } = summary.value;
+  const { run, revision, nextStage, stages: checks } = summary.value;
   const result = run.trigger === "NotArrived" ? "NotArrived" : run.result;
+  if (revision) {
+    const { matchesCheckRun, revisionChecksKey } = await loadKit();
+    const { runKey, ref, sha } = revision;
+    const branch = ref.replace(/^refs\/heads\/(?:thread\/)?/, "");
+    const merge = run.trigger === "Merge" || run.trigger === "GitHubMerge";
+    if (result === "NotArrived" || /^0+$/.test(sha) || !matchesCheckRun(runKey, ref, sha) || merge !== (ref === "refs/heads/main") ||
+        (input.key && ![runKey, ref, branch, revisionChecksKey(ref, sha)].includes(input.key))) throw invalid;
+  }
   if (checks.length !== stages.length || run.position < 0 || run.position > stages.length ||
       (result === "Passed") !== (run.position === stages.length) ||
       (result === "NotArrived" && (run.position !== 0 || run.result !== "Running")) ||
@@ -113,7 +126,9 @@ export async function getContainerStatus(options: ContainerStatusOptions = {}) {
     if (check.index !== i + 1 || check.stage !== stages[i] || check.status !== status) throw invalid;
   }
   return {
-    kind: "checks" as const, ...input, result, stages: checks,
+    kind: "checks" as const, org: input.org, project: input.project, result, stages: checks, trigger: run.trigger,
+    scope: !input.key ? "latest-project" : revision?.runKey === input.key ? "pinned" : "selected",
+    ...(revision ? { revision, key: input.key } : {}),
     running: checks.filter(check => check.status === "running").length,
     ...(result === "Running" ? { nextStage } : {}),
   };

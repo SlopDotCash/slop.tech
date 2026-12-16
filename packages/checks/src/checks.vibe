@@ -76,6 +76,7 @@ export interface StageStatus {
 
 export interface ChecksSummary {
   readonly run: Run
+  readonly revision?: { readonly runKey: string; readonly ref: string; readonly sha: string }
   readonly nextStage: Stage
   readonly stages: ReadonlyArray<StageStatus>
 }
@@ -306,11 +307,15 @@ function matchesPush(key: InstanceKey, source: SourceRevision) {
   return key === checksRunKey(source.ref, source.sha) && source.id === pushId(source, source.ref, source.sha)
 }
 
-effect function currentRevision(key: InstanceKey) {
-  if ((try resolveLatestRunKey(key)) !== key) return Option.none()
+effect function recordedRevision(key: InstanceKey) {
   const store = try CellStore
   const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'currentRevision' and id = ?", key)
-  const current = Schema.decodeUnknownOption(StoredSource)(row?.body)
+  return Schema.decodeUnknownOption(StoredSource)(row?.body)
+}
+
+effect function currentRevision(key: InstanceKey) {
+  if ((try resolveLatestRunKey(key)) !== key) return Option.none()
+  const current = try recordedRevision(key)
   if (Option.isNone(current) || (try resolveLatestRunKey(current.value.ref as InstanceKey)) !== key) return Option.none()
   return current
 }
@@ -634,20 +639,35 @@ const checksLens: Lens<Run, Run, unknown> = {
   },
 }
 
-effect function readChecksState(key: InstanceKey): Run!! {
+effect function readChecksState(key: InstanceKey): Run!never!CellStore {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly state: string }>(
+    "select state from machine where area = ? and key = ?",
+    "checks",
+    key,
+  )
+  if (row === undefined) return initial
+  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
+  if (decoded === undefined) return initial
+  return decodeState(decoded) catch () => initial
+}
+
+effect function readChecksSummary(input: ReadChecksInput): ChecksSummary!! {
   const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return initial
+  if (Option.isNone(store)) return summarizeRun(initial)
   provide CellStore = store.value {
-    const resolved = try resolveLatestRunKey(key)
-    const [row] = store.value.rows<{ readonly state: string }>(
-      "select state from machine where area = ? and key = ?",
-      "checks",
-      resolved,
-    )
-    if (row === undefined) return initial
-    const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-    if (decoded === undefined) return initial
-    return decodeState(decoded) catch () => initial
+    const runKey = try resolveLatestRunKey((input.key ?? "") as InstanceKey)
+    const run = try readChecksState(runKey)
+    const summary = summarizeRun(run)
+    if (run.trigger === "NotArrived") return summary
+    const source = try recordedRevision(runKey)
+    if (Option.isNone(source)) return summary
+    const { org, project, id, ref, sha } = source.value
+    const merge = run.trigger === "Merge" || run.trigger === "GitHubMerge"
+    if (org !== input.org || project !== input.project || id !== pushId(source.value, ref, sha) ||
+        !matchesCheckRun(runKey, ref, sha) || isMainBranchRef(ref) !== merge ||
+        !/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(ref) || /^0+$/.test(sha)) return summary
+    return { ...summary, revision: { runKey, ref, sha } }
   }
 }
 
@@ -958,12 +978,7 @@ const readTool = bindTools(
         cell: { kind: "project", org: input.org as OrgId, project: input.project as ProjectId },
         key: (input.key ?? "") as InstanceKey,
       }),
-      run: (_acting, input) =>
-        effect {
-          const key = (input.key ?? "") as InstanceKey
-          const run = try readChecksState(key)
-          return summarizeRun(run)
-        },
+      run: (_acting, input) => readChecksSummary(input),
     },
   },
 )

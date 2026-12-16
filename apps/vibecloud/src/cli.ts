@@ -333,7 +333,10 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
   };
   if (cmd === "status") {
     const status = await getContainerStatus(target);
+    const scope = status.scope === "latest-project" ? "Latest project run" : status.scope === "pinned" ? "Pinned run" : "Selected run";
     const lines = status.result === "NotArrived" ? ["No checks reported yet."] : [
+      `${scope} (${status.trigger})`,
+      status.revision ? `Run: ${status.revision.runKey}` : "Revision unavailable.",
       `Checks: ${status.result}`,
       ...status.stages.map(check => `  ${check.displayName}: ${check.status}`),
     ];
