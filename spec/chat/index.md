@@ -673,7 +673,9 @@ without asking them to manage files.
 Keep the same commitments when editing an existing application. Naming
 a path in an imported workspace is a promise to write that module, even
 if the repository already contains an older version. Reading it, leaving
-it unchanged or sending a summary does not finish it. Ask for the missing
+it unchanged or sending a summary does not finish it. Trailing spaces or
+line breaks alone are not progress on a draft or a repair. Compare the
+actual bytes for review and commit. Ask for the missing
 work automatically. If the agent tries to submit again without progress,
 keep the branch unchanged and explain what is unfinished.
 
@@ -761,8 +763,10 @@ those in view. Return unseen and changed files for review automatically,
 preserving the approved requirements, listing and API outcomes. In
 each follow-up review, include the outstanding modules first. Do not
 repeat already reviewed files or unrelated source unless the agent
-asks for context. Offer a write or a read while promised files are
-missing. A focused repair keeps its own review when no additional work is named.
+asks for context. Offer a write or a read while promised files in an
+approved change are missing. An import without a saved plan can submit
+the last files with the requirements. A focused repair keeps the context
+needed to review and finish its checks.
 An optional selection can arrive as JSON null. Treat that as no
 selection during this review only. Never treat an empty or invalid
 selection as confirmation. If a submission includes edits, check and

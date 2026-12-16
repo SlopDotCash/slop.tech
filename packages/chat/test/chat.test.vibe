@@ -1378,7 +1378,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
       { kind: "tool_use", name: "write", input: { files } },
       { kind: "tool_use", name: "write", input: { files, next: "Write the UI." } },
       { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
-      { kind: "tool_use", name: "write", input: { files, next: "Finish now." } })
+      { kind: "tool_use", name: "write", input: { files: [{ ...files[0], content: files[0].content + "\n" }], next: "Finish now." } })
     try done(try transport.tool("chat_startThread", { ...stalled, mode: "Plan", prompt: note }, ids.make("IdemKey")), "plan a garden screen")
     try cells.deliverAll()
     try done(try transport.tool("chat_answer", { ...stalled, approvePlan: true, expectedPlan: note, answer: "Build it" }, ids.make("IdemKey")), "approve the screen")
@@ -1637,7 +1637,8 @@ export default function App() {
       }
     }
     const rename = submitReview("Browse plants")
-    try scriptReplies(fresh.endpoints.llm, rename, rename, rename)
+    const newline = { ...rename, input: { ...rename.input, files: [{ path: "src/App.tsx", content: catalogPage("Browse plants").content + "  \n" }] } }
+    try scriptReplies(fresh.endpoints.llm, rename, rename, newline)
     try done(try fresh.transport.tool("chat_answer", { ...catalog, answer: "Rename the button to Browse plants." }, ids.make("IdemKey")), "Change the catalog after the last repair")
     try fresh.cells.deliverAll()
     const renamed = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the renamed catalog")
