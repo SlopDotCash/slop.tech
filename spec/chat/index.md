@@ -641,8 +641,10 @@ Keep every preceding line, including the first visitor's actions.
 Take one response expression per remaining position in order, or an
 empty slot for an existing step. Compare each new response with the
 status from the approved plan. Open an independent page and let the
-agent check the original saved value there. Return the extended check
-for review. Decline partial lists and steps with no second-page check.
+agent check the original saved value there. Decline partial lists and
+steps with no second-page check. Return a valid extension for a summary
+and submission only. Keep the staged source intact until checks run
+again. Never present the previous failure as a fresh result.
 For a journey that delegates or already opens another page, let the
 agent inspect and correct the actual source.
 For a rendered control, start with its element and component

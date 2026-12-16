@@ -2183,12 +2183,23 @@ it.live(`Edit an imported application across packages without replacing the fron
       } },
       { kind: "tool_use", name: "write", input: { responses: [], visit } },
       { kind: "tool_use", name: "write", input: { responses: ["send(value)"], visit } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Send the request again.", edits: [{ path: checkFile, before: "send(value)", after: "send(another)" }],
+      } },
       { kind: "tool_use", name: "build", input: { summary: "Check duplicate replies and confirm the original in a second browser." } },
     )
     const delivery = try cells.at(destination)
     try delivery.command({ kind: "signal", signal: { ...unfinished, cause: { cell: from, area: "checks", key: submittedKey, seq: 51 } } })
     try cells.deliverAll()
     const next = try done<ThreadSnapshot>(try transport.tool("chat_readThread", messages, ids.make("IdemKey")), "Read the completed journey")
+    const confirmation = try Effect.tryPromise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+    const reviews = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      prompt: Schema.String, tools: Schema.Array(Schema.String),
+    })) }))(confirmation.json)
+    const finalReviews = reviews.messages.slice(-2)
+    try same(finalReviews.map(message => message.tools), [["build"], ["build"]])
+    try check(finalReviews.every(message => message.prompt.includes(visit.replaceAll('"', '\\"')) &&
+      !message.prompt.includes("Review the remaining backend checks")), "preserve the extension and wait for fresh evidence before editing again")
     const nextBranch = "thread/" + messages.thread
     const extendedCheck = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=${nextBranch}&path=${checkFile}`, { headers: repoHeaders }))
     try same([next.buildState.phase, next.buildState.repairs, (try tip(repo, nextBranch))?.parents], ["checking", 1, [sharedSubmission.buildState.sha]])
