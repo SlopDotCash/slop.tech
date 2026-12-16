@@ -2392,6 +2392,33 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       const requestApi = (try requestFile(worker)).text
       const requestTables = (try requestFile("server/migrations/0001_schema.sql")).text
       try Effect.tryPromise(() => verifyEntries(requestApi, sessions, sessionTables + "\n" + requestTables, actor))
+      const title = owner ? "Discuss" : "Post"
+      const size = owner ? 92 : 137
+      const add = "I can enter up to " + size + " characters. Show the remaining count. Refuse longer text on the page and at the server."
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "amend", input: { stories: [{ title, add, apiChecks: [] }] } },
+        { kind: "tool_use", name: "build", input: { summary: "Apply the approved limit to this field.", edits: [1] } },
+      )
+      try done(try garden.transport.tool("chat_steer", { ...volunteer, mode: "Plan", note: title + ": " + add }, ids.make("IdemKey")), "revise one field")
+      try garden.cells.deliverAll()
+      const reviewLimit = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "review one changed field")
+      const nextPlan = reviewLimit.buildState.requirements
+      try same([reviewLimit.buildState.phase, nextPlan?.includes(add), reviewLimit.buildState.apiChecks], ["waiting", true, changes])
+      try done(try garden.transport.tool("chat_answer", { ...volunteer, answer: "Build it", approvePlan: true,
+        expectedPlan: nextPlan, expectedChecks: changes }, ids.make("IdemKey")), "approve the updated requirement")
+      try garden.cells.deliverAll()
+      const changed = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "check the new revision")
+      try same([changed.buildState.error, changed.buildState.phase, changed.buildState.apiChecks, changed.buildState.requirements],
+        [undefined, "checking", changes, nextPlan])
+      try check(!!changed.buildState.sha && changed.buildState.sha !== built.buildState.sha, "an updated plan needs a new checked revision")
+      const revisedWorker = (try requestFile(worker)).text
+      const revisedPage = (try requestFile("src/App.tsx")).text
+      const revisedTests = (try requestFile("server/check.mjs")).text
+      try check([revisedWorker, revisedPage, revisedTests].every(text => text.includes('"maximum": ' + size)),
+        "connect the same rule in the stored page, Worker and checks")
+      try same((try requestFile("server/migrations/0001_schema.sql")).text, requestTables)
+      assignmentScreens.push(revisedPage)
+      try Effect.tryPromise(() => verifyEntries(revisedWorker, sessions, sessionTables + "\n" + requestTables, actor, size))
     }
     const polls = { ...review, thread: ids.make("ThreadId") }
     const choicesOnly = [

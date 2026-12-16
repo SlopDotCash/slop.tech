@@ -115,7 +115,7 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
   }
 }
 
-export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee") {
+export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee", limit?: number) {
   const worker = sessionWorker(entry, sessions)
   try {
     const db = await worker.getD1Database("DB")
@@ -198,6 +198,15 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       finalStatus = "Done"
       await read(me, 1, true, finalStatus, winnerName)
       await read("", 1, false, finalStatus, winnerName)
+    }
+    if (limit) {
+      const post = "entries"
+      const reply = "entries/1/replies"
+      const action = completion === "author" ? reply : post
+      const text = "a".repeat(limit - 1) + "🌱"
+      assert.equal((await send("POST", action, me, { text: text + "b" })).status, 400)
+      assert.equal((await send("POST", action, me, { text })).status, 201)
+      assert.equal((await send("POST", action === post ? reply : post, other, { text: text + "b" })).status, 201)
     }
     assert.equal((await send("DELETE", "session", me)).status, 204)
     assert.equal((await apply(me)).status, 401)
