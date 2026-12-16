@@ -1591,7 +1591,7 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
-function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | undefined {
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "inspection" } | undefined {
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview, job.apiChecks)
     return apiChecks && job.requirements
@@ -1734,7 +1734,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     if (job.draft?.planReview || !Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) {
       return stopped("The plan could not be read. Your project is unchanged.")
     }
-    const next = "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
+    const next = plan.diagnostic ?? "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
     const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview: "classify",
       operation: ids.make("IdemKey"), query: undefined, next } }
     return { events: [], result: { kind: "prepared" as const, input } }

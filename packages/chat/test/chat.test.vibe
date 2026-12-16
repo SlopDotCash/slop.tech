@@ -2170,6 +2170,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       file: { title: "Private drawing", save: "Save", download: "Download", remove: "Delete", directory: "GET /api/members", directoryTitle: "Members" },
     }
     try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "thisBrowser", sections: [{ heading: "Garden", stories: services }] } },
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Garden", stories: services }] } },
       { kind: "tool_use", name: "workflow", input: { ...lockerForm, file: { ...lockerForm.file, directory: null } } },
       { kind: "tool_use", name: "workflow", input: {
@@ -2182,6 +2183,9 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try garden.cells.deliverAll()
     const papers = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", locker, ids.make("IdemKey")), "read the file plan")
     try same([papers.buildState.requirements, papers.buildState.apiChecks], [lockerPlan, lockerChecks])
+    const revisionLog = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const revisions = (revisionLog.json as { readonly messages?: ReadonlyArray<{ readonly prompt?: string }> }).messages ?? []
+    try check(revisions.some(message => message.prompt?.includes("Any service needs dataFlow sharedChanges")), "identify a device-only plan that requested server actions")
     try done(try garden.transport.tool("chat_answer", { ...locker, answer: "Build it", approvePlan: true, expectedPlan: lockerPlan,
       expectedChecks: lockerChecks }, ids.make("IdemKey")), "approve public and private actions")
     try garden.cells.deliverAll()

@@ -938,6 +938,10 @@ on its story before approval. Include successful, invalid, oversized,
 missing, duplicate and signed-out cases where they apply. Do not silently
 drop a custom check, including when the agent also selected a standard
 operation. If two stories depend on one action, retain both links.
+When the agent declares a device-only product and also requests
+backend services, ask the agent to resolve the conflict before
+review. Identify the storage choice and any missing file pair. Never
+silently turn an offline product into a hosted one.
 Keep the original request format available for other products.
 
 When one approved action unambiguously admits members, one recovers

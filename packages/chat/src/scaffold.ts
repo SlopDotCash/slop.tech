@@ -282,9 +282,9 @@ const storyChecks = Schema.Array(Schema.Struct({
   status: ApiChecks.value.fields.status,
 })).check(Schema.isMaxLength(128))
 const storyFields = { title: Heading, requirements: Requirements }
-function sections<S extends Schema.Top>(story: S) {
+function sections<S extends Schema.Top>(story: S, dataFlow = DataFlow) {
   return Schema.Struct({
-    dataFlow: DataFlow,
+    dataFlow,
     sections: Schema.Array(Schema.Struct({
       heading: Heading, stories: Schema.Array(story).check(Schema.isMinLength(1)),
     })).check(Schema.isMinLength(1)),
@@ -295,14 +295,17 @@ const ServicePlan = sections(Schema.Struct({
   ...storyFields, requirements: Requirements.annotate({ description: "One short first-person acceptance criterion. No service IDs, code or technical details." }),
   services: Services,
   apiChecks: storyChecks.annotate({ description: "Only for additional custom server behavior. Use [] for existing service actions including all their refusals." }),
-}))
+}), DataFlow.annotate({ description: "Use sharedChanges for any services. Sharing a directory or storing private files requires a backend. Only device-local products with no services use thisBrowser." }))
 const ReadPlan = sections(Schema.Struct({ ...storyFields, services: Schema.optional(Services), apiChecks: storyChecks }))
 
 function readStoryPlan(input: unknown, fileActions: boolean): ParsedCodePlan | undefined {
   const draft = Option.getOrUndefined(Schema.decodeUnknownOption(ReadPlan)(input, strict))
   if (!draft) return
   const stories = draft.sections.flatMap(section => section.stories)
-  if (!servicePlanFits(fileActions, draft.dataFlow === "sharedChanges", stories.flatMap(item => item.services ?? []))) return
+  if (!servicePlanFits(fileActions, draft.dataFlow === "sharedChanges", stories.flatMap(item => item.services ?? []))) {
+    if (!fileActions) return
+    return { kind: "format", diagnostic: "Check the service choices. Any service needs dataFlow sharedChanges. A personal file needs both saveMyFile and readMyFile. Include deleteMyFile only if requested. Use empty services for a device-only app." }
+  }
   const titles = new Set(stories.map(item => cleanStoryTitle(item.title).toLowerCase()))
   if (titles.has("")) return
   const lines: string[] = []
@@ -449,6 +452,7 @@ const GeneratedApp = Schema.fromJsonString(Schema.toCodecJson(Schema.Struct({
 export type GeneratedAppFile = typeof AppFile.Type
 
 export type ParsedCodePlan =
+  | { readonly kind: "format"; readonly diagnostic?: string }
   | { readonly kind: "inspect"; readonly query: typeof Inspect.Type }
   | { readonly kind: "handlers"; readonly diagnostic?: string }
   | { readonly kind: "workflow"; readonly diagnostic?: string }
