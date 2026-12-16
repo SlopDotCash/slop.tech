@@ -1246,6 +1246,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (input.repairs && input.focus && input.draft?.files.length) {
     lines.push("The changes in the staged paths are already saved. Review those changes now. If the cause is fixed, call build with only a short summary. Do not send them again. The platform will rerun all checks.")
   }
+  return applicationInstructions(input, lines, files, options.length > 0)
+}
+
+function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean) {
   const part = applicationPart(input)
   if (input.draft?.remaining) {
     if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
@@ -1287,11 +1291,11 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     return lines.join("\n\n")
   }
   if (part === "AppReview") {
-    const unused = Object.entries(promptSource(input)).flatMap(([path, source]) => path.endsWith(".tsx")
+    const unused = Object.entries(files).flatMap(([path, source]) => path.endsWith(".tsx")
       ? disconnectedActions(source).slice(0, 6).map(handler => ({ path, handler })) : [])
     if (unused.length) lines.push("Check these handlers with no callers. Connect required actions to reachable controls, including when there are no records. Use write to correct the screen before submission. " + JSON.stringify(unused.slice(0, 12)))
   }
-  if (part === "AppReview" && options.length) lines.push(reviewSuggestions,
+  if (part === "AppReview" && suggestions) lines.push(reviewSuggestions,
     "Select every applicable fix using build.edits, then summarize the correction. The changed source returns for review before submission.")
   if (part === "AppReview") lines.push(
     "Review the files shown in this batch. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
