@@ -129,9 +129,10 @@ export const whySaid: Readonly<Record<Exclude<Why, "NoReason">, string>> = {
   Overtaken: "The design changed while this was being written, so nothing changed. Any provider usage still counts. Try again.",
 }
 
-export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined {
+export function endedSaid(turn: Pick<Turn, "phase" | "why" | "repairs">): string | undefined {
   switch (turn.phase) {
     case "Failed":
+      if (turn.why === "OutOfCalls" && turn.repairs > 0) return "There weren’t enough points for a repair. Only the first attempt’s usage counts."
       return turn.why === "NoReason" ? whySaid.Malformed : whySaid[turn.why]
     case "Stopped":
       return "Stopped. Actual usage is charged."

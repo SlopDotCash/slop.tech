@@ -287,7 +287,7 @@ module node {
 import { createRepository, exercise, sources, secret } from node
 
 it.live('Migrate an internal project and check its GitHub revision through both live loopback services (spec/projects/index.md, "Story: Use GitHub as the source of truth"; spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', () => effect {
-  provide startTwins(["github", "artifacts", "clock", "githubusercontent", "r2", "cloudflare"]) {
+  provide startTwins(["github", "artifacts", "clock", "githubusercontent", "r2", "cloudflare", "boat"]) {
     const { endpoints } = try Twins
     const areas = [...stubAreas, projects]
     const cells = try inCells(areas, { policy: policiesFor("20"), dir: scratchDir() })
@@ -321,7 +321,10 @@ it.live('Migrate an internal project and check its GitHub revision through both 
     }))
     const id = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Struct({ id: Schema.String }) }))(routes.json)
     try promise(() => sendHttp("POST", endpoints.r2 + "/__control/buckets", { namespace, body: { account: store.accountId, name: "slop-cache" } }))
-    const secrets = { ...r2TwinSecrets, R2_CACHE_BUCKET: "slop-cache", ARTIFACTS_NAMESPACE: store.namespace, ARTIFACTS_API_TOKEN: store.token,
+    try promise(() => sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${store.accountId}/workers/dispatch/namespaces`, {
+      namespace, headers: { authorization: "Bearer cf_twin_token" }, body: { name: "slop-apps" },
+    }))
+    const secrets = { ...r2TwinSecrets, BOAT_API_KEY: "boat_twin_e2e_key", R2_CACHE_BUCKET: "slop-cache", ARTIFACTS_NAMESPACE: store.namespace, ARTIFACTS_API_TOKEN: store.token,
       CLOUDFLARE_API_TOKEN: "cf_twin_token", CLOUDFLARE_ACCOUNT_ID: store.accountId, CLOUDFLARE_ZONE_ID: "zone_slop",
       CLOUDFLARE_DISPATCH_NAMESPACE: "slop-apps", CLOUDFLARE_ROUTES_NAMESPACE: id.result.id, TWIN_NAMESPACE: namespace }
     const delivery = [identity, billing, projects, hosting]

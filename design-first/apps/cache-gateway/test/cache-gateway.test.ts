@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   DAY_MS,
   cacheGatewayWorker,
+  createCacheEngine,
   createD1MetadataIndex,
   createKvMetadataIndex,
   createMemoryBlobStore,
@@ -214,7 +215,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     const siblingBytes = enc.encode("sibling-content").length;
     const byProject = { "proj-1": enc.encode("org-a-node-modules").length + enc.encode("same-content").length, "proj-2": 4 + siblingBytes };
-    expect(fx.emittedMetering).toMatchObject([{ orgId: "org-a", byProject }]);
+    expect(fx.emittedMetering).toMatchObject([{ orgId: "org-a", byProject, billedGb: 1, hourlyMillicents: 2 }]);
     const orgToken = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "org-a" });
     const organization = { authorization: `Bearer ${orgToken}` };
     const embeddedProject = `/v8/artifacts/${encodeURIComponent("proj-1/shared-hash")}`;
@@ -666,10 +667,27 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       relied: 0,
       lent: 0,
     });
-    expect((await d1Idx.get("org:d1-org", "k2"))?.sizeBytes).toBe(34);
+    const proof = await d1Idx.get("org:d1-org", "k2");
+    expect(proof?.sizeBytes).toBe(34);
     expect((await d1Idx.listAll()).length).toBe(1);
+    const engine = createCacheEngine({ metadataIndex: d1Idx, blobStore: createMemoryBlobStore(), now: () => 200 });
+    const usage = () => engine.usageOf({ principal: { kind: "platform" }, orgId: "d1-org" });
+    const cacheGb = 1_073_741_824;
+    for (const extra of [0, 1]) {
+      const sizeBytes = cacheGb - 34 + extra;
+      await d1Idx.put({ ...proof!, key: "k3", r2Key: "org:d1-org/k3", projectId: "p3", sizeBytes });
+      const reading = {
+        byProject: { p2: 34, p3: sizeBytes }, bytesUsed: cacheGb + extra, exactGb: (cacheGb + extra) / cacheGb,
+        billedGb: 1 + extra, hourlyMillicents: 2 * (1 + extra),
+      };
+      expect(await usage()).toMatchObject(reading);
+      expect((await engine.sweep(200 + extra * 3_600_000)).metering).toMatchObject([reading]);
+    }
+    expect(await d1Idx.delete("org:d1-org", "k3")).toBe(true);
     expect(await d1Idx.delete("org:d1-org", "k2")).toBe(true);
     expect(await d1Idx.get("org:d1-org", "k2")).toBeNull();
+    expect(await usage()).toMatchObject({ bytesUsed: 0, billedGb: 0, hourlyMillicents: 0 });
+    expect((await engine.sweep(200 + 2 * 3_600_000)).metering).toEqual([]);
 
     const token = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-1" });
     const blobStore = createMemoryBlobStore();
