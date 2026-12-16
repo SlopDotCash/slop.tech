@@ -2,7 +2,7 @@
 import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
-import { exercise, formJourney, type FormContract } from "./form-journey.ts"
+import { exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression } from "./journey.ts"
@@ -302,7 +302,7 @@ export interface CoordinatorContext {
   readonly part?: ApplicationPart
   readonly entry?: string
   readonly schema?: boolean
-  readonly form?: boolean
+  readonly form?: "single" | "multiple"
   readonly choices?: boolean
   readonly allShown?: boolean
   readonly observations?: boolean
@@ -328,7 +328,10 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
     input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
-  if (form) return allShown ? [exercise, stage] : [exercise, stage, inspect]
+  if (form) {
+    const tool = form === "single" ? singleExercise : exercise
+    return allShown ? [tool, stage] : [tool, stage, inspect]
+  }
   if (correction === "confirm") return [{ ...confirmReview, description: "Summarize the staged checks and submit them for verification." }]
   if (correction && correction !== "outcomes") {
     const edit = correction === "row" ? returnRow : typeof correction === "object" ? extendJourney(correction.remaining) : write

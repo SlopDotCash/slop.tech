@@ -485,7 +485,10 @@ For a new shared list with one successful read, one write and a
 validation refusal, the agent can specify the form, two sets of
 input values, the field to read back and the expected display order.
 Use this only with concrete API paths, a JSON list and a required text
-field. Keep the full journey editor available for any other behavior.
+field. When the staged screens have exactly one input, omit the extra
+fields from the tool. Read an array response directly or the only list
+in a JSON object. Never guess between multiple lists. Keep the full
+journey editor available for any other behavior.
 Make an ordinary, reviewable check file from those choices. Never
 replace existing checks. Use only the methods, paths and statuses from
 the approved plan. Use distinct submitted values. Serialize every
@@ -1023,6 +1026,12 @@ pure def lawFormJourneyNeedsPlan(fresh: bool, shared: bool, concrete: bool, outc
     (fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused)) and
   offerFormJourney(true, true, true, 3, true, true, true) and
   not(offerFormJourney(true, true, false, 3, true, true, true))
+
+pure def singleFormInput(controls: int): bool = controls == 1
+
+pure def lawSingleInputOmitsExtras(controls: int): bool =
+  (singleFormInput(controls) implies controls == 1) and singleFormInput(1) and
+  not(singleFormInput(0)) and not(singleFormInput(2))
 
 pure def mayRepeatRead(fill: int, read: int): bool =
   fill >= 0 and read > fill

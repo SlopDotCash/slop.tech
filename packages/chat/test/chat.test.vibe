@@ -1920,7 +1920,7 @@ export default function App() {
         ...(structured ? [
           { kind: "tool_use", name: "write", input: { files: [{ path: schemaPath, content: schema }] } },
           { kind: "tool_use", name: "exercise", input: {
-            selector: "#name", button: "button", field: "name", display: "name", list: null, order: "oldest",
+            selector: "#name", button: "button", field: "name", display: "name", order: "oldest",
             first: 'Fern "Lady"', second: "Water Lily",
           } },
           { kind: "tool_use", name: "build", input: { summary: "Close the Worker export.", edits: [1] } },
@@ -1971,7 +1971,8 @@ export default function App() {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
           try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
             checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&
-            checked.text.includes("await records(), before") && checked.text.includes("response.status(), 201") &&
+            checked.text.includes("await records(), before") && checked.text.includes("assert.equal(lists.length, 1)") &&
+            checked.text.includes("response.status(), 201") &&
             checked.text.includes("response.status, 400"), "stage the two values, both browsers and planned checks for ordinary review")
         }
         if (visitor || relative) {

@@ -11,12 +11,14 @@ const values = {
   second: control.annotate({ description: "Second valid input, a different phrase." }),
   field: key.annotate({ description: "JSON property in the POST request body." }),
 }
-const Journey = Schema.Struct({
+const Single = Schema.Struct({
   ...values,
   button: control.annotate({ description: "CSS selector for the submit button, e.g. button[type=submit] or button." }),
   display: key.annotate({ description: "Property on each returned record containing that text." }),
-  list: Schema.NullOr(key).annotate({ description: "Use null for an array response. Otherwise the JSON property holding the array." }),
   order: Schema.Literals(["newest", "oldest", "unspecified"]).annotate({ description: "Which record the plan shows first." }),
+})
+const Journey = Schema.Struct({
+  ...Single.fields,
   additional: Schema.optional(Schema.Array(Schema.Struct({
     ...values, action: Schema.Literals(["fill", "selectOption"]),
   })).check(Schema.isMaxLength(12))).annotate({ description: "Other required controls only. Omit for one input." }),
@@ -28,6 +30,8 @@ export const exercise = {
   description: "Create server/check.mjs from the form. Submit two records, check order, reload, other browser, API read and rejected writes.",
   input_schema: Schema.toJsonSchemaDocument(Journey, strict).schema,
 }
+
+export const singleExercise = { ...exercise, input_schema: Schema.toJsonSchemaDocument(Single, strict).schema }
 
 type Checks = typeof ApiChecks.Type
 
@@ -42,12 +46,12 @@ export function formContract(fresh: boolean, shared: boolean, checks: Checks = [
   }
 }
 
-export type FormContract = NonNullable<ReturnType<typeof formContract>>
+export type FormContract = NonNullable<ReturnType<typeof formContract>> & { readonly single: boolean }
 
 /** @throws {never} */
 export function formJourney(contract: FormContract, input: unknown) {
   const form = Option.getOrUndefined(Schema.decodeUnknownOption(Journey, strict)(input))
-  if (!form || !form.first.trim() || !form.second.trim() || form.first.trim() === form.second.trim()) return
+  if (!form || (contract.single && form.additional) || !form.first.trim() || !form.second.trim() || form.first.trim() === form.second.trim()) return
   const fields = [{ selector: form.selector, first: form.first, second: form.second, field: form.field, action: "fill" }, ...(form.additional ?? [])]
   if (new Set(fields.map(item => item.field)).size !== fields.length || new Set(fields.map(item => item.selector)).size !== fields.length) return
   const { read, saved, refused } = contract
@@ -85,9 +89,9 @@ export default async function check(request, site) {
     const response = await request(${JSON.stringify(read.path)})
     assert.equal(response.status, ${read.status})
     const data = await response.json()
-    const rows = data${form.list ? "[" + JSON.stringify(form.list) + "]" : ""}
-    assert.ok(Array.isArray(rows))
-    return rows.map(row => row[${JSON.stringify(form.display)}])
+    const lists = Array.isArray(data) ? [data] : Object.values(data).filter(Array.isArray)
+    assert.equal(lists.length, 1)
+    return lists[0].map(row => row[${JSON.stringify(form.display)}])
   }
 
   await save("first")
