@@ -779,7 +779,12 @@ For a syntax error with a verified closing character, offer the agent
 one group of exact replacements in the matching, fully read source.
 Use only the reported columns. Replace only another closing character,
 or insert without deleting text. Every excerpt must match exactly once
-and the whole group must apply together. Never infer missing identifiers
+and the whole group must apply together. If the location is on an empty
+line or the line repeats, include adjacent unchanged lines until the
+excerpt is nonblank and unique. Keep excerpts disjoint and within
+2,048 characters. For a first draft that ends too early, show the last
+part of the file even when its final line is empty.
+Never infer missing identifiers
 or change what a test asserts. Let the model review the proposed change
 and rerun the entire check after a repair.
 For a missing property, compare the field with the declared type. In a
@@ -940,6 +945,14 @@ pure def mayOfferClosing(code: str, sourceMatches: bool, locations: int): bool =
 pure def lawClosingNeedsMatchedSource(code: str, sourceMatches: bool, locations: int): bool =
   mayOfferClosing(code, sourceMatches, locations) implies
     (sourceMatches and code == "TS1005" and locations >= 1 and locations <= 4)
+
+pure def closingAnchor(nonblank: bool, unique: bool, length: int): bool =
+  nonblank and unique and length >= 1 and length <= 2048
+
+pure def lawClosingAnchor(nonblank: bool, unique: bool, length: int): bool =
+  (closingAnchor(nonblank, unique, length) implies
+    (nonblank and unique and length >= 1 and length <= 2048)) and
+  closingAnchor(true, true, 2048) and not(closingAnchor(true, true, 2049))
 
 pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
   not(testFailure and testFile) or (coverageOnly and keptLines)

@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { checksOtherPage, methodRoutes, observeInput, requestExpression } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -492,21 +492,25 @@ function closingRepair(files: Readonly<Record<string, string>>, path: string | u
     const index = line - 1
     const start = column - 1
     const text = rows.get(index) ?? lines[index]
-    if (!text || start > text.length || (hint.replace && (![")", "]", "}"].includes(text[start]) || text[start] === hint.token))) return []
+    if (text === undefined || start > text.length || (hint.replace && (![")", "]", "}"].includes(text[start]) || text[start] === hint.token))) return []
     rows.set(index, text.slice(0, start) + hint.token + text.slice(start + Number(hint.replace)))
   }
   const result: Array<typeof Edit.Type> = []
-  for (const [index, fixed] of rows) {
+  let boundary = 0
+  for (const index of [...rows.keys()].sort((a, b) => a - b)) {
+    if (index < boundary) continue
     let start = index, end = index + 1
-    let before = lines[index]
-    if (code.indexOf(before) !== code.lastIndexOf(before)) {
-      if (index && !rows.has(index - 1)) start--
-      else if (end < lines.length && !rows.has(end)) end++
-      before = lines.slice(start, end).join("\n")
+    while (rows.has(end)) end++
+    let before = lines.slice(start, end).join("\n")
+    while (!closingAnchor(!!before.trim(), code.indexOf(before) === code.lastIndexOf(before), before.length)) {
+      if (before.length >= 2048) return []
+      if (start > boundary) before = lines[--start] + "\n" + before
+      else if (end < lines.length && !rows.has(end)) before += "\n" + lines[end++]
+      else return []
     }
-    if (before.length > 2048 || code.indexOf(before) !== code.lastIndexOf(before)) return []
-    const after = [...lines.slice(start, index), fixed, ...lines.slice(index + 1, end)].join("\n")
+    const after = lines.slice(start, end).map((line, i) => rows.get(start + i) ?? line).join("\n")
     result.push({ path, before, after })
+    boundary = end
   }
   return [result]
 }

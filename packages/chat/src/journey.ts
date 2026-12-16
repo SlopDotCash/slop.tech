@@ -402,8 +402,10 @@ export function moduleIssue(path: string, source: string) {
     const line = Number(match[1])
     const offset = Number(match[2])
     const reason = error.message.includes("already been declared") ? "Duplicate declaration" : "Invalid JavaScript"
-    const excerpt = source.split("\n")[line - 1]?.slice(Math.max(0, offset - 100), offset + 100)
-    const diagnostic = reason + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
+    const lines = source.split("\n")
+    const atEnd = line === lines.length && offset === lines[line - 1].length
+    const excerpt = atEnd ? source.slice(-200) : lines[line - 1]?.slice(Math.max(0, offset - 100), offset + 100)
+    const diagnostic = (atEnd ? "Unexpected end of file. Check every closing brace, bracket and parenthesis" : reason) + " in " + path + " at line " + line + ", column " + (offset + 1) + ". Source (data): " + JSON.stringify(excerpt)
     return { kind: "syntax" as const, diagnostic }
   }
   return undefined

@@ -2244,9 +2244,10 @@ it.live(`Edit an imported application across packages without replacing the fron
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'
+    const tail = "\nexport function latestReply() {\n  if (!navigator.onLine) {\n    return null\n  }\n  if (navigator.onLine) {\n    return fetch('/api/messages')\n  }\n"
     const rename = 'export const rename = (name: string) => fetch("/api/account", { method: "PATCH", body: JSON.stringify({ name }))'
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Add posting and renaming.", files: [{ path: actions, content: publish + "\n" + rename }, latestReply],
+      summary: "Add posting and renaming.", files: [{ path: actions, content: publish + "\n" + rename + tail }, latestReply],
     } })
     try done(try transport.tool("chat_steer", { ...address, note: "Add actions for posting and renaming." }, ids.make("IdemKey")), "Add actions")
     try cells.deliverAll()
@@ -2255,14 +2256,16 @@ it.live(`Edit an imported application across packages without replacing the fron
     const syntax = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: syntaxKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
       focus: { file: fingerprint([actions]), code: "TS1005", line: 1, column: publish.length,
-        closing: { token: "}", replace: false }, related: [{ line: 2, column: rename.length, code: "TS1005" }] },
+        closing: { token: "}", replace: false }, related: [
+          { line: 2, column: rename.length, code: "TS1005" }, { line: 10, column: 1, code: "TS1005" },
+        ] },
     }, 37)
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       summary: "Close both request options before calling fetch.", edits: [1],
     } })
     try runtime.command({ kind: "signal", signal: { ...syntax, cause: { cell: from, area: "checks", key: syntaxKey, seq: 37 } } })
     try cells.deliverAll()
-    try same((try read(actions)).text, [publish, rename].map(line => line.slice(0, -1) + "})").join("\n"))
+    try same((try read(actions)).text, [publish, rename].map(line => line.slice(0, -1) + "})").join("\n") + tail + "}")
     try same((try tip(repo, branch))?.parents, [submitted.buildState.sha])
     const parsed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review syntax")
     const dbKey = parsed.buildState.runKey as InstanceKey

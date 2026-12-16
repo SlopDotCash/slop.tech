@@ -2345,7 +2345,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage", "endOfModule"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2365,6 +2365,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               if (fault === "testFinding") {
                 try same([outcome.seconds.length, "testFinding" in outcome ? outcome.testFinding : undefined],
                   [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
+                continue
+              }
+              if (fault === "endOfModule") {
+                const found = "compiler" in outcome ? outcome.compiler : undefined
+                try same([found?.file, found?.code, found?.line, found?.column, found?.closing],
+                  [fingerprint(["server/index.mjs"]), "TS1005", 4, 1, { token: "}", replace: false }])
                 continue
               }
               if (fault === "importFinding") {
