@@ -2,7 +2,7 @@
 import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useMemo, useState } from "react"
-import { actionsOn, buildDetailOn, downloads, manageSource, planLine, sourceShown, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
+import { actionsOn, buildDetailOn, chatAvailable, downloads, manageSource, planLine, sourceShown, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { accountOf, membersOf } from "../../account.vibe"
 import { appViewOf } from "../../building.vibe"
@@ -102,7 +102,8 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const shown = design.kind === "value" ? design.value : undefined
   const actions = actionsOn(card.access, card.phase)
   const canEdit = actions.includes("Rename")
-  const chat = useLive(runtime, `chat/${org}/${project}/${canEdit ? "edit" : "view"}`, () => talkOf(org, project, canEdit))
+  const canChat = chatAvailable(card.access, card.phase)
+  const chat = useLive(runtime, `chat/${org}/${project}/${canChat ? "edit" : "view"}`, () => talkOf(org, project, canChat))
   const talk = chat.kind === "value" ? chat.value : undefined
   const app = useLive(runtime, `app/${org}/${project}`, () => appViewOf(org, project))
   const view = app.kind === "value" ? app.value : undefined
@@ -268,7 +269,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       </div>
       <div ref={keys} className="flex min-h-0 flex-1 flex-col md:flex-row" data-side={side}>
         <div className={side === "Chat" ? "flex min-h-0 flex-1 md:flex-none" : "hidden min-h-0 md:flex"}>
-          <Composer place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} unloaded={unloaded} canEdit={canEdit} viewer={viewer.id} people={people} />
+          <Composer place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} unloaded={unloaded} canEdit={canChat} viewer={viewer.id} people={people} />
         </div>
         <div className={side === "Canvas" ? "flex min-h-0 flex-1 flex-col" : "hidden min-h-0 flex-1 flex-col md:flex"}>
           <Notice />

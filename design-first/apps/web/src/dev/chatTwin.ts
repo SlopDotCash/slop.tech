@@ -214,5 +214,9 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
     if (apply(at, { type: "prompt", who: who.id, text: words }, "Projects") !== undefined) later(at)
   }
 
-  return { chatTool, prompted }
+  const ready = (at: Where, active: boolean) => {
+    if (apply(at, { type: "projectReady", active }, "Projects")?.busy) later(at)
+  }
+
+  return { chatTool, prompted, ready }
 }

@@ -138,7 +138,7 @@
   };
 
   const blank = (s, p, viewer) => (model.sending(p)
-    ? `<div class="canvas"><div class="canvas-stage"><div class="canvas-frame canvas-wait" role="status" aria-busy="true" aria-label="Making your first screens">
+    ? `<div class="canvas"><div class="canvas-stage"><div class="canvas-frame canvas-wait" role="status" aria-busy="true" aria-label="${model.setupText(p) || "Making your first screens"}">
         <div class="wait-bar"><span class="placeholder"></span></div>
         <div class="wait-hero"><div class="stack"><span class="placeholder tall"></span><span class="placeholder tall short"></span><span class="placeholder"></span><span class="placeholder pill"></span></div><div class="wait-photo"></div></div>
       </div></div></div>`
@@ -183,7 +183,7 @@
     const hint = step ? stepBar(p, step)
       : mode === "comment" ? `<p class="canvas-hint small quiet">${viewer ? "Pick any part of the design to comment on it" : "Pick any part of the design to comment on it or change it"}</p>`
       : s.ui.commented ? "" : `<p class="canvas-hint small quiet">To comment on a part${viewer ? "" : " or change it"}, switch to Comment</p>`;
-    const busy = !viewer && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
+    const busy = !viewer && !model.setupText(p) && model.sending(p) ? `<span class="row tight small quiet nowrap" role="status"><span class="dot run" aria-hidden="true"></span>Changing the design</span>` : "";
     return `<div class="canvas" data-mode="${mode}">
       <div class="canvas-bar">${viewer ? `<strong class="clip canvas-name">${esc(sc.name)}</strong>` : screenMenu(p, sc)}${busy}${hint}
         <span class="canvas-mode">${ui.seg("ui.mode", [["use", "Use"], ["comment", "Comment"]], { label: "What a click does", act: "design-mode" })}</span></div>
