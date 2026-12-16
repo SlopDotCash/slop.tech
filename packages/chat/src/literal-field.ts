@@ -34,7 +34,7 @@ function nodes(root: unknown, visit: (value: unknown, parent: unknown) => void, 
   }
 }
 
-function bound(root: unknown, id: Identifier, use: "row" | "list" | "data", key?: string, alias?: Identifier) {
+function bound(root: unknown, id: Identifier, use: "row" | "list" | "data" | "type", key?: string, alias?: Identifier) {
   const permitted = new Set<unknown>([id, alias])
   let unique = true
   nodes(root, (node, parent) => {
@@ -46,6 +46,10 @@ function bound(root: unknown, id: Identifier, use: "row" | "list" | "data", key?
         list.property.name === key) permitted.add(list.object)
     }
     if (!kind(node, "Identifier") || node.name !== id.name || permitted.has(node)) return
+    if (use === "type") {
+      unique = false
+      return
+    }
     if (kind(parent, "MemberExpression") || kind(parent, "OptionalMemberExpression")) {
       if (!parent.computed && parent.property === node) return
       if (parent.object === node && !parent.computed && kind(parent.property, "Identifier") &&
@@ -111,7 +115,8 @@ function correction(source: string, point: Point, name: string, receiver: string
   const aliases = program.body.filter(statement => statement.type === "TSTypeAliasDeclaration" && statement.id.name === type)
   const alias = aliases[0]
   if (alias?.type !== "TSTypeAliasDeclaration" || alias.typeParameters || alias.typeAnnotation.type !== "TSTypeLiteral" ||
-    alias.start == null || alias.end == null || alias.typeAnnotation.start == null) return
+    alias.start == null || alias.end == null || alias.typeAnnotation.start == null ||
+    !bound(program, alias.id, "type", undefined, array.elementType.typeName)) return
   const absent = alias.typeAnnotation.members.every(item => item.type === "TSPropertySignature" && !item.computed &&
     item.key.type === "Identifier" && item.key.name !== name)
   const init = declaration.init

@@ -1192,8 +1192,10 @@ Do not guess for runtime data, optional fields, mixed values, spreads,
 index signatures or a shadowed binding. Trace a separate data constant
 only to its typed list. Do not rely on a literal if that data is used
 elsewhere or the list is changed, indexed or handed to another function.
-Do not change a value, markup,
-test or public contract. Require the corrected source to parse and
+Keep the record type private to that list. Skip the suggestion if
+another value, function signature or export refers to the same type.
+Do not change a value, markup, test or public contract.
+Require the corrected source to parse and
 rerun the normal checks on the reviewed child revision.
 
 When a TypeScript screen reads the value of an element through a
