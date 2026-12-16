@@ -2076,6 +2076,35 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     const planFor = (title: string) => ({ kind: "tool_use" as const, name: "plan", input: {
       dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories: [listing, { ...addition, title }, deleteOwn] }],
     } })
+    const noRefusal = { kind: "tool_use" as const, name: "plan", input: {
+      dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories: [
+        listing, { ...addition, apiChecks: addition.apiChecks.slice(0, 1) },
+        { title: "Mobile layout", requirements: "Stack the rows.", apiChecks: [] },
+      ] }],
+    } }
+    const refused = { ...review, thread: ids.make("ThreadId") }
+    const refusal = { action: 1, status: 400 }
+    try scriptReplies(garden.endpoints.llm, noRefusal,
+      { kind: "tool_use", name: "coverage", input: { refusals: [refusal, { action: 2, status: 401 }] } },
+      { kind: "tool_use", name: "coverage", input: { refusals: [refusal] } },
+      { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...refused, prompt: "Share plants and reject empty names.", mode: "Plan" }, ids.make("IdemKey")), "plan a refused change")
+    try garden.cells.deliverAll()
+    const completedPlan = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", refused, ids.make("IdemKey")), "check the refusal and remaining story")
+    try same([completedPlan.buildState.requirements, completedPlan.buildState.apiChecks, try head(garden.repo, "thread/" + refused.thread)], [
+      ["## Plants", "### List plants", listing.requirements, "### Add a plant", addition.requirements, "### Mobile layout", "Stack the rows."].join("\n\n"),
+      firstChecks, undefined,
+    ])
+    const duplicated = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm, noRefusal,
+      { kind: "tool_use", name: "coverage", input: { refusals: [refusal], requirements: "Replace the plan" } },
+      { kind: "tool_use", name: "coverage", input: { refusals: [refusal, refusal] } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...duplicated, prompt: "Share plants and reject empty names.", mode: "Plan" }, ids.make("IdemKey")), "try to replace the plan")
+    try garden.cells.deliverAll()
+    const unsafePlan = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", duplicated, ids.make("IdemKey")), "reject invalid or repeated refusals")
+    try same([unsafePlan.buildState.phase, unsafePlan.buildState.planBase, try head(garden.repo, "thread/" + duplicated.thread)], ["failed", undefined, undefined])
     const ambiguous = { ...review, thread: ids.make("ThreadId") }
     try scriptReplies(garden.endpoints.llm, planFor("Story: `List plants`"), planFor("Story:"))
     try done(try garden.transport.tool("chat_startThread", { ...ambiguous, prompt: "Plan the shared catalog.", mode: "Plan" }, ids.make("IdemKey")), "try duplicate and empty display titles")

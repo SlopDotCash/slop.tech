@@ -447,6 +447,14 @@ an existing outcome or write files. If it misses a story, give it one
 more attempt. Never present an incomplete review for approval.
 The designer sees the combined plan and approves it once. A review
 does not count as running a check.
+When a new shared app already has a successful read and write but
+no refusal, ask only which write can fail and how. Offer the numbered
+successful writes from the draft. Append only distinct client errors
+to their original stories and routes. Reject a missing choice, an
+unknown number, extra instructions, duplicate errors or overflow.
+Allow one correction before stopping. Continue the separate review of
+any unlinked stories. Never replace a proposed or approved plan in
+this step.
 Every proposed server plan needs an expected successful read. Include
 the read the page makes to display saved changes, even when a separate
 feed or detail view also reads them. For shared
@@ -1184,6 +1192,22 @@ pure def lawAccountForEveryStory(stories: int, answered: int, sameStories: bool,
   (storyReviewComplete(stories, answered, sameStories, distinct, original, extra) implies
     (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128)) and
   storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2))
+
+pure def reviewMissingRefusal(fresh: bool, shared: bool, reviewed: bool, readOk: bool, changed: bool, refused: bool): bool =
+  fresh and shared and not(reviewed) and readOk and changed and not(refused)
+
+pure def lawReviewOnlyMissingRefusal(fresh: bool, shared: bool, reviewed: bool, readOk: bool, changed: bool, refused: bool): bool =
+  (reviewMissingRefusal(fresh, shared, reviewed, readOk, changed, refused) implies
+    (fresh and shared and not(reviewed) and readOk and changed and not(refused))) and
+  reviewMissingRefusal(true, true, false, true, true, false) and not(reviewMissingRefusal(true, true, false, true, true, true))
+
+pure def acceptRefusals(original: int, extra: int, matched: bool, distinct: bool): bool =
+  original > 0 and extra > 0 and original + extra <= 128 and matched and distinct
+
+pure def lawRefusalsKeepWrites(original: int, extra: int, matched: bool, distinct: bool): bool =
+  (acceptRefusals(original, extra, matched, distinct) implies
+    (original > 0 and extra > 0 and original + extra <= 128 and matched and distinct)) and
+  acceptRefusals(127, 1, true, true) and not(acceptRefusals(128, 1, true, true)) and not(acceptRefusals(2, 1, false, true))
 
 pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
   saved or correcting or shared
