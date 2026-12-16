@@ -1657,7 +1657,8 @@
     const np = s.ui.newProject;
     const gh = s.github;
     const github = gh.installed
-      ? `<div class="card flush list" role="group" aria-label="Repositories on github.com/${esc(gh.account)}">${gh.repos.map((r) => `<button type="button" data-act="np-import" data-repo="${esc(r.name)}">${ui.icon("branch")}<span class="stack tight grow"><strong class="mono clip">${esc(r.name)}</strong><span class="small quiet clip">${esc(r.what)}</span></span><span class="num small quiet">${ui.ago(r.updatedMin)}</span></button>`).join("")}</div>`
+      ? `<label class="field"><span>What should change? (optional)</span><textarea class="input" rows="2" id="np-import-goal" data-model="ui.newProject.importGoal">${esc(np.importGoal || "")}</textarea></label>
+        <div class="card flush list" role="group" aria-label="Repositories on github.com/${esc(gh.account)}">${gh.repos.map((r) => `<button type="button" data-act="np-import" data-repo="${esc(r.name)}">${ui.icon("branch")}<span class="stack tight grow"><strong class="mono clip">${esc(r.name)}</strong><span class="small quiet clip">${esc(r.what)}</span></span><span class="num small quiet">${ui.ago(r.updatedMin)}</span></button>`).join("")}</div>`
       : gh.pending ? `<div class="row wrap small">${ui.dot("run", "waiting")}<span class="grow">Waiting for GitHub…</span>${ui.btn("Open GitHub again", "np-github", { kind: "ghost", size: "sm", icon: "out" })}</div>`
       : `<div class="row between wrap"><code class="quiet">github.com/${esc(gh.account)}</code>${ui.btn("Connect GitHub", "np-github", { kind: "primary", icon: "out" })}</div>`;
     const push = `<div class="stack">${ui.cmd("slop push")}<div class="row small quiet">${ui.dot("run", "waiting")}<span>Waiting for the push</span></div></div>`;
@@ -1701,7 +1702,7 @@
     const repo = from === "github" ? s.github.repos.find((r) => r.name === draft.repo) : from === "push" ? s.github.pushed : null;
     if (from === "github" && !repo) { VC.toast("Pick a repository first"); return; }
     if (from === "push" && !repo) { VC.toast("Waiting for the push"); return; }
-    const prompt = repo ? "" : draft.prompt.trim();
+    const prompt = from === "github" ? (draft.importGoal || "").trim() : repo ? "" : draft.prompt.trim();
     const attachments = repo ? [] : [...(draft.attachments || [])];
     const typed = draft.name.trim();
     if (!repo && !prompt && !typed && !attachments.length) { VC.toast("Say what to build first"); return; }
@@ -1722,7 +1723,7 @@
     s.records[id].repo.mirror.target = `github.com/${s.github.account}/${id}`;
     if (repo) imported(s, s.records[id], p, repo, from);
     VC.focus(id);
-    if (promptForWork && !agent) {
+    if (promptForWork && !agent && !repo) {
       s.runs = [];
       s.envs = [];
     } else if (!repo) VC.charge(s.runs[0].costCents, "Checks", s.runs[0].secs);

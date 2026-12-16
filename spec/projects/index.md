@@ -234,6 +234,17 @@ original membership. If that membership ended, rejoining cannot authorize
 the old check. Keep the membership reference private. The project remembers
 whether it was made from a prompt, and its PRD holds nothing yet.
 
+An import can include one optional request for Chat. Without it, open
+Build to follow the copy and its checks. Do not start a model turn.
+With a request, open Chat and show the first message while the copy runs.
+Keep the request on that thread. Do not put it in the project metadata
+or replace the repository's requirements. Wait for setup before using the
+copied files to draft the plan. Keep the import check separate from the
+first change. A passed import cannot verify that change, or the reverse.
+Show an import problem and the next retry in both Chat and Build.
+Treat a repository mentioned in an ordinary brief as a reference unless
+the builder explicitly chose to import it.
+
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
 pure def create(p: Project, origin: Origin, by: Actor): Project =
@@ -315,6 +326,18 @@ pure def startWork(p: Project, by: Actor): Project =
   val writesPrd = p.fromPrompt and p.prdStories == 0
   { ...p, running: p.running + 1, prdHoldsPrompt: p.prdHoldsPrompt or writesPrd,
     prdStories: if (writesPrd) 1 else p.prdStories }
+
+pure def lawImportedRequestUsesCopiedSource(by: Actor): bool =
+  val pending = create(initial, Imported, by)
+  val copied = provision(pending)
+  val ready = provision(provision(provision(copied)))
+  val working = startWork(ready, by)
+  canCreate(initial, Imported, by) implies (
+    not(canStartWork(pending, by)) and not(canStartWork(copied, by)) and
+    canStartWork(ready, by) and hasRepository(ready) and whole(ready) and
+    working.running == 1 and not(working.fromPrompt) and
+    not(working.prdHoldsPrompt) and working.prdStories == 0
+  )
 
 pure def canFinishWork(p: Project): bool = p.running > 0
 pure def finishWork(p: Project): Project = { ...p, running: p.running - 1 }

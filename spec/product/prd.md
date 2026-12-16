@@ -169,8 +169,12 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   repository, cache namespace, preview environment and first container are
   provisioned without a question. A project can also start from an existing
   repository, pushed from the CLI ([`vibecloud push`](#connect-your-agent))
-  or imported from a public GitHub repository. Checks run on the copied revision. A
-  prompt typed on the home page before sign-up (together with any attached
+  or imported from a public GitHub repository. Checks run on the copied revision.
+  On import I can describe a change and go straight to Chat. My message
+  waits for the copy. I can see any delay and the next attempt. Chat uses
+  the copied source to plan the change before writing code. Without a
+  message I follow the import in Build and no agent starts. A prompt
+  typed on the home page before sign-up (together with any attached
   images, HTML, PDFs, Markdown, or plain text files) is kept through sign-up
   and never asked for again. Starting in the browser requires no desktop agent.
   The first thread drafts the PRD. A person can ask for changes or edit the

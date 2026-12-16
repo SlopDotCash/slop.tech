@@ -67,7 +67,7 @@ const VC_QTY = (unit, qty) => (unit === "hours" || unit === "GB" ? `${qty.toFixe
 const VC_BUILD_RATE = (where, boxes) => VC_RATES[/^mac/.test(where) ? "M4, 8 cores" : /^win/.test(where) ? "Windows, 4 cores" : (boxes.find((c) => c.id === where) || { size: "4 vCPU, 8 GB" }).size] / 3600;
 
 const VC_PROJECT_DRAFT = (prompt = "", attachments = [], tier = "Normal") => ({
-  name: "", prompt, attachments: [...attachments], tier, attachmentError: "", start: "browser", from: "prompt", repo: null,
+  name: "", prompt, attachments: [...attachments], tier, attachmentError: "", start: "browser", from: "prompt", repo: null, importGoal: "",
 });
 
 const VC_MARA = { name: "Mara Okafor", email: "mara@tidewater.example", staff: true };
