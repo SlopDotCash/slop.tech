@@ -254,6 +254,7 @@ export interface ListsStore {
   readonly ensureSchema: () => Promise<void>
   readonly staffLogs: (query: typeof StaffLogQuery.Type, now: number) => Promise<typeof StaffLogPage.Type>
   readonly recordDiscount: (key: string, kind: "issue" | "revoke", at: number) => Promise<void>
+  readonly projectIds: (org: OrgId, after: string, limit: number) => Promise<ReadonlyArray<string>>
   readonly threadIds: (org: OrgId, project: ProjectId, after: string, limit: number) => Promise<ReadonlyArray<string>>
   readonly project: (update: ListProjectionUpdate) => Promise<void>
   readonly syncProjectCounts: (orgId: OrgId, projectId: ProjectId, updatedAt: number) => Promise<void>
@@ -841,6 +842,14 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       await ensureSchema()
       await db.prepare(`INSERT INTO staff_events (event_id, org_id, project_id, event_kind, occurred_at)
         VALUES (?, '', '', ?, ?) ON CONFLICT (event_id) DO NOTHING`).bind(key, `discount_${kind}`, at).run()
+    },
+    projectIds: async (org, after, limit) => {
+      await ensureSchema()
+      const rows = await db.prepare(
+        "SELECT project_id FROM lists_projects WHERE org_id = ? AND project_id > ? AND status <> 'Purged' ORDER BY project_id LIMIT ?",
+      ).bind(org, after, limit).all()
+      if (!rows.success) throw new Error("Could not read organization projects")
+      return rows.results.map((row) => Schema.decodeUnknownSync(Schema.String)(row.project_id))
     },
     threadIds: async (org, project, after, limit) => {
       await ensureSchema()

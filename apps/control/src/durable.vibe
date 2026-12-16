@@ -221,12 +221,13 @@ type BindOrganization = (org: string, store: SqlDriver) => CellDef<"org">!!
 
 interface CellBindings {
   readonly bindOrganization?: BindOrganization
+  readonly bindProject?: (courier: CourierShape) => CellDef<"project">!!
   readonly storage?: unknown
   readonly read?: Cells.Shape["read"]
 }
 
 export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists?: ListsStore, policies?: D1DatabaseLike, bindings: CellBindings = {}) {
-  const { bindOrganization, storage, read } = bindings
+  const { bindOrganization, bindProject, storage, read } = bindings
   return effect {
     const state = try Cloudflare.DurableObjectState
     return effect {
@@ -245,7 +246,11 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         return ref
       }
       effect function served(ref: CellRef, over: SqlDriver) {
-        const cell = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over) : def
+        const cell = ref.kind === "org" && bindOrganization ? try bindOrganization(ref.org, over)
+          : ref.kind === "project" && bindProject ? try bindProject({
+            deliver: (signal) => cellName(signal.to) !== cellName(ref) ? courier.deliver(signal)
+              : running ? running.runtime.command({ kind: "signal", signal }) : Effect.fail({ kind: "Unreachable" as const }),
+          }) : def
         const bound = ref.kind === "org" && lists ? { ...cell, hosts: organizationListHosts(cell.hosts, lists) }
           : ref.kind === "project" && lists ? { ...cell, hosts: projectListHosts(cell.hosts, lists, over) }
           : ref.kind === "thread" && lists && read ? { ...cell, hosts: threadPolicyHosts(cell.hosts, lists, over, read, {
@@ -434,8 +439,8 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       })
     }
     const policies = isD1Like(routes) && publicationTarget !== undefined ? routes : undefined
-    const withPolicy = (modules: ReadonlyArray<AreaModule<string>>) =>
-      productionAreas(modules, policies, courierOver(reach), lists, env?.STORAGE, { domains, dispatch })
+    const withPolicy = (modules: ReadonlyArray<AreaModule<string>>, courier = courierOver(reach)) =>
+      productionAreas(modules, policies, courier, lists, env?.STORAGE, { domains, dispatch })
     const defs = try Effect.orDie(Effect.try(() => cellsOf(withPolicy(active))))
     const registrationConfig = {
       accountId: secrets.CF_ACCOUNT_ID?.trim(),
@@ -459,7 +464,10 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       : undefined
     return Layer.mergeAll(
       OrgCell.make(lower(defs.org, metered, reach, lists, policies, { bindOrganization })),
-      ProjectCell.make(lower(defs.project, metered, reach, lists, policies, { storage: env?.STORAGE })),
+      ProjectCell.make(lower(defs.project, metered, reach, lists, policies, {
+        storage: env?.STORAGE,
+        bindProject: policies ? (courier) => Effect.orDie(Effect.try(() => cellsOf(withPolicy(active, courier)).project)) : undefined,
+      })),
       ThreadCell.make(lower(defs.thread, metered, reach, lists, policies, { read: readCell })),
       ContainerCell.make(lower(defs.container, metered, reach, lists)),
       PersonCell.make(lower(defs.person, metered, reach, lists)),

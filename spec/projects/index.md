@@ -762,11 +762,20 @@ pure def stepDeletingStopsEverything(before: Project, after: Project): bool =
 
 Only an Owner closes the organization. A project still provisioning
 becomes active first, since provisioning never waits. The project remembers
-that closing deleted it.
+that closing deleted it. A project registered late takes the latest decision
+when it becomes active. A failed delivery to one project cannot prevent
+delivery to the others. Ignore decisions older than the last one applied.
+During retention a production address stopped by organization closure
+returns 503. A project deleted independently stays unavailable with 404.
+Neither permits a preview.
 
 ```quint
 pure def canRemoveWithOrganization(p: Project, by: Actor): bool = by == Owner and p.phase == Active
 pure def removeWithOrganization(p: Project, by: Actor): Project = { ...remove(p, by), byOrganization: true }
+
+pure def stepOrganizationOwnsDeletion(before: Project, via: str, after: Project): bool =
+  (before.phase == Active and after.phase == Deleted) implies
+    (after.byOrganization iff via == "removeWithOrganization")
 
 pure val eval_witness_canRemoveWithOrganization =
   (("create", Named, Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
@@ -797,7 +806,10 @@ pure val eval_witness_sometimesDeletedForAnEmptyWallet =
 
 ### A deleted project's repository, data and mirror setting are kept for 30 days, unchanged until the purge
 
-Only the purge ever takes a part away.
+Only the purge ever takes a part away. Count 30 full days from the recorded
+deletion, or from the owner's decision when the organization closes.
+A sweep can check the deadline but cannot add elapsed days. A delayed
+delivery, retry or restart cannot reset the deadline.
 
 ```quint
 pure val retentionDays = 30

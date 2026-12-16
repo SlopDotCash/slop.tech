@@ -932,7 +932,11 @@ organization Deleted, and one past its 30 days Purged.
 ### Only an Owner closes or restores the organization
 
 Neither is possible while the organization is suspended. An Owner restores
-it only while its data is still kept. Restoring brings
+it only while its data is still kept. The workspace record sends its
+decision to every registered project in that organization, including
+projects without a production address. A change on a member record
+cannot delete or restore projects. Delivery retries after an interruption
+and resumes after a restart. Restoring brings
 back, whole, every project that closing it deleted, and no other
 ([Projects](../projects/index.md#closing-the-organization-deletes-each-of-its-projects-at-once-and-each-is-kept-30-days-as-any-deleted-project-is)).
 Restoring undoes a change, so it is not on the approval list and asks for no

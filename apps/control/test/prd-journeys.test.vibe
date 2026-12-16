@@ -1843,7 +1843,7 @@ effect function shareCheckedPreview(
   }
 }
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; ${j8Cite}; ${releaseActivityCite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/swarm/index.md, "Suspending the organization stops its running goal, and reinstating it restarts nothing"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/index.md, "Closing the organization deletes each of its projects at once, and each is kept 30 days as any deleted project is"; spec/projects/index.md, "Restoring the organization restores each project its closing deleted, whole, and no other"; spec/review/index.md, "Story: Share a prototype with a client"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; ${j8Cite}; ${releaseActivityCite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/swarm/index.md, "Suspending the organization stops its running goal, and reinstating it restarts nothing"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -1899,9 +1899,9 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         const swarm = swarmWithAdmission(generationAdmission({ read: (...args) => read(...args) }))
         const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, reviews, swarm]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
-        const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) }, undefined, undefined,
-          { dispatch, domains: stage === "production" ? domains : undefined })
         const lists = d1ListsStore(routes)
+        const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) }, lists, undefined,
+          { dispatch, domains: stage === "production" ? domains : undefined })
         try Effect.tryPromise(() => sendHttp("POST", `${endpoints.r2}/__control/buckets`, { body: { account: accountId, name: secrets.CACHE_BUCKET } }))
         const cells = try inCells(active, {
           dir, namespace, policy: policiesFor("20"), webhooks: false,
@@ -2293,6 +2293,14 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             try remover.tool(tool, input, deleteKey)
             try cells.settle()
           }
+          const unlisted = ids.make("ProjectId")
+          const removed = ids.make("ProjectId")
+          const lifecycle = (id: ProjectId) => effect {
+            const target = try cells.at({ kind: "project", org, project: id })
+            const frame = try firstFrame(target.watch("projects", id as unknown as InstanceKey, releaseOwner(org, person)))
+            const state = parseProject(frame?.state)
+            return [state?.phase, state?.byOrganization, state?.daysDeleted]
+          }
           if (stage === "production") {
             const statuses = () => effect { return [(try serve(url)).status, (try serve(preview.previewUrl)).status] }
             const stopTime = () => routesDb.rows<{ stop_at: number }>("SELECT stop_at FROM dispatch_org_policy WHERE org_id = ?", org)[0]?.stop_at
@@ -2314,7 +2322,41 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             try same(try statuses(), [200, 404])
             try staffAction("reinstate", person)
             try same(try statuses(), [200, 200])
+            for (const id of [unlisted, removed]) {
+              try session.tool("projects_create", { org, project: id, origin: "Named", name: id === unlisted ? "Private" : "Older" }, ids.make("IdemKey"))
+            }
+            try cells.settle()
+            try confirmRemoval("projects_remove", { org, project: removed })
+            const older = try cells.at({ kind: "project", org, project: removed })
+            try older.command({ kind: "outside", type: "cron.projects_purge_30d", id: "early-project-purge",
+              body: { sweep: "daily", now: try cells.clock.now, bucket: 1, target: removed, days: 30 } })
+            try same(try lifecycle(removed), ["Deleted", false, 0])
+            const enrolling = ids.make("ProjectId")
+            unavailable = true
+            try session.tool("projects_create", { org, project: enrolling, origin: "Named", name: "Delayed" }, ids.make("IdemKey"))
+            try cells.settle()
+            unavailable = false
+            try same(try lifecycle(enrolling), ["Active", false, 0])
+            routesDb.run("DELETE FROM dispatch_project_policy WHERE org_id = ? AND project_id = ?", org, unlisted)
+            const held: Signal[] = []
+            const send = deliver
+            deliver = (signal) => effect {
+              if (signal.to.kind === "project" && signal.to.project === unlisted && signal.body.kind === "wire" && signal.body.wire === "identityOrgClosedProjects") {
+                held.push(signal)
+                throw { kind: "Unreachable" as const }
+              }
+              return try send(signal)
+            }
             try confirmRemoval("identity_closeOrganization", { org })
+            try same(try lifecycle(project), ["Deleted", true, 0])
+            try same(try lifecycle(unlisted), ["Active", false, 0])
+            try same(try lifecycle(enrolling), ["Active", false, 0])
+            try check(held.length > 0, "closure targets the project with no production address")
+            try cells.crash({ kind: "org", org })
+            deliver = send
+            try cells.advance(minuteMs)
+            try same(try lifecycle(unlisted), ["Deleted", true, 0])
+            try same(try lifecycle(enrolling), ["Deleted", true, 0])
             try same(try statuses(), [503, 404])
             try staffAction("suspend", person)
             const closed = openDatabase(dbPathFor(dir, { kind: "org", org }))
@@ -2326,6 +2368,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             try session.tool("identity_restore", { org }, ids.make("IdemKey"))
             try cells.settle()
             try same(try statuses(), [200, 200])
+            for (const signal of held) try send({ ...signal, id: `late:${signal.id}` })
+            try same(try lifecycle(project), ["Active", false, 0])
+            try same(try lifecycle(unlisted), ["Active", false, 0])
+            try same(try lifecycle(enrolling), ["Active", false, 0])
+            try same(try lifecycle(removed), ["Deleted", false, 0])
           }
           try confirmRemoval("projects_remove", repo)
           try check((try workerNames).includes(tenant), "the previous revision must remain available for a restore")
@@ -2495,7 +2542,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             const expired = try readPreview()
             try same([expired?.state, expired?.previewUrl, expired?.lastGood], ["Lapsed", "", undefined])
             unavailable = true
-            try wallet.command({
+            const currentWallet = try cells.at({ kind: "org", org })
+            try currentWallet.command({
               kind: "outside", type: "stripe.checkout.session.completed", id: "restart", receipt: "restart",
               body: { amount: 1000, paymentIntent: "pi_restart" },
             })
@@ -2546,7 +2594,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 replyOnce(method, `/cloudflare/client/v4/accounts/${accountId}/workers/dispatch/namespaces/${dispatch.dispatchNamespace}/scripts/${path}`, status)
               const managed = { ...build("unpublished"), server: {
                 mode: "api" as const, code: new TextEncoder().encode("export default { fetch() { return new Response() } }"),
-                database: "DB", buckets: ["BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"],
+                database: "DB", buckets: ["BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS", "USER_EXPORTS", "VIDEOS", "WORK_FILES"],
               } }
               const inventory = () => routesDb.rows<{ readonly name: string; readonly binding: string; readonly resource_id: string | null }>(
                 "SELECT name, binding, resource_id FROM dispatch_storage WHERE org_id = ? AND project_id = ? ORDER BY binding", org, project)
@@ -2566,10 +2614,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try outage("POST", "**")
               try check(Result.isFailure(try Effect.result(uploadRevision(tracked, managed))), "an unavailable asset upload must be retryable")
               const resources = inventory()
-              try same(resources.map(resource => resource.binding), ["", "BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"])
+              try same(resources.map(resource => resource.binding), ["", ...managed.server.buckets])
               try same(new Set(resources.map(resource => resource.name)).size, resources.length)
-              const [dbReceipt, bucketReceipt] = resources
-              if (!dbReceipt?.resource_id || !bucketReceipt?.resource_id || dbReceipt.binding || !bucketReceipt.binding) return try Effect.die("Missing managed storage receipts")
+              const [dbReceipt, bucketReceipt, changedReceipt] = resources
+              if (!dbReceipt?.resource_id || !bucketReceipt?.resource_id || !changedReceipt?.resource_id || dbReceipt.binding || !bucketReceipt.binding) return try Effect.die("Missing managed storage receipts")
               const databasePath = `/cloudflare/client/v4/accounts/${accountId}/d1/database`
               const refusedStorage = (operation: (signal: AbortSignal) => Promise<unknown>) => effect {
                 const result = try Effect.result(Effect.tryPromise(operation))
@@ -2643,12 +2691,23 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try same(try workerNames, retained)
               try same(inventory(), resources)
               try check(try Effect.tryPromise(() => deleteDispatchWorker(dispatch, replaced.scriptName)), "the replacement is removed by its owner")
+              const updateReceipt = (name: string, receipt: string | null) => routesDb.run(
+                "UPDATE dispatch_storage SET resource_id = ? WHERE org_id = ? AND project_id = ? AND name = ?", receipt, org, project, name)
+              updateReceipt(bucketReceipt.name, null)
+              updateReceipt(changedReceipt.name, "different-creation-time")
               try replyOnce("DELETE", `${databasePath}/${dbReceipt.resource_id}`, 200, { success: true, result: {} })
               try cells.crash(projectRef)
               try cells.advance(dayMs)
               try same(try workerNames, [other.scriptName, legacyWorker.scriptName].sort())
               try same(inventory().find(item => item.name === dbReceipt.name), dbReceipt)
               try same(try Effect.tryPromise((signal) => provisionAppDatabase(dispatch, dbReceipt.name, signal, dbReceipt.resource_id)), dbReceipt.resource_id)
+              try cells.crash(projectRef)
+              try cells.advance(1000)
+              try same(inventory(), [dbReceipt, { ...bucketReceipt, resource_id: null }, { ...changedReceipt, resource_id: "different-creation-time" }])
+              for (const receipt of [bucketReceipt, changedReceipt]) {
+                try same(try Effect.tryPromise((signal) => provisionAppBucket(dispatch, receipt.name, signal, receipt.resource_id)), receipt.resource_id)
+                updateReceipt(receipt.name, receipt.resource_id)
+              }
               try cells.crash(projectRef)
               try cells.advance(dayMs)
               try same(inventory(), [])
@@ -2657,6 +2716,26 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try check(Result.isFailure(try Effect.result(uploadRevision(tracked, managed))), "purged storage cannot be recreated")
               try same(inventory(), [])
             }
+          }
+          if (stage === "production") {
+            try confirmRemoval("identity_closeOrganization", { org })
+            const wake = () => effect {
+              const target = try cells.at({ kind: "project", org, project: unlisted })
+              try target.command({ kind: "alarm", now: try cells.clock.now })
+            }
+            try cells.advance(29 * dayMs)
+            try wake()
+            try same(try lifecycle(unlisted), ["Deleted", true, 29])
+            try session.tool("identity_restore", { org }, ids.make("IdemKey"))
+            try cells.settle()
+            try same(try lifecycle(unlisted), ["Active", false, 29])
+            try confirmRemoval("identity_closeOrganization", { org })
+            try cells.crash({ kind: "project", org, project: unlisted })
+            try cells.advance(30 * dayMs - minuteMs)
+            try wake()
+            try same(try lifecycle(unlisted), ["Deleted", true, 29])
+            try cells.advance(minuteMs)
+            try same(try lifecycle(unlisted), ["Purged", false, 30])
           }
         }, effect {
           routesDb.close()

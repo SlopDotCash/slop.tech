@@ -222,7 +222,7 @@ export async function storeProductionPolicy(db: DispatchRouteDatabase, org: stri
   return current !== null
 }
 
-export async function storeProjectPolicy(db: DispatchRouteDatabase, org: string, project: string, seq: number, active: boolean) {
+export async function storeProjectPolicy(db: DispatchRouteDatabase, org: string, project: string, seq: number, active: boolean | "closed") {
   if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !Number.isSafeInteger(seq) || seq <= 0) throw new Error("Invalid project policy")
   await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_project_policy (
     org_id TEXT NOT NULL, project_id TEXT NOT NULL, seq INTEGER NOT NULL, active INTEGER NOT NULL,
@@ -231,7 +231,7 @@ export async function storeProjectPolicy(db: DispatchRouteDatabase, org: string,
   const current = await db.prepare(`INSERT INTO dispatch_project_policy (org_id, project_id, seq, active) VALUES (?, ?, ?, ?)
     ON CONFLICT(org_id, project_id) DO UPDATE SET seq = excluded.seq, active = excluded.active
     WHERE excluded.seq > dispatch_project_policy.seq OR (excluded.seq = dispatch_project_policy.seq
-      AND excluded.active = dispatch_project_policy.active) RETURNING seq`).bind(org, project, seq, active ? 1 : 0).first()
+      AND excluded.active = dispatch_project_policy.active) RETURNING seq`).bind(org, project, seq, active === "closed" ? -1 : Number(active)).first()
   return current !== null
 }
 
@@ -243,14 +243,15 @@ const projectAllowed = (payload: string, suffix = "Id") => `EXISTS (SELECT 1 FRO
 export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: string } | { readonly route: string }, now: number) {
   const alias = "domain" in key
   const match = await db.prepare(
-    `SELECT ${productionAllowed} AS allowed, r.payload${alias ? ", a.org_id, a.project_id, a.claim_id" : ""}
+    `SELECT (${productionAllowed} AND q.active = 1) AS allowed, r.payload${alias ? ", a.org_id, a.project_id, a.claim_id" : ""}
      FROM dispatch_routes r
+     JOIN dispatch_project_policy q ON q.org_id = json_extract(r.payload, '$.orgId')
+       AND q.project_id = json_extract(r.payload, '$.projectId') AND q.seq > 0 AND q.active IN (1, -1)
      LEFT JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
      ${alias ? `JOIN dispatch_domain_alias a ON r.route_key = 'prod:' || replace(lower(a.org_id), '_', '-') || '--' || replace(lower(a.project_id), '_', '-')
      WHERE a.hostname = ? AND a.status = 'active'
        AND length(trim(a.claim_id)) > 0 AND length(trim(a.custom_hostname_id)) > 0
-       AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}
-       AND ${projectAllowed("r.payload")}`,
+       AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}`,
   ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly claim_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
   if (!match) return undefined
   const route = decodeRouteRecord(match.payload)
