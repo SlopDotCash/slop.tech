@@ -670,6 +670,13 @@ last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
 
+Keep the same commitments when editing an existing application. Naming
+a path in an imported workspace is a promise to write that module, even
+if the repository already contains an older version. Reading it, leaving
+it unchanged or sending a summary does not finish it. Ask for the missing
+work automatically. If the agent tries to submit again without progress,
+keep the branch unchanged and explain what is unfinished.
+
 While writing the first server app, parse the new JavaScript Worker,
 React entry screen and browser check before staging their first batches.
 Parse the React screen as TypeScript with JSX. Show nearby lines around
@@ -748,6 +755,11 @@ only unchanged files shown to that review or confirmed earlier. Writing
 a new version cancels that module's confirmation. Ask for just a short
 summary to confirm a review and a separate write to correct a file.
 Accept a summary alone only during a staged application review.
+For an existing application, review the exact staged changes across
+packages. An attempted submission may supply the last files or confirm
+those in view. Return unseen and changed files for review automatically,
+preserving the approved requirements, listing and API outcomes. A
+focused repair keeps its own review when no additional work is named.
 An optional selection can arrive as JSON null. Treat that as no
 selection during this review only. Never treat an empty or invalid
 selection as confirmation. If a submission includes edits, check and
@@ -2292,6 +2304,24 @@ pure def moduleReviewed(unchanged: bool, shown: bool, prior: bool): bool =
 
 pure def reviewComplete(total: int, reviewed: int): bool =
   total > 0 and reviewed == total
+
+pure def reviewExistingBatch(committed: bool, repairing: bool, staged: int, promised: bool): bool =
+  committed and staged > 0 and (not(repairing) or promised)
+
+pure def batchDecision(outstanding: int, stalled: bool, total: int, seen: int): str =
+  if (outstanding > 0) (if (stalled) "stop" else "write")
+  else if (reviewComplete(total, seen)) "submit" else "review"
+
+pure def lawFinishExistingBatch(committed: bool, repairing: bool, staged: int, promised: bool,
+    outstanding: int, stalled: bool, seen: int): bool =
+  (committed and staged > 0 and (promised or not(repairing)) implies
+    reviewExistingBatch(committed, repairing, staged, promised)) and
+  (batchDecision(outstanding, stalled, staged, seen) == "submit" implies
+    (outstanding <= 0 and staged > 0 and seen == staged)) and
+  batchDecision(1, false, 2, 2) == "write" and
+  batchDecision(1, true, 2, 2) == "stop" and
+  batchDecision(0, false, 2, 1) == "review" and
+  batchDecision(0, false, 2, 2) == "submit"
 
 pure def lawReviewCoversEveryModule(total: int, reviewed: int, shown: bool, prior: bool): bool =
   not(moduleReviewed(false, shown, prior)) and not(moduleReviewed(true, false, false)) and

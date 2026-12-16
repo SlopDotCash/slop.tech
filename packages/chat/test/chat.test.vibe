@@ -3021,12 +3021,13 @@ it.live(`Edit an imported application across packages without replacing the fron
     const path = "packages/feed/src/limits.vibe"
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
-      { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
+      { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], remaining: ["migrations/0002_author.sql", "server/check.mjs"], next: "Check the backend journey." } },
       { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs", "spec/frontend/replyList.md", "apps/app/spec/limits.qnt", "packages/feed/spec/limits.proof.dfy"], match: null } },
       { kind: "tool_use", name: "build", input: { server: true, listing: null, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
         { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
       ] } },
+      { kind: "tool_use", name: "build", input: { summary: "Reviewed the new migration and check together." } },
     )
     try done(try transport.tool("chat_startThread", { ...address, prompt: "Raise the reply limit to 25", mode: "Build" }, ids.make("IdemKey")), "Start the import")
     try cells.deliverAll()
@@ -3067,6 +3068,7 @@ it.live(`Edit an imported application across packages without replacing the fron
           { story: "Save filters", method: "POST", path: "/api/filters", status: 201 },
           { story: "Save filters", method: "POST", path: "/api/filters", status: 422 },
         ] } },
+      { kind: "tool_use", name: "build", input: { summary: "Reviewed all the remaining filters." } },
     )
     try done(try transport.tool("chat_steer", { ...address, note: "Add all topic filters and show 30 replies" }, ids.make("IdemKey")), "Request filter modules")
     try cells.deliverAll()
@@ -3074,6 +3076,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same(large.buildState.error, undefined)
     try same((try tip(repo, branch))?.parents, [before])
     try same(large.buildState.diffFiles?.length, 201)
+    try same([large.buildState.requirements, large.buildState.apiChecks?.length], ["Add filters and raise the limit.", 4])
     for (const file of [batches[0][0], batches[4][12], batches[9][19]]) try same((try read(file.path)).text, file.content)
     try same((try read(path)).text, "export const maximumReplies = 30")
     try same(try head(repo, "main"), base)
@@ -3177,6 +3180,11 @@ it.live(`Edit an imported application across packages without replacing the fron
     const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
+    const reviews = history.messages.filter(message => message.prompt.includes("Files to review now"))
+    try check(reviews.some(message => message.prompt.includes("ALTER TABLE replies ADD COLUMN author TEXT;") &&
+      message.prompt.includes("Show the latest 25 replies.")), "review the final files in an imported edit")
+    try check(reviews.some(message => message.prompt.includes("export const topic = 0\\nexport const words") &&
+      message.prompt.includes("Add filters and raise the limit.")), "read back the earliest filters when the submission did not show them")
     try check(history.messages[1].prompt.includes("The latest replies are bounded by maximumReplies.") &&
       history.messages[1].prompt.includes("export const maximumReplies = 10"), "search the imported PRD alongside source by literal text")
     try check(history.messages[3].prompt.includes("Story: See recent conversation") &&
@@ -3464,6 +3472,31 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
     try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
+    const countPath = "packages/feed/src/reply-count.ts"
+    const proposed = { kind: "tool_use", name: "write", input: {
+      files: [{ path, content: "export const maximumReplies = 40" }], remaining: [countPath],
+    } }
+    const submit = { kind: "tool_use", name: "build", input: { summary: "Raise the limit and show the number left.", files: [], server: true } }
+    const count = "export const repliesLeft = (used: number) => Math.max(0, 40 - used)"
+    for (const finish of [false, true]) {
+      try scriptReplies(endpoints.llm, proposed,
+        { kind: "tool_use", name: "inspect", input: { paths: [path] } }, submit,
+        ...(finish ? [
+          { kind: "tool_use", name: "write", input: { files: [{ path: countPath, content: count }] } },
+          { kind: "tool_use", name: "build", input: { summary: "Check the reply count with the updated limit." } },
+        ] : [submit]),
+      )
+      try done(try transport.tool("chat_answer", { ...address, answer: "Raise the reply limit and show the remaining count." }, ids.make("IdemKey")), "edit the count")
+      try cells.deliverAll()
+      const counts = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "review the count")
+      if (finish) {
+        try same([counts.buildState.error, counts.buildState.phase, (try tip(repo, branch))?.parents], [undefined, "checking", [protectedHead]])
+        try same([(try read(countPath)).text, (try read(path)).text], [count, "export const maximumReplies = 40"])
+      } else {
+        try check(counts.buildState.error?.includes("unfinished") === true, "a summary cannot discard a promised module")
+        try same([counts.buildState.phase, try head(repo, branch), (try read(countPath)).status], ["failed", protectedHead, 404])
+      }
+    }
 
     for (const invalid of ["missing", "noWait"]) {
       const messages = { org, project, thread: ids.make("ThreadId") }

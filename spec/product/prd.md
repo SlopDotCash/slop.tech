@@ -576,6 +576,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Only the latest proposed plan can be approved.
   Ask before staging files. Once writing starts, the coordinator can
   reread staged paths even before the first commit and finish the build.
+  For edits to existing projects, remember every file the agent still
+  needs to write. Keep the same branch intact until all promised work
+  is present and the agent has reviewed every staged module. Continue
+  automatically across packages and across reviews.
   It accepts omitted and null optional arguments
   consistently with the JSON contract it sends, rejects unexpected
   fields and never treats an invalid call as permission to change files.
