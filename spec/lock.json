@@ -330,7 +330,7 @@
       "Story: Work as a team / Only the control plane confirms a person's role from the verified roster": [
         "7fdc8730b62f",
         "485695d660ae",
-        "cf05ea2157bc"
+        "269f6c0e70e4"
       ],
       "Story: Work as a team / An invited person holds no seat and is not billed until they accept": [
         "b9cfb5f7f4fa",
@@ -350,12 +350,12 @@
       "Story: Work as a team / A member's role can be changed by someone who may give the new role and take the old one": [
         "bf141f415b5c",
         "d73f5b0e4550",
-        "7af69d6ee4f3"
+        "a768b5717a2e"
       ],
       "Story: Work as a team / An open organization always has an owner: its last one cannot leave or be demoted": [
         "163acd472025",
         "5850e2ec9906",
-        "e2eedcbe7cff"
+        "10d3e71fbc8a"
       ],
       "Story: Work as a team / An organization is named by its maker, and only an Owner renames it": [
         "cb6d5c963749",
@@ -377,13 +377,13 @@
       ],
       "Story: Remove someone completely / Only an Owner, an Admin or a Developer has sessions, containers, cloud boxes and cloud-box logins": [
         "b41b19f38aca",
-        "47eb56c0171c",
+        "b6007ceead2c",
         "a9469d9e65b0"
       ],
       "Story: Remove someone completely / Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave": [
         "ccf89dce6efc",
         "49c581802779",
-        "1dee2fb92d7a"
+        "73fbf5fc72f7"
       ],
       "Story: Remove someone completely / Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once": [
         "63f20082ba1b",
@@ -424,12 +424,12 @@
       "Story: Delete my account / Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers": [
         "b41e9526f5e4",
         "cf8344d48685",
-        "c1080bb3d78e"
+        "572835c29bfb"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of an open organization": [
         "5ac924261e50",
         "0609483657f4",
-        "1dee2fb92d7a"
+        "73fbf5fc72f7"
       ],
       "Story: Delete my account / Deleting an account is recorded in each organization it left": [
         "e3b0c44298fc",
@@ -736,7 +736,7 @@
         "9feea6ed5e23"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
-        "372331a43167",
+        "21a7b3f797a2",
         "77796a38e941",
         "7584292c957b"
       ],
@@ -766,7 +766,7 @@
         "7584292c957b"
       ],
       "## Story: Never be surprised by a bill": [
-        "08e0c6c75be0"
+        "50bb5e88abcb"
       ],
       "Story: Never be surprised by a bill / Only an Owner or a Billing member tops up, refunds or changes a cap": [
         "ed40e104e7d7",
@@ -1076,7 +1076,7 @@
         "c16c99bd08f0"
       ],
       "Story: Try it on a device I don't own / A run opens a session, using it starts its idle time again, and it ends when the run ends": [
-        "4d165145699b",
+        "919d47327816",
         "9b15f8cd4efd",
         "8a6bb90d2400"
       ],
@@ -1339,7 +1339,7 @@
         "5502b6bcf49c"
       ],
       "Story: Talk to one chat per project / The project chat or the person starts a thread, never an agent, and it starts working with one agent": [
-        "8d4fc68ffecb",
+        "cfea25c45711",
         "e0605a4b04aa",
         "87747c9c7c26"
       ],
@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "85746399c3bc",
+        "95f5d79a07f6",
         "50ac93aae389",
         "39d527e405bc"
       ],
@@ -1605,7 +1605,7 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "1a8e4f3bee39"
+        "34b6abce5a71"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",
@@ -2226,7 +2226,7 @@
         "6254e5380e96"
       ],
       "## Story: Connect the agent I already use": [
-        "aa69c2bcd232"
+        "d1e0d07c8f5d"
       ],
       "Story: Connect the agent I already use / The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud": [
         "d5d8f52b8f04",
@@ -2436,7 +2436,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "fd7acbb6dd83",
+        "9e2b47e0a87f",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2741,13 +2741,13 @@
         "c112cd34f493"
       ],
       "Story: Use my own domain / An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee": [
-        "81e7c10d340b",
+        "c9dc3d84a9fd",
         "590283d6954e",
         "a48ae99e414d"
       ],
       "Story: Use my own domain / A certificate that comes due is renewed without anyone asking": [
         "b7b71f135dfd",
-        "6cce9f5f1525",
+        "0934a971a31d",
         "c112cd34f493"
       ],
       "Story: Use my own domain / A domain serves only after its record was seen, and then keeps serving under the name typed until it is removed": [
@@ -2779,10 +2779,10 @@
     },
     "spec/keys/index.md": {
       "@document": [
-        "b7ef1df0d1ee"
+        "638680878fef"
       ],
       "## Story: Redeem a key": [
-        "51a40e8d09ac"
+        "7c8fc690730e"
       ],
       "Story: Redeem a key / A key is a percent key or a free-usage key, with a state, uses left and days left to its end date": [
         "d1fa11319cf0",
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "25401ff1bcb1"
+        "ad9ed20ca116"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
