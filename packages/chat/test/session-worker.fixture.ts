@@ -115,7 +115,7 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
   }
 }
 
-export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee", limit?: number) {
+export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee", limit?: number, deletion = false) {
   const worker = sessionWorker(entry, sessions)
   try {
     const db = await worker.getD1Database("DB")
@@ -150,14 +150,14 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     const reactions = await Promise.all([apply(other), apply(other)])
     assert.deepEqual(reactions.map(item => item.status), [204, 204])
     const initial = completion ? "Open" : "Posted"
-    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null, more?: { post: string; reply: string }) {
+    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null, more?: { post: string; reply?: string }) {
       const list = await send("GET", "entries", cookie)
       assert.deepEqual(await list.json(), [
         ...(more ? [{ id: 3, owner: "Rue", status: initial, text: more.post, assignee: null, replies: [], count: 0, marked: false }] : []),
         { id: 2, owner: "Rue", status: initial, text: "Watering", assignee: null, replies: [], count: 0, marked: false },
         { id: 1, owner: "Ari", status, text: "Seed swap", assignee, count, marked,
           replies: [{ id: 1, author: "Rue", text: "When?" }, { id: 2, author: "Ari", text: "Saturday" },
-            ...(more ? [{ id: 3, author: "Rue", text: more.reply }] : [])] },
+            ...(more?.reply !== undefined ? [{ id: 3, author: "Rue", text: more.reply }] : [])] },
       ])
     }
     await read("", 1, false)
@@ -201,6 +201,7 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       await read(me, 1, true, finalStatus, winnerName)
       await read("", 1, false, finalStatus, winnerName)
     }
+    if (deletion) assert.equal((await send("DELETE", "entries/1/replies/1", me, forged)).status, 403)
     assert.equal((await send("DELETE", "session", me)).status, 204)
     assert.equal((await apply(me)).status, 401)
     await read(me, 1, false, finalStatus, winnerName)
@@ -216,6 +217,17 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       await read(other, 1, false, finalStatus, winnerName, {
         post: action === post ? text : text + "b", reply: action === reply ? text : text + "b",
       })
+      if (deletion) {
+        const target = reply + "/3"
+        assert.equal((await send("DELETE", target, "", forged)).status, 401)
+        assert.equal((await send("DELETE", "entries/2/replies/3", other)).status, 404)
+        assert.equal((await send("DELETE", reply + "/2", other, forged)).status, 403)
+        assert.equal((await send("DELETE", target, other, forged, oldTab)).status, 412)
+        const concurrent = await Promise.all([send("DELETE", target, other), send("DELETE", target, other)])
+        assert.deepEqual(concurrent.map(result => result.status).sort(), [204, 404])
+        assert.equal((await send("DELETE", target, other)).status, 404)
+        await read("", 1, false, finalStatus, winnerName, { post: action === post ? text : text + "b" })
+      }
     }
   } finally {
     await worker.dispose()

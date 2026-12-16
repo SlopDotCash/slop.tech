@@ -2420,6 +2420,81 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       try same((try requestFile("server/migrations/0001_schema.sql")).text, requestTables)
       assignmentScreens.push(revisedPage)
       try Effect.tryPromise(() => verifyEntries(revisedWorker, sessions, sessionTables + "\n" + requestTables, actor, size))
+      const deletion = "/api/entries/:id/replies/:replyId"
+      const method = "DELETE " + deletion
+      const removeNote = "I can delete my own reply. Show Delete beside it, and never delete other replies."
+      const extraChecks = accept("Discuss", "DELETE", deletion, 204, 401, 403, 404)
+      const approvedChecks = [...changes, ...extraChecks]
+      const remove = (javascriptBody: string, access = "member") => ({ kind: "tool_use", name: "routes", input: {
+        handlers: { [method]: { access, javascriptBody } }, screen: "update",
+      } })
+      const operation = [
+        'const row = await one("SELECT member FROM replies WHERE id = ? AND entry = ?", params.replyId, params.id)',
+        "if (!row) return empty(404)",
+        "if (row.member !== userId) return empty(403)",
+        'const result = await run("DELETE FROM replies WHERE id = ? AND entry = ? AND member = ?", params.replyId, params.id, userId)',
+        "if (!result.changes) return empty(404)",
+        "return empty(204)",
+      ].join("\n")
+      const before = '{item.text}</span>'
+      const control = '{item.author === member && <button type="button" disabled={locked} onClick={() => void save({ method: "DELETE", path: "/api/entries/" + row.id + "/replies/" + item.id })}>Delete</button>}'
+      const api = [
+        'const owner = await member("Quinn")',
+        'const writer = await member("Mo")',
+        'await expect(owner.client, plan.collections[0].create, 201, { text: "Train times" })',
+        'const row = (await rows(plan.collections[0])).find(item => item.text === "Train times")',
+        'await expect(writer.client, plan.links.reply, 201, { text: "Saturday morning" }, row.id)',
+        'const read = async () => (await rows(plan.collections[0])).find(item => item.id === row.id).replies',
+        'const url = "/api/entries/" + row.id + "/replies/" + (await read())[0].id',
+        'const remove = client => client(url, { method: "DELETE" })',
+        'assert.equal((await remove(request.session())).status, 401)',
+        'assert.equal((await remove(owner.client)).status, 403)',
+        'assert.equal((await remove(writer.client)).status, 204)',
+        'assert.equal((await remove(writer.client)).status, 404)',
+        'assert.deepEqual(await read(), [])',
+      ].join("\n")
+      const browser = [
+        'const visit = await site.open()',
+        'await join(visit, "Ren")',
+        'const post = visit.locator("li").filter({ has: visit.getByRole("heading", { name: "Train times", exact: true }) })',
+        'await post.locator("[data-response]").fill("Monday afternoon")',
+        'await post.locator("[data-response]").press("Enter")',
+        'const own = post.locator("[data-reply]").filter({ hasText: "Monday afternoon" })',
+        'await own.getByRole("button", { name: "Delete" }).click()',
+        'await own.waitFor({ state: "detached" })',
+        'await visit.reload()',
+        'await post.waitFor()',
+        'assert.equal(await own.count(), 0)',
+      ].join("\n")
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "amend", input: { stories: [{ title: "Discuss", add: removeNote,
+          apiChecks: extraChecks.map(({ method, path, status }) => ({ method, path, status })) }] } },
+        owner ? remove('await run("DELETE FROM replies WHERE id = ?", params.replyId); return empty(204)') : remove(operation, "public"),
+        remove(operation),
+        { kind: "tool_use", name: "write", input: { edits: [{ before, after: before + control }] } },
+        { kind: "tool_use", name: "write", input: { api, browser } },
+        submitReview,
+      )
+      try done(try garden.transport.tool("chat_steer", { ...volunteer, mode: "Plan", note: removeNote }, ids.make("IdemKey")), "request a new action")
+      try garden.cells.deliverAll()
+      const offerDelete = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "review deletion")
+      try same([offerDelete.buildState.phase, offerDelete.buildState.apiChecks], ["waiting", approvedChecks])
+      try done(try garden.transport.tool("chat_answer", { ...volunteer, answer: "Build it", approvePlan: true,
+        expectedPlan: offerDelete.buildState.requirements, expectedChecks: approvedChecks }, ids.make("IdemKey")), "approve removal of one reply")
+      try garden.cells.deliverAll()
+      const applied = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "check the new operation")
+      try same([applied.buildState.error, applied.buildState.phase, applied.buildState.apiChecks], [undefined, "checking", approvedChecks])
+      try same((try tip(garden.repo, "thread/" + volunteer.thread))?.parents, [changed.buildState.sha])
+      const application = (try requestFile("src/App.tsx")).text
+      try same(application, revisedPage.replace(before, before + control))
+      assignmentScreens.push(application)
+      const journey = (try requestFile("server/check.mjs")).text
+      try check(journey.startsWith(revisedTests.slice(0, revisedTests.lastIndexOf("}"))) && journey.includes("await visit.reload()") &&
+        journey.includes("await remove(writer.client)"), "append to the approved checks and keep the new browser control in scope")
+      const service = (try requestFile(worker)).text
+      try check(service.startsWith(revisedWorker.slice(0, revisedWorker.lastIndexOf("export default service("))) &&
+        service.includes(operation), "keep existing service actions and apply only the conditional deletion")
+      try Effect.tryPromise(() => verifyEntries(service, sessions, sessionTables + "\n" + requestTables, actor, size, true))
     }
     const polls = { ...review, thread: ids.make("ThreadId") }
     const choicesOnly = [
