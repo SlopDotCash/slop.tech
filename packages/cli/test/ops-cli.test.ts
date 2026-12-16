@@ -494,6 +494,11 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       ]);
       const fetched = server.calls.slice(requests);
       for (const path of mismatch) expect(fetched.filter(call => call.path === path)).toHaveLength(2);
+      for (const asset of mismatch.filter(file => file.startsWith("/assets/"))) {
+        const [first, retry] = fetched.filter(call => call.path === asset);
+        expect(first.headers["cache-control"]).toBeUndefined();
+        expect(retry.headers["cache-control"]).toBe("no-cache");
+      }
       expect(fetched.filter(call => call.path === "/assets/studio.js")).toHaveLength(1);
       fs.unlinkSync(path.join(dist, "assets/studio.js"));
       const missingScript = await checkBuild();

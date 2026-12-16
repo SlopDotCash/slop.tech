@@ -6,6 +6,8 @@ import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { verifyEntries, verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
+import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
+import { repairOptions, sourcePath } from "../src/scaffold.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   ChatProviders,
@@ -1699,6 +1701,23 @@ export default function App() {
     const notes = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
     const edited = client.replace("[...prev, name]", "[name, ...prev]").replace('<input type="text" aria-label="Notes"', '<textarea rows={3} aria-label="Notes" spellCheck')
     try same(notes.text, edited)
+    const readingRoom = "apps/reading.room/"
+    const nestedScreen = readingRoom + screen.path
+    const bookWorker = readingRoom + "server/index.mjs"
+    const bookQuery = 'export const query = "SELECT id FROM books ORDER BY created_at DESC"'
+    const nestedFiles = { [screen.path]: client, "packages/admin/src/App.tsx": client,
+      [nestedScreen]: client, [bookWorker]: bookQuery, "packages/admin/server/index.mjs": bookQuery }
+    const submitted = { ...nestedFiles, [readingRoom + checkPath]: journey, "server/migrations/0001_plants.sql": migration }
+    const scoped = { ...submitted, [readingRoom + "migrations/0001_books.sql"]: "CREATE TABLE books (id INTEGER PRIMARY KEY);" }
+    try Effect.try(() => {
+      assert.deepStrictEqual(repairOptions(scoped, { assertion: 5 }).map(group => group[0].path), [nestedScreen])
+      assert.deepStrictEqual(repairOptions({ [readingRoom + checkPath]: journey, [nestedScreen]: edited, [screen.path]: client }, { assertion: 5 }), [])
+      const ordering = { assertion: 4, order: true as const }
+      assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, submitted).map(group => group[0].path), [nestedScreen])
+      assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, scoped).map(group => group[0].path), [nestedScreen, bookWorker])
+      assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, { ...scoped, [checkPath]: journey }), [])
+    })
+    try same([100, 101].map(size => sourcePath.test("apps/" + "a".repeat(size) + "/src/App.tsx")), [true, false])
     const pending = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "check the form on refresh")
     const pendingKey = pending.buildState.runKey as InstanceKey
     const reload = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
@@ -2147,6 +2166,22 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       "share only the approved reachable actions across all three modules")
     try check(exercise.includes("await site.open()") && exercise.includes("Promise.all(visitors.map"), "check the race and the second browser")
     try Effect.tryPromise(() => verifyWorkflow(serviceEntry, sessions, sessionTables + "\n" + schema))
+    const plantActions = sessionRoutes(true, true, reviewed.buildState.apiChecks)
+    const originalCare = care("Reserved").input
+    const plants = originalCare.collections[0]
+    const release = { ...finish, actor: "assignee", button: "Release", to: "Open" }
+    const reopened = plantActions && workflowFiles(plantActions, {
+      ...originalCare, collections: [{ ...plants, transitions: [volunteer, release] }],
+    })
+    try check(typeof reopened === "string" && reopened.includes("release the assignment"),
+      "do not reopen a record with a volunteer still assigned")
+    const retryCare = sessionRoutes(true, true, [...(reviewed.buildState.apiChecks ?? []),
+      { story: "Care again", method: "PATCH", path: "/api/plants/:id/reopen", status: 204 }])
+    const indirect = retryCare && workflowFiles(retryCare, { ...originalCare, collections: [{ ...plants, transitions: [
+      volunteer, finish, { ...release, route: "PATCH /api/plants/:id/reopen", from: finish.to, actor: "owner" },
+    ] }] })
+    try check(typeof indirect === "string" && indirect.includes("release the assignment"),
+      "reject a return to a claimable state even after the owner confirmed the previous assignment")
     const locker = { ...review, thread: ids.make("ThreadId") }
     const services = [
       { title: "Members", requirements: "List display names alphabetically.", services: ["listMembers"], apiChecks: [] },
@@ -2208,6 +2243,24 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const lockerEntry = (try lockerFile(worker)).text
     const lockerTables = (try lockerFile("server/migrations/0001_schema.sql")).text
     try Effect.tryPromise(() => verifyPrivateDirectory(lockerEntry, sessions, sessionTables + "\n" + lockerTables, storage))
+    const approved = readyForFiles.buildState.apiChecks ?? []
+    const withoutDirectory = approved.filter(row => row.story !== "Members")
+    const examples = { story: "Examples", method: "GET" as const, path: "/api/examples", status: 200 }
+    const customRead = sessionRoutes(true, true, [...withoutDirectory, examples])
+    const customFiles = sessionRoutes(true, true, approved.map(row => row.path === "/api/file" ? { ...row, path: "/api/photos" } : row))
+    const incomplete = sessionRoutes(true, true, approved.filter(row => row.status !== 409))
+    try same([customRead, customFiles, incomplete].map(batch => batch && canDescribeWorkflow(batch)), [false, false, false])
+    const mixedActions = sessionRoutes(true, true, [...withoutDirectory, examples, { ...examples, method: "POST", status: 201 }])
+    const mixed = { ...lockerForm, collections: [{ ...plants, list: "GET /api/examples", create: "POST /api/examples", transitions: [] }],
+      file: { ...lockerForm.file, directory: null } }
+    const mixedFiles = mixedActions && workflowFiles(mixedActions, mixed)
+    try check(Array.isArray(mixedFiles), "keep the private file and an approved public collection without a member directory")
+    const withDirectory = sessionRoutes(true, true, [...approved, examples, { ...examples, method: "POST", status: 201 }])
+    const renamed = withDirectory && workflowFiles(withDirectory, { ...mixed,
+      file: { ...lockerForm.file, directory: "GET /api/examples" },
+      collections: [{ ...mixed.collections[0], list: "GET /api/members" }],
+    })
+    try check(typeof renamed === "string" && renamed.includes("approved membership"), "a public read cannot become a member directory")
     const square = { ...review, thread: ids.make("ThreadId") }
     const interactions = [
       { title: "Member", requirements: "I join with my unique name, return and sign out.", services: ["joinAndResume", "signOut"] },

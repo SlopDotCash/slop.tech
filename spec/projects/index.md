@@ -50,7 +50,10 @@ compare the size and digest of every built script
 and stylesheet, including the on-demand sign-in and example viewers.
 A missing file or redirect fails the check. With a build, if a download
 returns HTTP 200 but its bytes or required content type do not match,
-recheck that URL once after a short delay. Keep the original expected
+recheck that URL once after a short delay. For a built script or
+stylesheet, allow a few seconds for a new release to reach the edge
+and ask the cache to revalidate the same URL on that retry. Make no
+extra requests for files that matched. Keep the original expected
 bytes and type. A second mismatch, including a substituted page, fails
 the release. Count the retry in the receipt. Report
 a failing Studio asset on the homepage and a failing example download
@@ -499,6 +502,14 @@ The Git gateway checks membership before revealing repository availability.
 An authorized caller receives 404 until the repository is set up and again
 after purge. During the retention period a deleted repository still accepts
 clones. A push to a retained repository returns 409.
+
+When Git needs a call to the repository provider, reserve the account,
+organization and person allowances together. A person shares their
+allowance with their agents across organizations. For the final slot in
+a fixed window, only one concurrent call can proceed. A refusal consumes
+no allowance. Return 503 and the seconds to wait until the last applicable
+limit or provider hold expires, rounded up. The next window opens at
+its exact boundary. A shorter hold cannot replace a longer one.
 
 ```quint
 pure def mayClone(by: Actor): bool = by == Owner or by == Admin or by == Developer or by == Billing

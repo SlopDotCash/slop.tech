@@ -12,6 +12,30 @@ function channel() {
 }
 
 const changes = channel()
+function useSessionCheck(path: string, tag: string, busy: boolean, reset: (notice: string) => void) {
+  useEffect(() => {
+    if (!tag || busy) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    let checking = false
+    async function confirm() {
+      if (checking || document.visibilityState !== "visible") return
+      checking = true
+      try {
+        const response = await fetch(path, { signal })
+        if (!signal.aborted && version(response) !== tag) reset("This browser switched sessions.")
+      } catch {
+        if (!signal.aborted) reset("Couldn’t confirm your session.")
+      } finally {
+        checking = false
+      }
+    }
+    window.addEventListener("focus", confirm, { signal })
+    document.addEventListener("visibilitychange", confirm, { signal })
+    return () => controller.abort()
+  }, [path, tag, busy, reset])
+}
+
 export default function App() {
   const [view, setView] = useState({ number: 0, notice: "" })
   const reset = (notice: string) => setView(old => ({ number: old.number + 1, notice }))

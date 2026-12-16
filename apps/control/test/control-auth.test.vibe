@@ -2436,19 +2436,28 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     try sendLink("nada@vibecloud.test", 5)
     const rate3 = try sendLink(email.toUpperCase(), 3)
     const rate4 = try sendLink(email, 4)
-    try sendLink("later@vibecloud.test", 6)
     try promise(async () => {
-      const inbox = await mailbox()
-      const latest = linkFor(inbox, email)
-      const opens = async (link: string) => hostCookie((await httpCall(handler, link)).setCookies, "session_token") !== undefined
+      const opens = async (link: string) => {
+        const result = await httpCall(handler, link, { headers: { "cf-connecting-ip": "10.0.0.8" } })
+        const signedIn = hostCookie(result.setCookies, "session_token") !== undefined
+        if (!signedIn) assert.strictEqual(new URL(result.headers.location ?? "/", base).searchParams.get("error"), "INVALID_TOKEN")
+        return signedIn
+      }
       const now = Date.now()
-      assert.isFalse(await opens(magicUrl))
-      assert.isFalse(await opens(replaced))
       try {
+        vi.setSystemTime(now)
+        await Effect.runPromise(sendLink("later@vibecloud.test", 6))
+        await Effect.runPromise(sendLink("just-in-time@vibecloud.test", 8))
+        const inbox = await mailbox()
+        const latest = linkFor(inbox, email)
+        assert.isFalse(await opens(magicUrl))
+        assert.isFalse(await opens(replaced))
         vi.setSystemTime(now + 14 * 60_000)
         assert.isTrue(await opens(linkFor(inbox, "nada@vibecloud.test")))
         assert.isTrue(await opens(latest))
         assert.isFalse(await opens(latest))
+        vi.setSystemTime(now + 15 * 60_000 - 1)
+        assert.isTrue(await opens(linkFor(inbox, "just-in-time@vibecloud.test")))
         vi.setSystemTime(now + 15 * 60_000)
         assert.isFalse(await opens(linkFor(inbox, "later@vibecloud.test")))
       } finally {
@@ -2873,17 +2882,39 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ org: target, project: freshProject }),
     }))
+    try listMembers(cells, otherOrg)
     const permitNow = try clock.now
     const permitBoundary = permitNow - permitNow % 60_000 + 60_000
     try cells.freezeClock(permitBoundary - 1)
     const firstPermit = try repoPermit(`session:${developer}`)
     const secondPermit = try repoPermit(`session:${developer}`)
-    try listMembers(cells, otherOrg)
     const agentPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
     try cells.freezeClock(permitBoundary)
     const renewedPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
     const spentPermit = try repoPermit(`session:${developer}`)
-    try cells.setClock(permitBoundary)
+    try cells.setClock(permitBoundary + 60_000)
+    const renewed = try repoPermit(`session:${developer}`)
+    try promise(async () => {
+      const windows = [{ limit: 1, windowMs: 60_000 }]
+      const stores = [d1PermitStore(mem.db), d1PermitStore(mem.db)]
+      const requests = [org, otherOrg].map(target => [
+        { allowance: "account" as const, key: "account:race", windows: [{ limit: 2, windowMs: 60_000 }] },
+        { allowance: "org" as const, key: "org:race:" + target, windows },
+        { allowance: "person" as const, key: "person:race", windows },
+      ])
+      const results = await Promise.all(stores.map((store, i) => store.take(permitBoundary, requests[i])))
+      const refused = results.findIndex(result => result !== undefined)
+      assert.strictEqual(results.filter(result => result === undefined).length, 1)
+      assert.deepStrictEqual(results[refused], { allowance: "person", until: permitBoundary + 60_000, waitMs: 60_000 })
+      const retry = [...requests[refused].slice(0, 2), { ...requests[refused][2], key: "person:second" }]
+      assert.strictEqual(await stores[refused].take(permitBoundary, retry), undefined)
+      const held = { allowance: "org" as const, key: retry[1].key }
+      await stores[0].hold(permitBoundary, held, 90_000)
+      const shorter = await stores[1].hold(permitBoundary, held, 1_000)
+      assert.deepStrictEqual(shorter, { allowance: "org", until: permitBoundary + 90_000, waitMs: 90_000 })
+      assert.deepStrictEqual(await stores[0].take(permitBoundary, retry), shorter)
+      assert.strictEqual(await stores[1].take(permitBoundary + 90_000, retry), undefined)
+    })
 
     const watchDeleted = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:deleted`)}`, { authorization: `Bearer session:${who}` }))
     effect function trash(daysLeft: number, who = owner) {
@@ -3087,8 +3118,10 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       assert.strictEqual(firstPermit.status, 503)
       assert.strictEqual(secondPermit.status, 503)
       assert.ok(Number(secondPermit.headers["retry-after"]) >= 1)
+      assert.strictEqual(secondPermit.headers["retry-after"], "1")
       assert.strictEqual(agentPermit.status, 503)
       assert.deepInclude(agentPermit.body as Record<string, unknown>, { allowance: "person" })
+      assert.strictEqual(renewed.status, 200)
       assert.strictEqual(renewedPermit.status, 404)
       assert.strictEqual(spentPermit.status, 503)
       assert.deepInclude(spentPermit.body as Record<string, unknown>, { allowance: "person" })
