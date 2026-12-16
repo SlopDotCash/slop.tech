@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "6d182d5b9554",
-        "bb0c7bd1dfae",
+        "a1af67d2d061",
+        "e2eeb4a159cf",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,8 +1612,8 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "4b8fd18690fb",
-        "b4b51e845809",
+        "71dd8b3d4c3c",
+        "cdbb47b9b35e",
         "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
@@ -2471,7 +2471,7 @@
         "8a1104adee09"
       ],
       "## Story: Ship to production safely": [
-        "3aec3ed1c7d5"
+        "f525744129d9"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
