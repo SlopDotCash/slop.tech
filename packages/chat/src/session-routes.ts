@@ -11,7 +11,6 @@ const Handler = Schema.Struct({
     description: "JavaScript statements ending in return json(value, status), return signIn(id, value, status), return signOut() or return empty(204).",
   }),
 })
-const Tables = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
 const args = "{ body, params, query, userId, signIn, signOut, one, all, run, json, empty }"
 const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT NULL, expires INTEGER NOT NULL);\n" +
   "CREATE INDEX _app_session_expiration ON _app_sessions(expires);\n"
@@ -39,7 +38,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
 
 export const routesGuide = [
   "Implement only the approved API in this step. The app is new. Use routes for a JSON service with a private SQLite database and browser sessions. Use write for a different runtime, provider integration or other behavior that needs a custom Worker. Never request credentials or deployment access.",
-  "With routes, write the SQL for the app tables, then a JavaScript function body for each route. The platform handles routing, cookie sessions, JSON parsing and response headers. Each javascriptBody field MUST contain executable JavaScript with at least one return. A SQL string on its own is invalid. No imports or surrounding function. The available variables are body (the parsed JSON object), params (path names like params.id), userId (the current member ID, null when signed out) and query (URLSearchParams). Sessions already exist. For session recovery just check userId and fetch the public member fields by that ID. There is no request variable, cookies API, token or session table available to handlers. Choose access member to return 401 automatically when signed out. Use public for sign-in and anonymous reads.",
+  "With routes, supply a JavaScript function body for each endpoint. Table definitions follow in the next step. Use one-line SQL strings. The platform handles routing, cookie sessions, JSON parsing and response headers. Each javascriptBody field MUST contain executable JavaScript with at least one return. A SQL string on its own is invalid. No imports or surrounding function. The available variables are body (the parsed JSON object), params (path names like params.id), userId (the current member ID, null when signed out) and query (URLSearchParams). Sessions already exist. For session recovery just check userId and fetch the public member fields by that ID. There is no request variable, cookies API, token or session table available to handlers. Choose access member to return 401 automatically when signed out. Use public for sign-in and anonymous reads.",
   "Return json(value, status) for a response. Return empty(204) for deletion. After creating a member or verifying their credentials, return signIn(row.id, row, 201) to set the session cookie. Expose public fields only. Return signOut() to revoke the session. Never use tokens, headers, passwords or an ID from the request body as proof of identity. Derive ownership from userId and check it before changing a record. Use the path parameter value to find the record.",
   "Every body must return a Response. Example read: const rows = await all(\"SELECT ...\"); return json(rows, 200); Use only these database functions. await one(sql, ...values) returns one row or null. await all(sql, ...values) returns an array. await run(sql, ...values) returns { id, changes } with id (new numeric ID after an insert) and changes. No db object, imports, bind, prepare or direct driver APIs. Use ? for each bound value, pass the values separately. Use await one(\"INSERT ... ON CONFLICT DO NOTHING RETURNING id, ...\", value) for new records and handle null with 409 where needed. Select only real columns. JOIN the author when displaying records. Trim user text before validation. Use INTEGER PRIMARY KEY for SQLite IDs. Use only userId for caller identity. Do not create a sessions table or use request.cookies. Use body fields only for data. For owner-only operations compare the saved owner's ID with userId and return 403 on mismatch. Always preserve every planned status and refusal.",
 ].join(" ")
@@ -49,32 +48,41 @@ export function routesTool(routes: readonly SessionRoute[]) {
   const handlers = Schema.Struct(Object.fromEntries(routes.map(route => [route.name, Handler])))
   return {
     name: "routes",
-    description: "Implement the listed JSON API endpoints. Include the complete database schema and a function body for each request.",
-    input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ initialSql: Tables, handlers }), strict).schema,
+    description: "Implement the listed JSON API endpoints. Return the JavaScript body for each request. Keep SQL strings on one line.",
+    input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ handlers }), strict).schema,
+  }
+}
+
+function parses(code: string) {
+  try {
+    const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
+    const [fn] = program.body
+    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement")
+  } catch {
+    return false
   }
 }
 
 function handlerSource(route: SessionRoute, input: unknown) {
   const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
   if (!handler) return
-  const code = handler.javascriptBody.trim()
-  try {
-    const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
-    const [fn] = program.body
-    if (program.body.length !== 1 || fn.type !== "FunctionDeclaration" || !fn.body.body.some(node => node.type === "ReturnStatement")) return
-    return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
-      ", async handle(" + args + ") {\n" + code + "\n  } }"
-  } catch {
-    return undefined
+  let code = handler.javascriptBody.trim()
+  if (!parses(code)) {
+    const repaired = code.replace(/\b(?:one|all|run)\s*\(\s*(["'])(?:SELECT|UPDATE|DELETE|INSERT)\b[^"'\\]*\1(?=\s*[,)])/gi,
+      sql => sql.replace(/\r?\n/g, "\\n"))
+    if (repaired === code || !parses(repaired)) return
+    code = repaired
   }
+  return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
+    ", async handle(" + args + ") {\n" + code + "\n  } }"
 }
 
-const Submission = Schema.Struct({ initialSql: Tables, handlers: Schema.Record(Schema.String, Schema.Unknown) })
+const Submission = Schema.Struct({ handlers: Schema.Record(Schema.String, Schema.Unknown) })
 
 /** @throws {never} */
-export function routeFiles(routes: readonly SessionRoute[], input: unknown, migration: string) {
+export function routeFiles(routes: readonly SessionRoute[], input: unknown) {
   const data = Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
-  if (!data || !data.initialSql.trim() || /\b_app_sessions\b/i.test(data.initialSql)) return
+  if (!data) return
   const handlers = routes.map(route => handlerSource(route, data.handlers[route.name]))
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
@@ -83,7 +91,7 @@ export function routeFiles(routes: readonly SessionRoute[], input: unknown, migr
     { path: "server/index.mjs", content: entry },
     { path: "server/session.mjs", content: sessionWorker },
     { path: "server/resources.json", content: JSON.stringify({ sessionCookie: "__Host-app-session" }) },
-    { path: migration, content: schema + data.initialSql },
+    { path: "server/migrations/0000_session.sql", content: schema },
   ]
 }
 

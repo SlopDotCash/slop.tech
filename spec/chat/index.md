@@ -940,7 +940,17 @@ and path in the approved plan. Keep each success and refusal in the plan
 and the checker. Build the route table only from those approved pairs.
 Handle literal paths before parameterized paths and pass real values for
 named segments. No handler may be missing, added or ambiguous. Offer
-this for a single batch of two to twelve operations. Larger applications,
+this for a single batch of two to twelve operations. Parse each handler
+before staging. If an otherwise invalid quoted SQL literal spans lines,
+escape only those line breaks and require the complete function to parse.
+Keep the session migration separate and stage all handlers before asking
+for the app schema. Match every table and column used by the handlers.
+A malformed group gets a single new attempt with the same route list.
+A fresh server batch sometimes consists of a self-contained Worker
+placed under src/server. If it is the only file, has no imports and
+nothing else is pending, stage that entry at server/index.mjs directly.
+Never move an existing file, a set of related modules or an import.
+Larger applications,
 imports, additional services and different protocols still have full
 Worker and module writes. Keep this choice out of the designer’s way.
 
@@ -1194,6 +1204,14 @@ pure def singleFormInput(controls: int): bool = controls == 1
 pure def lawSingleInputOmitsExtras(controls: int): bool =
   (singleFormInput(controls) implies controls == 1) and singleFormInput(1) and
   not(singleFormInput(0)) and not(singleFormInput(2))
+
+pure def placeInitialWorker(firstWorker: bool, standalone: bool, wrongPath: bool, more: bool): bool =
+  firstWorker and standalone and wrongPath and not(more)
+
+pure def lawMoveOnlyNewWorker(firstWorker: bool, standalone: bool, wrongPath: bool, more: bool): bool =
+  (placeInitialWorker(firstWorker, standalone, wrongPath, more) implies
+    (firstWorker and standalone and wrongPath and not(more))) and
+  placeInitialWorker(true, true, true, false) and not(placeInitialWorker(false, true, true, false))
 
 pure def offerSessionRoutes(firstWorker: bool, shared: bool, restricted: bool, routes: int, distinct: bool): bool =
   firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct

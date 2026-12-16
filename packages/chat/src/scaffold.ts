@@ -5,7 +5,7 @@ import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import { routeFiles, routesGuide, routesTool, type SessionRoute } from "./session-routes.ts"
 import starter from "./starter.json" with { type: "json" }
-import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, storyPlanFits, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -945,8 +945,8 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return content.length <= 128 * 1024 && validFiles(files, sourcePath) ? { kind: "write", batch: { files }, extended: true } : undefined
   }
   if (call.name === "routes" && routes && entry === "server/index.mjs" && !hasApp && !staged) {
-    const files = routeFiles(routes, call.input, initialMigration)
-    return files && validFiles(files, sourcePath) ? { kind: "write", batch: { files } } : undefined
+    const files = routeFiles(routes, call.input)
+    return files && validFiles(files, sourcePath) ? { kind: "write", batch: { files, remaining: [initialMigration] } } : undefined
   }
   if (call.name === exercise.name && form && entry === "server/check.mjs") {
     const content = formJourney(form, call.input)
@@ -982,6 +982,13 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
         files.push({ path: initialMigration, content: source.initialSql })
       }
       batch = { files: [...files, ...(source.files ?? [])], remaining: source.remaining, next: source.next }
+    }
+    if (batch?.files.length === 1 && batch.files[0].path === "src/server/index.mjs") {
+      const file = batch.files[0]
+      const worker = /^\s*export\s+default\s*\{\s*async\s+fetch\s*\(/.test(file.content) && !/\b(?:import|require)\b/.test(file.content)
+      if (placeInitialWorker(part === "AppBackend" && !hasApp && !staged, worker, file.path === "src/server/index.mjs", !!batch.edits?.length || !!batch.remaining?.length)) {
+        batch = { ...batch, files: [{ path: "server/index.mjs", content: file.content }] }
+      }
     }
     if (batch?.edits?.length) {
       const whole = new Set(batch.files.map(file => file.path))

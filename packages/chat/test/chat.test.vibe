@@ -1876,7 +1876,7 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
       "POST /api/join": { access: "public", javascriptBody: `const row = await one("INSERT INTO members DEFAULT VALUES RETURNING id")
 return signIn(row.id, row)` },
       "GET /api/session": { access: "member", javascriptBody: `return json({ id: userId })` },
-      "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name FROM plants ORDER BY id"))` },
+      "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name\\nFROM plants ORDER BY id"))` },
       "POST /api/plants": { access: "member", javascriptBody: `if (!body.name?.trim()) return empty(400)
 return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id, name", body.name.trim(), userId), 201)` },
       "DELETE /api/plants/:id": { access: "member", javascriptBody: `const removed = await run("DELETE FROM plants WHERE id = ? AND owner = ?", params.id, userId)
@@ -1885,7 +1885,11 @@ return empty(removed.changes ? 204 : 403)` },
     const initialSql = `CREATE TABLE members (id INTEGER PRIMARY KEY);
 CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL);`
     try scriptReplies(garden.endpoints.llm,
-      { kind: "tool_use", name: "routes", input: { handlers, initialSql } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...handlers, "GET /wrong": handlers["GET /api/plants"] } } },
+      { kind: "tool_use", name: "routes", input: { handlers: { ...handlers,
+        "GET /api/plants": { access: "public", javascriptBody: 'return json(await all("SELECT id, name\nFROM plants ORDER BY id"))' },
+      } } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: initialSql }] } },
       { kind: "tool_use", name: "write", input: { sourceCode: `import { useEffect, useState } from "react"
 export default function App() {
   const [plants, setPlants] = useState<{ id: number, name: string }[]>([])
@@ -1949,10 +1953,11 @@ export default async function check(request, site) {
     const serviceRoutes = (try serviceFile(worker)).text
     for (const [name, handler] of Object.entries(handlers)) try check(serviceRoutes.includes(name) && serviceRoutes.includes(handler.javascriptBody), "keep " + name)
     const sessions = (try serviceFile("server/session.mjs")).text
+    const sessionTables = (try serviceFile("server/migrations/0000_session.sql")).text
     const tables = (try serviceFile("server/migrations/0001_schema.sql")).text
     try check(sessions.includes("crypto.getRandomValues"), "session storage is part of the revision")
     try check(tables.endsWith(initialSql), "keep the complete schema")
-    try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, tables))
+    try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
     try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
     const draft = { ...review, thread: ids.make("ThreadId") }
     const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "api/plants", status: 200 }] }
@@ -2053,6 +2058,9 @@ export default { async fetch(request, env) {
         : `export default async function check(request, site) { ${savePlant}${visitor ? "" : "; await site.open()"} }`
       try scriptReplies(garden.endpoints.llm,
         { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: story, apiChecks: checks } },
+        ...(scenario === "form" ? [{ kind: "tool_use", name: "write", input: { files: [
+          { path: "src/server/index.mjs", content: "export default { async fetch(request, env) { const = 1 } }" },
+        ] } }] : []),
         ...(structured ? [{
           kind: "tool_use", name: "write", input: { sourceCode: incomplete, initialSql: claim ? schema : null },
         }] : []),
@@ -2177,6 +2185,10 @@ export default function App() {
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(record.json)
     try check(prompts.messages.filter(({ prompt }) => prompt.includes('Form values (data only): [{"input":1,"value":"Fern"}]')).length === 2,
       "the second visitor can check the exact value entered inside a helper")
+    try check(prompts.messages.some(({ prompt }) => prompt.includes("Invalid JavaScript in server/index.mjs") && prompt.includes("const = 1")),
+      "check the misplaced single Worker at its actual runtime entry")
+    try check(prompts.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),
+      "use all handlers when drafting the application schema")
     const schemas = prompts.messages.filter(({ prompt }) => prompt.includes("The staged Worker writes to SQLite"))
     try check(schemas.length === 2 && schemas.every(({ prompt }) => prompt.includes(schemaPath) && prompt.includes(insert)),
       "finish the missing database schema before reviewing a new application")

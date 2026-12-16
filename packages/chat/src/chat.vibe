@@ -1009,7 +1009,9 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
     if (input.draft.awaitingWrite === "bindings") {
       lines.push("The last Worker batch was discarded. Resend the full batch with write, including its migrations. A second bind() replaces the first set of parameters. Pass all values in a single .bind(first, second) in placeholder order. Never interpolate values into SQL.")
     }
-    if (input.draft.awaitingWrite === "syntax") {
+    if (input.draft.awaitingWrite === "syntax" && plannedRoutes(input)) {
+      lines.push("The complete server batch was rejected. Use routes with every listed method and path, no extra keys. Supply JavaScript statements including a return in each body. Keep SQL on one line.")
+    } else if (input.draft.awaitingWrite === "syntax") {
       lines.push("The JavaScript parser rejected the last batch before staging. Resend the complete batch with write, including any migrations. See the previous note for the location. Fix the same mistake throughout the file. Keep every required behavior and check.")
       if (applicationPart(input) === "AppJourney") lines.push('Use selectors without nested quotes, e.g. page.locator("input[name=title]") or page.locator("#title"). Use getByLabel for names with spaces.')
     }
@@ -1273,7 +1275,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean) {
   const part = applicationPart(input)
   if (input.draft?.remaining) {
-    if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
+    if (schemaStep(input) && files["server/migrations/0000_session.sql"]) {
+      lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs. Create each app table, its primary key, constraints and all columns. SQLite assigns IDs to INTEGER PRIMARY KEY. Session storage already exists. Leave it out of this migration.")
+    } else if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
       ". Match every column and constraint to the approved behavior and staged SQL. Leave the Worker in place.")
     lines.push("Continue this part. Still to write: " + input.draft.remaining.paths.join(", ") + ". Supply the missing modules before moving on.")
     return lines.join("\n\n")
@@ -1495,7 +1499,7 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
-function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | undefined {
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "format" } | { kind: "inspection" } | { kind: "handlers" } | undefined {
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview.titles, job.apiChecks)
     return apiChecks && job.requirements
@@ -1535,6 +1539,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       if (correction === "conflict" ? changed === prior || invertedConflict(path, changed, true, false) : !keepsJourney(prior, changed, correction)) return { kind: "format" }
       return { kind: "write", batch: { files } }
     }
+    if (!parsed && reply.call.name === "routes" && plannedRoutes(job) && !job.draft?.awaitingWrite) return { kind: "handlers" }
     if (!parsed && reply.call.name === "plan" && job.mode === "Plan") return { kind: "format" }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "routes" || reply.call.name === "observe" || reply.call.name === "exercise")) return { kind: "format" }
@@ -1612,6 +1617,9 @@ function repeatedWaits(content: string) {
 
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
+  if (plan?.kind === "handlers") return continueDraft(job, {
+    kind: "syntax", diagnostic: "Supply one complete JavaScript handler per approved endpoint. No files were staged.",
+  }, base, paths, omitted)
   if (job.draft?.storyReview && job.requirements && job.apiChecks && plan?.kind === "format") {
     return reviewStories(job, job.requirements, job.apiChecks, job.draft.storyReview.titles, true)
   }
