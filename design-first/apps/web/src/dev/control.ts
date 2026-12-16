@@ -2,9 +2,11 @@
 import { ids, leadingZeros, placeOf } from "@vc/kit"
 import { initial as noAccount, parseState as parseAccount } from "../../gen/billing.ts"
 import type { PaidPlan } from "../../gen/billing__prices.ts"
+import { parseState as parseChat } from "../../gen/chat.ts"
 import { puzzleMs } from "../../gen/hosting.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
-import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
+import { partsNeeded } from "../../gen/projects.ts"
+import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, type TwinClock, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
 import { type DomainKept, domainTools, freshDomainToken, makeDomainTwin } from "./domainTwin.ts"
 import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
@@ -22,6 +24,7 @@ export interface TwinProject {
   readonly project: string
   readonly name: string
   readonly phase: TwinPhase
+  readonly provisioned?: number
   readonly changedAt: number
   readonly prompt?: string
 }
@@ -49,6 +52,7 @@ export interface ControlTwin {
   readonly passkey: (email: string, id: string) => void
   readonly published: (email: string, times: number) => void
   readonly teams: () => ReadonlyArray<Team>
+  readonly advanceSetup: (project: string) => boolean
   readonly advanceBuild: (project: string) => boolean
   readonly failBuild: (project: string) => boolean
   readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
@@ -61,6 +65,7 @@ export interface ControlTwinOptions {
   readonly storage?: Storage
   readonly now?: () => number
   readonly helper?: Helper
+  readonly setupByHand?: boolean
   readonly buildByHand?: boolean
   readonly staff?: ReadonlyArray<string>
   readonly turnstile?: string
@@ -86,6 +91,11 @@ const restore = (storage: Storage | undefined): Kept => {
       reportedPlan: account.plan, planAt: account.heardAt ?? noAccount.planAt,
       ...account, reminder: { failed: false, page: "", ...account.reminder } })
     if (restored !== undefined) kept.accounts[id] = restored
+  }
+  for (const [id, talk] of Object.entries(isRecord(parsed.talks) ? parsed.talks : {})) {
+    if (!isRecord(talk) || "provisioning" in talk) continue
+    const restored = parseChat({ ...talk, provisioning: false })
+    if (restored !== undefined) kept.talks[id] = restored
   }
   let issued = false
   for (const [host, domain] of Object.entries(isRecord(parsed.domains) ? parsed.domains : {})) {
@@ -257,6 +267,24 @@ function providerTwin(signIn: (email: string) => void) {
   }
 }
 
+function makeSetupTwin(kept: Kept, { next, now, tell }: TwinClock, ready: ReturnType<typeof makeChatTwin>["ready"], changed: () => void, byHand = false) {
+  const projectFrame = (p: TwinProject) => frameEvent(next(), { name: p.name, phase: p.phase, provisioned: p.provisioned ?? 0 })
+
+  const advanceSetup = (project: string) => {
+    const p = kept.projects.find((each) => each.project === project)
+    if (p === undefined || p.phase !== "Provisioning") return false
+    const provisioned = byHand ? (p.provisioned ?? 0) + 1 : partsNeeded
+    const updated: TwinProject = { ...p, provisioned, phase: provisioned === partsNeeded ? "Active" : "Provisioning", changedAt: now() }
+    kept.projects = kept.projects.map((each) => each === p ? updated : each)
+    tell(projectSub(p, "projects", project), projectFrame(updated))
+    if (updated.phase === "Active") ready(updated, true)
+    changed()
+    return true
+  }
+
+  return { projectFrame, advanceSetup }
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
@@ -341,11 +369,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const person = () => (kept.signedIn ? kept.person : undefined)
 
-  const setUp = () => {
-    if (!kept.projects.some((p) => p.phase === "Provisioning")) return
-    kept.projects = kept.projects.map((p) => (p.phase === "Provisioning" ? { ...p, phase: "Active", changedAt: now() } : p))
-    changed()
-  }
+  const { advanceSetup, projectFrame } = makeSetupTwin(kept, clock, chat.ready, changed, options.setupByHand)
 
   const projectTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const project = text(input.project)
@@ -354,6 +378,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       const prompt = text(input.prompt)
       const made: TwinProject = { org: who.org, project, name: text(input.name), phase: "Provisioning", changedAt: now(), ...(prompt ? { prompt } : {}) }
       kept.projects.push(made)
+      chat.ready(made, false)
       if (prompt) chat.prompted(made, who, prompt)
       return true
     }
@@ -429,7 +454,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     if (staff.supporting(who, headers, "")) return projectWatch(sub, kept.projects.filter((p) => staff.opened(who, headers, p.org)), who, signal, () => false)
     if (sub === `list:${who.id}:mine`) {
       const listening = watch(sub, signal)
-      setUp()
+      if (!options.setupByHand) for (const p of kept.projects) if (p.phase === "Provisioning") advanceSetup(p.project)
       return listening
     }
     if (sub === `list:${who.id}:spaces` || sub === `list:${who.org}:record`) return watch(sub, signal)
@@ -447,7 +472,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const building = open.map((p) => app.firstFrame(p, sub)).find((first) => first !== undefined)
     if (building !== undefined) return watch(sub, signal, building)
     const named = open.find((p) => projectSub(p, "projects", p.project) === sub)
-    if (named !== undefined) return watch(sub, signal, frameEvent(next(), { name: named.name, phase: named.phase }))
+    if (named !== undefined) return watch(sub, signal, projectFrame(named))
     if (open.some((p) => projectSub(p, "presence", "here") === sub)) {
       const { first, leave } = share.arrive(sub, share.hereOf(here))
       return watch(sub, signal, first, leave)
@@ -518,6 +543,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       return back.callback
     },
     projects: () => kept.projects,
+    advanceSetup,
     tools: () => called,
     failNextList: (status) => void failing.push(status),
     failNextRead: () => void (refusedReads += 1),

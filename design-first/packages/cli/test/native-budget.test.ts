@@ -1,4 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/billing/index.md, "Story: Settle provider usage in credits"
+import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { IncomingMessage, ServerResponse, type Server } from "node:http";
 import { Socket } from "node:net";
@@ -70,7 +71,8 @@ it('requires a bounded fixed-price authorization and durably replays the same ho
     expect(job.budget).toEqual(budget);
     expect(job.deadlineAt).toBe((job.startedAt ?? 0) + 1_800_000);
     expect((await request(server, "/v1/jobs", { ...input, ref: "b".repeat(40) })).status).toBe(409);
-    await expect.poll(async () => Schema.decodeUnknownSync(NativeJob)((await request(server, "/v1/jobs/" + job.id)).value).status).toBe("failed");
+    await expect.poll(async () => Schema.decodeUnknownSync(NativeJob)((await request(server, "/v1/jobs/" + job.id)).value), { timeout: 15_000 })
+      .toMatchObject({ id: job.id, status: "failed", artifacts: [] });
     server.close();
     await new Promise<void>((resolve) => server.once("close", resolve));
     server = await nativeHost(config, token);
@@ -141,10 +143,24 @@ it('ends a real preview at its absolute budget even while the device is active (
 
 it('kills a packaging process when its authorized deadline expires (spec/billing/index.md, "Story: Settle provider usage in credits")', async () => {
   const dir = await directory();
-  const started = Date.now();
-  const script = "const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' }); require('node:fs').writeFileSync('child.pid', String(child.pid)); setInterval(() => {}, 1000)";
-  await expect(tool(process.execPath, ["-e", script], dir, AbortSignal.timeout(600))).rejects.toThrow();
-  const child = Number(await readFile(join(dir, "child.pid"), "utf8"));
-  await expect.poll(() => { try { process.kill(child, 0); return false; } catch { return true; } }).toBe(true);
-  expect(Date.now() - started).toBeLessThan(3000);
+  const worker = "require('node:fs').writeFileSync('child.pid', String(process.pid)); process.stdout.write('ready'); setInterval(() => {}, 1000)";
+  const script = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'inherit' }); setInterval(() => {}, 1000)`;
+  const controller = new AbortController();
+  const packaging = tool(process.execPath, ["-e", script], dir, controller.signal);
+  try {
+    await Promise.race([once(packaging.child.stdout, "data", { signal: AbortSignal.timeout(15_000) }), packaging]);
+    const child = Number(await readFile(join(dir, "child.pid"), "utf8"));
+    expect(child).toBeGreaterThan(1);
+    expect(process.kill(child, 0)).toBe(true);
+    const started = Date.now();
+    const deadline = AbortSignal.timeout(600);
+    deadline.addEventListener("abort", () => controller.abort(deadline.reason), { once: true });
+    await expect(packaging).rejects.toThrow("Native command failed or exceeded its budget");
+    expect(deadline.aborted).toBe(true);
+    await expect.poll(() => { try { process.kill(child, 0); return false; } catch { return true; } }, { timeout: 3000 }).toBe(true);
+    expect(Date.now() - started).toBeLessThan(3000);
+  } finally {
+    controller.abort();
+    await packaging.catch(() => undefined);
+  }
 });

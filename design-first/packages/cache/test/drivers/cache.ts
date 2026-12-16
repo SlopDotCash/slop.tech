@@ -117,7 +117,7 @@ export const driver: Driver = {
         kind: event.kind,
         recorded: event.recorded,
         digest: event.digest,
-        gb: event.gb,
+        bytes: event.bytes,
       });
     }
     if (event.type === "storeShared" && actor === "Platform") {
@@ -127,7 +127,7 @@ export const driver: Driver = {
         kind: event.kind,
         recorded: event.recorded,
         digest: event.digest,
-        gb: event.gb,
+        bytes: event.bytes,
       });
     }
     if (event.type === "hit" && actor === "Run") {

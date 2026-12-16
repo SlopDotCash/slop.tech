@@ -27,6 +27,7 @@ interface CachedEntry {
   readonly writer: string
   readonly kind: string
   readonly gb: number
+  readonly bytes: number
   readonly recorded: number
   readonly digest: number
   readonly hits: number
@@ -327,6 +328,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       if (!("bucket" in bucket)) return try Effect.die("The checks test keeps receipts in the R2 twin")
       const stored = (entry: string) => Effect.tryPromise(() => sendS3(bucket, "GET", `${bucket.bucket}/${entry}`).then((response) => response.text()))
       const proofBody = try stored(proofsEntry.entry)
+      try same(proofsKept.bytes, proofBody.length)
       try check(!proofBody.includes("private-proof-output") && !proofBody.includes("pnpm run"), "receipt never contains stage output or commands")
 
       const paid = try creditsOf(cells, org)
@@ -354,7 +356,9 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       try same([try stored(restore.entry), try stored(types.entry)], [restore.body, types.body])
       try same(try stored(proofsEntry.entry), proofBody)
       const proved = try Effect.tryPromise(() => lookupStage(store.store, provedOnMain))
-      try same([proved, (try cachedEntry(cells, org, provedOnMain.entry)).writer], [true, "TrustedRun"])
+      const mainProof = try cachedEntry(cells, org, provedOnMain.entry)
+      try same([proved, mainProof.writer], [true, "TrustedRun"])
+      try same(mainProof.bytes, provedOnMain.body.length)
       const bundleOf = (runKey: string) => Effect.tryPromise(() => getBundle(store.store, runBundle({ org, project }, runKey)))
       const sourceOf = (runKey: string) => Effect.tryPromise(() => getSource(store.store, runBundle({ org, project }, runKey)))
       const built = try bundleOf("build-1/main-0")
