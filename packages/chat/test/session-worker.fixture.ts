@@ -179,7 +179,7 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       }
       assert.equal((await attempt("claim", me)).status, 403)
       assert.equal((await attempt(finish, me)).status, completion === "author" ? 409 : 403)
-      const third = await join("Max")
+      const { cookie: third } = await join("Max")
       const race = await Promise.all([attempt("claim", other), attempt("claim", third)])
       assert.deepEqual(race.map(item => item.status).sort(), [200, 409])
       const rueWon = race[0].status === 200
