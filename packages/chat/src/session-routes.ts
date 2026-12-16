@@ -132,6 +132,7 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
   const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
   if (problems.length) return problems.join("\n")
+  if (!handlers.every(handler => typeof handler === "string")) return
   const table = "{\n" + handlers.join(",\n") + "\n}"
   const group = modules.length ? [{ path: modules[index], content: "export default " + table + "\n" }] : []
   if (index) return group
