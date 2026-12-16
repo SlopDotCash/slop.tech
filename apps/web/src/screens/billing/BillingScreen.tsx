@@ -180,17 +180,17 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
 
   return (
     <Card className="gap-4 p-0">
-      <CardTitle className="px-4 pt-4">{meter.month} usage breakdown</CardTitle>
+      <CardTitle className="px-4 pt-4">{meter.month} spending against the cap</CardTitle>
       {lines.length === 0 ? (
-        <p className="px-4 pb-4 text-sm text-muted-foreground">{meter.spentCents === 0 ? "No usage recorded this month." : "Itemized usage is unavailable for this month."}</p>
+        <p className="px-4 pb-4 text-sm text-muted-foreground">{meter.spentCents === 0 ? "No spending recorded this month." : "Itemized spending is unavailable for this month."}</p>
       ) : (
-        <Table aria-label="Itemized usage table">
+        <Table aria-label="Monthly cap spending">
           <TableHeader>
             <TableRow>
               <TableHead>Line</TableHead>
               <TableHead className="text-right">Base points</TableHead>
               <TableHead className="text-right">{meter.cost?.machineAdjustmentCents ? "Adjustment" : "Markup"}</TableHead>
-              <TableHead className="text-right">Points used</TableHead>
+              <TableHead className="text-right">Cap used</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -1071,7 +1071,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{month} usage</span>
+              <span className="text-xs text-muted-foreground">{month} settled spending</span>
               <strong className="text-3xl font-semibold tracking-tight tabular-nums">{points(spentCents)}</strong>
             </div>
             <div className="flex items-center gap-2">
@@ -1087,6 +1087,9 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           {meter?.domainHoldCents ? <p className="text-xs text-muted-foreground">
             Includes {points(meter.domainHoldCents)} of the spending cap reserved for a pending domain order.
           </p> : null}
+          <p className="text-sm text-muted-foreground">
+            Usage and completed domain registrations count toward the cap. Registrations draw from domain deposits first, then legacy wallet points. They never use trial, subscription or pack points.
+          </p>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             {cost === undefined ? null : (
               <>
@@ -1100,7 +1103,8 @@ export function BillingScreen({ where }: { readonly where: Where }) {
                 )}
               </>
             )}
-            {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{points(meter.cashSpentCents)}</dd></>}
+            {meter.cashSpentCents === undefined ? null : <><dt>Wallet share of spending</dt><dd className="text-right">{points(meter.cashSpentCents)}</dd></>}
+            {meter.walletPaymentCents === undefined ? null : <><dt>Cash value of wallet share</dt><dd className="text-right">{usd(meter.walletPaymentCents)}</dd></>}
           </dl>
         </Card>
 

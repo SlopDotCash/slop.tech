@@ -3153,7 +3153,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await page.shows("Add domain funds")
 
   const priced = { ...initialWallet, made: true, spent: 4205, cashSpent: 4205, markupSpent: 700, machinePaid: 5, machineProviderMilli: 3600 }
-  const amounts = () => [...document.querySelectorAll('table[aria-label="Itemized usage table"] tbody tr')].map((row) =>
+  const amounts = () => [...document.querySelectorAll('table[aria-label="Monthly cap spending"] tbody tr')].map((row) =>
     [...row.querySelectorAll("td")].slice(1).map((cell) => cell.textContent))
   const invoiceAmounts = () => [...document.querySelectorAll('table[aria-label="Subscription invoices"] tbody tr')].map((row) =>
     [...row.querySelectorAll("td")].slice(2).map((cell) => cell.textContent))
@@ -3218,7 +3218,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await waitForUi(() => assert.strictEqual(wallet(), "140.00 points"))
     await checkout.shows("Base points116.67 points")
     await checkout.shows("Markup23.33 points")
-    await checkout.shows("Usage paid from wallet106.67 points")
+    await checkout.shows("Wallet share of spending106.67 points")
     await checkout.shows("Included points remaining0.00 points")
     await checkout.shows("Plan charged · 3 builders$75.00")
     assert.notInclude(checkout.text(), "Project spend caps")
@@ -3434,7 +3434,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     act(() => navigate(path))
     await checkout.shows("Support review needed")
     assert.isNull(document.querySelector("#domain-search"))
-    const settled = { ...held, domainHold: 0, spent: offer.holdCredits, projectSpent: offer.holdCredits }
+    const settled = { ...held, domainHold: 0, spent: offer.holdCredits, projectSpent: offer.holdCredits, cashSpent: offer.holdCredits }
     const registered = { ...reserved, status: "registered" }
     update(settled, registrar, registered)
     await checkout.shows("Waiting for a complete registration receipt")
@@ -3525,7 +3525,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     update({ ...bonus, domainCash: 0, domainCashHeld: liveOrder.holdCredits, domainHold: liveOrder.holdCredits }, pilot, pending)
     await checkout.shows("Awaiting registrar confirmation")
     assert.isNull(document.querySelector("#domain-search"))
-    const paid = { ...bonus, domainCash: 0, spent: liveOrder.holdCredits, projectSpent: liveOrder.holdCredits }
+    const paid = { ...bonus, domainCash: 0, spent: liveOrder.holdCredits, projectSpent: liveOrder.holdCredits, cashSpent: liveOrder.holdCredits }
     const confirmed = { ...pending, status: "registered", expiresOn: "2031-05-01" }
     update(paid, pilot, confirmed)
     await checkout.shows("Domain registered. Set up DNS separately.")
@@ -3539,6 +3539,24 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Refundable cash")
     await checkout.shows("used its one live registration")
     assert.notInclude(checkout.text(), "Add domain funds")
+    await checkout.shows("Wallet share of spending125.00 points")
+    assert.notInclude(checkout.text(), "Cash value of wallet share")
+    assert.notInclude(checkout.text(), "Usage paid from wallet")
+    const statement = (state: typeof paid, cashBonusSpent: number) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, [
+      { kind: "walletRefunds", organizationActive: true, refundableCents: state.balance, cashBonusSpent, domainBonusSpent: cashBonusSpent },
+      pilot, { ...confirmed, holdCredits: state.cashSpent },
+    ]))
+    statement(paid, 1250)
+    await checkout.shows("Cash value of wallet share$25.00")
+    assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "0.00 points")
+    assert.deepStrictEqual(amounts(), [["125.00 points", "0.00 points", "125.00 points"]])
+    const mixed = { ...paid, balance: 2000, spent: 3000, projectSpent: 3000, cashSpent: 3000 }
+    statement(mixed, 500)
+    await checkout.shows("Wallet share of spending100.00 points")
+    assert.include(checkout.text(), "Cash value of wallet share$25.00")
+    assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "66.67 points")
+    statement(mixed, 3001)
+    await waitForUi(() => assert.notInclude(checkout.text(), "Cash value of wallet share"))
   } finally {
     redirect.mockRestore()
   }

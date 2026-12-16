@@ -697,6 +697,14 @@ The spending meter names the month and distinguishes usage from the
 monthly spending cap. During a trial its label also gives the days left
 and any reported remaining trial points. The cap is never the balance.
 
+The cap counts metered usage and settled domain registrations. Show
+pending domain holds separately. A registration paid from domain deposits
+uses cap space without spending any usable points. A mixed payment can
+also draw on legacy wallet points. Show the wallet's share of cap spend
+in points and its cash value in dollars only when the payment ledger
+confirms the bonus portion. Never infer cash from a fixed conversion or
+assign a registration to a month based on its approval date.
+
 When builds pause, each waiting thread shows how to resume them. An Owner
 or Billing member can raise the cap, buy points or, after a declined plan
 charge, use another card. Other members can send a cap increase request
