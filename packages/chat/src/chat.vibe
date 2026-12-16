@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, cleanStoryTitle, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, cleanStoryTitle, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, rootThreadId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -1489,7 +1489,8 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
 export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "removed" | "unavailable" | "subscription" | "seat" | "membership" | "mirrored"
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
 type ProjectOperation = "generation" | "infrastructure" | "deliverReply"
-export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project"> & { readonly queuedAt?: number }, operation: ProjectOperation, person?: string, owner?: BuildOwner, localMerge?: "merge") => ProjectReadiness!!
+type ProjectDecision = ProjectReadiness | SourceRevision
+export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project"> & { readonly queuedAt?: number }, operation: ProjectOperation, person?: string, owner?: BuildOwner, localMerge?: "merge" | "initial") => ProjectDecision!!
 export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
 
 const blockedWork = {
@@ -1956,7 +1957,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (!thread || !currentTurn(thread, jobInput)) return "superseded" as const
       if (operation !== "deliverReply" && !Chat.mayStartWork(thread)) return "paused" as const
       if (!Chat.hasAStarter(thread)) return "inactive" as const
-      return ready
+      return typeof ready === "string" ? ready : "unavailable" as const
     }
     const admission = check(jobInput.rebaseSha === undefined && !jobInput.retryChecks && !jobInput.recovery && !jobInput.prepared?.checkpoint ? "generation" : "infrastructure")
     const canPublish = admission |> Effect.map(%, (status) => status === "ready")
@@ -2043,9 +2044,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
       : `Build thread ${jobInput.thread}`)
     if (!jobInput.prepared && effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
-    const local = admit && jobInput.threadSha === undefined && !accepted.mirrored
-      ? try admit({ ...cell, queuedAt: jobInput.queuedAt }, "infrastructure", jobInput.person, jobInput.owner, "merge")
+    const initial = !jobInput.reviewSource && cell.thread === rootThreadId(cell.project)
+    const decision = admit && jobInput.threadSha === undefined && !accepted.mirrored
+      ? try admit({ ...cell, queuedAt: jobInput.queuedAt }, "infrastructure", jobInput.person, jobInput.owner, initial ? "initial" : "merge")
       : "ready"
+    const importRevision = typeof decision === "string" ? undefined : decision
+    const local = typeof decision === "string" ? decision : "ready"
     if (local === "removed") return []
     if (local !== "ready" && local !== "mirrored") return try blocked(local)
     const preferDevelop = !accepted.mirrored && local === "ready"
@@ -2053,7 +2057,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const seed = jobInput.prepared || (draft && (!draft.query || draft.base === null))
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
-          ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, query: draft?.query,
+          ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, importRevision, query: draft?.query,
           cache: { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
         }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
@@ -2154,6 +2158,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       batched: generated.batched,
       baseSha: base,
       preferDevelop,
+      importRevision,
       expectedSha: jobInput.expectedSha,
       createOnly: jobInput.threadSha === undefined,
       context: jobInput.prepared?.checkpoint ? undefined : context,
@@ -2629,7 +2634,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
         const ready = admit ? try admit({ ...cell, queuedAt: job.queuedAt ?? 0 }, "infrastructure", job.person, job.owner, "merge") : "ready" as const
         const thread = Chat.parseState(try currentState)
         if (!thread || !eligible(thread)) return "superseded" as const
-        return Chat.mayStartWork(thread) ? ready : "paused" as const
+        return Chat.mayStartWork(thread) && typeof ready === "string" ? ready : "paused" as const
       }
       const ready = try admission
       if (ready === "superseded" || (develop && ready === "mirrored")) return { events: [], result: null }
@@ -2662,7 +2667,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       try recordMerge(key, current, outcome)
       const detail: ThreadDetail = {
         source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link,
-        mergedRequirements: source && job.link?.section ? current.requirements : undefined,
+        mergedRequirements: source && job.link?.prdVersion !== undefined ? current.requirements : undefined,
         worker: try readWorker(key),
       }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
@@ -3535,7 +3540,7 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
       const link = try readRowJson<ThreadLink>("link", key)
       return [{ event: { type: "mergeThread" as const }, detail: {
         source, reviewedSha: expected, ...link, worker: try readWorker(key),
-        mergedRequirements: link?.section ? current.requirements : undefined,
+        mergedRequirements: link?.prdVersion !== undefined ? current.requirements : undefined,
       } satisfies ThreadDetail }]
     },
     sender: () => Effect.succeed("Person" as Actor),

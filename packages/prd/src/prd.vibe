@@ -1,12 +1,11 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
-  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, wholeState,
+  CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, outline, storyIndex, wholeState,
 } from "@vc/kit"
 import type {
   BuildOwner, CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SqlDriver, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
-import { outline, storyIndex } from "@vc/kit/headings"
 import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
 
 export interface StoryStanding {
@@ -267,6 +266,9 @@ effect function storyChange(input: StoryChange, editing: boolean) {
   const id = input.id ?? (editing ? 0 : Prd.nextStoryNumber(Object.keys(state.versions).map(Number)))
   if (!Number.isSafeInteger(id) || id < 1 || id >= Number.MAX_SAFE_INTEGER || !input.section.trim()) {
     throw { kind: "NotAnInput", issues: "Choose a section and a valid story number." } satisfies ToolError
+  }
+  if (!editing && !Prd.canWriteStory(state, id)) {
+    throw { kind: "NotAnInput", issues: "Review the section and choose an unused story number." } satisfies ToolError
   }
   const authored = input.id === undefined || input.title !== undefined || input.body !== undefined || text.stories?.some(item => item.id === id)
   if (((authored || input.expectedVersion !== undefined) && input.expectedVersion !== state.prdVersion) ||

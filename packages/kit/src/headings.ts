@@ -2,8 +2,6 @@
 import { cleanStoryTitle as clean } from "./source-revision.ts"
 import { Lexer } from "marked"
 
-export { clean }
-
 export const slug = (s: string) =>
   clean(s)
     .toLowerCase()

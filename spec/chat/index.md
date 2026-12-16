@@ -368,7 +368,11 @@ pure def steer(t: Thread, by: Actor): Thread =
 
 ### A thread is handed in for review only when nothing it started is still running
 
-A new local thread reads the project on develop when available. Otherwise,
+The first thread of a public GitHub import starts on the exact default
+branch commit verified by setup. Until that thread has its own branch,
+read and write against that same source. Stop if it moves or disappears.
+This does not change a review's source or apply to an active mirror.
+Any other new local thread reads the project on develop when available. Otherwise,
 and for GitHub mirrors, it reads main or the repository's default branch
 if main does not yet exist. If its branch name is already taken before
 the thread has recorded a commit, it stops before generation and leaves

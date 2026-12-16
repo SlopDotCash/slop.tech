@@ -22,7 +22,8 @@ check as reading the project source. Reading the plan never grants
 access to a thread, preview or an editing action.
 
 Only an active project or one still being provisioned accepts changes to
-its PRD and stories. Deleting a project preserves its plan unchanged
+its PRD and stories. Drop a merge sent before removal even when it
+arrives after restoration. Deleting a project preserves its plan unchanged
 through the restore window. Restoring it allows edits again. A purged
 project cannot receive new sections or stories.
 
@@ -338,7 +339,9 @@ written every story of it is linked. Any story not yet written can be written
 from its section, at its first version, which links the two. On screen the
 section says "No story yet" and offers "Write the story".
 The editor assigns a new number after all numbers used in this section,
-including removed stories. The same section can have several stories.
+including removed stories. A numbered link cannot reuse a saved number,
+even after removal. This keeps old drafts from targeting a new story.
+The same section can have several stories.
 Saving a new story checks the version of the section the writer read.
 
 ```quint
@@ -347,7 +350,10 @@ pure def nextStoryNumber(used: List[int]): int =
   used.foldl(1, (candidate, id) => if (candidate <= id) id + 1 else candidate)
 pure def lawNextStoryNumberFollowsPriorNumbers(used: List[int], id: int): bool =
   nextStoryNumber(used.append(id)) > id and nextStoryNumber(used.append(id)) >= nextStoryNumber(used)
-pure def canWriteStory(s: Section, id: int): bool = s.written and not(s.stories.contains(id))
+pure def canWriteStory(s: Section, id: int): bool =
+  s.written and not(s.stories.contains(id)) and storyOf(id, s).specVersion == 0
+pure def lawSavedNumberStaysReserved(s: Section, id: int): bool =
+  storyOf(id, s).specVersion > 0 implies not(canWriteStory(s, id))
 pure def writeStory(s: Section, id: int): Section =
   { ...s, stories: s.stories.union(Set(id)), toStories: s.toStories.union(Set(id)), toSection: s.toSection.union(Set(id)),
     versions: s.versions.put(id, { specVersion: 1, prdAt: s.prdVersion, specAt: 1, readAt: 0 }) }

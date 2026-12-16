@@ -95,6 +95,9 @@ export const cellName: (ref: CellRef) => string = naming
 export const parseCellName: (name: string) => CellRef | undefined = parsing
 /** @throws {never} */
 export const threadNumberOf: (threadId: string) => number = threadNumbering
+/** @throws {never} */
+export const rootThreadId = (project: string): ThreadId =>
+  (minting.parse("ProjectId", project) ? `thr_${project.slice(4)}` : "root") as ThreadId
 export const ids: {
   /** @throws {never} */ readonly parse: <B extends string>(brand: B, input: unknown) => Brand<string, B> | undefined
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>
