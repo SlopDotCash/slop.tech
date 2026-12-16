@@ -2199,8 +2199,11 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try same([readyForFiles.buildState.error, readyForFiles.buildState.phase, readyForFiles.buildState.apiChecks], [undefined, "checking", lockerChecks])
     const lockerFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
       garden.repo + "/file?ref=thread/" + locker.thread + "&path=" + path, { headers: repoHeaders }))
+    const lockerJourney = (try lockerFile("server/check.mjs")).text
+    try check(lockerJourney.includes('"PUT /api/file 413":1') && lockerJourney.includes('"PUT /api/file 400":1'),
+      "exercise the third rejection separately when three stories need it")
     try check((try lockerFile("src/PersonalFile.tsx")).text.includes('type="file"') &&
-      (try lockerFile("server/check.mjs")).text.includes(".setInputFiles("), "exercise the uploaded file against both member sessions")
+      lockerJourney.includes(".setInputFiles("), "exercise the uploaded file against both member sessions")
     try same((try lockerFile("server/personal.mjs")).text, storage)
     const lockerEntry = (try lockerFile(worker)).text
     const lockerTables = (try lockerFile("server/migrations/0001_schema.sql")).text

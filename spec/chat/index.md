@@ -1183,6 +1183,12 @@ the service journey, race two independent sessions for each claim,
 require exactly one success, reject a wrong actor and verify that
 sign-out invalidates only that session. Keep every approved outcome
 and the separate browser check before allowing review to finish.
+If several stories expect the same result, exercise it at least that
+many times. Never reuse a response. Repeat reads, failed requests and
+private writes against actual services. Recreate the file before a
+second deletion. Use fresh members for repeated joins and sign-outs.
+Start a fresh record for each required repeat of a state change,
+following its prerequisites again. Leave the interactive check in place.
 
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
@@ -1378,6 +1384,16 @@ pure def lawReviewUnlinkedStoriesOnce(newProduct: bool, shared: bool, reviewed: 
   (reviewUnlinkedStories(newProduct, shared, reviewed, missing) implies
     (newProduct and shared and not(reviewed) and missing > 0)) and
   reviewUnlinkedStories(true, true, false, 1) and not(reviewUnlinkedStories(true, true, true, 1))
+
+pure def extraObservations(planned: int, exercised: int): int =
+  if (planned > exercised) planned - exercised else 0
+
+pure def lawRepeatEveryOutcome(planned: int, exercised: int): bool =
+  (planned >= 0 and exercised >= 0) implies
+    (exercised + extraObservations(planned, exercised) >= planned and
+     extraObservations(planned, exercised) >= 0 and
+     (exercised >= planned implies extraObservations(planned, exercised) == 0) and
+     (exercised < planned implies exercised + extraObservations(planned, exercised) == planned))
 
 pure def acceptCheckLinks(targets: int, sources: int, resolved: int, distinct: bool, interfaceOnly: bool): bool =
   targets >= 0 and sources >= targets and sources == resolved and distinct and not(interfaceOnly)

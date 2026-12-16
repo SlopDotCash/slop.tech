@@ -2,9 +2,9 @@
 
 const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.file
   async function transfer(client, route, status, body) {
-    const response = await client(route.path, { method: route.method, headers: { "Content-Type": "application/octet-stream" }, body })
-    assert.equal(response.status, status, route.method + " " + route.path)
-    return response
+    return verify(route, status, () => client(route.path, {
+      method: route.method, headers: { "Content-Type": "application/octet-stream" }, body
+    }), route === upload)
   }
   async function contents(client, data) {
     const response = await transfer(client, read, 200)
@@ -31,7 +31,12 @@ const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.
   await contents(owner.client, next)
   if (deletion) {
     await transfer(request, deletion, 401)
+    const more = extra(deletion, 204)
     await transfer(owner.client, deletion, 204)
+    for (let n = 0; n < more; n++) {
+      await transfer(owner.client, upload, upload.status, next)
+      await transfer(owner.client, deletion, 204)
+    }
     await transfer(owner.client, deletion, 404)
     await transfer(owner.client, read, 404)
     await contents(other, next)
@@ -41,7 +46,7 @@ const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.
 const fileBrowserChecks = `  if (plan.file.directory) {
     await visitor.reload()
     await visitor.locator("#members").getByText("Ari", { exact: true }).waitFor()
-    assert.deepEqual(await visitor.locator("#members li").allTextContents(), ["Ari", "Eli", "Max", "Nina"])
+    assert.deepEqual(await visitor.locator("#members li").allTextContents(), ["Ari", "Eli", "Max", "Nina", ...(plan.collections.length ? ["Rue"] : [])])
   }
   if (!plan.collections.length) await join(visitor, "Rue")
   async function empty(browser) {
@@ -80,19 +85,33 @@ const fileBrowserChecks = `  if (plan.file.directory) {
 `
 
 /** @throws {never} */
-export function workflowJourney(config: string, personal = false) {
+export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>) {
   return `import assert from "node:assert/strict"
 
 const plan = ${config}
 
 export default async function check(request, site) {
+  const repeats = new Map(Object.entries(${JSON.stringify(repeats)}))
+  function extra(route, status = route.status) {
+    const key = route.method + " " + route.path + " " + status
+    const count = repeats.get(key) ?? 0
+    repeats.delete(key)
+    return count
+  }
+  async function verify(route, status, call, replace = false) {
+    const more = replace || route.method === "GET" || status >= 400 ? extra(route, status) : 0
+    for (let n = 0; ; n++) {
+      const result = await call()
+      assert.equal(result.status, status, route.method + " " + route.path)
+      if (n === more) return result
+      await result.arrayBuffer()
+    }
+  }
   const send = (client, route, body, id) => client(route.path.replace(/:[A-Za-z]\\w*/, String(id)), {
     method: route.method, ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})
   })
   async function expect(client, route, status, body, id) {
-    const result = await send(client, route, body, id)
-    assert.equal(result.status, status, route.method + " " + route.path)
-    return result
+    return verify(route, status, () => send(client, route, body, id))
   }
   async function rows(collection) {
     const response = await expect(request, collection.list, 200)
@@ -125,7 +144,14 @@ ${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collect
       await expect(owner.client, collection.create, 400, { ...fields, [key]: 42 })
     }
     assert.deepEqual(await rows(collection), initial[i])
-    const paths = collection.paths.length ? collection.paths : [[]]
+    const paths = collection.paths.length ? [...collection.paths] : [[]]
+    for (const path of collection.paths) {
+      const action = collection.transitions[path.at(-1)]
+      const more = extra(action)
+      for (let n = 0; n < more; n++) paths.push(path)
+    }
+    const total = 1 + extra(collection.create)
+    while (paths.length < total) paths.push([])
     for (const [index, path] of paths.entries()) {
       const payload = values(collection, "Request " + (index + 1))
       const result = await expect(owner.client, collection.create, collection.create.status, {
@@ -239,6 +265,15 @@ ${personal ? '    assert.equal(await page.locator("#file, #download").count(), 0
     await visitor.locator("[data-account]").waitFor()
     assert.equal(await visitor.locator("[data-account]").textContent(), "Rue")
   }
+  const registrations = Math.max(extra(plan.join), plan.leave ? extra(plan.leave) : 0)
+  for (let n = 0; n < registrations; n++) {
+    const next = await member("Guest " + n)
+    if (plan.leave) {
+      await expect(next.client, plan.leave, 204)
+      await expect(next.client, plan.session, 401)
+    }
+  }
+  assert.equal(repeats.size, 0)
 }
 `
 }

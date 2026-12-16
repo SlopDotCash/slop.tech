@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
+import { extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
 import { workflowScreen } from "./workflow-screen.ts"
@@ -221,12 +221,21 @@ export function workflowFiles(batch: SessionBatch, input: unknown) {
   if (typeof plan === "string") return plan
   const { file, ...core } = plan
   const config = JSON.stringify(file ? plan : core, null, 2)
+  const repeats: Record<string, number> = {}
+  const groups = Map.groupBy(batch.checks ?? [], row => row.method + " " + row.path + " " + row.status)
+  for (const [key, rows] of groups) {
+    const first = rows[0]
+    const base = first.method === plan.join.method && first.path === plan.join.path && first.status === plan.join.status ? 3
+      : [file?.read, file?.upload].some(action => action?.method === first.method && action.path === first.path) ? 2 : 1
+    const extra = extraObservations(rows.length, base)
+    if (extra) repeats[key] = extra
+  }
   return [
     ...sessionFiles(service(config, !!file), [], !!file),
     { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records : "") },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
     { path: "src/App.tsx", content: workflowScreen(config, !!file) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats) },
   ]
 }
 
