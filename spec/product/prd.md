@@ -572,8 +572,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   batch and ask the model for the application files only. Leave imported
   projects free to use their existing setup.
 - Chat reads the project's actual source, including imported workspaces.
-  It can edit screens, server modules and their tests independently in
-  one revision. The agent builds and exercises shared behavior against an
+  It can look up the product brief, stories, models and proofs across
+  packages and follow those requirements into the code. These references
+  remain read-only. Chat can edit screens, server modules and their tests
+  independently in one revision. The agent builds and exercises shared behavior against an
   isolated database and private file storage before a preview is ready.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account

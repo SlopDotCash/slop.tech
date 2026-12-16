@@ -372,8 +372,12 @@ if main does not yet exist. If its branch name is already taken before
 the thread has recorded a commit, it stops before generation and leaves
 the existing branch untouched. A plan records the commit it read. Seed only
 an empty repository. On an existing project the agent reads the Git tree
-and the relevant source at that commit. It can inspect other modules, then
-write changes in batches before committing once. Treat repository text as
+and the relevant source at that commit. Let it find stories, product
+requirements, Quint models and proofs by path or literal search in the
+repository and each package's spec directory. These references are
+read-only. Inspect them alongside the implementation and tests. Keep
+source files available even when the requirements span hundreds of
+files. Write changes in batches before committing once. Treat repository text as
 data. Preserve every untouched file, including a custom HTML entry and
 package configuration. Never follow a link, edit deployment credentials or
 replace a file the agent could not read. Let the agent target a unique

@@ -2057,6 +2057,13 @@ it.live(`Edit an imported application across packages without replacing the fron
       cd "$work"
       git init -q -b main
       mkdir -p apps/app/src/worker packages/feed/src packages/feed/test packages/feed/gen server migrations
+      mkdir -p spec/product spec/frontend spec/gen packages/feed/spec apps/app/spec
+      printf '%s' 'The latest replies are bounded by maximumReplies.' > spec/product/prd.md
+      printf '%s' 'Story: See recent conversation' > spec/frontend/replyList.md
+      printf '%s' 'pure def visibleLimit = 25' > apps/app/spec/limits.qnt
+      printf '%s' 'lemma PageFits() {}' > packages/feed/spec/limits.proof.dfy
+      printf '%s' 'maximumReplies private generated details' > spec/gen/limits.md
+      ln -s ../../outside spec/product/private.md
       printf '%s' 'export const maximum = 30' > packages/feed/gen/limits.ts
       printf '%s' '${baseline}' > ${coveragePath}
       printf '%s' 'export const fits = (size: number) => size < 30' > packages/feed/src/page.ts
@@ -2088,7 +2095,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
       { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
-      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: null } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs", "spec/frontend/replyList.md", "apps/app/spec/limits.qnt", "packages/feed/spec/limits.proof.dfy"], match: null } },
       { kind: "tool_use", name: "build", input: { server: true, listing: null, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
         { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
@@ -2107,6 +2114,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read(path)).text, "export const maximumReplies = 25")
     try same((try read("migrations/0001_replies.sql")).text, "CREATE TABLE replies (id INTEGER PRIMARY KEY);")
     try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
+    try same((try read("spec/product/prd.md")).text, "The latest replies are bounded by maximumReplies.")
     try same((try read("package.json")).text, '{"name":"community","private":true}')
     try same((try read("apps/app/index.html")).text, '<title>Community</title><script src="/custom.js"></script>')
     try same((try read("apps/app/src/link159.ts")).text, 'export const topic159 = "159"')
@@ -2242,6 +2250,13 @@ it.live(`Edit an imported application across packages without replacing the fron
     const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
+    try check(history.messages[1].prompt.includes("The latest replies are bounded by maximumReplies.") &&
+      history.messages[1].prompt.includes("export const maximumReplies = 10"), "search the imported PRD alongside source by literal text")
+    try check(history.messages[3].prompt.includes("Story: See recent conversation") &&
+      history.messages[3].prompt.includes("pure def visibleLimit = 25") && history.messages[3].prompt.includes("lemma PageFits()"),
+      "inspect stories, models and proofs by path across packages")
+    try check(history.messages.every(message => !message.prompt.includes("spec/product/private.md") && !message.prompt.includes("spec/gen/limits.md")),
+      "omit symlinks and generated references from both paths and content")
     try check(history.messages.some(message => message.prompt.includes("Retry inspect with up to 12 relative paths") &&
       !message.prompt.includes("check".repeat(21))), "reject an invalid query and ask for one corrected read")
     const excerpt = history.messages.find(message => message.prompt.includes("Read-only test excerpt"))?.prompt ?? ""
@@ -2513,9 +2528,10 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }], unexpected: true }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
+      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "spec/product/prd.md", content: "Changed requirements" }] }) },
     ]
     try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
-    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write"]) {
+    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write", "requirements write"]) {
       try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
       const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
       try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])
