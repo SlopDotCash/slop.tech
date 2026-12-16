@@ -2,7 +2,7 @@
 import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
-import { exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
+import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { checksOtherPage, draftWorker, methodRoutes, observeInput, requestExpression, standaloneCases } from "./journey.ts"
@@ -303,7 +303,7 @@ export interface CoordinatorContext {
   readonly part?: ApplicationPart
   readonly entry?: string
   readonly schema?: boolean
-  readonly form?: "single" | "multiple"
+  readonly form?: "single" | "multiple" | "claim"
   readonly choices?: boolean
   readonly allShown?: boolean
   readonly observations?: boolean
@@ -330,7 +330,7 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
   if (form) {
-    const tool = form === "single" ? singleExercise : exercise
+    const tool = form === "claim" ? claimExercise : form === "single" ? singleExercise : exercise
     return allShown ? [tool, stage] : [tool, stage, inspect]
   }
   if (correction === "confirm") return [{ ...confirmReview, description: "Summarize the staged checks and submit them for verification." }]
@@ -638,7 +638,8 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
   const guard = source + " Never request or write credentials."
   if (form) return [
     guard,
-    "Test the staged implementation. For a shared list with a required text field, use exercise. Give two distinct valid phrases, CSS selectors and JSON property names. Match the actual React form and server responses. The platform writes the test file for review.",
+    form === "claim" ? "For a single place shared by all applicants, use exercise to test two competing names, the successful read and the rejected requests. This requires an initially empty JSON list, one required text input and the winner as visible text. Give the button’s accessible name, not a selector. Never use this for a per-person limit."
+      : "Test the staged implementation. For a shared list with a required text field, use exercise. Give two distinct valid phrases, CSS selectors and JSON property names. Match the actual React form and server responses. The platform writes the test file for review.",
     "For different behavior, authentication, live delivery or extra requirements, use write with full server/check.mjs source. Import assert from 'node:assert/strict' and export default async function check(request, site). Use await request(path, init) and site.page.",
     serverCheckGuide,
   ].join("\n")
@@ -685,7 +686,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       brief,
       "For every server plan include a successful GET. For a writable app include the write, the GET the page uses to show the saved change and refused requests (unauthorized, invalid or conflicting changes). Each expected outcome must have its own entry. Include the sign-in flow when access depends on the person.",
       "Choose sensible defaults for unspecified details. Use the question tool only if a decision blocks progress.",
-      "Keep it brief and specific. Before submitting, consider the original request again. Preserve requested order and permissions consistently, including in Remaining work. If anyone must see saved changes in a fresh browser, use sharedChanges and check those writes.",
+      "Keep it brief and specific. Before submitting, consider the original request again. Keep requested controls and button labels verbatim. Preserve requested order and permissions. For conflicts, specify the resource and whether two different people can both succeed. Do not add optional features to Remaining work. If anyone must see saved changes in a fresh browser, use sharedChanges and check those writes.",
     ].join(" ")
   }
   if (correction === "row") return [

@@ -598,6 +598,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Before submitting a new shared app, have the agent revisit a check
   that forgot the other visitor. Keep the work in Chat. The running
   browser check still has to show the saved change across sessions.
+  If only one person can reserve a place, test two people competing
+  for it. Confirm that the app shows the same winner to both people
+  after a refresh and that later attempts cannot replace that winner.
   Explain when a save failed because the database and the application
   disagree. Guide the agent to the query and migrations, preserving
   existing records. Keep private database details out of Build.

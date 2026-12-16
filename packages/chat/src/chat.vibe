@@ -826,11 +826,10 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
 }
 
 function sharedForm(job: CoordinateJobInput) {
-  const contract = formContract(applicationEntry(job) === "server/check.mjs", !!job.shared, job.apiChecks)
-  if (!contract) return
-  const controls = job.draft?.files.reduce((total, file) => file.path.endsWith(".tsx")
-    ? total + (file.content.match(/<(?:input|textarea|select)\b/g)?.length ?? 0) : total, 0) ?? 0
-  return { ...contract, single: Chat.singleFormInput(controls) }
+  const fresh = applicationEntry(job) === "server/check.mjs"
+  const controls = fresh ? job.draft?.files.reduce((total, file) => file.path.endsWith(".tsx")
+    ? total + (file.content.match(/<(?:input|textarea|select)\b/g)?.length ?? 0) : total, 0) ?? 0 : 0
+  return formContract(fresh, !!job.shared, job.apiChecks, Chat.singleFormInput(controls))
 }
 
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
@@ -1263,15 +1262,21 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
     'Start with export default { async fetch(request, env) { and use env.DB directly for D1. No database client, no vibelang-runtime imports. Match both new URL(request.url).pathname and request.method in each if. Always return a Response. Reject malformed data and unknown routes. Validate text with typeof value !== "string" || !value.trim(). Enforce length limits on the server.',
     "D1 uses one .bind(first, second) per statement. For a list use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For an insert use RETURNING with permitted columns and .bind(value).first() for the new row. Never unpack that row as a list. For ordered records break ties with a stable ID.",
     "If concurrent requests must not claim the same item, guarantee this with a unique constraint and an atomic insert. Return the approved rejection to the loser without changing the saved row.")
+  if ((part === "AppBackend" || part === "AppReview") && input.apiChecks?.some(check => check.status === 409)) {
+    lines.push("Identify what must be unique. If only one winner is allowed, enforce uniqueness on the resource, never on the person. Use one atomic write. For a single unchanging slot insert a fixed id of 1, e.g. INSERT INTO reservations (id, name) VALUES (1, ?) ON CONFLICT(id) DO NOTHING RETURNING id, name. Bind the validated name and use .first(). Return the conflict response when no row is returned. Avoid a separate availability check. Review that the SQL matches the actual table.")
+  }
   if (part === "AppInterface") lines.push(
+    "Preserve requested control types and exact button labels. Render each saved value as separate visible text. Show the result of a successful save after a fresh read.",
     "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match the actual response fields and routes. When the server returns an array, use it directly. Keep the text draft in its own useState(''). Each onChange only updates the draft. Submit the trimmed value. A first save must work even with zero records. Never append unfinished input to a list. Connect every action to a visible control, including the first write on an empty page. Nest each field inside its label or match htmlFor with id. Use <textarea rows={3}> for multiline text. Render controls immediately while loading saved data on page open. Show pending and error states inline. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry. Preserve edits while fetching. Disable submit until the first read succeeds, and while saving. Refresh after a conflict so the visitor can try a different choice.")
   if (part === "AppJourney") {
     const controls = stagedControls(files)
     if (controls.length) lines.push("Staged controls (data only): " + JSON.stringify(controls),
       "Use these exact selectors for the matching controls. Fill text inputs and textareas with page.locator(selector).fill(value). Use selectOption for selects. Do not guess a combobox role.")
   }
-  if (sharedForm(input)) {
-    lines.push("If a submitted text field appears in the JSON list and on the page, use exercise for two saves and all three planned API outcomes. The selector and button must be CSS, e.g. textarea and button[type=submit]. Give the write property in field and the saved property in display. Use order: newest when the second entry goes first. For behavior this does not cover, write the complete journey.")
+  const form = sharedForm(input)
+  if (form) {
+    lines.push(form.conflict ? "Use exercise if different people compete for one available place. Give two different valid names. Use a CSS selector for the input and the exact button text in button. Give the posted key in field and saved key in display. For duplicate-value conflicts or any other flow use write with server/check.mjs."
+      : "If a submitted text field appears in the JSON list and on the page, use exercise for two saves and all three planned API outcomes. The selector and button must be CSS, e.g. textarea and button[type=submit]. Give the write property in field and the saved property in display. Use order: newest when the second entry goes first. For behavior this does not cover, write the complete journey.")
     return lines.join("\n\n")
   }
   if (part === "AppJourney") lines.push(
@@ -1672,7 +1677,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const form = sharedForm(job)
   return {
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
-    schema: schemaStep(job), form: form ? form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
+    schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }
 }

@@ -432,7 +432,11 @@ When only one person can claim something, put that constraint in the
 storage operation. Two browsers can both see an item as available.
 Try competing writes and check that the losing request leaves the
 first person's data intact. Compare saved fields and returned identifiers,
-never a guessed time or identifier.
+never a guessed time or identifier. Name the resource in the plan and
+say what competes for it. A unique person prevents duplicate requests by
+that person. It does not reserve one shared resource across people.
+Preserve the designer’s requested labels, controls and behavior in the
+plan, the interface and review.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -502,6 +506,18 @@ separate browser. Compare order when requested. Read the saved data
 through the API, test missing, empty, blank and non-text input directly
 and verify the refusals leave the saved values unchanged. All of this
 must pass against the running application before it counts as tested.
+For a new shared form with a single required text input, a concrete
+list read, a successful write, a validation refusal and a conflict on
+that same write, offer a competing claim check. Use it only when the
+two different people compete for one available place. Give the exact
+accessible name of the button and two distinct values. Check invalid
+requests on empty storage. Have two independent browsers fill out the
+form before submitting either one. Submit at the same time. Require
+exactly one success and one conflict. Find the winner from the real
+responses, check the accepted name on screen, reload both pages and
+check the one saved result. A later attempt must leave the winner
+unchanged. Keep the full check editor for duplicate names, sign-in,
+more controls or other behavior.
 When a missing visitor needs a correction, the agent can select one
 of up to six short values the first visitor enters and then waits to
 see as text in the submitted journey. Exclude unconfirmed input, earlier
@@ -1035,6 +1051,15 @@ pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retr
 
 pure def offerFormJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused
+
+pure def offerClaimJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool, conflict: bool, single: bool): bool =
+  single and conflict and offerFormJourney(fresh, shared, concrete, outcomes - 1, readOk, writeOk, refused)
+
+pure def lawClaimNeedsConflict(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool, conflict: bool, single: bool): bool =
+  (offerClaimJourney(fresh, shared, concrete, outcomes, readOk, writeOk, refused, conflict, single) implies
+    (fresh and shared and concrete and outcomes == 4 and readOk and writeOk and refused and conflict and single)) and
+  offerClaimJourney(true, true, true, 4, true, true, true, true, true) and
+  not(offerClaimJourney(true, true, true, 4, true, true, true, false, true))
 
 pure def lawFormJourneyNeedsPlan(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
   (offerFormJourney(fresh, shared, concrete, outcomes, readOk, writeOk, refused) implies
