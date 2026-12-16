@@ -956,6 +956,16 @@ Use one reviewable group of edits and recheck the entire application.
 Leave ambiguous selectors, unrelated components, tests
 and unmatched locations alone.
 
+For an inline form submission, the event's target can refer to a DOM
+property such as the form title. When the compiler points to a property
+of that exact read, use the value submitted by the named text field.
+Require one matching control inside the same form, the same event in
+preventDefault and in the read, and an immediate call to the submit
+handler. Preserve the handler, input and validation. Never infer a
+string for files, multiple values, disabled controls, dynamic names or
+a different form. Offer the edit only for a unique line in the submitted
+TypeScript screen. Keep the normal review and recheck.
+
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
 the related locations in this file. Include a bounded excerpt for each
@@ -1502,6 +1512,18 @@ pure def lawRequireAllHandlers(planned: int, provided: int, matches: bool, parse
   (sessionHandlersComplete(planned, provided, matches, parses) implies
     (2 <= planned and planned <= 12 and planned == provided and matches and parses)) and
   sessionHandlersComplete(3, 3, true, true) and not(sessionHandlersComplete(3, 2, true, true))
+
+pure def offerSubmitRead(code: str, sameField: bool, oneForm: bool, controls: int, textOnly: bool): bool =
+  (code == "TS2551" or code == "TS2339" or code == "TS2345") and
+  sameField and oneForm and controls == 1 and textOnly
+
+pure def lawSubmitReadUsesNamedControl(code: str, sameField: bool, oneForm: bool, controls: int, textOnly: bool): bool =
+  (offerSubmitRead(code, sameField, oneForm, controls, textOnly) implies
+    (sameField and oneForm and controls == 1 and textOnly and
+     (code == "TS2551" or code == "TS2339" or code == "TS2345"))) and
+  offerSubmitRead("TS2551", true, true, 1, true) and
+  not(offerSubmitRead("TS2339", true, true, 2, true)) and
+  not(offerSubmitRead("TS2345", true, true, 1, false))
 
 pure def suggestFieldRepair(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
   screen and located and distinct and (typedRead or matchedState)

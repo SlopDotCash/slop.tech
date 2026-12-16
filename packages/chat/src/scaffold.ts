@@ -8,7 +8,7 @@ import { canDescribeWorkflow, workflowTool, workflowFiles, workflowGuide } from 
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
 import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
-import { protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { submittedField, protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -735,7 +735,8 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
       const source = files[matched]
-      const edits = fieldRepairs(matched, source, focus) ?? []
+      const field = submittedField(matched, source, focus)
+      const edits = field ? [field] : fieldRepairs(matched, source, focus) ?? []
       const calls = new Set<string>()
       for (const place of [focus, ...(focus.related ?? [])]) {
         for (const edit of sharedLoader(matched, source, place) ?? []) {
