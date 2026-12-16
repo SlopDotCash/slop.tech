@@ -99,8 +99,7 @@ interface BuiltDownload {
   readonly type?: RegExp;
 }
 
-function downloadVerifier() {
-  const retried = new Set<string>();
+function downloadVerifier(retried = new Set<string>()) {
   return async (response: Response, expected?: BuiltDownload) => {
     const digest = await downloadDigest(response, expected?.size);
     if (expected && response.status === 200 && !retried.has(response.url) &&
@@ -124,7 +123,8 @@ async function verifyStudioAssets(url: string, shell: string, dist?: string) {
       if (file.isFile() && /^[a-z0-9_.-]+\.(js|css)$/i.test(file.name)) files.add("/assets/" + file.name);
     }
   }
-  const verifyDownload = downloadVerifier();
+  const retried = new Set<string>();
+  const verifyDownload = downloadVerifier(retried);
   const built = new Map<string, BuiltDownload>();
   const checks = [...files].map((file) => {
     const type = file.endsWith(".css") ? /^text\/css(?:;|$)/i : /^(application|text)\/javascript(?:;|$)/i;
@@ -143,8 +143,11 @@ async function verifyStudioAssets(url: string, shell: string, dist?: string) {
   for (let i = 0; i < checks.length; i += 8) {
     const batch = await verifyDeploymentEndpoints(url, checks.slice(i, i + 8), {
       throwOnFailure: false,
+      ...(dist ? { initialDelayMs: 3000, maxDelayMs: 3000 } : {}),
       fetch: async (input, init) => {
-        const response = await fetch(input, init);
+        const headers = new Headers(init?.headers);
+        if (retried.has(input instanceof Request ? input.url : String(input))) headers.set("cache-control", "no-cache");
+        const response = await fetch(input, { ...init, headers });
         return verifyDownload(response, built.get(new URL(response.url).pathname));
       },
     });
