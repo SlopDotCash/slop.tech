@@ -435,7 +435,11 @@ ${linked ? `        if (delayed) {
         assigned ||= step.actor === "claim"
         if (assigned) assert.equal(await row(other).locator("[data-assignee]").textContent(), "Rue")
 ${linked ? `        for (const view of [actor, other]) {
-          if (reply) assert.equal(await row(view).locator("[data-reply] span").textContent(), "Welcome aboard")
+          if (reply) {
+            const replies = ["Welcome aboard"]
+            if (reply.maximum) replies.push(boundary(reply.maximum))
+            assert.deepEqual(await row(view).locator("[data-reply] span").allTextContents(), replies)
+          }
           if (mark) {
             assert.equal(await row(view).locator("[data-count]").textContent(), remove ? "1" : "2")
             assert.equal(await row(view).locator("[data-mark]").getAttribute("aria-pressed"), String(view === page || !remove))
