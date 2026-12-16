@@ -261,6 +261,9 @@ effect function openFullStack(tag: string, runner = false) {
     }),
   )
 
+  try Effect.tryPromise(() => sendHttp("POST", `${endpoints.cloudflare}/client/v4/accounts/${accountId}/workers/dispatch/namespaces`, {
+    namespace, headers: { authorization: "Bearer cf_twin_token" }, body: { name: dispatchNamespace },
+  }))
   const staffAudit = staffLog.audit
   let localHandler: ((req: globalThis.Request) => Promise<globalThis.Response>) | undefined = undefined
   const controlProxy = makeControlProxy(() => localHandler)
@@ -2190,13 +2193,47 @@ it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"; sp
 
         const other = ids.make("PersonId")
         const otherAt = { org: try env.signUp(other), project: ids.make("ProjectId") }
+        const otherSession = `session:${other}`
+        const otherPrompt = "A class list for a gym"
+        const followUp = "Which hours should I include?"
+        const beforeSetup = beforeAsk.asked?.length ?? 0
+        try promise(() => sendHttp("POST", `${new URL(env.endpoints.artifacts).origin}/__control/fault`, {
+          body: { namespace: "*", path: "/artifacts/**", status: 403, remaining: 1 },
+        }))
         try scripted(env, [changeReply("Made a class list.", {
           screens: [{ name: "Classes", html: `<main data-el="list"><h1>Classes</h1></main>` }],
           stories: [],
-        })])
-        try expectStatus(try env.apiTool("projects_create", `session:${other}`, { ...otherAt, origin: "Prompted", name: "Gym", prompt: "A class list for a gym" }), 200, "chat other projects_create")
+        }), { kind: "text", text: "What are your opening hours?", usage: { buyerCostMicro: 0 } }])
+        try expectStatus(try env.apiTool("projects_create", otherSession, { ...otherAt, origin: "Prompted", name: "Gym", prompt: otherPrompt }), 200, "chat other projects_create")
         try env.stack.cells.settle()
-        const otherDesign = try valueOf<Download>(env, `session:${other}`, "design_download", otherAt)
+        const queued = try valueOf<Conversation>(env, otherSession, "chat_send", { ...otherAt, size: "Normal", text: followUp })
+        try same([queued.provisioning, queued.busy, queued.done, queued.queue.map((turn) => [turn.text, turn.phase])],
+          [true, false, [], [[otherPrompt, "Queued"], [followUp, "Queued"]]])
+        const unspent = try valueOf<AccountView>(env, otherSession, "billing_readAccount", { person: other })
+        try same([unspent.account.holds, unspent.account.usages, beforeAsk.asked?.length], [[], [], beforeSetup])
+        try env.stack.advanceClock(15 * 60_000)
+        const activated = try valueOf<Conversation>(env, otherSession, "chat_readConversation", otherAt)
+        try same([activated.provisioning, activated.busy, activated.queue, activated.done.map((turn) => [turn.text, turn.phase])],
+          [false, false, [], [[otherPrompt, "Applied"], [followUp, "AskedBack"]]])
+        const otherDesign = try valueOf<Download>(env, otherSession, "design_download", otherAt)
+        const beforeQuote = beforeAsk.asked?.length ?? 0
+        try same(beforeQuote, beforeSetup + 2)
+        const repairDenied = try chatted(env, otherSession, otherAt, { text: "Add evening classes" }, [
+          { ...changeReply("Added evenings.", { screens: [], stories: [] }), usage: { buyerCostMicro: 3920000 } },
+        ])
+        const quoteDenied = try chatted(env, otherSession, otherAt, { text: "Show evening classes" }, [])
+        const balance = try valueOf<AccountView>(env, otherSession, "billing_readAccount", { person: other })
+        const conversation = try valueOf<Conversation>(env, otherSession, "chat_readConversation", otherAt)
+        try same([repairDenied.phase, repairDenied.why, repairDenied.repairs, repairDenied.calls.length], ["Failed", "OutOfCalls", 1, 2])
+        try same([quoteDenied.phase, quoteDenied.why, quoteDenied.repairs, quoteDenied.calls.length], ["Failed", "OutOfCalls", 0, 1])
+        try same([beforeAsk.asked?.length, balance.credits, balance.account.held, balance.account.usages.length], [beforeQuote + 1, 0.1, 0, 3])
+        try same([conversation.busy, conversation.unrecorded], [false, []])
+        for (const denied of [repairDenied, quoteDenied]) {
+          const record = try env.readMachineState<{ readonly phase: string; readonly input: number; readonly output: number }>(
+            { kind: "project", ...otherAt }, "models", denied.calls.at(-1) as InstanceKey,
+          )
+          try same([record?.phase, record?.input, record?.output], ["Failed", 0, 0])
+        }
 
         try read<DocumentView>("design_comment", { ...at, element: title, text: "Call it Sunrise Yoga" })
         const commented = try read<DocumentView>("design_comment", { ...at, element: book, text: "Say book your class" })

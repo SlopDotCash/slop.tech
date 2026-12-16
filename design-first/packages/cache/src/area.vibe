@@ -6,6 +6,12 @@ import { CacheR2, checksKey, makeCacheR2Layer, ownCacheKey } from "./providers.t
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
+function decodeEntry(raw: unknown) {
+  if (typeof raw !== "object" || raw === null || "bytes" in raw || "otherBytes" in raw ||
+      !("gb" in raw) || typeof raw.gb !== "number" || !("others" in raw) || typeof raw.others !== "number") return gen.decodeState(raw)
+  return gen.decodeState({ ...raw, bytes: raw.gb * gen.bytesPerGb, otherBytes: raw.others * gen.bytesPerGb })
+}
+
 export function cacheMachine(): GenMachine<Entry, Event, Actor, Entry> {
   return {
     module: "cache",
@@ -14,7 +20,7 @@ export function cacheMachine(): GenMachine<Entry, Event, Actor, Entry> {
       gen.apply(current, event, by as never)
         |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
     decodeEvent: gen.decodeEvent,
-    decodeState: gen.decodeState,
+    decodeState: decodeEntry,
   }
 }
 
@@ -71,14 +77,18 @@ schema ReadCacheInput {
   key: string
 }
 
-const StoreCacheInput = Schema.Struct({
-  scope: Schema.String,
-  key: Schema.String,
+const cacheRecord = {
   kind: gen.Schemas.Kind,
   recorded: Schema.Int,
   digest: Schema.Int,
-  gb: Schema.Int,
-})
+}
+const measured = { ...cacheRecord, bytes: Schema.Int }
+const legacy = { ...cacheRecord, gb: Schema.Int }
+const address = { scope: Schema.String, key: Schema.String }
+const StoreCacheInput = Schema.Union([
+  Schema.Struct({ ...address, ...measured }),
+  Schema.Struct({ ...address, ...legacy }),
+])
 
 schema HitCacheInput {
   scope: string
@@ -90,18 +100,17 @@ schema HitTrustedCacheInput {
   key: string
 }
 
-const ChecksStoreCacheMsg = Schema.Struct({
-  kind: gen.Schemas.Kind,
-  recorded: Schema.Int,
-  digest: Schema.Int,
-  gb: Schema.Int,
-})
+const ChecksStoreCacheMsg = Schema.Union([Schema.Struct(measured), Schema.Struct(legacy)])
 
 schema ChecksHitCacheMsg { entry: string }
 
+function storedBytes(record: typeof ChecksStoreCacheMsg.Type) {
+  return "bytes" in record ? record.bytes : record.gb * gen.bytesPerGb
+}
+
 function storedFromChecks(msg: typeof ChecksStoreCacheMsg.Type) {
   return {
-    event: { type: "store" as const, kind: msg.kind as Kind, recorded: msg.recorded, digest: msg.digest, gb: msg.gb } satisfies Event,
+    event: { type: "store" as const, kind: msg.kind as Kind, recorded: msg.recorded, digest: msg.digest, bytes: storedBytes(msg) } satisfies Event,
     detail: undefined,
   }
 }
@@ -156,10 +165,10 @@ const cacheTools = bindTools(
         if (actor === undefined || (input.key.includes("/") && !ownCacheKey(input.scope, input.kind, input.key))) {
           throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
         }
-        const event: Event =
-          actor === "Platform"
-            ? { type: "storeShared", kind: input.kind, recorded: input.recorded, digest: input.digest, gb: input.gb }
-            : { type: "store", kind: input.kind, recorded: input.recorded, digest: input.digest, gb: input.gb }
+        const event: Event = {
+          type: actor === "Platform" ? "storeShared" : "store",
+          kind: input.kind, recorded: input.recorded, digest: input.digest, bytes: storedBytes(input),
+        }
         const stepped = try send(input.key as InstanceKey, event, actor)
         return stepped.after
       },

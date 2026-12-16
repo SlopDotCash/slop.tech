@@ -3,7 +3,7 @@
 One cache entry's life: something a container, a check or the builder's own
 machine produced once (installed packages, a build output, a proof result)
 and that every later run restores instead of producing again. Times are
-whole days and sizes whole gigabytes.
+whole days. Sizes are measured in bytes. One cache GB is 1,073,741,824 bytes.
 Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
 ## Story: Never install twice
@@ -16,7 +16,9 @@ Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
 
 `hits` counts restores by the project that owns the entry, `relied` those of
 them by a check on a merged change, and `lent` restores by another project.
-`others` is the gigabytes the organization's other entries hold. Five actors
+`bytes` is the stored size and `otherBytes` is the total size of the
+organization's other private entries. The whole-GB size `gb` remains
+available for displaying a single entry. Five actors
 reach it: `Run`, a run of the owning project; `TrustedRun`, that project's
 check on a merged change, the run of the
 [checks](../checks/index.md#a-run-takes-a-push-or-a-merge-through-ten-stages-in-order-and-is-running-passed-failed-or-cancelled)
@@ -28,14 +30,16 @@ type Phase = Absent | Cached | Expired | Evicted
 type Kind = BuildOutput | InstalledPackages | PackageStore | ProofResults | Browsers | Toolchains
 type Actor = Run | TrustedRun | Outsider | Platform | Sweeper
 type Entry = {
-  phase: Phase, kind: Kind, writer: Actor, recorded: int, digest: int, gb: int,
-  unused: int, writes: int, hits: int, relied: int, lent: int, others: int
+  phase: Phase, kind: Kind, writer: Actor, recorded: int, digest: int, bytes: int, gb: int,
+  unused: int, writes: int, hits: int, relied: int, lent: int, otherBytes: int
 }
 
 pure val initial: Entry = {
-  phase: Absent, kind: BuildOutput, writer: Run, recorded: 0, digest: 0, gb: 0,
-  unused: 0, writes: 0, hits: 0, relied: 0, lent: 0, others: 0
+  phase: Absent, kind: BuildOutput, writer: Run, recorded: 0, digest: 0, bytes: 0, gb: 0,
+  unused: 0, writes: 0, hits: 0, relied: 0, lent: 0, otherBytes: 0
 }
+pure val bytesPerGb = 1073741824
+pure def wholeGb(bytes: int): int = if (bytes <= 0) 0 else 1 + (bytes - 1) / bytesPerGb
 ```
 
 ### A cached entry's content always matches the hash recorded when it was written
@@ -156,20 +160,20 @@ quota is refused. A new write starts the entry's restore counts and its
 unused days again.
 
 ```quint
-pure def canStore(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Actor): bool =
+pure def canStore(e: Entry, kind: Kind, recorded: int, digest: int, bytes: int, by: Actor): bool =
   (by == Run or by == TrustedRun) and e.phase != Cached and intact(recorded, digest) and
-  0 < gb and gb <= quotaGb
-pure def store(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Actor): Entry = {
+  0 < bytes and bytes <= quotaBytes
+pure def store(e: Entry, kind: Kind, recorded: int, digest: int, bytes: int, by: Actor): Entry = {
   phase: Cached, kind: kind, writer: by,
-  recorded: recorded, digest: digest, gb: gb, unused: 0, writes: e.writes + 1, hits: 0, relied: 0, lent: 0,
-  others: e.others - evicted(e.others, gb)
+  recorded: recorded, digest: digest, bytes: bytes, gb: wholeGb(bytes), unused: 0, writes: e.writes + 1, hits: 0, relied: 0, lent: 0,
+  otherBytes: e.otherBytes - evicted(e.otherBytes, bytes)
 }
-pure def canStoreShared(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Actor): bool =
-  by == Platform and shareable(kind) and e.phase != Cached and intact(recorded, digest) and 0 < gb
-pure def storeShared(e: Entry, kind: Kind, recorded: int, digest: int, gb: int, by: Actor): Entry = {
+pure def canStoreShared(e: Entry, kind: Kind, recorded: int, digest: int, bytes: int, by: Actor): bool =
+  by == Platform and shareable(kind) and e.phase != Cached and intact(recorded, digest) and 0 < bytes
+pure def storeShared(e: Entry, kind: Kind, recorded: int, digest: int, bytes: int, by: Actor): Entry = {
   phase: Cached, kind: kind, writer: by,
-  recorded: recorded, digest: digest, gb: gb, unused: 0, writes: e.writes + 1, hits: 0, relied: 0, lent: 0,
-  others: e.others
+  recorded: recorded, digest: digest, bytes: bytes, gb: wholeGb(bytes), unused: 0, writes: e.writes + 1, hits: 0, relied: 0, lent: 0,
+  otherBytes: e.otherBytes
 }
 ```
 
@@ -277,26 +281,29 @@ pure val fair_expire = "weak"
 
 ### An organization holds at most 20 GB: making room for an entry evicts just enough
 
-Only the organization's own entries count, and a cached one takes at least
-a gigabyte. Making room evicts nothing while the incoming entry fits, and otherwise
-exactly what brings the organization back to its quota.
+Only the organization's own entries count. The quota compares bytes,
+including for entries smaller than one GB. Making room requires no eviction
+while the incoming entry fits. Otherwise the model counts the bytes that
+must be freed and the gateway removes whole entries until enough space is free.
 
 ```quint
 pure val quotaGb = 20
-pure val usedValues = Set(0, 5, 19, 20)
-pure val incomingValues = Set(1, 2, 20, 25)
-pure val gbValues = Set(1, 5, 20, 25)
+pure val quotaBytes = quotaGb * bytesPerGb
+pure val usedValues = Set(0, 5 * bytesPerGb, 19 * bytesPerGb, quotaBytes - 1, quotaBytes)
+pure val incomingValues = Set(1, bytesPerGb, 2 * bytesPerGb, quotaBytes, 25 * bytesPerGb)
+pure val bytesValues = Set(1, bytesPerGb, 5 * bytesPerGb, quotaBytes, 25 * bytesPerGb)
 pure def evicted(used: int, incoming: int): int =
-  if (used + incoming > quotaGb) used + incoming - quotaGb else 0
+  if (used + incoming > quotaBytes) used + incoming - quotaBytes else 0
 pure def lawEvictionKeepsTheQuota(used: int, incoming: int): bool =
   val gone = evicted(used, incoming)
-  (0 <= used and used <= quotaGb and 0 <= incoming and incoming <= quotaGb) implies
+  (0 <= used and used <= quotaBytes and 0 <= incoming and incoming <= quotaBytes) implies
     (0 <= gone and gone <= used and
-      (if (used + incoming <= quotaGb) gone == 0 else used + incoming - gone == quotaGb))
-pure def mine(e: Entry): int = if (e.phase == Cached and not(shared(e))) e.gb else 0
-pure def held(e: Entry): int = e.others + mine(e)
+      (if (used + incoming <= quotaBytes) gone == 0 else used + incoming - gone == quotaBytes))
+pure def mine(e: Entry): int = if (e.phase == Cached and not(shared(e))) e.bytes else 0
+pure def held(e: Entry): int = e.otherBytes + mine(e)
 pure def alwaysWithinQuota(e: Entry): bool =
-  0 <= e.others and (e.phase == Cached implies e.gb > 0) and held(e) <= quotaGb
+  0 <= e.otherBytes and e.gb == wholeGb(e.bytes) and
+  (e.phase == Cached implies (e.bytes > 0 and e.gb > 0)) and held(e) <= quotaBytes
 ```
 
 ### An entry of the project is never larger than the whole quota
@@ -305,24 +312,28 @@ An own cached entry fits within the organization's quota on its own.
 
 ```quint
 pure def alwaysOwnEntryFitsTheQuota(e: Entry): bool =
-  (e.phase == Cached and not(shared(e))) implies e.gb <= quotaGb
+  (e.phase == Cached and not(shared(e))) implies (e.bytes <= quotaBytes and e.gb <= quotaGb)
 ```
 
 ### The organization is billed for the gigabytes its quota counts, and a shared entry for nothing
 
-Once an hour each project's Cache meter reads the gigabytes of its own
-entries that count against its organization's quota, and accrues 1/720 of
-the GB-month price for each of them, in thousandths of a cent, as
-[prices](../billing/prices.md) says; its day lines close like any meter's.
-An entry slop.tech fetched and shares counts against no quota and is billed
-to no organization, so the organization's readings together are never more
-than its 20 GB.
+Once an hour the cache meter adds the bytes of all live private entries
+across the organization's projects. Shared entries count for nothing.
+Project readings stay in bytes. Both the usage estimate and the hourly
+reading round the organization's total up once to whole cache GB, with
+zero for an empty cache and a maximum of 20 GB. Two small receipts that
+fit together in one GB cost one GB between them. The hourly charge is
+the resulting quantity times the GB-month price divided by 720, rounded
+down to thousandths of a cent. Day lines close like any meter's.
 
 ```quint
-pure def billedGb(e: Entry): int = held(e)
+pure def billedGb(e: Entry): int = wholeGb(held(e))
 pure def alwaysBilledAsCounted(e: Entry): bool =
-  billedGb(e) == e.others + mine(e) and billedGb(e) <= quotaGb and
-  (shared(e) implies billedGb(e) == e.others)
+  val quantity = billedGb(e)
+  quantity == wholeGb(e.otherBytes + mine(e)) and 0 <= quantity and quantity <= quotaGb and
+  (if (held(e) == 0) quantity == 0
+   else (quantity - 1) * bytesPerGb < held(e) and held(e) <= quantity * bytesPerGb) and
+  (shared(e) implies quantity == wholeGb(e.otherBytes))
 ```
 
 ### The sweeper evicts an entry only to make room, and only when no other entry has gone unused longer
@@ -335,7 +346,7 @@ entry of the organization has gone unused. A shared entry is never evicted.
 ```quint
 pure val oldestOtherValues = Set(0, 14, 30)
 pure def canEvict(e: Entry, incoming: int, oldestOther: int, by: Actor): bool =
-  by == Sweeper and e.phase == Cached and not(shared(e)) and 0 < incoming and incoming <= quotaGb and
+  by == Sweeper and e.phase == Cached and not(shared(e)) and 0 < incoming and incoming <= quotaBytes and
   evicted(held(e), incoming) > 0 and e.unused >= oldestOther
 pure def evict(e: Entry, incoming: int, oldestOther: int, by: Actor): Entry = { ...e, phase: Evicted }
 ```
@@ -347,15 +358,15 @@ beside this one, and those are evicted in this one's place only when one of
 them has gone unused at least as long. The sweeper expires them too.
 
 ```quint
-pure val goneValues = Set(1, 5, 20)
+pure val goneValues = Set(1, bytesPerGb, 5 * bytesPerGb, quotaBytes)
 pure def canStoreAnother(e: Entry, incoming: int, oldestOther: int, by: Actor): bool =
   val gone = evicted(held(e), incoming)
-  (by == Run or by == TrustedRun) and 0 < incoming and incoming <= quotaGb and gone <= e.others and
+  (by == Run or by == TrustedRun) and 0 < incoming and incoming <= quotaBytes and gone <= e.otherBytes and
   (gone == 0 or mine(e) == 0 or e.unused <= oldestOther)
 pure def storeAnother(e: Entry, incoming: int, oldestOther: int, by: Actor): Entry =
-  { ...e, others: e.others + incoming - evicted(held(e), incoming) }
-pure def canExpireAnother(e: Entry, gone: int, by: Actor): bool = by == Sweeper and 0 < gone and gone <= e.others
-pure def expireAnother(e: Entry, gone: int, by: Actor): Entry = { ...e, others: e.others - gone }
+  { ...e, otherBytes: e.otherBytes + incoming - evicted(held(e), incoming) }
+pure def canExpireAnother(e: Entry, gone: int, by: Actor): bool = by == Sweeper and 0 < gone and gone <= e.otherBytes
+pure def expireAnother(e: Entry, gone: int, by: Actor): Entry = { ...e, otherBytes: e.otherBytes - gone }
 ```
 
 ### A cached entry ends only by expiry at its limit or by an eviction that frees room
@@ -382,7 +393,7 @@ pure def sometimesEvictedBeforeItsLimit(e: Entry): bool = e.phase == Evicted and
 ### An organization can hold exactly its quota, this entry and others together
 
 ```quint
-pure def sometimesAtQuota(e: Entry): bool = e.phase == Cached and e.others > 0 and held(e) == quotaGb
+pure def sometimesAtQuota(e: Entry): bool = e.phase == Cached and e.otherBytes > 0 and held(e) == quotaBytes
 ```
 
 ### An expired entry can be produced and cached again
@@ -405,7 +416,9 @@ A stage a check ran is stored under the hash of its inputs, the commit it
 checked and what the stage ran: as `Run` from a push to a task's branch and
 as `TrustedRun` from a merge to main, whose model and proof results have
 entries of their own. A stage a check reused restores that entry the same
-way. A stage that found its entry cached, or could not look, stores nothing.
+way. Each store carries the verified receipt's exact byte length. Earlier
+whole-GB records and messages retain their declared size in cache GB.
+A stage that found its entry cached, or could not look, stores nothing.
 
 ```quint
 import wire as W from "../kinds/wire"
