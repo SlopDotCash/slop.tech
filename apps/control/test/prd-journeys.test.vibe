@@ -963,6 +963,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           try same([books.server?.mode, books.server?.database], ["worker", "CATALOG"])
           try same(books.assets.map(asset => asset.path), ["/index.html"])
           try check(new TextDecoder().decode(books.assets[0]?.content).includes("<h1>Reading room</h1>"), "build the selected package with its own library and Worker")
+          try same(observations.disposed, 4)
           const pinned = { ...revision, sha: web.sha }
           observations.artifact = web.artifact
           const workspace = try buildRevision(config, pinned, checkout)
@@ -979,7 +980,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             const rejected = try Effect.result(buildRevision(config, pinned, checkout))
             try check(Result.isFailure(rejected) && rejected.failure.stage === "artifact" && !rejected.failure.retryable, "an invalid artifact must not be served")
           }
-          try same(observations.disposed, 7)
+          try same(observations.disposed, 8)
           observations.artifact = web.visits
           const visits = try buildRevision(config, pinned, checkout)
           try same([visits.server?.database, visits.server?.previewRead], ["DB", undefined])
@@ -996,14 +997,14 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
           }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
-          try same(observations.disposed, 11)
+          try same(observations.disposed, 12)
           observations.serverFailure = web.conflict
           const conflict = try Effect.result(buildRevision(config, pinned, checkout))
           if (Result.isSuccess(conflict)) return try Effect.die("A broken constraint cannot be published")
           try same([conflict.failure.issue, conflict.failure.probe], ["serverJourney", {
             request: 1, method: "POST", status: 500, database: "conflictKey",
           }])
-          try same(observations.disposed, 12)
+          try same(observations.disposed, 13)
         },
         Effect.sync(() => restore()),
       )
