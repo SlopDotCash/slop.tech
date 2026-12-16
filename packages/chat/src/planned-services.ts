@@ -33,7 +33,9 @@ const description = "Use only the relevant standard service actions. The platfor
 export const FileServices = Schema.Array(Schema.Literals(fileNames)).check(Schema.isMaxLength(fileNames.length)).annotate({ description })
 export const EntryServices = Schema.Array(Schema.Literals(entryNames)).check(Schema.isMinLength(1), Schema.isMaxLength(entryNames.length)).annotate({ description })
 export const Services = Schema.Array(Schema.Literals(names)).check(Schema.isMaxLength(7))
-const noun = Schema.NonEmptyString.check(Schema.isMaxLength(32), Schema.isPattern(/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+){0,3}$/u))
+const noun = Schema.NonEmptyString.check(Schema.isMaxLength(32))
+const checkedNoun = noun.check(Schema.isPattern(/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+){0,3}$/u))
+export const checkedEntryNames = { entryName: checkedNoun, markName: checkedNoun }
 export const entryNamesSchema = {
   entryName: noun.annotate({ description: "Singular entry name such as post" }),
   markName: noun.annotate({ description: "Singular choice such as like, upvote or star" }),

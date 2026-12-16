@@ -3,7 +3,7 @@ import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, 
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
-import { entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
+import { checkedEntryNames, entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
 import { personalGuide } from "./personal-files.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
 import { canDescribeWorkflow, specializedGuide, workflowTool, workflowFiles, workflowGuide } from "./workflow.ts"
@@ -309,7 +309,7 @@ const EntryPlan = Schema.Struct({ ...namedEntryStories.fields, ...entryNamesSche
 const entryInput = sections(Schema.Struct({
   title: Heading, requirements: Schema.optional(Requirements), services: Schema.optional(EntryServices), apiChecks: Schema.optional(storyChecks),
 }))
-const NamedPlan = Schema.Struct({ ...entryInput.fields, ...entryNamesSchema })
+const NamedPlan = Schema.Struct({ ...entryInput.fields, ...checkedEntryNames })
 const ReadPlan = sections(Schema.Struct({ ...storyFields, services: Schema.optional(Services), apiChecks: Schema.optional(storyChecks) }))
 
 function readEntries(input: unknown) {
