@@ -1837,6 +1837,12 @@ export default { async fetch(request, env) {
   const submit = async () => {
     const name = 'Fern'
     const label = 'Not submitted'
+    await site.page.getByText("Earlier").waitFor()
+    await site.page.getByLabel("Draft").fill("Earlier")
+    await site.page.getByLabel("Draft").fill("Unconfirmed")
+    await site.page.getByText("Unconfirmed")
+    await site.page.getByLabel("Draft").fill("Hidden")
+    await site.page.getByText("Hidden").waitFor({ state: "hidden" })
     await site.page.getByLabel("Plant").fill(name)
     ${savePlant}
   }

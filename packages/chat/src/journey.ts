@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { mayObserveInput, reviewBindings } from "../gen/chat.ts"
+import { canRepeatRead, mayObserveInput, reviewBindings } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -147,6 +147,14 @@ function removeVisit(program: Program, originalLength: number) {
   return waitsForPage(body.splice(index, body.length - originalLength).slice(1), page.name)
 }
 
+function waitsForVisible(call: CallExpression, index: number) {
+  const options = call.arguments[index]
+  if (options && options.type !== "ObjectExpression") return false
+  const args = fields(options)
+  const state = args?.get("state")
+  return !!args && (!state || (state.type === "Literal" && state.value === "visible"))
+}
+
 function waitsForPage(actions: Program["body"], page: string) {
   let waited = false
   for (const action of actions) {
@@ -155,13 +163,8 @@ function waitsForPage(actions: Program["body"], page: string) {
     const call = action.expression.argument
     const method = pageMethod(call, page)
     if (!method) return false
-    if (method === "waitFor" || method === "waitForSelector") {
-      const options = call.arguments[method === "waitFor" ? 0 : 1]
-      if (options && options.type !== "ObjectExpression") continue
-      const args = fields(options)
-      const state = args?.get("state")
-      if (args && (!state || (state.type === "Literal" && state.value === "visible"))) waited = true
-    }
+    if (method === "waitFor" && waitsForVisible(call, 0)) waited = true
+    if (method === "waitForSelector" && waitsForVisible(call, 1)) waited = true
   }
   return waited
 }
@@ -206,7 +209,8 @@ function bindingIssue(program: Program, path: string) {
 }
 
 function filledInputs(program: Program) {
-  const inputs = new Set<string>()
+  const inputs = new Map<string, number>()
+  const waits = new Map<string, number>()
   for (const node of syntaxNodes(program)) {
     if (node.type !== "BlockStatement") continue
     const constants = new Map<string, string>()
@@ -220,13 +224,22 @@ function filledInputs(program: Program) {
       const call = statement.expression.argument
       if (call.type !== "CallExpression") continue
       const target = receiver(call, "fill")
-      if (!target) continue
-      const field = call.arguments[target.type === "CallExpression" ? 0 : 1]
-      const value = field?.type === "Literal" ? field.value : field?.type === "Identifier" ? constants.get(field.name) : undefined
-      if (typeof value === "string" && value.trim() && value.length <= 140) inputs.add(value)
+      const wait = receiver(call, "waitFor")
+      const locator = receiver(wait, "first") ?? wait
+      const byText = locator?.type === "CallExpression" && receiver(locator, "getByText") && waitsForVisible(call, 0)
+      const selector = receiver(call, "waitForSelector") && waitsForVisible(call, 1)
+      const helper = call.callee.type === "Identifier" && call.callee.name === "waitForText"
+      if (!target && !byText && !selector && !helper) continue
+      const field = byText ? locator.arguments[0] : call.arguments[target && target.type !== "CallExpression" ? 1 : 0]
+      const text = field?.type === "Literal" ? field.value : field?.type === "Identifier" ? constants.get(field.name) : undefined
+      if (typeof text !== "string" || (selector && !text.startsWith("text="))) continue
+      const value = selector ? text.slice(5) : text
+      if (!value.trim() || value.length > 140) continue
+      if (target) inputs.set(value, Math.min(inputs.get(value) ?? call.start, call.start))
+      else waits.set(value, Math.max(waits.get(value) ?? call.start, call.start))
     }
   }
-  return [...inputs].slice(0, 6)
+  return [...inputs.keys()].filter(value => canRepeatRead(inputs.get(value) ?? -1, waits.get(value) ?? -1)).slice(0, 6)
 }
 
 /** @throws {never} */

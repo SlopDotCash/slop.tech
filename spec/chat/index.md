@@ -470,8 +470,9 @@ When drafting the browser journey, identify the form controls that have
 simple, distinct IDs in the staged screens. Use them as suggestions.
 The browser must still find those controls and exercise the form.
 When a missing visitor needs a correction, the agent can select one
-of up to six short values the journey fills in by literal text. Use
-only the submitted journey in this draft. Keep the values as data.
+of up to six short values the first visitor enters and then waits to
+see as text in the submitted journey. Exclude unconfirmed input, earlier
+waits, hidden text and locators without a wait. Keep the values as data.
 Append a new page and a wait for that exact text to be visible there.
 Keep all original actions and assertions. Refuse an invalid selection,
 a change outside the check, or an insertion that would not preserve
@@ -929,6 +930,13 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
+
+pure def canRepeatRead(fill: int, read: int): bool =
+  fill >= 0 and read > fill
+
+pure def lawVisibleReadFollowsFill(fill: int, read: int): bool =
+  (canRepeatRead(fill, read) implies (fill >= 0 and read > fill)) and
+  canRepeatRead(0, 1) and not(canRepeatRead(1, 1)) and not(canRepeatRead(1, 0))
 
 pure def mayObserveInput(reviewingVisitor: bool, inputs: int, choice: int): bool =
   reviewingVisitor and inputs <= 6 and 1 <= choice and choice <= inputs

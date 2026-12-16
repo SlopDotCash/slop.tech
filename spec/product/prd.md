@@ -491,8 +491,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If the journey stops early, distinguish steps it did not reach from
   steps that failed. Keep the original actions and expected results.
   When the plan calls for shared data, finish the repair by checking
-  what a second visitor can see. The agent can choose a value entered
-  in the original form and check that exact text on the second screen.
+  what a second visitor can see. The agent can repeat a check for text
+  the first visitor entered and then waited to see. For example, a
+  visitor should see the saved message after opening the guestbook.
+  If the second visitor needs to sign in or navigate, write those steps.
   A locator alone does not establish that the result appeared.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
