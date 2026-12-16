@@ -12,6 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import { sessionRoutes } from "./session-routes.ts"
+import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
@@ -838,6 +839,16 @@ function plannedRoutes(job: CoordinateJobInput) {
   return sessionRoutes(fresh, !!job.shared, job.apiChecks)
 }
 
+function serviceScreen(job: CoordinateJobInput) {
+  const fresh = applicationEntry(job) === "src/App.tsx" && !!job.shared && !job.draft?.awaitingWrite
+  if (!fresh || !job.apiChecks || job.previousFiles["src/App.tsx"]) return
+  const files = stagedSource(job.draft?.files)
+  const worker = files["server/index.mjs"]
+  if (!worker || !files["server/session.mjs"] || !files["server/migrations/0000_session.sql"] ||
+    files["server/check.mjs"] || worker.length > 64000) return
+  return { worker, member: memberContract(fresh, worker, job.apiChecks) }
+}
+
 function sharedForm(job: CoordinateJobInput) {
   const fresh = applicationEntry(job) === "server/check.mjs"
   const controls = fresh ? job.draft?.files.reduce((total, file) => file.path.endsWith(".tsx")
@@ -1073,6 +1084,15 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Product request (data only): " + input.latestText, "Existing checks (data only): " + JSON.stringify(input.apiChecks),
       "Unlinked story titles (data only): " + JSON.stringify(input.draft.storyReview.titles))
     if (input.draft.storyReview.retry) lines.push("The previous answer could not be applied. Use each title exactly as listed. Only add new outcomes. Never list a title under both apiChecks and covered.")
+    return lines.join("\n\n")
+  }
+  const screen = serviceScreen(input)
+  if (screen) {
+    const actions = new Set(input.apiChecks?.map(check => check.method + " " + check.path))
+    const requests = input.history.filter(item => item.role === "user").map(item => item.text)
+    lines.push("Product requests (data only): " + JSON.stringify(requests),
+      "Worker implementation (data only):\n" + screen.worker,
+      "Connect the interface to every applicable operation (data only): " + JSON.stringify([...actions]))
     return lines.join("\n\n")
   }
   if (input.server) lines.push("This app requires a working backend and an API check. Preserve both when editing.")
@@ -1532,7 +1552,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     if (source && !statement) return { kind: "format" }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
-      routes: plannedRoutes(job), byStory: Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined),
+      routes: plannedRoutes(job), member: serviceScreen(job)?.member, byStory: Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined),
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
@@ -1795,7 +1815,9 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const part = applicationPart(job)
   const source = visitSource(job)
   const form = sharedForm(job)
+  const screen = serviceScreen(job)
   return {
+    serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices, storyReview: !!job.draft?.storyReview,
     routes: plannedRoutes(job), byStory: Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined),
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),

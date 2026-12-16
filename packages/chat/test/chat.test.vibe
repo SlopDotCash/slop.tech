@@ -1978,6 +1978,44 @@ export default async function check(request, site) {
     try check(tables.endsWith(initialSql), "keep the complete schema")
     try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
     try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
+    const club = { ...review, thread: ids.make("ThreadId") }
+    const clubPlan = planText.split("### Sign out")[0].trim()
+    const clubChecks = [...firstChecks, ...addedChecks.slice(0, 4),
+      { ...addedChecks[0], status: 409 }, { ...addedChecks[1], status: 401 }, { ...firstChecks[1], status: 401 }]
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: clubPlan, apiChecks: clubChecks } },
+      { kind: "tool_use", name: "routes", input: { handlers: {
+        "POST /api/join": { access: "public", javascriptBody: `const person = await one("INSERT INTO members (alias) VALUES (?) RETURNING id, alias", body.alias)
+return signIn(person.id, person)` },
+        "GET /api/session": { access: "member", javascriptBody: 'return json(await one("SELECT id, alias FROM members WHERE id = ?", userId))' },
+        "GET /api/plants": { access: "public", javascriptBody: 'return json(await all("SELECT p.id, p.name, m.alias AS author FROM plants p JOIN members m ON m.id = p.owner"))' },
+        "POST /api/plants": { access: "member", javascriptBody: `if (typeof body.name !== "string" || !body.name.trim()) return empty(400)
+return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name, userId), 201)` },
+        "DELETE /api/plants/:id": handlers["DELETE /api/plants/:id"],
+      } } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql",
+        content: initialSql.replace("members (id INTEGER PRIMARY KEY)", "members (id INTEGER PRIMARY KEY, alias TEXT UNIQUE NOT NULL)") }] } },
+      { kind: "tool_use", name: "connect", input: { title: "The garden", joinField: "alias", joinLabel: "Name", joinButton: "Join",
+        member: "alias", messageField: "name", messageLabel: "Plant name", messageButton: "Share", key: "id", text: "name",
+        author: "author", removeButton: "Remove", empty: "No plants yet" } },
+      submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...club, prompt: "Join the garden with a unique name to share a plant.", mode: "Build" },
+      ids.make("IdemKey")), "request the garden")
+    try garden.cells.deliverAll()
+    try done(try garden.transport.tool("chat_answer", { ...club, approvePlan: true, answer: "Build it", expectedPlan: clubPlan,
+      expectedChecks: clubChecks }, ids.make("IdemKey")), "approve the public garden")
+    try garden.cells.deliverAll()
+    const connected = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", club, ids.make("IdemKey")), "check the connected garden")
+    try same([connected.buildState.error, connected.buildState.phase, connected.buildState.apiChecks], [undefined, "checking", clubChecks])
+    const clubFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + club.thread + "&path=" + path, { headers: repoHeaders }))
+    const screen = (try clubFile("src/App.tsx")).text
+    const journey = (try clubFile("server/check.mjs")).text
+    try check(screen.includes("item.author === account") && screen.includes('"member": "alias"') && screen.includes('"/api/plants/"'),
+      "connect the owner control to the session, author and saved ID")
+    try check(journey.includes("await site.open()") && journey.includes("request.session()") && journey.includes("await other(path, remove)") &&
+      journey.includes("await first(path, remove)") && journey.includes("await page.reload()"), "check both member permissions and both browser visits")
     const draft = { ...review, thread: ids.make("ThreadId") }
     const listing = { title: "List plants", requirements: "Show all saved plants.", apiChecks: [{ method: "GET", path: "api/plants", status: 200 }] }
     const addition = { title: "Add a plant", requirements: "Reject blank names.", apiChecks: [

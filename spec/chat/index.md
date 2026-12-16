@@ -984,6 +984,31 @@ the previous session on sign-in and revoke it on sign-out. Keep sessions
 separate for each visitor. Review the generated routing, session, schema
 and handler files in the same revision as the interface and check them
 through the actual Worker and browser before preview.
+
+While connecting a new service to its first screen, show the builder
+the approved stories, the original request and the actual handlers.
+Keep unrelated infrastructure out of this step. The builder can
+always write a custom interface and journey. For a public collection
+where people join under a unique display name, contribute text and
+remove their own entries, the builder can instead bind the exact
+request and response fields and choose the labels. Offer that choice
+only for a complete, unambiguous match to the approved API. Do not
+guess paths, add a route, drop an outcome or replace an existing check.
+Write a normal editable React screen and browser check together. Treat
+all labels, property names and paths as data. Reject ambiguous columns.
+Use the session read on initial load and after a change. Show public
+entries to guests, present the action to join and keep the author's
+controls on their own entries. Use the server for authorization. Keep
+drafts through errors, permit a retry and read saved data back.
+
+Verify a guest, two independent members and an attempted change to
+another member’s record. Use the real controls to join and contribute,
+reload to verify identity, and open a separate browser to verify public
+visibility. Check the actual author, reject invalid data and confirm
+that refused writes have not changed storage. Exercise owner removal
+through the screen and read the result back. Review both files before
+submission. The ordinary checks and browser run decide the outcome.
+
 Keep sign-in usable in a private preview. Use same-origin requests so
 the browser can present preview access to Dispatch. Use the app's own
 token or declare a secure host cookie for the app session. For imports,
@@ -1339,6 +1364,15 @@ pure def lawRouteEditsKeepDistinctMethods(path: str, cases: int, paths: int, pai
   (offerMethodRoutes(path, cases, paths, pairs) implies
     (path == "server/index.mjs" and 1 < cases and cases <= 12 and paths < cases and cases == pairs)) and
   offerMethodRoutes("server/index.mjs", 2, 1, 2) and not(offerMethodRoutes("server/index.mjs", 2, 1, 1))
+
+pure def offerMemberScreen(fresh: bool, server: bool, routes: int, mapped: int, complete: bool): bool =
+  fresh and server and routes == 5 and mapped == routes and complete
+
+pure def lawMemberScreenCoversService(fresh: bool, server: bool, routes: int, mapped: int, complete: bool): bool =
+  (offerMemberScreen(fresh, server, routes, mapped, complete) implies
+    (fresh and server and routes == mapped and complete)) and
+  offerMemberScreen(true, true, 5, 5, true) and not(offerMemberScreen(true, true, 6, 5, true)) and
+  not(offerMemberScreen(false, true, 5, 5, true)) and not(offerMemberScreen(true, true, 5, 5, false))
 
 pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   not(staged) and not(retrying) and

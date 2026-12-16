@@ -586,6 +586,11 @@ Spec: [checks](../checks/). Prototype: `#build`.
   directly to create the handlers, session storage and sign-in support.
   People should be able to return to their own session without exposing
   their data or editing server settings.
+  Connect each user action to the real API. For a shared collection,
+  verify that a guest can read, join and publish, that a second member
+  sees the contribution and that only the author can remove it. Keep
+  this work in Chat without asking the designer to choose field names,
+  edit test scripts or understand session cookies.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
