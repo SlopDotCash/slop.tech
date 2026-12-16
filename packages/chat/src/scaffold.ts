@@ -9,7 +9,7 @@ import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./sessio
 import { canDescribeWorkflow, fileWorkflowGuide, workflowTool, workflowFiles, workflowGuide } from "./workflow.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
-import { closingAnchor, offerClaimRecovery, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { closingAnchor, offerClaimRecovery, offerImportExtension, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { submittedField, protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -637,11 +637,38 @@ function workerClosure(path: string, source: string, location?: { readonly line:
   return anchoredChanges(path, source, lines, new Map([[index, after]]))
 }
 
+function explicitImports(path: string, files: Readonly<Record<string, string>>, places?: readonly CompilerPoint[]) {
+  const code = files[path]
+  const edits: Array<typeof Edit.Type> = []
+  const root = /^(?:apps\/app\/)?src\//.exec(path)?.[0]
+  if (!root || !code || !/\.tsx?$/.test(path) || /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|\.(?:test|spec|check)\./i.test(path)) return edits
+  for (const { n: name, d, s, e, ss, se } of declaredImports(code)) {
+    if (d !== -1 || !name || !/^(?:\.\.?\/)+[\w-]+(?:\/[\w-]+)*$/.test(name) || code.slice(s, e) !== name) continue
+    const base = URL.parse(name, "https://draft.invalid/" + path)?.pathname.slice(1)
+    if (!base?.startsWith(root) || Object.hasOwn(files, base)) continue
+    const candidates = ["", "/index"].flatMap(dir => [".ts", ".tsx", ".js", ".jsx", ".mjs"].map(ext => dir + ext))
+      .filter(end => Object.hasOwn(files, base + end))
+    const before = code.slice(ss, se)
+    const start = code.lastIndexOf("\n", s - 1) + 1
+    const line = code.slice(0, start).split("\n").length
+    const place = places?.find(item => (item.code === "TS2834" || item.code === "TS2835") && item.line === line &&
+      start + item.column - 1 >= s - 1 && start + item.column - 1 <= e)
+    if (!offerImportExtension(!places, place?.code ?? "", !!place, candidates.length,
+      before.length <= 2048 && code.indexOf(before) === ss && code.lastIndexOf(before) === ss)) continue
+    if (!sourcePath.test(base + candidates[0]) || base + candidates[0] === path) continue
+    edits.push({ path, before, after: code.slice(ss, e) + candidates[0] + code.slice(e, se) })
+  }
+  return edits
+}
+
 /** @throws {never} */
 export function reviewWorker(files: Readonly<Record<string, string>>, claim?: FormContract) {
   const path = "server/index.mjs"
   const closure = files[path] && workerClosure(path, files[path])
-  return closure || repairOptions(files, "backend", undefined, claim)
+  if (closure) return closure
+  const changes = Object.keys(files).flatMap(name => explicitImports(name, files))
+  if (changes.length && changes.length <= 50 && applyEdits({ files: [], edits: changes }, files)) return [changes]
+  return repairOptions(files, "backend", undefined, claim)
 }
 
 function loadingAction(code: string): Array<[string, string]> | undefined {
@@ -747,6 +774,7 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
       const source = files[matched]
       const field = submittedField(matched, source, focus)
       const edits = field ? [field] : fieldRepairs(matched, source, focus) ?? []
+      edits.push(...explicitImports(matched, files, [focus, ...(focus.related ?? [])]))
       const calls = new Set<string>()
       for (const place of [focus, ...(focus.related ?? [])]) {
         for (const edit of sharedLoader(matched, source, place) ?? []) {

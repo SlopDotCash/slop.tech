@@ -686,6 +686,14 @@ can write the dependency, change the import or use the installed runtime.
 When a relative import omits the extension, check the possible source and
 directory index files first. Show the agent the import declaration so it can
 match the exports or remove an unnecessary import.
+During final review of a new app, an extensionless relative import in
+a TypeScript screen with exactly one matching source can be made
+explicit. During repair, offer that edit only where the compiler
+reported the missing extension. Use the exact path and case of the
+existing file or directory index. Keep default, named and type imports
+intact. Never guess among matches or modify a test, shared dependency,
+package name, string literal or dynamic import. The agent reviews the
+edit and the same checks run again.
 Keep named work outstanding even if an import changes. Check the revised
 source again before review. Unrecognized syntax still goes through the
 compiler and the Worker bundler. Do not execute the draft to inspect it.
@@ -1625,6 +1633,15 @@ pure def lawRequireAllHandlers(planned: int, provided: int, matches: bool, parse
   (sessionHandlersComplete(planned, provided, matches, parses) implies
     (2 <= planned and planned <= 12 and planned == provided and matches and parses)) and
   sessionHandlersComplete(3, 3, true, true) and not(sessionHandlersComplete(3, 2, true, true))
+
+pure def offerImportExtension(review: bool, code: str, atSpecifier: bool, sourceCount: int, unique: bool): bool =
+  sourceCount == 1 and unique and (review or (atSpecifier and (code == "TS2834" or code == "TS2835")))
+
+pure def lawRepairOnlyResolvedImports(review: bool, code: str, atSpecifier: bool, sourceCount: int, unique: bool): bool =
+  (offerImportExtension(review, code, atSpecifier, sourceCount, unique) implies
+    (sourceCount == 1 and unique and (review or (atSpecifier and (code == "TS2834" or code == "TS2835"))))) and
+  offerImportExtension(true, "", false, 1, true) and offerImportExtension(false, "TS2835", true, 1, true) and
+  not(offerImportExtension(false, "TS2835", false, 1, true)) and not(offerImportExtension(true, "", false, 2, true))
 
 pure def offerSubmitRead(code: str, sameField: bool, oneForm: bool, controls: int, textOnly: bool): bool =
   (code == "TS2551" or code == "TS2339" or code == "TS2345") and

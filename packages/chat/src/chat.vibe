@@ -1227,6 +1227,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       const codes = new Set([focus.code, ...(focus.related ?? []).map(item => item.code)])
       if (codes.has("ESBUILD_EXPORT")) lines.push("These imports name exports the module does not provide. Delete each unused import with its full line as before and an empty string as after. If used, match the actual named or default export. A Worker already receives env in fetch(request, env). Access env.DB there directly. Do not import env or initialize a database client for D1. Fix every reported line together without replacing the handler.")
       if (codes.has("ESBUILD_RESOLVE")) lines.push("The bundler cannot load this import. Check the path, case and extension against the project. Use a real module, write the missing implementation or use the installed runtime. Do not add a dependency or omit any features.")
+      if (codes.has("TS2834") || codes.has("TS2835")) lines.push("A relative import is missing its file extension. Keep default, named and type imports exactly as written. Change only the path to match the existing source. Use the numbered repair if it resolves to the right module.")
       if (codes.has("TS7006")) lines.push("TS7006 identifies an untyped parameter. Use an existing record type to annotate it in place. For example, map(item => becomes map((item: RecordType) => using the actual identifier and type. Leave the function body intact. Do not use any.")
       if (codes.has("TS2339") && path.endsWith(".tsx")) lines.push("At a value read on Element, narrow the selector, e.g. querySelector<HTMLInputElement>(selector). Optional chaining does not give Element a value property. If a related setter is undeclared, add the value and setter together with useState in component scope. Pass a boolean to disabled. Keep the controlled input, actual submission and all validation.")
       if (codes.has("TS2322") && path.endsWith(".tsx")) lines.push('For TS2322 match the expected prop type. Write numeric JSX props as expressions, e.g. rows={3} instead of rows="3". Use a short edit for each error.')
@@ -1320,6 +1321,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Match the GET response to the page. If the page expects an array and the server returns a D1 .all() result, fix the server. The object from .all() is { results: Row[], success, meta }. Destructure it: const { results } = await stmt.all(); return Response.json(results). Never call map on the whole result. Keep all row fields and the query order. Preserve the checks. Prefer a short write edit.")
   }
   if (options.length) {
+    if (options.some(changes => changes.some(change => change.before.startsWith("import ") && change.after.includes(" from ")))) {
+      lines.push("Review the existing source file matched to each relative import. The proposed change adds only the extension or directory index.")
+    }
     if (options.some(changes => changes.some(change => change.after.includes("setSavingDraft(true)")))) {
       lines.push("The form must protect an in-flight save and preserve typing after the submit. Review the guard and conditional reset together. Keep the delayed-save check.")
     } else if (focus === "console" && plannedForm(input)?.conflict) {

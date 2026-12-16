@@ -3041,6 +3041,26 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     try same((try read(newTask)).text, addTask.replace("e.target.title.value", 'String(new FormData(e.currentTarget).get("title") ?? "")'))
     try same((try tip(repo, branch))?.parents, [entryBuild.buildState.sha])
+    const taskList = "apps/app/src/TaskList.tsx"
+    const modulePath = 'import { NewTask } from "./NewTask"'
+    const listingCode = modulePath + '\nexport default NewTask\n'
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Use the existing form.", files: [{ path: taskList, content: listingCode }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Make the form available in the task list." }, ids.make("IdemKey")), "Link the form")
+    try cells.deliverAll()
+    const linked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the task list")
+    const linkKey = linked.buildState.runKey as InstanceKey
+    const moduleIssue = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: linkKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([taskList]), code: "TS2835", line: 1, column: modulePath.indexOf('"') + 1 },
+    }, 55)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Resolve the task component.", edits: [1] } })
+    try runtime.command({ kind: "signal", signal: { ...moduleIssue, cause: { cell: from, area: "checks", key: linkKey, seq: 55 } } })
+    try cells.deliverAll()
+    try same((try read(taskList)).text, listingCode.replace("./NewTask", "./NewTask.tsx"))
+    try same((try read(newTask)).text, addTask.replace("e.target.title.value", 'String(new FormData(e.currentTarget).get("title") ?? "")'))
+    try same((try tip(repo, branch))?.parents, [linked.buildState.sha])
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'
