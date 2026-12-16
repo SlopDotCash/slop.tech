@@ -491,6 +491,16 @@ last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
 
+While writing the first server app, parse the new JavaScript Worker
+and the new browser check before staging their first batches. Never
+execute the source to do this. On a syntax error discard that batch
+and give the agent the module, line, column and nearby source as data.
+Keep prior batches, including the approved outcomes, and request the
+complete corrected batch once. Never apply this retry to a committed
+file, a staged edit or a previous retry without progress. Leave the
+compiler and application checks authoritative, including when this
+early parser does not recognize the syntax.
+
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
 needs work. Include the Worker and its checks as well as the browser.
@@ -931,6 +941,18 @@ pure def lawReturnedColumnsStayOnOneWrite(matches: int, columns: int, distinctNa
   (mayReturnColumns(matches, columns, distinctNames) implies
     (matches == 1 and distinctNames == columns and 1 <= columns and columns <= 32)) and
   mayReturnColumns(1, 1, 1) and mayReturnColumns(1, 32, 32)
+
+pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  not(staged) and not(retrying) and
+    ((part == AppBackend and path == "server/index.mjs") or
+      (part == AppJourney and path == "server/check.mjs"))
+
+pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  (inspectNewModule(part, path, staged, retrying) implies
+    (not(staged) and not(retrying) and (part == AppBackend or part == AppJourney))) and
+  inspectNewModule(AppBackend, "server/index.mjs", false, false) and
+  inspectNewModule(AppJourney, "server/check.mjs", false, false) and
+  not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6

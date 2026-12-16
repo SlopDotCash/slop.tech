@@ -1444,6 +1444,11 @@ export default function App() {
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: {
+        sourceCode: 'export default { async fetch(request) { const body = await request.json(); const { body } = body } }',
+        initialSql: "CREATE TABLE discarded (id INTEGER PRIMARY KEY);",
+        files: [{ path: "server/old-worker.mjs", content: "export const stale = true" }],
+      } },
+      { kind: "tool_use", name: "write", input: {
         sourceCode: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
         initialSql: migration,
         files: [
@@ -1507,6 +1512,10 @@ export default function App() {
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
       corrections[5]?.prompt.includes("@plants/unavailable/database") && corrections[5]?.prompt.includes(handler.path),
       "resolve missing test and service packages before review while accepting built-in Node modules")
+    const syntax = calls.messages.filter(({ prompt }) => prompt.includes("JavaScript parser rejected"))
+    try check(syntax.length === 1 && syntax[0]?.prompt.includes("Duplicate declaration in server/index.mjs at line 1, column") &&
+      syntax[0]?.prompt.includes("write.sourceCode") && !calls.messages.some(({ prompt }) => prompt.includes("server/old-worker.mjs") ||
+      prompt.includes("CREATE TABLE discarded")), "discard a malformed first Worker and its sibling files before staging")
     try check(calls.messages.some(({ prompt }) => prompt.includes("That whole batch was discarded")) &&
       !calls.messages.some(({ prompt }) => prompt.includes("server/discarded.mjs")), "a path cannot replace source or stage sibling files")
     try check(calls.messages.filter(({ prompt }) => prompt.includes("repeated a browser wait")).length === 1 &&
