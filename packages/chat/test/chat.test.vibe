@@ -2279,6 +2279,8 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       try scriptReplies(garden.endpoints.llm,
         owner ? requests("claimEntry", "completeByAuthor", false) : requests("createEntry", "listEntries"),
         requests("claimEntry", owner ? "completeByAuthor" : "completeByAssignee"),
+        { kind: "tool_use", name: "workflow", input: { ...words, title: "Requests", claimButton: "Volunteer", completeButton: "Finish",
+          markButton: owner ? "Mark as done" : "reply" } },
         { kind: "tool_use", name: "workflow", input: { ...words, title: "Requests", claimButton: "Volunteer", completeButton: "Mark done" } },
         submitReview,
       )
@@ -2326,6 +2328,9 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { ...ideaPlan, sections: [{ heading: "Ideas",
         stories: [{ title: "Membership", services: ["membership"], requirements: "Signing out erases contributions." }, ...choicesOnly.slice(1)] }] } },
+      { kind: "tool_use", name: "plan", input: { ...ideaPlan, sections: [{ heading: "Ideas", stories: [
+        ...choicesOnly, { title: "Discuss", services: ["addReply", "removeMark"] },
+      ] }] } },
       { kind: "tool_use", name: "plan", input: ideaPlan },
       { kind: "tool_use", name: "coverage", input: { covered: ["On the train"], links: [], apiChecks: [] } },
       { kind: "tool_use", name: "workflow", input: pollWords }, submitReview,

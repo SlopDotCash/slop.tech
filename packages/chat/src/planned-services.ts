@@ -32,7 +32,12 @@ const publicActions = ["membership", "listEntries", "createEntry", "addReply", "
 const entryNames = [...publicActions, "claimEntry", "completeByAuthor", "completeByAssignee"] as const
 const names = [...new Set([...fileNames, ...entryNames, "joinAndResume" as const])]
 type Interaction = "addReply" | "setMark" | "removeMark"
-type Board = { readonly required: readonly Interaction[]; readonly claim: boolean; readonly completion: "none" | "author" | "assignee" | "either" }
+type Board = {
+  readonly required: readonly Interaction[]
+  readonly excluded: readonly Interaction[]
+  readonly claim: boolean
+  readonly completion: "none" | "author" | "assignee" | "either"
+}
 export type ServiceVocabulary = "files" | Board
 
 const description = "Use only the relevant standard service actions. The platform supplies their checks."
@@ -40,8 +45,9 @@ export const FileServices = Schema.Array(Schema.Literals(fileNames)).check(Schem
 export const EntryServices = Schema.Array(Schema.Literals(entryNames)).check(Schema.isMinLength(1), Schema.isMaxLength(entryNames.length)).annotate({ description })
 export const Services = Schema.Array(Schema.Literals(names)).check(Schema.isMaxLength(entryNames.length))
 
-function boardActions({ claim, completion }: Board) {
+function boardActions({ claim, completion, excluded }: Board) {
   return entryNames.filter(key => {
+    if (excluded.some(item => item === key)) return false
     if (key === "claimEntry") return claim
     if (key === "completeByAuthor") return completion === "author" || completion === "either"
     if (key === "completeByAssignee") return completion === "assignee" || completion === "either"
@@ -105,8 +111,13 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     /\b(members?|join|display names?|sign(?:ed)? (?:in|out))\b/i.test(brief),
     /\b(repl(?:y|ies)|comments?|votes?|upvotes?|likes|liked|unlike|stars|favorites|favourites|bookmarks)\b/i.test(brief),
     /\b(passwords?|passkeys?|private (?:chat|messages?|conversation)|direct messages?|oauth|single sign[- ]on)\b/i.test(brief))) {
-    const clauses = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b/i)
-      .map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+[^,]*/gi, ""))
+    const lines = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b|,\s*(?=(?:let|allow|members?|people|visitors?|users?)\b)/i).map(line => line.trim())
+    const clauses = lines.map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
+    const excluded: Interaction[] = []
+    const omitted = lines.flatMap(line => /^(?:please )?(?:do not|don.t|never) (?:let members|allow members to|allow|include) (.+)$/i.exec(line)?.[1].split(/,| or | and /i) ?? [])
+    if (omitted.some(item => /^\s*(?:repl(?:y|ies)|comments?)\b/i.test(item))) excluded.push("addReply")
+    if (omitted.some(item => /^\s*(?:upvotes?|votes?)\b/i.test(item))) excluded.push("setMark", "removeMark")
+    if (omitted.some(item => /^\s*(?:undo|remove|withdraw|retract) (?:\w+ )?(?:upvotes?|votes?|likes?)\b/i.test(item))) excluded.push("removeMark")
     const required: Interaction[] = []
     if (clauses.some(line => /\b(?:reply|comment)(?! (?:count|total|history))\b/i.test(line))) required.push("addReply")
     const undo = clauses.some(line => /\b(?:(?:undo|remove|withdraw|retract)\b.{0,22}\b(?:upvotes?|votes?|likes?|stars?|favou?rites?|bookmarks?)|unvote|unlike|unstar|unfavou?rite|unbookmark|(?:upvote|vote|like|star|favou?rite|bookmark)\b.{0,18}\bundo)\b/i.test(line))
@@ -116,7 +127,7 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     const finish = claim && clauses.find(line => /\b(?:(?:finish(?:es|ing)?|complet(?:e|es|ing|ion))\b(?! (?:app|application|site|project|website|board)\b)|mark\b.{0,55}\bdone)\b/i.test(line))
     const author = finish && /\b(?:author|owner|creator|poster|requester|who (?:created|posted))\b/i.test(finish)
     const assigned = finish && /\b(?:assignee|claimant|winner|who (?:took|claimed|volunteered))\b/i.test(finish)
-    return { claim, required, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
+    return { claim, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
 }
 

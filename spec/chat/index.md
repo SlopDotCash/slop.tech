@@ -1038,6 +1038,10 @@ volunteers produce one winner, and that a visitor, the wrong member
 or a stale request cannot finish it. Verify the state, owner and
 assignee after reload. Replies, votes and personal selections must
 survive both transitions. An entry without a workflow needs no badge.
+Keep the visible actions on one entry distinct. A vote or its undo
+must not say that the entry was taken or finished. Have the agent
+correct ambiguous labels before writing the screen. A negative request
+can exclude several actions at once.
 
 A generated member screen must not submit under a different account
 if another tab changes the session. Read an opaque view tag with the
@@ -1537,6 +1541,15 @@ pure def lawCheckDistinctEntryChanges(claim: bool, finish: bool, otherWrites: in
   entryChangesCovered(true, true, false, false, 2) and
   not(entryChangesCovered(true, true, false, false, 1)) and
   not(entryChangesCovered(false, false, true, false, 0))
+
+pure def entryControlsReady(buttons: int, distinct: int, misleading: bool): bool =
+  buttons > 0 and buttons == distinct and not(misleading)
+
+pure def lawIdentifyEntryControls(buttons: int, distinct: int, misleading: bool): bool =
+  (entryControlsReady(buttons, distinct, misleading) implies
+    (buttons > 0 and buttons == distinct and not(misleading))) and
+  entryControlsReady(4, 4, false) and not(entryControlsReady(4, 3, false)) and
+  not(entryControlsReady(4, 4, true))
 
 pure def coverEntryWrites(wantClaim: bool, wantFinish: bool, claim: bool, finish: bool,
     interactions: int, addressed: int, otherWrites: int): bool =

@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
+import { entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, stageWorkflow } from "../gen/chat.ts"
 import { entryBindings } from "./planned-services.ts"
 import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
@@ -55,8 +55,8 @@ function entryLabels(actions: EntryActions) {
     ...(actions.claim ? { claimButton: label.annotate({ description: "Action to take an open item." }) } : {}),
     ...(actions.completion ? { completeButton: label.annotate({ description: "Action to mark a taken item done." }) } : {}),
     ...(actions.reply ? { replyLabel: label, replyButton: label } : {}),
-    ...(actions.mark ? { markButton: label, countLabel: label.annotate({ description: "Short name for the total, such as Likes or Votes." }) } : {}),
-    ...(actions.remove ? { undoButton: label } : {}),
+    ...(actions.mark ? { markButton: label.annotate({ description: "Personal vote or reaction, such as Vote or Like. Never a status change." }), countLabel: label.annotate({ description: "Short name for the total, such as Likes or Votes." }) } : {}),
+    ...(actions.remove ? { undoButton: label.annotate({ description: "Withdraw my reaction, such as Remove vote or Unlike." }) } : {}),
   }
   return Schema.Struct(fields)
 }
@@ -65,6 +65,10 @@ function entryForm(actions: EntryActions, input: unknown) {
   const words = Option.getOrUndefined(Schema.decodeUnknownOption(entryLabels(actions))(input, strict))
   if (!words) return
   const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, claimButton, completeButton, ...labels } = words
+  const controls = [claimButton, completeButton, labels.replyButton, labels.markButton, labels.undoButton].filter(Boolean)
+    .map(button => button.toLowerCase().replace(/\s+/g, " "))
+  const misleading = [labels.markButton, labels.undoButton].some(button => button && /\b(?:done|finish|complete|take|claim|volunteer|assign)\b/i.test(button))
+  if (!entryControlsReady(controls.length, new Set(controls).size, misleading)) return
   const transitions: (typeof Transition.Type)[] = []
   if (actions.claim) transitions.push({ route: actions.claim, button: claimButton, actor: "claim", from: "Open", to: "Taken" })
   if (actions.completion) transitions.push({
@@ -127,7 +131,7 @@ function fileForm(batch: SessionBatch, input: unknown) {
 
 /** @throws {never} */
 export function specializedGuide(batch: SessionBatch) {
-  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Choose only concise, natural labels for the requested controls. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
+  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
   const file = fileBindings(batch)
   if (!file) return ""
   if (directoryActions(batch)) return "Use workflow to implement this member directory and personal file in full. The approved methods, database, sign-in, storage and checks are already bound. Return only visible titles and short button labels in plain language. Do not put code or URLs in the labels. Use write only for different requirements.\n"
@@ -276,7 +280,7 @@ export function workflowFiles(batch: SessionBatch, input: unknown) {
   const entries = linkedActions(batch)
   const form = entries ? entryForm(entries, input) : fileBindings(batch) ? fileForm(batch, input)
     : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
-  if (!form && entries) return "Provide short visible labels for every requested field and button. Omit routes and code."
+  if (!form && entries) return "Provide short, distinct labels for each action. Use markButton for a reaction like Vote, undoButton for Remove vote and completeButton only for finishing work. Include only the requested labels. Omit routes and code."
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
   const plan = compile(batch, form)
   if (typeof plan === "string") return plan

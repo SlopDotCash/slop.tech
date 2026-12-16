@@ -632,6 +632,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   work each need a separate check. A successful post or list cannot
   stand in for either change. Race two volunteers and verify who can
   finish the work. Keep replies and votes through those changes.
+  Use distinct labels for each action on an entry. Voting never takes
+  or finishes the work. Respect an explicit list of actions to omit.
   Before showing the plan, check separately for each requested reply,
   vote and undo. Let the agent repair a missing operation automatically.
   When people reply or vote, keep each reply with its entry. Show the
