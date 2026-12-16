@@ -62,7 +62,7 @@ type Route = { method: string, path: string }
 type Form = Record<string, string>
 ${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
 type Change = Route & { from: string, actor: string, button: string }
-type Collection = { title: string, fields: { key: string, label: string }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
+type Collection = { title: string, initial: string, fields: { key: string, label: string }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
 const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : linked ? ", links: Actions" : ""} } = raw
 

@@ -1046,7 +1046,9 @@ a message the person can see even without the original row.
 Keep the visible actions on one entry distinct. A vote or its undo
 must not say that the entry was taken or finished. Have the agent
 correct ambiguous labels before writing the screen. A negative request
-can exclude several actions at once.
+can exclude several actions at once. Compile the generated screens in
+the same story tests as their services, including the initial state,
+actions with and without replies or votes, and any file controls.
 
 A generated member screen must not submit under a different account
 if another tab changes the session. Read an opaque view tag with the
