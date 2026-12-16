@@ -112,7 +112,7 @@ const walker = (page, errors) => {
 };
 
 const JOURNEYS = [
-  ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, reach, dialog, demo, expect, open, nav, exportActivity }) => {
+  ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, fill, reach, dialog, demo, expect, open, nav, exportActivity }) => {
     at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude --url https://slop.tech --open", "HBRK-4471");
     at("copy the command"); await press("Copy command"); await toast("Copied");
     at("the page says what the terminal prints"); await see("Your terminal shows a link and a code");
@@ -122,6 +122,11 @@ const JOURNEYS = [
     at("open the project"); await open("connect"); await press("Open Yoga Studio"); await route("chat"); await see("Yoga Studio", "First story", "Open preview"); await expect('.chat-msgs a[target="_blank"][href*="yoga-studio.preview.slop.tech"]', "the first message does not link the preview");
     at("import a repository from GitHub"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog()); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await toast("GitHub connected on tidewater"); await tap('.dialog [data-act="np-import"][data-repo="slip-waitlist"]'); await route("chat"); await see("Slip waitlist", "Imported github.com/tidewater/slip-waitlist, 142 files", "Checking");
     at("its checks run as on any push"); await expect('.chat-msgs [data-tick^="run-secs-"]', "the import's checks are not running");
+    at("send an optional request with another import"); await reach('.rail [data-act="new-project"]'); await press("Import from GitHub", dialog());
+    const goal = "Show daily totals to the dock manager";
+    await fill("#np-import-goal", goal); await tap('.dialog [data-act="np-import"][data-repo="fuel-dock-log"]'); await route("chat");
+    await see(goal, "Your first plan is ready.", "Imported github.com/tidewater/fuel-dock-log, 64 files");
+    await expect('.chat-msgs [data-tick^="run-secs-"]', "starting the plan lost the import check");
     at("distinguish the agent's first message from a browser import in Activity");
     await nav("team"); await press("Activity");
     const rows = await exportActivity();
@@ -130,6 +135,9 @@ const JOURNEYS = [
         !["projects_create", "chat_startThread"].every((kind) => first.some((r) => r.event_kind === kind))) throw new Error("Activity lost the two distinct agent actions");
     const imported = rows.filter((r) => r.project_id === "slip-waitlist");
     if (imported.length !== 1 || imported[0].event_kind !== "projects_create" || imported[0].channel !== "web") throw new Error("a browser import acquired a chat or the wrong channel");
+    const planned = rows.filter((r) => r.project_id === "fuel-dock-log");
+    if (planned.length !== 2 || planned.some((r) => r.channel !== "web") ||
+        !["projects_create", "chat_startThread"].every((kind) => planned.some((r) => r.event_kind === kind))) throw new Error("lost the request that came with the import");
     const historical = rows.find((r) => r.summary.includes("Import NOAA tide tables"));
     if (!historical || "channel" in historical) throw new Error("assigned a channel to a historical deployment");
     await see("Channel unavailable");

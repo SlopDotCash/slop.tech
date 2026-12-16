@@ -1078,14 +1078,21 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           const threadId = `thr_${projectId.slice(4)}`
           projects = [{ id: projectId, name, running: 1, waiting: 0 }, ...projects]
           scenes[`project:${orgId}/${projectId}/hosting/`] = { pushed: 0, production: 0, paused: false, stopped: false }
-          scenes[`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`] = {
-            autoMerge: false,
-            goal: { id: "g-new", title: typeof body.prompt === "string" ? body.prompt : name, done: 0, total: 2, running: true },
-            threads: [
-              { id: threadId, title: "Booking deposits", state: "review", previewUrl: `t10.${projectId}.slop.example`, messages: [] },
-              { id: "t11", title: "Waiver form", state: "review", previewUrl: `t11.${projectId}.slop.example`, messages: [] },
-            ],
+          if (origin === "Imported") {
+            const watch = `project:${orgId}/${projectId}/projects/${projectId}`
+            scenes[watch] = { phase: "Provisioning", name, provisioned: 0, mirrored: false, running: 0, waiting: 0 }
+            rowsBySub.set(watch, [{ kind: "project_meta", importRepo: body.importRepo }])
           }
+          scenes[`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`] = origin === "Imported"
+            ? { threads: [{ id: threadId, title: name, state: "unstarted", messages: [] }] }
+            : {
+                autoMerge: false,
+                goal: { id: "g-new", title: typeof body.prompt === "string" ? body.prompt : name, done: 0, total: 2, running: true },
+                threads: [
+                  { id: threadId, title: "Booking deposits", state: "review", previewUrl: `t10.${projectId}.slop.example`, messages: [] },
+                  { id: "t11", title: "Waiver form", state: "review", previewUrl: `t11.${projectId}.slop.example`, messages: [] },
+                ],
+              }
         }
         if (tool === "projects_remove" || tool === "projects_rename" || tool === "projects_restore") {
           const refuse = () => writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
@@ -2543,6 +2550,65 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await clickButton("Start project")
   await verifyLaunch(returning, org, pinnedPrompt)
   await returning.close()
+
+  for (const goal of ["", "Let members reply to a post. Keep visitors read-only."]) {
+    const imported = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false })
+    await imported.shows("Harbor Booking")
+    await clickButton("Import from GitHub")
+    const github = await waitForUi(() => document.querySelector<HTMLInputElement>("#project-repo") ?? assert.fail("no repository field"))
+    setInput(github, "feedforagents/feed.git")
+    const change = document.querySelector<HTMLTextAreaElement>("#project-prompt") ?? assert.fail("no import request")
+    setInput(change, goal ? "  " + goal + "  " : "   ")
+    await clickButton(goal ? "Import and plan" : "Import project")
+    const createImport = await waitForUi(() => imported.srv.toolCalls.find((call) => call.tool === "projects_create") ?? assert.fail("missing import"))
+    const project = ids.parse("ProjectId", createImport.input.project) ?? assert.fail("invalid import id")
+    const repo = "https://github.com/feedforagents/feed"
+    await imported.lands(`/${org}/${project}/${goal ? "chat" : "build"}`)
+    const { origin, name, importRepo, prompt } = createImport.input
+    assert.deepStrictEqual([origin, name, importRepo, prompt], ["Imported", "feed", repo, undefined])
+    const starts = imported.srv.toolCalls.filter((call) => call.tool === "chat_startThread")
+    const thread = `thr_${project.slice(4)}`
+    assert.deepStrictEqual(starts.map(({ input }) => [input.project, input.thread, input.mode, input.prompt, input.message]),
+      goal ? [[project, thread, "plan", goal, goal]] : [])
+    const watch = `project:${org}/${project}/projects/${project}`
+    const state = { phase: "Provisioning", name: "feed", provisioned: 0, mirrored: false, running: 0, waiting: 0 }
+    const meta = { kind: "project_meta", importRepo: repo }
+    act(() => {
+      imported.srv.publish(watch, state, [{ ...meta, importError: "Copy delayed.", retryAt: Date.UTC(2030, 1, 1, 12) }])
+      imported.srv.publish(`thread:${org}/${project}/${thread}/chat/${thread}`, { threads: [{
+        id: thread, title: "feed", mode: "plan", agents: goal ? 1 : 0, state: goal ? "working" : "unstarted",
+        messages: goal ? [{ id: "first", from: "user", text: goal }] : [],
+      }] })
+    })
+    await imported.shows("Importing feedforagents/feed")
+    await imported.shows("Copy delayed. Next attempt")
+    if (goal) await imported.shows(goal)
+    assert.notInclude(imported.text(), "Drafting your plan")
+    const copied = { ...meta, importRevision: { ref: "refs/heads/main", sha: "3".repeat(40) } }
+    act(() => imported.srv.publish(watch, { ...state, provisioned: 1 }, [copied]))
+    await imported.shows("Setting up · 1 of 4")
+    assert.notInclude(imported.text(), "Copy delayed.")
+    act(() => imported.srv.publish(watch, { ...state, phase: "Active", provisioned: 4 }, [copied]))
+    await imported.shows(goal ? "Drafting your plan" : "Checking imported revision")
+    assert.notInclude(imported.text(), goal ? "Import verified" : "Drafting your plan")
+    if (goal) {
+      const sourceCheck = `project:${org}/${project}/checks/refs/heads/main:${copied.importRevision.sha}:latest`
+      const detail = { kind: "checks_detail", sha: copied.importRevision.sha, runKey: `refs/heads/main:${copied.importRevision.sha}`,
+        stages: [{ name: "Types", status: "fail", log: "An existing type error needs attention." }] }
+      act(() => {
+        imported.srv.publish(sourceCheck, { trigger: "Merge", position: 5, result: "Failed" }, [detail])
+        navigate(`/${org}/${project}/build`)
+      })
+      await imported.shows("Original version failed checks")
+      await imported.shows("An existing type error needs attention.")
+      assert.notInclude(imported.text(), "Build needs attention")
+      act(() => imported.srv.publish(sourceCheck, { trigger: "Merge", position: 5, result: "Failed" }, [{ ...detail, sha: "4".repeat(40) }]))
+      await imported.shows("Waiting for the original checks")
+      assert.notInclude(imported.text(), "An existing type error needs attention.")
+      assert.notInclude(imported.text(), "Review release")
+    }
+    await imported.close()
+  }
 
   const failing = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
   await failing.shows("Harbor Booking")

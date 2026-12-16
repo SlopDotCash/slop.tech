@@ -237,6 +237,20 @@ original membership. If that membership ended, rejoining cannot authorize
 the old check. Keep the membership reference private. The project remembers
 whether it was made from a prompt, and its PRD holds nothing yet.
 
+An import can include one optional request for Chat. Without it, open
+Build to follow the copy and its checks. Do not start a model turn.
+With a request, open Chat and show the first message while the copy runs.
+Keep the request on that thread. Do not put it in the project metadata
+or replace the repository's requirements. Wait for setup before using the
+copied files to draft the plan. Keep the import check separate from the
+first change. A passed import cannot verify that change, or the reverse.
+Show an import problem and the next retry in both Chat and Build.
+Treat a repository mentioned in an ordinary brief as a reference unless
+the builder explicitly chose to import it. Only a repository import
+replaces thread progress with the steps for copying and setting up
+that repository. Keep the current build steps available when starting
+from an ordinary prompt.
+
 ```quint
 pure def canCreate(p: Project, origin: Origin, by: Actor): bool = builds(by) and p.phase == Absent
 pure def create(p: Project, origin: Origin, by: Actor): Project =
@@ -318,6 +332,18 @@ pure def startWork(p: Project, by: Actor): Project =
   val writesPrd = p.fromPrompt and p.prdStories == 0
   { ...p, running: p.running + 1, prdHoldsPrompt: p.prdHoldsPrompt or writesPrd,
     prdStories: if (writesPrd) 1 else p.prdStories }
+
+pure def lawImportedRequestUsesCopiedSource(by: Actor): bool =
+  val pending = create(initial, Imported, by)
+  val copied = provision(pending)
+  val ready = provision(provision(provision(copied)))
+  val working = startWork(ready, by)
+  canCreate(initial, Imported, by) implies (
+    not(canStartWork(pending, by)) and not(canStartWork(copied, by)) and
+    canStartWork(ready, by) and hasRepository(ready) and whole(ready) and
+    working.running == 1 and not(working.fromPrompt) and
+    not(working.prdHoldsPrompt) and working.prdStories == 0
+  )
 
 pure def canFinishWork(p: Project): bool = p.running > 0
 pure def finishWork(p: Project): Project = { ...p, running: p.running - 1 }
@@ -586,7 +612,12 @@ return to settings without exchanging the code or copying refs twice. A failed
 or concurrent callback cannot replay the OAuth code; retry an authorized copy
 from Code settings. Canceling a pending connection invalidates unfinished OAuth callbacks,
 clears its setup reservation and rotates any reserved gateway epoch,
-without deleting either repository. API and emulator origins come only from trusted provider
+without deleting either repository. Only a builder may cancel a live authorization
+or an unfinished copy in an active project. Check for a pending or claimed OAuth
+request, a selected connection or a setup reservation on the server. A client
+claim is not evidence. With neither a mirror nor pending setup, refuse the
+disconnect. Cancellation alone sends no mirror change.
+API and emulator origins come only from trusted provider
 configuration. Repository renames, deletion and recreation cannot substitute a
 repository under an existing binding.
 
@@ -668,8 +699,16 @@ pure def canChooseRunner(p: Project, by: Actor): bool =
   (by == Owner or by == Admin) and p.phase == Active and p.mirrored
 pure def chooseRunner(p: Project, by: Actor): Project = p
 
+pure def mayCancelSetup(p: Project, by: Actor, pending: bool): bool =
+  builds(by) and p.phase == Active and not(p.mirrored) and pending
+
 pure def canStopMirror(p: Project, by: Actor): bool = builds(by) and p.phase == Active and p.mirrored
 pure def stopMirror(p: Project, by: Actor): Project = { ...p, mirrored: false }
+
+pure def lawMirrorCancellationRequiresPending(p: Project, by: Actor, pending: bool): bool =
+  (mayCancelSetup(p, by, pending) implies (pending and not(canStopMirror(p, by)))) and
+  ((canStopMirror(p, by) or mayCancelSetup(p, by, pending)) iff
+    (builds(by) and p.phase == Active and (p.mirrored or pending)))
 
 pure def reviewSurface(p: Project): Surface = if (p.mirrored) OnGitHub else InVibeCloud
 

@@ -990,9 +990,13 @@ export effect function disconnectGitHub(cell: Project, viewer: Acting, idem: Ide
       if (result.kind !== "reconcile") throw mirrorAccess
     }
   }
-  const reply = try cells.command(cell, { kind: "tool", tool: "projects_stopMirror", acting: viewer, idem, input: cell })
+  const db = try githubConnectionStore()
+  const pending = connection?.status === "selected" || (connection?.status !== "active" && Boolean(try Effect.tryPromise({
+    try: () => db.prepare("SELECT 1 FROM github_oauth WHERE org = ? AND project = ? AND status IN ('pending', 'claimed') AND expires > ? LIMIT 1").bind(cell.org, cell.project, Date.now()).first(),
+    catch: () => unavailable,
+  })))
+  const reply = try cells.command(cell, { kind: "tool", tool: "projects_stopMirror", acting: viewer, idem, input: { org: cell.org, project: cell.project, pending } })
   if (reply.kind === "done") {
-    const db = try githubConnectionStore()
     try Effect.tryPromise({ try: () => db.batch([
       db.prepare("UPDATE github_connections SET status = 'disconnected', epoch = ? WHERE org = ? AND project = ? AND (epoch = ? OR (status = 'selected' AND epoch IN (SELECT id FROM github_oauth WHERE status = 'claimed')))").bind(ids.make("IdemKey"), cell.org, cell.project, connection?.epoch ?? null),
       db.prepare("UPDATE github_oauth SET status = 'failed' WHERE org = ? AND project = ? AND status IN ('pending', 'claimed')").bind(cell.org, cell.project),
