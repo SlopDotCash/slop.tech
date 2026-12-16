@@ -352,7 +352,7 @@ const projectTools = bindTools(
     cloneRepository: ProjectRefInput,
     startMirror: StartMirrorInput,
     chooseRunner: ChooseRunnerInput,
-    stopMirror: ProjectRefInput,
+    stopMirror: Schema.Struct({ ...ProjectRefInput.fields, pending: Schema.optional(Schema.Boolean) }),
     exportProject: Schema.Struct({ org: Schema.String, project: Schema.String, selected: Schema.optional(SourceRevisionSchema.fields.sha), scope: Schema.optional(Schema.Literals(["source", "complete"])) }),
     remove: RemoveProjectInput,
     restore: ProjectRefInput,
@@ -481,6 +481,11 @@ const projectTools = bindTools(
         if (current?.phase === "Active" && !current.mirrored) {
           const storage = try Effect.serviceOption(CellStore)
           if (Option.isNone(storage)) throw { kind: "Rejected", event: "stopMirror" } satisfies ToolError
+          const [reservation] = storage.value.rows<{ readonly id: string }>(
+            "select id from row where area = 'projects' and kind = 'mirror_setup' and id = ?", input.project)
+          if (!gen.mayCancelSetup(current, actor, input.pending === true || reservation !== undefined)) {
+            throw { kind: "Rejected", event: "stopMirror" } satisfies ToolError
+          }
           storage.value.run("delete from row where area = 'projects' and kind = 'mirror_setup' and id = ?", input.project)
           return current
         }

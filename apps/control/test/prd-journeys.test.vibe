@@ -5674,8 +5674,10 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try same((try request(callback + "&code=once")).status, 409)
     try same(boundary.observations.oauthExchanges, 1)
     boundary.observations.githubAdmin = true
+    try same((try tool("projects_stopMirror", { pending: true })).status, 409)
     const canceled = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
     try same((try tool("projects_stopMirror")).status, 200)
+    try same((try tool("projects_stopMirror")).status, 409)
     try same((try request("/api/v1/github/callback?code=canceled&state=" + new URL(canceled.href).searchParams.get("state"))).status, 409)
     try same(boundary.observations.oauthExchanges, 1)
     const pending = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))

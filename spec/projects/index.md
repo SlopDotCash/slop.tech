@@ -601,7 +601,12 @@ return to settings without exchanging the code or copying refs twice. A failed
 or concurrent callback cannot replay the OAuth code; retry an authorized copy
 from Code settings. Canceling a pending connection invalidates unfinished OAuth callbacks,
 clears its setup reservation and rotates any reserved gateway epoch,
-without deleting either repository. API and emulator origins come only from trusted provider
+without deleting either repository. Only a builder may cancel a live authorization
+or an unfinished copy in an active project. Check for a pending or claimed OAuth
+request, a selected connection or a setup reservation on the server. A client
+claim is not evidence. With neither a mirror nor pending setup, refuse the
+disconnect. Cancellation alone sends no mirror change.
+API and emulator origins come only from trusted provider
 configuration. Repository renames, deletion and recreation cannot substitute a
 repository under an existing binding.
 
@@ -683,8 +688,16 @@ pure def canChooseRunner(p: Project, by: Actor): bool =
   (by == Owner or by == Admin) and p.phase == Active and p.mirrored
 pure def chooseRunner(p: Project, by: Actor): Project = p
 
+pure def mayCancelSetup(p: Project, by: Actor, pending: bool): bool =
+  builds(by) and p.phase == Active and not(p.mirrored) and pending
+
 pure def canStopMirror(p: Project, by: Actor): bool = builds(by) and p.phase == Active and p.mirrored
 pure def stopMirror(p: Project, by: Actor): Project = { ...p, mirrored: false }
+
+pure def lawMirrorCancellationRequiresPending(p: Project, by: Actor, pending: bool): bool =
+  (mayCancelSetup(p, by, pending) implies (pending and not(canStopMirror(p, by)))) and
+  ((canStopMirror(p, by) or mayCancelSetup(p, by, pending)) iff
+    (builds(by) and p.phase == Active and (p.mirrored or pending)))
 
 pure def reviewSurface(p: Project): Surface = if (p.mirrored) OnGitHub else InVibeCloud
 
