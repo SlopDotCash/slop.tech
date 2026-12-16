@@ -620,8 +620,11 @@ last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
 
-While writing the first server app, parse the new JavaScript Worker
-and the new browser check before staging their first batches. Never
+While writing the first server app, parse the new JavaScript Worker,
+React entry screen and browser check before staging their first batches.
+Parse the React screen as TypeScript with JSX. Show nearby lines around
+the parser's first error so the agent can trace opening and closing
+tags, expressions and list renderers. Keep the server and schema. Never
 execute the source to do this. On a syntax error discard that batch
 and give the agent the module, line, column and nearby source as data.
 Keep prior batches, including the approved outcomes, and request the
@@ -1523,6 +1526,16 @@ pure def lawCheckFreshJavaScriptOnce(part: ApplicationPart, path: str, staged: b
   inspectNewModule(AppBackend, "server/index.mjs", false, false) and
   inspectNewModule(AppJourney, "server/check.mjs", false, false) and
   not(inspectNewModule(AppJourney, "server/index.mjs", false, false))
+
+pure def inspectNewScreen(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  part == AppInterface and path == "src/App.tsx" and not(staged) and not(retrying)
+
+pure def lawCheckFreshScreenOnce(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
+  (inspectNewScreen(part, path, staged, retrying) implies
+    (part == AppInterface and path == "src/App.tsx" and not(staged) and not(retrying))) and
+  inspectNewScreen(AppInterface, "src/App.tsx", false, false) and
+  not(inspectNewScreen(AppInterface, "src/App.tsx", false, true)) and
+  not(inspectNewScreen(AppInterface, "src/App.tsx", true, false))
 
 pure def quoteNewSelectors(firstEntry: bool, broken: bool, found: int, confirmed: int): bool =
   firstEntry and broken and found > 0 and found == confirmed

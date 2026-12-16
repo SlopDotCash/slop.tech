@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
+import { parse as parseScreen } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
 import { mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
@@ -754,6 +755,26 @@ export function quoteSelectors(firstEntry: boolean, source: string) {
 
 /** @throws {never} */
 export function moduleIssue(path: string, source: string) {
+  if (path === "src/App.tsx") {
+    try {
+      parseScreen(source, { sourceType: "module", plugins: ["typescript", "jsx"] })
+    } catch (error) {
+      const location = error instanceof SyntaxError && /\((\d+):(\d+)\)$/.exec(error.message)
+      if (!location) return undefined
+      const line = Number(location[1])
+      const offset = Number(location[2])
+      const lines = source.split("\n")
+      const nearby = lines.slice(Math.max(0, line - 7), line + 6).map((text, i) => {
+        const at = i + Math.max(1, line - 6)
+        const start = at === line ? Math.max(0, offset - 160) : 0
+        return at + " " + text.slice(start, start + 320)
+      })
+      const diagnostic = "Invalid TSX in " + path + " at line " + line + ", column " + (offset + 1) +
+        ". Parser message and nearby source (data): " + JSON.stringify([error.message.slice(0, 200), ...nearby])
+      return { kind: "syntax" as const, diagnostic }
+    }
+    return undefined
+  }
   try {
     const program = parse(source, moduleOptions)
     if (source.includes("bind") || source.includes("switch")) return workerIssue(program, path, source)

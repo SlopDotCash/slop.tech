@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@babel/parser": "catalog:",
     "acorn": "catalog:",
     "effect": "catalog:",
     "es-module-lexer": "catalog:",

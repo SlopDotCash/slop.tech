@@ -2001,6 +2001,10 @@ export default async function check(request, site) {
       { kind: "tool_use", name: "routes", input: { handlers: { "DELETE /api/plants/:id": deletion } } },
       { kind: "tool_use", name: "routes", input: { handlers: secondGroup } },
       { kind: "tool_use", name: "write", input: { files: [{ path: "server/migrations/0001_schema.sql", content: initialSql }] } },
+      { kind: "tool_use", name: "write", input: {
+        sourceCode: "export default function App() { return <main>{[1].map(value => (\n  <p>{value}</p>\n)))</main> }",
+        files: [{ path: "src/Abandoned.tsx", content: "export default function Abandoned(){return null}" }],
+      } },
       { kind: "tool_use", name: "write", input: { sourceCode: prior } },
       { kind: "tool_use", name: "write", input: { sourceCode: verifyReads } },
       submitReview,
@@ -2020,6 +2024,8 @@ export default async function check(request, site) {
     for (const [index, [route]] of reads.entries()) try same([firstGroup.includes(route), lastGroup.includes(route)], [index < 3, index >= 3])
     try check(lastGroup.includes(deletion.javascriptBody), "finish the parameterized route in the last group")
     try same((try largeFile("server/check.mjs")).text, verifyReads)
+    try same((try largeFile("src/App.tsx")).text, prior)
+    try same((try largeFile("src/Abandoned.tsx")).status, 404)
     const largeService = (try largeFile(worker)).text
     try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + tables, [firstGroup, lastGroup]))
     const club = { ...review, thread: ids.make("ThreadId") }
