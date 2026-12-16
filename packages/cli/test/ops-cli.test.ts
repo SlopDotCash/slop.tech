@@ -283,6 +283,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "propagating" | "none" = "links";
     const stale = new Set<string>();
+    const changed = new Set<string>();
     const revision = "ab".repeat(20);
     const shell = '<html><head><script type="module" src="/assets/studio.js"></script><link rel="modulepreload" href="/assets/ui.js"><link rel="stylesheet" href="/assets/theme.css"></head><body><div id="root"></div>';
     const files = new Map([
@@ -297,6 +298,10 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       if (path.startsWith("/assets/")) {
         const body = files.get(path);
         if (stale.delete(path)) return res.writeHead(503).end();
+        if (changed.delete(path)) {
+          if (path.endsWith(".css")) return res.writeHead(200, { "content-type": "text/html" }).end(body);
+          return res.writeHead(200, { "content-type": "text/javascript" }).end(body?.replace("example", "earlier"));
+        }
         const status = broken.get(path);
         if (status === 302) return res.writeHead(status, { location: "/" }).end();
         if (status === 200) return res.writeHead(status, { "content-type": "text/html" }).end(shell + "</body></html>");
@@ -306,6 +311,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       const pack = downloads.get(path);
       if (pack) {
         if (stale.delete(path)) return res.writeHead(503).end();
+        if (changed.delete(path)) return res.writeHead(200).end(pack.subarray(1));
         const status = broken.get(path);
         if (status === 302) return res.writeHead(status, { location: "/" }).end();
         if (status === 200) return res.writeHead(status, { "content-type": "text/html" }).end(shell + "</body></html>");
@@ -457,7 +463,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       }
       broken.clear();
       files.set("/assets/Guest.js", "export default 'changed'");
-      expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/", status: 200, error: "Invalid download at /assets/Guest.js" }]);
+      expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/", status: 200, attempts: 2, error: "Invalid download at /assets/Guest.js" }]);
       files.set("/assets/Guest.js", "export default 'example'");
       const preview = "/guest/operator/prototype.pack";
       const good = fs.readFileSync(path.join(dist, preview));
@@ -479,6 +485,16 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       const recovered = Schema.decodeUnknownSync(success)((await checkBuild()).json);
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/examples/operator")).toMatchObject({ attempts: 2, ok: true });
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/")).toMatchObject({ attempts: 2, ok: true });
+      const requests = server.calls.length;
+      const mismatch = ["/assets/Guest.js", "/assets/theme.css", preview];
+      for (const file of mismatch) changed.add(file);
+      const propagatedFiles = Schema.decodeUnknownSync(success)((await checkBuild()).json);
+      expect(propagatedFiles.data.receipt.probes.filter(item => item.attempts === 2).map(item => item.url).sort()).toEqual([
+        server.url + "/", server.url + "/examples/operator",
+      ]);
+      const fetched = server.calls.slice(requests);
+      for (const path of mismatch) expect(fetched.filter(call => call.path === path)).toHaveLength(2);
+      expect(fetched.filter(call => call.path === "/assets/studio.js")).toHaveLength(1);
       fs.unlinkSync(path.join(dist, "assets/studio.js"));
       const missingScript = await checkBuild();
       expect(missingScript.code).toBe(1);

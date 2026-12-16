@@ -48,7 +48,11 @@ stylesheets that start Studio at the same origin. Without a build,
 require a nonempty response of the correct type. With a build,
 compare the size and digest of every built script
 and stylesheet, including the on-demand sign-in and example viewers.
-A missing file, redirect or substituted page fails the check. Report
+A missing file or redirect fails the check. With a build, if a download
+returns HTTP 200 but its bytes or required content type do not match,
+recheck that URL once after a short delay. Keep the original expected
+bytes and type. A second mismatch, including a substituted page, fails
+the release. Count the retry in the receipt. Report
 a failing Studio asset on the homepage and a failing example download
 on its own example link.
 
