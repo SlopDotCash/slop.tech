@@ -678,8 +678,12 @@ GitHub runs neither restore nor populate Slop's stage cache.
 
 A large application with at least 160 specification documents and a
 reviewed vendored 0.3.8 runner may divide simulation work into eight
-groups on GitHub. Determine the size from committed paths on the
-requested revision. Only the verified tool may produce and restore its
+groups on GitHub. Start the six-hour clock before the sizing checkout.
+Determine the size from committed paths on the requested revision.
+If that optional checkout or size probe is unavailable, run the full
+verifier without groups. A checkout of a different revision stops the
+run. The final verifier always checks its own checkout independently.
+Only the verified tool may produce and restore its
 own simulation receipts. Keep them inside one workflow attempt and
 bind each group to the same revision. Ignore an incomplete group, a
 different attempt, a changed file or an unexpected kind of receipt.
@@ -689,7 +693,12 @@ can emit a success or failure report. Its failure fails the run.
 The final job still runs the full frozen verification, browser checks
 and package step. A group alone can never approve a build, replace a
 failed check or produce the result artifact. Smaller revisions run
-the same verification without group work. Keep the existing deadline.
+the same verification without group work. Give the final verifier only
+the whole minutes left in that budget. When none remain or the verifier
+runs out of time before writing a result, the final job may report the
+deadline for the checked revision. Preserve an existing result. Accept
+a deadline receipt only for a failed run with no stage times, diagnostics
+or build payload. Missing evidence alone never establishes a timeout.
 If the installed workflow differs, stop before dispatch. Show where to
 get the current file and how to commit it on main. Verify the contents
 again on the next run. Never replace a customized workflow.

@@ -1529,9 +1529,9 @@ function verifySimulationGroups(project: string, workflow: string) {
   const start = workflow.indexOf("node <<'SLOP_SCOPE'");
   const scope = workflow.slice(workflow.indexOf("\n", start), workflow.indexOf("\n          SLOP_SCOPE", start));
   const output = path.join(project, "groups");
-  const groups = (revision: string) => {
+  const groups = (revision: string, env: NodeJS.ProcessEnv = {}) => {
     fs.writeFileSync(output, "");
-    run(scope, { SLOP_SHA: revision, GITHUB_OUTPUT: output });
+    run(scope, { ...env, SLOP_SHA: revision, GITHUB_OUTPUT: output });
     return fs.readFileSync(output, "utf8").trim();
   };
   const commit = () => {
@@ -1550,6 +1550,30 @@ function verifySimulationGroups(project: string, workflow: string) {
   expect(groups(small)).toBe("groups=0");
   const sha = commit();
   expect(() => groups(small)).toThrow(/Wrong revision/);
+  const empty = path.join(project, "empty-objects");
+  fs.mkdirSync(empty);
+  const unavailable = { GIT_OBJECT_DIRECTORY: empty, GIT_ALTERNATE_OBJECT_DIRECTORIES: "" };
+  expect(groups(sha, unavailable)).toBe("groups=0");
+  expect(() => groups(small, unavailable)).toThrow(/Wrong revision/);
+
+  const marker = workflow.indexOf("node <<'SLOP_DEADLINE'");
+  const report = workflow.slice(workflow.indexOf("\n", marker), workflow.indexOf("\n          SLOP_DEADLINE", marker));
+  const result = path.join(project, "result.bin");
+  const deadline = (revision: string, end: string) => run(report, {
+    SLOP_REQUEST: "request", SLOP_BRANCH: "main", SLOP_SHA: revision, SLOP_DEADLINE: end, RUNNER_TEMP: project,
+  });
+  deadline(sha, "");
+  deadline(sha, "9999999999");
+  expect(() => deadline(small, "1")).toThrow(/Wrong revision/);
+  expect(fs.existsSync(result)).toBe(false);
+  deadline(sha, "1");
+  expect(parseMaybeJson(fs.readFileSync(result, "utf8"))).toEqual({
+    request: "request", branch: "main", sha, seconds: [], setupFailure: "deadline",
+  });
+  fs.writeFileSync(result, "original");
+  deadline(sha, "1");
+  expect(fs.readFileSync(result, "utf8")).toBe("original");
+
   fs.writeFileSync(version, "other\n");
   expect(groups(sha)).toBe("groups=8");
   expect(groups(commit())).toBe("groups=0");
