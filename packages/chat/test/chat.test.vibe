@@ -2915,7 +2915,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       try same(offered.buildState.apiChecks, changes)
       const watching = "Changes appear automatically within a few seconds while this page is open."
       try same([proposed.includes(watching), proposed.includes("when they reload")], [owner, !owner])
-      const approved = (text: string) => sessionRoutes(true, true, changes, undefined, text)?.live
+      const approved = (text: string) => sessionRoutes(true, true, offered.buildState.apiChecks, undefined, text)?.live
       try same(approved(proposed), owner)
       if (owner) {
         try same(approved(proposed.replace(watching, "") + "\n" + watching), false)
