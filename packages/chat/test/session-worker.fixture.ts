@@ -345,18 +345,17 @@ export async function verifyAssignments(entry: string, sessions: string, migrati
     assert.deepEqual(approvals.map(attempt => attempt.status).sort(), [200, 409])
     assert.equal((await send(author, "approve")).status, 409)
     assert.deepEqual(await scores(), [{ name: winner.name, total: 17 }])
-    assert.deepEqual(await jobs(), [{ id: 1, owner: author.name, title: "Reproduce an issue", points: 17,
+    const accepted = { id: 1, owner: author.name, title: "Reproduce an issue", points: 17,
       assignee: winner.name, status: "Accepted", notes: { "1": "Steps recorded" },
       ...(discussion ? { replies: [
         { id: 1, author: other.name, text: "Which release?" }, { id: 2, author: winner.name, text: "Next week" },
-      ] } : {}) }])
+      ] } : {}) }
+    assert.deepEqual(await jobs(), [accepted])
     if (discussion) {
-      const accepted = await jobs()
-      assert.ok(Array.isArray(accepted))
       assert.equal((await client("POST", "jobs", author.token, { title: "Second", points: 7 })).status, 201)
       assert.equal((await client("POST", "jobs/2/replies", author.token, { text: "Review this", entry: 1 })).status, 201)
       assert.deepEqual(await jobs(), [{ id: 2, owner: author.name, assignee: null, status: "Open", notes: {}, title: "Second", points: 7,
-        replies: [{ id: 3, author: author.name, text: "Review this" }] }, ...accepted])
+        replies: [{ id: 3, author: author.name, text: "Review this" }] }, accepted])
       assert.deepEqual(await scores(), [{ name: winner.name, total: 17 }])
     }
   } finally {
