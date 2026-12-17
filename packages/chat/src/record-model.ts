@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, showNoteLabel, useMemberLabel } from "../gen/chat.ts"
+import { connectListDiscussion, actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, showNoteLabel, useMemberLabel } from "../gen/chat.ts"
 import type { SessionBatch } from "./session-routes.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -61,9 +61,13 @@ export function recordBindings(group: SessionBatch) {
     summaries.every(row => row.metric && !row.name.includes(":") && fits(row.name, [200]))
   const removals = lists.filter(row => row.remove).length
   const actions = lists.flatMap(row => row.actions)
-  const changes = removals + summaries.length + actions.length
+  const replies = custom.filter(row => row.reply && lists.some(list =>
+    ["replies", "comments"].some(suffix => row.name === list.create + "/:id/" + suffix)))
+  const reply = connectListDiscussion(lists.length, replies.length, removals,
+    replies.length === 1 && fits(replies[0].name, [201, 400, 401, 404])) ? replies[0].name : undefined
+  const changes = removals + summaries.length + actions.length + Number(!!reply)
   if (modelMemberData(!!group.membership, complete, lists.length, changes + lists.filter(row => row.whole).length, lists.length * 2 + changes, custom.length)) {
-    return { lists, summaries, actions }
+    return { lists, summaries, actions, reply }
   }
 }
 
@@ -73,8 +77,9 @@ export const recordGuide = "Use workflow to implement the full model together. I
 
 /** @throws {never} */
 export function sequenceGuide(model: Bindings) {
-  if (!model.actions.length) return recordGuide
-  return recordGuide + " For each list with changes, submit is the button to create a record (Open issue), initial is the starting status (Open). Each status is one to four words. Give every action its own distinct button label, including create. Use changes to name each button and the new state it produces, in this exact order. Use a short noun phrase for note. Omit instructions and lengths. Name lists for every status they show. Use the units of a total as its label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
+  const guide = recordGuide + (model.reply ? " Public replies on each item are supplied separately. Do not add them as fields or state changes." : "")
+  if (!model.actions.length) return guide
+  return guide + " For each list with changes, submit is the button to create a record (Open issue), initial is the starting status (Open). Each status is one to four words. Give every action its own distinct button label, including create. Use changes to name each button and the new state it produces, in this exact order. Use a short noun phrase for note. Omit instructions and lengths. Name lists for every status they show. Use the units of a total as its label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
     "\n" + JSON.stringify(model.actions.map(item => ({ action: item.route, by: item.actor, noteRequired: item.note })))
 }
 

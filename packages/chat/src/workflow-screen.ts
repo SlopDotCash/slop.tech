@@ -58,11 +58,11 @@ const entryControl = `function Responses({ row, member, locked, save }: {
 
 `
 
-const totals = `type Total = { name: string, total: number }
+const totals = (live: boolean) => `type Total = { name: string, total: number }
 
-async function summary(route: Route, tag: string): Promise<Total[]> {
-  const response = await fetch(route.path, { headers: { "If-Match": tag } })
-  if (!response.ok) throw Error("Could not read totals")
+async function summary(route: Route, tag: string${live ? ", signal?: AbortSignal" : ""}): Promise<Total[]> {
+  const response = await fetch(route.path, { ${live ? 'signal, cache: "no-store", ' : ""}headers: { "If-Match": tag } })
+${live ? "  if (response.status === 412) throw response\n" : ""}  if (!response.ok) throw Error("Could not read totals")
   const rows: unknown = await response.json()
   if (!Array.isArray(rows) || !rows.every(row => row && typeof row.name === "string" && Number.isSafeInteger(row.total))) {
     throw Error("Invalid totals")
@@ -142,7 +142,7 @@ const submitted = `    if (!row.notes || typeof row.notes !== "object" || Array.
     }
 `
 
-const liveReading = (personal: boolean) => `  const [paused, setPaused] = useState(false)
+const liveReading = (personal: boolean, modeled: boolean) => `  const [paused, setPaused] = useState(false)
   const stopReading = useRef<() => void>(() => {})
 
   useEffect(() => {
@@ -166,10 +166,13 @@ const liveReading = (personal: boolean) => `  const [paused, setPaused] = useSta
       current = read
       try {
         const signal = AbortSignal.any([read.signal, AbortSignal.timeout(8000)])
-        const rows = await Promise.all(plan.collections.map(collection => list(collection, tag, signal)))
+${modeled ? `        const [rows, results] = await Promise.all([
+          Promise.all(plan.collections.map(collection => list(collection, tag, signal))),
+          Promise.all(plan.reports.map(report => summary(report.read, tag, signal))),
+        ])` : "        const rows = await Promise.all(plan.collections.map(collection => list(collection, tag, signal)))"}
         if (read.signal.aborted) return
         setItems(previous => JSON.stringify(rows) === JSON.stringify(previous) ? previous : rows)
-        setPaused(false)
+${modeled ? "        setTotals(previous => JSON.stringify(results) === JSON.stringify(previous) ? previous : results)\n" : ""}        setPaused(false)
         delay = 2000
       } catch (reason) {
         if (read.signal.aborted) return
@@ -229,7 +232,7 @@ function Counter({ remaining }: { remaining: number | undefined }) {
   </span>
 }
 
-${modeled ? totals : ""}async function list(collection: Collection, tag: string${live ? ", signal?: AbortSignal" : ""}) {
+${modeled ? totals(live) : ""}async function list(collection: Collection, tag: string${live ? ", signal?: AbortSignal" : ""}) {
   const response = await fetch(collection.list.path, { ${live ? 'signal, cache: "no-store", ' : ""}headers: { "If-Match": tag } })
 ${live ? "  if (response.status === 412) throw response\n" : ""}  if (!response.ok) throw Error("List failed")
   const rows: unknown = await response.json()
@@ -282,7 +285,7 @@ ${personal ? `  const [members, setMembers] = useState<string[]>([])
 ` : ""}
   useSessionCheck(plan.session.path, tag, busy || stale${personal ? " || savingFile" : ""}, reset)
 
-${live ? liveReading(personal) : ""}  function clear() {
+${live ? liveReading(personal, !!modeled) : ""}  function clear() {
 ${live ? "    stopReading.current()\n    setPaused(false)\n" : ""}    setMember(null)
     setTag("")
     setExpires(0)
