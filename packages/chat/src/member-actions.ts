@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
 import { Schema } from "effect"
-import { accessRefusal, composeMemberService, memberOperations } from "../gen/chat.ts"
+import { accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess } from "../gen/chat.ts"
 import { serviceChecks } from "./planned-services.ts"
 
 const title = "Join, return and sign out"
@@ -26,9 +26,9 @@ export const MemberOperations = Schema.Array(Schema.Struct({
 })).check(Schema.isMaxLength(128))
 
 export const preparedMembership = "\n\nAlready planned and provided by the platform:\n" + heading +
-  "\nPOST /api/members, GET /api/session, DELETE /api/session. Do not repeat these responsibilities. Continue with only the other product features. Exclude all signup, join, login, logout and session operations. List endpoints return 200 with an empty list if there are no records."
+  "\nPOST /api/members, GET /api/session, DELETE /api/session. Do not repeat these responsibilities. Continue with only the other product features. Exclude all signup, join, login, logout and session operations. A public list or summary works for guests. List endpoints return 200 with an empty list if there are no records. Include each operation only once. Describe validation, errors and refresh in the same story as the action."
 
-export const memberGuide = "Use sharedChanges. The platform adds one story for joining with a unique display name, returning in this browser and signing out. Omit membership, sessions and authentication. Describe only the rest of the product. Include every read and change once in its story. Use a separate operation for each method and path. Set access to public for visitor reads, member to create, owner for a change only the creator can make. Use a successful status and invalidInput for field validation. The platform adds 401 for member, and 401, 403 and 404 for owner. Use errors: [] unless there is another explicit refusal. Keep implementation details out of requirements."
+export const memberGuide = "Use sharedChanges. The platform adds one story for joining with a unique display name, returning in this browser and signing out. Omit membership, sessions and authentication. Describe only the rest of the product. Include every read and change once in its story. Use a separate operation for each method and path. Set access to public for visitor reads, member to create, owner for a change only the creator can make. Use public for ALL reads the brief gives to anyone, including totals. Use a successful status and invalidInput for field validation. The platform adds 401 for member, and 401, 403 and 404 for owner. Use errors: [] unless there is another explicit refusal. Keep implementation details out of requirements."
 
 /** @throws {never} */
 export function memberStory({ title, requirements, operations }: { title: string; requirements: string; operations: typeof MemberOperations.Type }) {
@@ -62,6 +62,62 @@ export function usesMembership(text: string | undefined, checks: Outcomes) {
   })
   const custom = checks.slice(expected.length)
   return composeMemberService(approved, complete, !custom.some(row => row.story === title || reserved.has(row.path)), custom.length)
+}
+
+/** @throws {never} */
+export function ownedRemoval(table: string, fields: string[], owner: string, params: readonly string[]) {
+  const where = fields.map(field => field + " = ?").join(" AND ")
+  const values = params.map(key => "params." + key).join(", ")
+  const body = [
+    "if (![" + values + "].every(value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)))) return empty(404)",
+    'const row = await one("SELECT ' + owner + ' FROM ' + table + ' WHERE ' + where + '", ' + values + ')',
+    "if (!row) return empty(404)",
+    "if (row." + owner + " !== userId) return empty(403)",
+    'const result = await run("DELETE FROM ' + table + ' WHERE ' + where + ' AND ' + owner + ' = ?", ' + values + ', userId)',
+    "return result.changes === 1 ? empty(204) : empty(404)",
+  ].join("\n")
+  return { table, fields, owner, body }
+}
+
+/** @throws {never} */
+export function newRemoval(managed: boolean, name: string, params: readonly string[] | undefined, outcomes: ReadonlySet<number> | undefined) {
+  if (!params || !outcomes) return
+  const table = /^DELETE \/api\/([a-z][a-z0-9_]{0,47})\/:id$/.exec(name)?.[1]
+  const exact = outcomes.size === 4 && [204, 401, 403, 404].every(code => outcomes.has(code))
+  if (table && newOwnerRemoval(managed, exact, params.length === 1, table !== "members")) {
+    return ownedRemoval(table, ["id"], "owner", params)
+  }
+}
+
+function announcedReads(history: readonly { readonly role: string; readonly text: string }[]) {
+  const terms = new Set<string>()
+  for (const { role, text } of history) {
+    if (role !== "user") continue
+    for (const clause of text.toLowerCase().split(/[.!?;\n]+|\b(?:but|except|however)\b/)) {
+      const list = /\b(?:anyone|everyone|visitors?|guests?) (?:can|may) (?:see|view|read|browse)\b(.*)/.exec(clause)?.[1]
+      if (list && !/\b(?:private|never|cannot|not|only|without)\b/.test(list)) {
+        for (const term of list.match(/[a-z][a-z0-9]{3,}/g) ?? []) terms.add(term)
+      }
+    }
+  }
+  return terms
+}
+
+/** @throws {never} */
+export function memberAccessIssue(history: readonly { readonly role: string; readonly text: string }[], checks: Outcomes) {
+  const terms = announcedReads(history)
+  for (const [key, rows] of Map.groupBy(checks.slice(expected.length), row => row.method + " " + row.path)) {
+    const success = rows.filter(item => item.status < 300).length
+    const privateCount = rows.filter(item => item.status === 401).length
+    const path = rows[0].path.split("/").at(-1) ?? ""
+    const read = rows[0].method === "GET" && !path.startsWith(":")
+    const explicit = read && terms.has(path.toLowerCase())
+    const inconsistent = privateCount > 0 && privateCount !== success
+    if (revisitMemberAccess(explicit, read && privateCount > 0, inconsistent)) {
+      return "Check " + key + (inconsistent ? ". Use the same access in each story." :
+        ". The request names this as visible to visitors. Check the brief, use public for that read and keep private records separate.")
+    }
+  }
 }
 
 export const memberTable = "CREATE TABLE members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);\n"

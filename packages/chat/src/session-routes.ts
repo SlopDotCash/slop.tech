@@ -4,7 +4,7 @@ import { parse, type Statement } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { memberRoutes, memberTable, usesMembership } from "./member-actions.ts"
+import { memberRoutes, memberTable, newRemoval, usesMembership } from "./member-actions.ts"
 import { groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -66,14 +66,19 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
   const membership = usesMembership(requirements, checks)
-  const protectedRoutes = new Set(keys.filter((_, i) => checks[i].status === 401))
-  const forbidden = new Set(keys.filter((_, i) => checks[i].status === 403))
+  const statuses = new Map<string, Set<number>>()
+  if (membership) for (const [i, key] of keys.entries()) {
+    const group = statuses.get(key) ?? new Set<number>()
+    group.add(checks[i].status)
+    statuses.set(key, group)
+  }
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => {
     const route = { name, conflict: conflicts.has(name) }
     if (!membership) return route
-    const removal = name.startsWith("DELETE ") && name.includes(":") && forbidden.has(name)
+    const outcomes = statuses.get(name)
+    const removal = name.startsWith("DELETE ") && name.includes(":") && outcomes?.has(403)
       ? name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1)) : undefined
-    return { ...route, supplied: memberRoutes.has(name), member: protectedRoutes.has(name), removal }
+    return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned: newRemoval(membership, name, removal, outcomes) }
   })
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
@@ -119,8 +124,8 @@ export const routesGuide = [
 /** @throws {never} */
 export function routesTool({ routes, personal, append, membership }: SessionBatch) {
   const handlers = Schema.Struct(Object.fromEntries(routes.filter(route => !route.supplied).map(({ name, member, owned }) => {
-    if (membership) return [name, Schema.Struct({ ...Handler.fields, access: Schema.Literal(member ? "member" : "public") })]
-    if (append && member) {
+    if (membership && !member) return [name, Schema.Struct({ ...Handler.fields, access: Schema.Literal("public") })]
+    if ((append || membership) && member) {
       const custom = Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })
       return [name, !owned ? custom : Schema.Union([Remove.annotate({
         description: "Remove exactly one record in " + owned.table + " by " + owned.fields.join(" and ") +

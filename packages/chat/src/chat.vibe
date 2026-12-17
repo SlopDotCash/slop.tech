@@ -12,7 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
-import { preparedMembership } from "./member-actions.ts"
+import { memberAccessIssue, preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
@@ -1556,6 +1556,10 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean, routes: CoordinatorContext["routes"]) {
   const part = applicationPart(input)
   if (routes?.membership) {
+    for (const { owned, name } of routes.routes) {
+      if (owned) lines.push("Use " + JSON.stringify({ [name]: { removeOwn: true } }) + " for a simple removal. Its table " + owned.table +
+        " must have id INTEGER PRIMARY KEY AUTOINCREMENT and owner INTEGER NOT NULL REFERENCES members(id). When inserting set owner from userId. Use JOIN members m ON m.id = owner to read the owner's name. Derive summaries from current data.")
+    }
     lines.push("Use routes for these operations only: " + JSON.stringify(routes.routes.filter(route => !route.supplied).map(route => route.name)),
       "Join, resume and sign out are already implemented. Use the existing members(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) table. userId is the signed-in member's integer id. Never accept it in the request. Only custom tables need a schema later.")
     return lines.join("\n\n")
@@ -2432,7 +2436,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
-      const plan = readCoordinatorReply(job, completed.success, context, options)
+      const draftPlan = readCoordinatorReply(job, completed.success, context, options)
+      const issue = context.vocabulary === "members" && draftPlan?.kind === "plan" && draftPlan.apiChecks
+        ? memberAccessIssue(job.history, draftPlan.apiChecks) : undefined
+      const plan = issue ? { kind: "format" as const, diagnostic: issue } : draftPlan
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
