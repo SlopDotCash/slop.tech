@@ -2257,6 +2257,11 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       const broken = rankedRoutes && workflowFiles(rankedRoutes, { ...jobForm, changes: { ...jobForm.changes, "POST /api/jobs/:id/submit": step } })
       try check(typeof broken === "string" && broken.includes("state"), "reject a missing input or ambiguous state")
     }
+    for (const bad of [{ initial: "Open a new job with points" }, { submit: "sUBMIT" }]) {
+      const lists = { "GET /api/jobs": { ...jobForm.lists["GET /api/jobs"], ...bad } }
+      const unclear = rankedRoutes && workflowFiles(rankedRoutes, { ...jobForm, lists })
+      try check(typeof unclear === "string" && unclear.includes("creating a record"), "the create control and a short status should be recognizable")
+    }
     const blindChanges = Object.fromEntries(rankedRoutes?.routes.filter(route => !route.supplied).map(row => [row.name, {
       access: row.member ? "member" : "public", javascriptBody: row.step ?
         'const result = await run("UPDATE jobs SET status = ? WHERE id = ?", "Taken", params.id); return empty(result.changes ? 200 : 409)' : "return json([])",

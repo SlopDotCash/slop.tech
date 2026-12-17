@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, useMemberLabel } from "../gen/chat.ts"
+import { actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, useMemberLabel } from "../gen/chat.ts"
 import type { SessionBatch } from "./session-routes.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -9,7 +9,7 @@ export const key = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0
 const Input = Schema.Struct({ key, label, kind: Schema.Literal("text") })
 const Integer = Schema.Struct({ key, label, kind: Schema.Literal("integer"), minimum: Schema.Int, maximum: Schema.Int })
 const List = Schema.Struct({
-  title: label, submit: label, empty: label,
+  title: label, submit: label.annotate({ description: "Create a new record, e.g. Open issue. Never a later action." }), empty: label,
   fields: Schema.Array(Schema.Union([Input, Integer])).check(Schema.isMinLength(1), Schema.isMaxLength(12))
     .annotate({ description: "Required inputs only. First a short text field. Keep numeric limits inclusive. Exclude member, owner, id, date, totals and calculated fields." }),
 })
@@ -18,8 +18,9 @@ const Summary = Schema.Struct({
   operation: Schema.Literals(["sum", "count"]),
   field: Schema.NullOr(key).annotate({ description: "For sum use the exact integer key in the source list. For count use null." }),
 })
-const Progress = Schema.Struct({ ...List.fields, initial: label })
-const Control = Schema.Struct({ button: label, state: label })
+const status = label.annotate({ description: "Short status, one to four words. No instructions." })
+const Progress = Schema.Struct({ ...List.fields, initial: status })
+const Control = Schema.Struct({ button: label, state: status })
 const WithNote = Schema.Struct({ ...Control.fields, note: label })
 const Model = Schema.Struct({
   title: label, lists: Schema.Record(Schema.String, Schema.Union([Progress, List])), summaries: Schema.Record(Schema.String, Summary),
@@ -73,7 +74,7 @@ export const recordGuide = "Use workflow to implement the full model together. I
 /** @throws {never} */
 export function sequenceGuide(model: Bindings) {
   if (!model.actions.length) return recordGuide
-  return recordGuide + " Set initial on each list with changes. Use changes to name each button and the new state it produces, in this exact order. A note is a short visible input label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
+  return recordGuide + " For each list with changes, submit is the button to create a record (Open issue), initial is the starting status (Open). Each status is one to four words. Give every action its own distinct button label, including create. Use changes to name each button and the new state it produces, in this exact order. A note is a short visible input label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
     "\n" + JSON.stringify(model.actions.map(item => ({ action: item.route, by: item.actor, noteRequired: item.note })))
 }
 
@@ -135,7 +136,12 @@ export function recordForm({ lists, summaries, actions }: Bindings, input: unkno
       const input = "note" in item ? item.note : undefined
       return { route, actor, button: item.button, from, to: item.state, note: input, fits: !!input === note }
     })
-    if (!transitions.every(step => step.fits) || !bindSequence(spec.actions.length, transitions.length, new Set(states.map(state => state.toLowerCase())).size,
+    const normalized = (name: string) => name.toLowerCase().replace(/\s+/g, " ")
+    const names = new Set([list.submit, ...transitions.map(step => step.button)].map(normalized))
+    if (!actionNames(spec.actions.length, names.size, Math.max(...states.map(state => state.split(/\s+/).length)))) {
+      return "For " + spec.list + " use submit for creating a record and a different button label for every change. Limit initial and each later state to one to four words."
+    }
+    if (!transitions.every(step => step.fits) || !bindSequence(spec.actions.length, transitions.length, new Set(states.map(normalized)).size,
       spec.actions.filter(step => step.note).length, transitions.filter(step => step.note).length)) {
       return "Use a different state after every change. Include a note label only for actions that require it."
     }

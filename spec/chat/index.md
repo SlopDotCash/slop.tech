@@ -1663,7 +1663,11 @@ Take permissions and input requirements from the approved actions.
 Bind each change to the list under its own record path. Use every step
 once. An assignment comes first, and only one member can win it. No
 later step can give the same item to someone else. Keep state names
-distinct and reachable. For an approval after a submission, the
+distinct and reachable. Use a short status of up to four words for
+each state. Give the create button and every later action on its list
+different labels, ignoring case and repeated spaces. Return a reused
+label or instructions in place of a status for correction before
+building. For an approval after a submission, the
 submitter is the member assigned and the reviewer is the creator.
 
 Save a required short note, the new state and the identity of the person
@@ -2679,6 +2683,13 @@ pure def lawBindActionToDistinctState(steps: int, controls: int, states: int, ne
   (bindSequence(steps, controls, states, needsNotes, notes) implies
     (steps == controls and states == steps + 1 and needsNotes == notes)) and
   bindSequence(3, 3, 4, 1, 1) and not(bindSequence(3, 3, 3, 1, 1)) and not(bindSequence(3, 3, 4, 1, 0))
+
+pure def actionNames(steps: int, labels: int, longestState: int): bool =
+  labels == steps + 1 and longestState > 0 and longestState <= 4
+
+pure def lawDistinguishCreateAndChange(steps: int, labels: int, longestState: int): bool =
+  (actionNames(steps, labels, longestState) implies (labels > steps and longestState <= 4)) and
+  actionNames(3, 4, 1) and actionNames(0, 1, 1) and not(actionNames(3, 3, 1)) and not(actionNames(2, 3, 7))
 
 pure def changeWrite(managed: bool, guarded: bool, linked: bool, observes: bool): bool =
   not(managed) or (guarded and linked and observes)
