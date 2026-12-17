@@ -1896,9 +1896,9 @@ export default function App() {
     try same(forwarded.text, delayed.replace(", { times: 1 }", ""))
     const messages = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const feedback = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(messages.json)
-    const correction = feedback.messages.at(-1)?.prompt ?? ""
-    try check(correction.includes("That whole batch was discarded") && correction.includes("keep the delayed route registered") &&
-      correction.includes("resume.promise") && !correction.includes("const handleLoad"),
+    const forwardOffer = feedback.messages.at(-1)?.prompt ?? ""
+    try check(forwardOffer.includes("That whole batch was discarded") && forwardOffer.includes("keep the delayed route registered") &&
+      forwardOffer.includes("resume.promise") && !forwardOffer.includes("const handleLoad"),
       "keep both cases, the delay and its real response when repairing a failed browser request")
   }
 })
