@@ -631,10 +631,14 @@ function Styles() {
     </div>
   )
 }
+const feedLayout = (screen: string) =>
+  cn(styles.feed, screen === "Markets" && styles.markets, screen === "Chats" && styles.chats)
+
 function Design({ mode, id, example, last }: { mode: string; id: string; example: string; last: ScenePosition }) {
   const { item, scenes } = useLibrary()
 
   const [device, setDevice] = useState(false)
+  const [full, setFull] = useState(false)
   const app = !["styles", "components"].includes(mode)
   const [opened, setOpened] = useState(app)
   if (app && !opened) setOpened(true)
@@ -694,6 +698,11 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
                 {device ? "Fit" : "100%"}
               </button>
             )}
+            {item.id === "feed" && (
+              <button className={styles.feedFit} aria-pressed={full} onClick={() => setFull(!full)}>
+                {full ? "Fit" : "100%"}
+              </button>
+            )}
             {!desktop && (
               <button
                 className={styles.device}
@@ -723,6 +732,8 @@ function Design({ mode, id, example, last }: { mode: string; id: string; example
           device && !desktop && styles.phone,
           desktop && styles.desktop,
           desktop && device && styles.full,
+          item.id === "feed" && feedLayout(selected.name),
+          item.id === "feed" && full && styles.full,
         )}
       >
         {opened && (
@@ -1147,7 +1158,7 @@ function Explore({ GalleryLink, select }: Navigation) {
 
   if (full)
     return (
-      <main className={styles.guest}>
+      <main className={cn(styles.guest, item.id === "feed" && feedLayout(full.name))}>
         <header className="sr-only"><h1>{item.name} · {full.name}</h1></header>
         <Frame standalone name={item.name} pack={full.path.startsWith("/prototype/") ? "prototype" : "app"} route={sceneRoute(full.path, anchorOf(key))} />
       </main>
