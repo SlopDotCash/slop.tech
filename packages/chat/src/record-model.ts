@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { connectListDiscussion, actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, showNoteLabel, useMemberLabel } from "../gen/chat.ts"
+import { connectListDiscussion, actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, showNoteLabel, useMemberLabel, useWholeListTitle } from "../gen/chat.ts"
 import type { SessionBatch } from "./session-routes.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -151,7 +151,12 @@ export function recordForm({ lists, summaries, actions }: Bindings, input: unkno
       spec.actions.filter(step => step.note).length, transitions.filter(step => step.note).length)) {
       return "Use a different state after every change. Include a note label only for actions that require it. Use a field name alone, without instructions or character limits."
     }
-    collections.push({ ...list, fields, list: spec.list, create: spec.create, removal: spec.remove, initial,
+    const heading = list.title.split(/\s+/)
+    const prefix = initial.split(/\s+/).length
+    const noun = heading.slice(prefix).join(" ")
+    const title = useWholeListTitle(transitions.length > 0, normalized(heading.slice(0, prefix).join(" ")) === normalized(initial),
+      normalized(noun) === normalized(spec.list.split("/").at(-1) ?? "").replace(/[-_]+/g, " ")) ? noun : list.title
+    collections.push({ ...list, title, fields, list: spec.list, create: spec.create, removal: spec.remove, initial,
       transitions: transitions.map(({ route, actor, button, from, to, note }) => ({ route, actor, button, from, to, note })) })
   }
   const reports = []

@@ -2312,7 +2312,9 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       : row)
     try scriptReplies(garden.endpoints.llm, planPlants([...jobProposal, comment, { ...ranking,
       requirements: "Credit only completed work. Set completedByAssignee true for this GET." }]),
-      { kind: "tool_use", name: "workflow", input: jobForm }, submitReview)
+      { kind: "tool_use", name: "workflow", input: { ...jobForm,
+        lists: { "GET /api/jobs": { ...jobForm.lists["GET /api/jobs"], title: "Open Jobs" } },
+      } }, submitReview)
     try done(try garden.transport.tool("chat_startThread", { ...teamJobs, mode: "Plan",
       prompt: contribution + " Members can reply to a job. Show new jobs, replies and status updates automatically without refreshing." },
       ids.make("IdemKey")), "link replies to the public record")
@@ -2348,6 +2350,9 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const sharedFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
       garden.repo + "/file?ref=thread/" + teamJobs.thread + "&path=" + path, { headers: repoHeaders }))
     const sharedScreen = (try sharedFile("src/App.tsx")).text
+    try same(sharedScreen.split("Access lasts up to seven days").length, 2)
+    try check(sharedScreen.includes("visible on public posts") && sharedScreen.includes('"Jobs"') && !sharedScreen.includes("Open Jobs"),
+      "explain access once and name the full list of open and completed jobs")
     const sharedService = (try sharedFile(worker)).text
     const sharedCode = (try sharedFile("server/check.mjs")).text
     const sharedTables = (try sharedFile("server/migrations/0000_session.sql")).text + (try sharedFile("server/migrations/0001_schema.sql")).text
