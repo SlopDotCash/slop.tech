@@ -459,7 +459,7 @@ const entryInput = sections(Schema.Struct({
 const NamedPlan = Schema.Struct({ ...entryInput.fields, ...checkedEntryNames })
 const ReadPlan = sections(Schema.Struct({ ...storyFields, services: Schema.optional(Services), apiChecks: Schema.optional(storyChecks) }))
 
-function readEntries(input: unknown) {
+function readEntries(input: unknown, live: boolean) {
   const proposal = Option.getOrUndefined(Schema.decodeUnknownOption(NamedPlan)(input, strict))
   if (!proposal) return
   const items = proposal.sections.flatMap(group => group.stories)
@@ -471,7 +471,7 @@ function readEntries(input: unknown) {
       heading: group.heading,
       stories: group.stories.map(item => ({
         ...item,
-        requirements: item.services ? entryRequirements(item.services, all, proposal.entryName, proposal.markName) : item.requirements,
+        requirements: item.services ? entryRequirements(item.services, all, proposal.entryName, proposal.markName, live) : item.requirements,
       })),
     })),
   }
@@ -495,7 +495,7 @@ function conflictingRefusal(standard: ReturnType<typeof serviceChecks>, custom: 
 }
 
 function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined, partial = false): ParsedCodePlan | undefined {
-  const standard = typeof vocabulary === "object" ? readEntries(input) : undefined
+  const standard = typeof vocabulary === "object" ? readEntries(input, vocabulary.live) : undefined
   const parsed = Option.getOrUndefined(Schema.decodeUnknownOption(ReadPlan)(standard ?? input, strict))
   if (!parsed) return
   const draft = { ...parsed, sections: [...parsed.sections] }

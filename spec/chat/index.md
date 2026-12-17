@@ -1214,6 +1214,25 @@ rewrite a prior plan or edits made by the designer this way. When
 custom actions require a different account model, keep their own
 checks and wording.
 
+For a public discussion that should update on its own, put that
+promise on the story that reads the list. Describe the visible result
+and how an unfinished reply is protected. Keep a request for manual
+refresh manual. An explicit request for a streaming protocol needs
+its own service and checks. The ordinary list cannot stand in for it.
+Decide from the approved read story when building. Do not infer it
+from a title, a different story or the original message after an edit.
+
+While that list is visible, check for new rows and changes every few
+seconds through the approved read, with the current session. Use one
+read at a time. Pause when hidden, during writes and when the account
+cannot be confirmed. Resume on return. An older read cannot replace
+a newer write. Never move a draft between people. Preserve the current
+person’s unsent text, focus and own choices while another person
+contributes. On a network failure keep the last view, explain that
+updates are paused and retry with a delay. Retain manual refresh.
+Check that a second browser already on the page sees the entry,
+replies and count changes before any reload, with its draft intact.
+
 On the screen, show the session limit and the consequence of signing
 out where the visitor chooses a name. Provide an unambiguous sign-out
 action. Check the signed-in and visitor views at phone width. The
@@ -2065,6 +2084,22 @@ pure def lawOnlyApprovedMemberService(approved: bool, complete: bool, unchanged:
   (composeMemberService(approved, complete, unchanged, custom) implies
     (approved and complete and unchanged and custom > 0)) and
   composeMemberService(true, true, true, 1) and not(composeMemberService(true, true, false, 1))
+
+pure def followDiscussion(requested: bool, manual: bool, transport: bool): bool =
+  requested and not(manual or transport)
+
+pure def lawRespectDiscussionUpdates(requested: bool, manual: bool, transport: bool): bool =
+  (followDiscussion(requested, manual, transport) iff (requested and not(manual) and not(transport))) and
+  followDiscussion(true, false, false) and not(followDiscussion(true, true, false)) and
+  not(followDiscussion(true, false, true)) and not(followDiscussion(false, false, false))
+
+pure def watchApprovedList(approved: bool, linked: bool, enabled: bool): bool =
+  approved and linked and enabled
+
+pure def lawOnlyWatchApprovedList(approved: bool, linked: bool, enabled: bool): bool =
+  (watchApprovedList(approved, linked, enabled) iff (approved and linked and enabled)) and
+  watchApprovedList(true, true, true) and not(watchApprovedList(true, false, true)) and
+  not(watchApprovedList(false, true, true)) and not(watchApprovedList(true, true, false))
 
 pure def offerEntryVocabulary(fresh: bool, publicText: bool, member: bool, linked: bool, privateOnly: bool): bool =
   fresh and publicText and member and linked and not(privateOnly)

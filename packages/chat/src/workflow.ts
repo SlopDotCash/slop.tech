@@ -334,7 +334,9 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     return "Reserve notes for changes to the record. Choose another field key."
   }
   const { file, ...core } = plan
-  const config = JSON.stringify(file ? plan : core, null, 2)
+  const live = !!(entries && batch.live)
+  const selected = file ? plan : core
+  const config = JSON.stringify(live ? { ...selected, live } : selected, null, 2)
   const repeats: Record<string, number> = {}
   const groups = Map.groupBy(batch.checks ?? [], row => row.method + " " + row.path + " " + row.status)
   for (const [key, rows] of groups) {
@@ -348,14 +350,15 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     ...sessionFiles(service(config, !!file, entries, mode), [], !!file),
     { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(mode) : "") + entryStorage(entries) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, mode) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, mode) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, mode, live) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, mode, live) },
   ]
 }
 
 const observedRoute = Schema.Struct({ method: Schema.String, path: Schema.String })
 const maximum = Schema.optional(Schema.Int)
 const observedForm = Schema.Struct({
+  live: Schema.optional(Schema.Literal(true)),
   collections: Schema.Array(Schema.Struct({
     create: observedRoute, transitions: Schema.optional(Schema.Array(Schema.Unknown)), fields: Schema.Array(Schema.Struct({ key, label, maximum })),
   })),
@@ -393,8 +396,8 @@ export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, wo
   if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return
   const reply = plan.links?.reply
   if (!reply || reply.method + " " + reply.path !== entries.reply || !action.startsWith("DELETE " + reply.path + "/:")) return
-  if (worker !== service(config, !!plan.file, entries) || page !== workflowScreen(config, !!plan.file, true, !!entries.claim) ||
-    check !== workflowJourney(config, !!plan.file, repeats, true)) return
+  if (worker !== service(config, !!plan.file, entries) || page !== workflowScreen(config, !!plan.file, true, !!entries.claim, false, plan.live) ||
+    check !== workflowJourney(config, !!plan.file, repeats, true, false, plan.live)) return
   return responseChanges(page, check)
 }
 
@@ -413,8 +416,8 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   const entries = entryBindings(true, checks)
   const modeled = recordMode(plan)
   const same = files[source[0]] === service(config, !!plan.file, entries, modeled) &&
-    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled) &&
-    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled)
+    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled, plan.live) &&
+    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled, plan.live)
   if (!same) return []
   const choices: { description: string; edits: { path: string; before: string; after: string }[] }[] = []
   const offer = (action: typeof observedRoute.Type, name: string, prior: number, update: (size: number) => unknown) => {

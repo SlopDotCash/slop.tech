@@ -77,9 +77,11 @@ const entryServiceChecks = `  const { reply, mark, remove } = plan.links
   }
   assert.deepEqual((await rows(stream))[0], newest)
 `
-const entryBrowserChecks = `      await fitsPhone()
+const entryBrowserChecks = (live: boolean) => `      await fitsPhone()
       if (reply) {
-        const pending = row(visitor).locator("[data-response]")
+${live ? `        const draft = row(page).locator("[data-response]")
+        await draft.fill("Q")
+` : ""}        const pending = row(visitor).locator("[data-response]")
         await pending.fill("  ")
         assert.ok(await row(visitor).locator("[data-respond]").isDisabled())
         await pending.fill("Welcome aboard")
@@ -87,7 +89,9 @@ const entryBrowserChecks = `      await fitsPhone()
         await row(visitor).locator("[data-reply]").waitFor()
         assert.equal(await pending.inputValue(), "")
         await fitsPhone()
-        await page.reload()
+${live ? `        await row(page).getByText("Welcome aboard", { exact: true }).waitFor({ timeout: 10000 })
+        assert.equal(await draft.inputValue(), "Q")
+` : ""}        await page.reload()
         const response = row(page).locator("[data-reply]")
         await response.waitFor()
         assert.equal(await response.locator("strong").textContent(), "Rue")
@@ -113,17 +117,23 @@ const entryBrowserChecks = `      await fitsPhone()
         await state(visitor, 0, false)
         await choice(visitor).click()
         await state(visitor, 1, true)
-        await page.reload()
+${live ? `        await row(page).locator("[data-count]").filter({ hasText: /^1$/ }).waitFor({ timeout: 10000 })
+        await state(page, 1, false)
+` : ""}        await page.reload()
         await state(page, 1, false)
         await choice(page).click()
         await state(page, 2, true)
-        await visitor.reload()
+${live ? `        await row(visitor).locator("[data-count]").filter({ hasText: /^2$/ }).waitFor({ timeout: 10000 })
+        await state(visitor, 2, true)
+` : ""}        await visitor.reload()
         await state(visitor, 2, true)
         await fitsPhone()
         if (remove) {
           await choice(visitor).click()
           await state(visitor, 1, false)
-          await page.reload()
+${live ? `          await row(page).locator("[data-count]").filter({ hasText: /^1$/ }).waitFor({ timeout: 10000 })
+          await state(page, 1, true)
+` : ""}          await page.reload()
           await state(page, 1, true)
         } else {
           assert.ok(await choice(visitor).isDisabled())
@@ -391,7 +401,7 @@ ${personal ? '    await empty(sibling)\n    await sibling.locator("#save-file:di
 `
 
 /** @throws {never} */
-export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false, modeled: boolean | "steps" = false) {
+export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false, modeled: boolean | "steps" = false, live = false) {
   const steps = modeled === "steps"
   return `import assert from "node:assert/strict"
 
@@ -540,9 +550,14 @@ ${modeled ? numericControls : ""}        if (!field.maximum) continue
         await checkLimit(input, page.locator("#save-" + i), field.maximum)
         await input.fill(payload[field.key])
       }
-      await page.locator("#save-" + i).click()
+${live ? `      const waiting = visitor.locator(!i && !n ? "#join" : "#field-0-0")
+      await visitor.getByRole("button", { name: "Refresh", exact: true, disabled: false }).waitFor()
+      await waiting.fill("X")
+` : ""}      await page.locator("#save-" + i).click()
       await row(page).waitFor()
-      await visitor.reload()
+${live ? `      await row(visitor).waitFor({ timeout: 10000 })
+      assert.equal(await waiting.inputValue(), "X")
+` : ""}      await visitor.reload()
       await row(visitor).waitFor()
       assert.equal(await row(visitor).locator("[data-owner]").textContent(), "Ari")
 ${modeled ? '      await fitsPhone()' : linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)\n      if (collection.transitions.length) assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
@@ -550,7 +565,7 @@ ${modeled ? '      await fitsPhone()' : linked ? '      await fitsPhone()\n     
         assert.equal(await row(visitor).getByRole("button").count(), 0)
         await join(visitor, "Rue")
       }
-${linked ? entryBrowserChecks : ""}      let assigned = false
+${linked ? entryBrowserChecks(live) : ""}      let assigned = false
       for (const index of path) {
         const step = collection.transitions[index]
         const actor = step.actor === "owner" ? page : visitor
@@ -559,11 +574,17 @@ ${linked ? entryBrowserChecks : ""}      let assigned = false
         assert.equal(await control(other).count(), 0)
         assert.equal(await control(actor).textContent(), step.button)
 ${linked || steps ? `        const delayed = step.actor === "claim" ? await site.open() : null
-        if (delayed) {
+${live ? "        const resumeList = Promise.withResolvers()\n" : ""}        if (delayed) {
           await delayed.setViewportSize({ width: 320, height: 720 })
           await join(delayed, "Noor")
           await control(delayed).waitFor()
-        }
+${live ? `          const reading = url => url.pathname === collection.list.path
+          await delayed.route(reading, async route => {
+            await resumeList.promise
+            await route.fallback()
+          }, { times: 1 })
+          await delayed.waitForRequest(request => reading(new URL(request.url())), { timeout: 10000 })
+` : ""}        }
 ` : ""}${steps ? `        if (step.note) {
           const field = row(actor).locator("[data-note='" + index + "']")
           assert.equal(await row(other).locator("[data-note]").count(), 0)
@@ -576,7 +597,7 @@ ${linked || steps ? `        const delayed = step.actor === "claim" ? await site
         await control(actor).waitFor({state: "detached"})
 ${linked || steps ? `        if (delayed) {
 ${steps ? `          if (step.note) await row(delayed).locator("[data-note]").fill("Too late")\n` : ""}          await control(delayed).click()
-          const notice = row(delayed).getByRole("alert")
+${live ? "          resumeList.resolve()\n" : ""}          const notice = row(delayed).getByRole("alert")
           await notice.waitFor()
           assert.equal(await notice.textContent(), "Rue already took this.")
           assert.equal(await row(delayed).locator("[data-assignee]").textContent(), "Rue")
@@ -586,6 +607,7 @@ ${steps ? `          if (step.note) await row(delayed).locator("[data-note]").fi
           await notice.waitFor({state: "detached"})
           await delayed.close()
         }
+` : ""}${live ? `        await row(other).locator("[data-status]").filter({ hasText: step.to }).waitFor({ timeout: 10000 })
 ` : ""}        await other.reload()
         await row(other).waitFor()
         assert.equal(await row(other).locator("[data-status]").textContent(), step.to)

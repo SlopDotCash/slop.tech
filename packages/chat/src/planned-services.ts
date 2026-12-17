@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { needsProductActions, memberReaders, namedMembership, linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { followDiscussion, needsProductActions, memberReaders, namedMembership, linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 export const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -35,6 +35,7 @@ const entryNames = [...publicActions, "saveMyFile", "readMyFile", "deleteMyFile"
 const names = [...new Set([...fileNames, ...entryNames, "joinAndResume" as const])]
 type Interaction = "addReply" | "setMark" | "removeMark"
 type Board = {
+  readonly live: boolean
   readonly personal?: "keep" | "delete"
   readonly required: readonly Interaction[]
   readonly excluded: readonly Interaction[]
@@ -74,7 +75,7 @@ export const entryNamesSchema = {
 }
 
 /** @throws {never} */
-export function entryRequirements(selected: typeof EntryServices.Type, all: readonly string[], entry: string, mark: string) {
+export function entryRequirements(selected: typeof EntryServices.Type, all: readonly string[], entry: string, mark: string, live: boolean) {
   const replies = all.includes("addReply")
   const marks = all.includes("setMark")
   const preserved = replies && marks ? " Earlier replies and choices stay attached." :
@@ -87,8 +88,10 @@ export function entryRequirements(selected: typeof EntryServices.Type, all: read
     listEntries: "Anyone can read the latest updates first, even on a phone. Each " + entry + " shows its author" +
       (replies ? " and replies in the order people wrote them" : "") + "." +
       (all.includes("claimEntry") ? " I see its status and who took it." : "") +
-      (marks ? " Everyone sees the " + mark + " count. Only I see my own choice." : ""),
-    createEntry: "As a member I can publish a short message under my name. Blank text is rejected. Other visitors see what I saved when they reload.",
+      (marks ? " Everyone sees the " + mark + " count. Only I see my own choice." : "") +
+      (live ? " Changes appear automatically within a few seconds while this page is open. My unfinished message stays in place." : ""),
+    createEntry: "As a member I can publish a short message under my name. Blank text is rejected." +
+      (live ? "" : " Other visitors see what I saved when they reload."),
     addReply: "As a member I can reply to a specific " + entry + " under my name. Blank replies are rejected. If the " + entry + " is missing I see an explanation.",
     setMark: "Each member gets at most one " + mark + " per " + entry + ". Retrying leaves the count unchanged. I see an explanation if the " + entry + " is missing.",
     removeMark: "I can undo my own " + mark + ". Trying again does not change anyone else’s choice.",
@@ -126,9 +129,19 @@ function personalRequest(fresh: boolean, brief: string) {
   return { scoped: scoped >= 0, remove }
 }
 
+const streamProtocol = /\b(?:web[ -]?sockets?|server[ -]sent events?|sse|eventsource|socket\.io|push notifications?)\b/i
+
+/** @throws {never} */
+export function followsDiscussion(text: string) {
+  const requested = /\b(?:live (?:updates?|feed|board|discussion|posts?|comments?|replies|bulletin)|real[ -]?time|auto[ -]?(?:refresh|updates?)|(?:refresh|updates?|appears?|changes?) automatically|without (?:having to |a |manually )?(?:reload|refresh)(?:ing)?|(?:reload|refresh) (?:every|each) \w+ seconds?)\b/i.test(text)
+  const manual = /\b(?:(?:no|never|do not|don.t|disable|avoid|stop|without)\s+(?:use |show |want |enable )?(?:automatic(?:ally)?|auto[ -]?(?:refresh|updates?)|live updates?|real[ -]?time|polling)|manual(?:ly)? (?:refresh|reload|updates?) only|only (?:after|on|when) (?:a |i |we |they )?(?:manual )?(?:refresh|reload)|only (?:refresh|reload) manually)\b/i.test(text)
+  return followDiscussion(requested, manual, streamProtocol.test(text))
+}
+
 /** @throws {never} */
 export function serviceVocabulary(fresh: boolean, history: readonly { readonly role: string; readonly text: string }[]): ServiceVocabulary | undefined {
   const brief = history.filter(item => item.role === "user").map(item => item.text).join("\n")
+  if (streamProtocol.test(brief)) return
   const file = personalRequest(fresh, brief)
   const lines = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b|,\s*(?=(?:let|allow|members?|people|visitors?|users?)\b)/i).map(line => line.trim())
   const clauses = lines.map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
@@ -155,7 +168,7 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     const author = finish && /\b(?:author|owner|creator|poster|requester|who (?:created|posted))\b/i.test(finish)
     const assigned = finish && /\b(?:assignee|claimant|winner|who (?:took|claimed|volunteered))\b/i.test(finish)
     const personal = !file?.scoped ? undefined : file.remove ? "delete" : "keep"
-    return { claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
+    return { live: followsDiscussion(brief), claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
   if (file) return "files"
   const guests = /\b(?:visitors?|guests?) (?:can |may )?(?:only (?:read|view|browse)|(?:are )?read[- ]only)\b/i.test(active)

@@ -2902,7 +2902,8 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       )
       try done(try garden.transport.tool("chat_startThread", {
         ...volunteer, mode: "Plan", prompt: "Members join a public board to post requests, reply and vote or undo their vote. " +
-          "Another member can claim an open request. Only the " + actor + " can mark it done.",
+          "Another member can claim an open request. Only the " + actor + " can mark it done. " +
+          (owner ? "Show replies and new posts without reloading." : "No live updates. Manual refresh only."),
       }, ids.make("IdemKey")), "plan the assignment and completion of each public request")
       try garden.cells.deliverAll()
       const offered = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "review assignment")
@@ -2912,6 +2913,15 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
         ...accept("Finish", "POST", "/api/entries/:id/" + (owner ? "complete" : "finish"), 200, 401, 403, 404, 409),
       ]
       try same(offered.buildState.apiChecks, changes)
+      const watching = "Changes appear automatically within a few seconds while this page is open."
+      try same([proposed.includes(watching), proposed.includes("when they reload")], [owner, !owner])
+      const approved = (text: string) => sessionRoutes(true, true, changes, undefined, text)?.live
+      try same(approved(proposed), owner)
+      if (owner) {
+        try same(approved(proposed.replace(watching, "") + "\n" + watching), false)
+        try same(approved(proposed.replace(watching, "Manual refresh only.")), false)
+        try same(approved(proposed.replace(watching, "Send live updates with WebSockets.")), false)
+      }
       try check(proposed.includes("only one of us") && proposed.includes(owner ? "Only the author" : "Only the member who took"),
         "name the winner and the person allowed to close a request in the approved story")
       try done(try garden.transport.tool("chat_answer", { ...volunteer, answer: "Build it", approvePlan: true, expectedPlan: proposed,
@@ -2923,6 +2933,8 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
         garden.repo + "/file?ref=thread/" + volunteer.thread + "&path=" + path, { headers: repoHeaders }))
       const requestScreen = (try requestFile("src/App.tsx")).text
       assignmentScreens.push(requestScreen)
+      const requestCheck = (try requestFile("server/check.mjs")).text
+      try same([requestScreen.includes("Updates paused."), requestCheck.includes("await waiting.inputValue()")], [owner, owner])
       try check(requestScreen.includes("Volunteer") && requestScreen.includes("Mark done") && requestScreen.includes("Remove vote"),
         "keep the assignment and vote controls with each post")
       const requestApi = (try requestFile(worker)).text
@@ -2954,6 +2966,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
         "connect the same rule in the stored page, Worker and checks")
       try same((try requestFile("server/migrations/0001_schema.sql")).text, requestTables)
       assignmentScreens.push(revisedPage)
+      try same([revisedPage.includes("Updates paused."), revisedTests.includes("await waiting.inputValue()")], [owner, owner])
       try Effect.tryPromise(() => verifyEntries(revisedWorker, sessions, sessionTables + "\n" + requestTables, actor, size))
       const deletion = "/api/entries/:id/replies/:replyId"
       const method = "DELETE " + deletion
