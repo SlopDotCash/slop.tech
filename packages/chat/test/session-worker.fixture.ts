@@ -49,10 +49,11 @@ function sessionWorker(entry: string, sessions: string, groups: readonly string[
 async function workflowTag(worker: Miniflare, cookie: string, name: string) {
   const session = await worker.dispatchFetch("https://catalog.invalid/api/session", { headers: { cookie } })
   assert.equal(session.status, 200)
+  const member = await session.json()
   const db = await worker.getD1Database("DB")
   const expires = await db.prepare("SELECT expires FROM _app_sessions JOIN members ON member = members.id WHERE name = ?").bind(name).first("expires")
   assert.isNumber(expires)
-  assert.deepEqual(await session.json(), { name, expires })
+  assert.deepEqual(member, { name, expires })
   const tag = session.headers.get("etag") ?? ""
   assert.match(tag, /^"app-view-[0-9a-f]{64}"$/)
   assert.isFalse(tag.includes(cookie.split("=")[1]))
