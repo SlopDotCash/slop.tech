@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { bindEntryActions, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 export const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -13,7 +13,9 @@ export const files = {
   deleteMyFile: ["DELETE", "/api/file", [204, 401, 404]],
 } as const
 
+const privateActions = { saveMyFile: files.saveMyFile, readMyFile: files.readMyFile, deleteMyFile: files.deleteMyFile }
 const entries = {
+  ...privateActions,
   joinMember: files.joinMember,
   resumeSession: files.resumeSession,
   signOut: files.signOut,
@@ -29,10 +31,11 @@ const entries = {
 const actions = { ...files, ...entries }
 const fileNames = Object.keys(files) as (keyof typeof files)[]
 const publicActions = ["membership", "listEntries", "createEntry", "addReply", "setMark", "removeMark"] as const
-const entryNames = [...publicActions, "claimEntry", "completeByAuthor", "completeByAssignee"] as const
+const entryNames = [...publicActions, "saveMyFile", "readMyFile", "deleteMyFile", "claimEntry", "completeByAuthor", "completeByAssignee"] as const
 const names = [...new Set([...fileNames, ...entryNames, "joinAndResume" as const])]
 type Interaction = "addReply" | "setMark" | "removeMark"
 type Board = {
+  readonly personal?: "keep" | "delete"
   readonly required: readonly Interaction[]
   readonly excluded: readonly Interaction[]
   readonly claim: boolean
@@ -45,9 +48,11 @@ export const FileServices = Schema.Array(Schema.Literals(fileNames)).check(Schem
 export const EntryServices = Schema.Array(Schema.Literals(entryNames)).check(Schema.isMinLength(1), Schema.isMaxLength(entryNames.length)).annotate({ description })
 export const Services = Schema.Array(Schema.Literals(names)).check(Schema.isMaxLength(entryNames.length))
 
-function boardActions({ claim, completion, excluded }: Board) {
+function boardActions({ claim, completion, excluded, personal }: Board) {
   return entryNames.filter(key => {
     if (excluded.some(item => item === key)) return false
+    if (key === "deleteMyFile") return personal === "delete"
+    if (key in privateActions) return !!personal
     if (key === "claimEntry") return claim
     if (key === "completeByAuthor") return completion === "author" || completion === "either"
     if (key === "completeByAssignee") return completion === "assignee" || completion === "either"
@@ -75,6 +80,9 @@ export function entryRequirements(selected: typeof EntryServices.Type, all: read
   const preserved = replies && marks ? " Earlier replies and choices stay attached." :
     replies ? " The replies stay attached." : marks ? " The count and my choice stay visible." : ""
   const wording: Record<typeof EntryServices.Type[number], string> = {
+    saveMyFile: "I can upload or replace my private file, from one byte to 8 MiB. It never appears in a public post. Signing out leaves it in storage.",
+    readMyFile: "Only I can download the original bytes while signed in. If I have no file I see that it is missing.",
+    deleteMyFile: "I can delete my own file without changing the discussion or anyone else’s file.",
     membership: "I choose an unused display name. I stay signed in on this browser for up to seven days, including after a refresh. Signing out ends access. My public contributions keep my name. A name alone cannot restore access.",
     listEntries: "Anyone can read the latest updates first, even on a phone. Each " + entry + " shows its author" +
       (replies ? " and replies in the order people wrote them" : "") + "." +
@@ -97,16 +105,31 @@ export function entriesGuide(board: Board) {
   const work = !board.claim ? "" : " Use claimEntry to take an open entry by another author. Simultaneous claims have one winner." +
     (board.completion === "none" ? "" : " Finish a taken entry with " + boardActions(board).filter(name => name.startsWith("complete")).join(" or ") + " according to the requested permission.") +
     " Keep each change separate. createEntry and listEntries never take or finish work. For different permissions or extra state changes use explicit custom apiChecks."
-  return "Use services for member-created public text entries with replies, one mark per person or assignment. Only include the requested actions. membership lets me join with a unique display name, stay signed in after a reload in the same browser for up to seven days, and sign out. These are one story. listEntries shows newest first, with authors, replies, counts and my own mark. createEntry adds an entry. addReply adds text under one entry. setMark marks an entry once for this member including safe retries. removeMark removes only my mark. These services handle blank, duplicate, signed-out and missing cases. For each requested action write a title and services. The platform writes the exact requirements. For custom actions or visual requirements write a title, requirements and apiChecks instead. Cover each requested behavior once. Include a separate story for mobile use when requested. Keep titles and prose short and free from internal names. End with a singular noun for an entry such as post and a singular noun for a mark such as like or vote. Use choice if there are no marks." + work + required
+  const personal = !board.personal ? "" : " Also include saveMyFile for uploading or replacing one private draft per member (1 byte to 8 MiB), readMyFile to download the original" +
+    (board.personal === "delete" ? " and deleteMyFile to delete it" : "") + ". Keep these separate from posts, replies and marks. An upload never creates a post."
+  return "Use services for member-created public text entries with replies, one mark per person or assignment. Only include the requested actions. membership lets me join with a unique display name, stay signed in after a reload in the same browser for up to seven days, and sign out. These are one story. listEntries shows newest first, with authors, replies, counts and my own mark. createEntry adds an entry. addReply adds text under one entry. setMark marks an entry once for this member including safe retries. removeMark removes only my mark. These services handle blank, duplicate, signed-out and missing cases. For each requested action write a title and services. The platform writes the exact requirements. For custom actions or visual requirements write a title, requirements and apiChecks instead. Cover each requested behavior once. Include a separate story for mobile use when requested. Keep titles and prose short and free from internal names. End with a singular noun for an entry such as post and a singular noun for a mark such as like or vote. Use choice if there are no marks." + work + required + personal
 }
 export const servicesGuide = "Use services for common actions. For a membership based on a unique display name, use joinMember to join, resumeSession on reload and signOut to leave. listMembers is a public alphabetical directory. For one private original file per member, use saveMyFile to upload and replace (up to 8 MiB), readMyFile to retrieve and deleteMyFile to remove. These service actions automatically cover all successful requests and all invalid, empty, oversized, missing, duplicate and signed-out outcomes. Use each applicable action. Put refusal behavior in the action’s own story. Never create an extra story for a refusal. Use an empty array for apiChecks for every standard action. Use method/path/status entries only for custom actions. Do not invent extra features. Write each requirement as one short sentence about the person using the app. Put all internal names only in services. State these exact effects for the actions you select. Only use listMembers for an explicitly requested public directory. When selected, everyone can see all registered names alphabetically. I can join once with a unique display name. I can return in the same browser for up to seven days. Signing out ends access. My name stays registered and the file is not deleted. Knowing my name does not restore access. I can upload or replace my private file (1 byte to 8 MiB), download its exact contents or see that it is missing. I can delete only my own file. Use custom actions when a verified identity or returning login is required."
+
+function personalRequest(fresh: boolean, brief: string) {
+  const file = /\b(files?|documents?|pdfs?|photos?|images?|drawings?|sketch(?:es)?|attachments?|recordings?|videos?)\b/i
+  const owner = /\b(private|personal|my own|per (?:member|user|person)|each (?:member|user|person))\b/i
+  const transfer = /\b(uploads?|uploading|downloads?|downloading|attach|store|save|replace)\b/i
+  const parts = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b/i).map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
+  const active = parts.join(" ")
+  if (!offerFileVocabulary(fresh, owner.test(active), file.test(active), transfer.test(active))) return
+  const scoped = parts.findIndex(part => file.test(part) && owner.test(part) &&
+    (/\b(?:private|personal|my own)\b(?:\s+[\w-]+){0,3}\s+(?:files?|documents?|pdfs?|photos?|images?|drawings?|sketch(?:es)?|attachments?|recordings?|videos?)\b/i.test(part) ||
+      /\b(?:each|per) (?:member|user|person)\b/i.test(part) || /\b(?:private|personal)\s*$/i.test(part)))
+  const remove = parts.slice(Math.max(0, scoped), scoped + 3).some(part =>
+    /\b(?:delete|remove|erase)\b(?:\s+(?:my|their|the|own|private|saved|draft|personal)){0,3}\s+(?:it|file|document|draft|upload|photo|image|drawing|sketch|attachment|video|pdf)\b/i.test(part))
+  return { scoped: scoped >= 0, remove }
+}
 
 /** @throws {never} */
 export function serviceVocabulary(fresh: boolean, history: readonly { readonly role: string; readonly text: string }[]): ServiceVocabulary | undefined {
   const brief = history.filter(item => item.role === "user").map(item => item.text).join("\n")
-  if (offerFileVocabulary(fresh, /\b(private|personal|my own|per (?:member|user|person)|each (?:member|user|person))\b/i.test(brief),
-    /\b(files?|documents?|pdfs?|photos?|images?|drawings?|sketch(?:es)?|attachments?|recordings?|videos?)\b/i.test(brief),
-    /\b(uploads?|uploading|downloads?|downloading|attach|store|save|replace)\b/i.test(brief))) return "files"
+  const file = personalRequest(fresh, brief)
   const lines = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b|,\s*(?=(?:let|allow|members?|people|visitors?|users?)\b)/i).map(line => line.trim())
   const clauses = lines.map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
   const claim = clauses.some(line => /\b(claim(?:s|ing)?\s+(?:an?|the|one|it|open|work|tasks?|requests?|jobs?|bount(?:y|ies))|volunteer (?:to|for)|take (?:an? )?open)\b/i.test(line))
@@ -127,8 +150,10 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     const finish = claim && clauses.find(line => /\b(?:(?:finish(?:es|ing)?|complet(?:e|es|ing|ion))\b(?! (?:app|application|site|project|website|board)\b)|mark\b.{0,55}\bdone)\b/i.test(line))
     const author = finish && /\b(?:author|owner|creator|poster|requester|who (?:created|posted))\b/i.test(finish)
     const assigned = finish && /\b(?:assignee|claimant|winner|who (?:took|claimed|volunteered))\b/i.test(finish)
-    return { claim, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
+    const personal = !file?.scoped ? undefined : file.remove ? "delete" : "keep"
+    return { claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
+  if (file) return "files"
 }
 
 function entryPlan(keys: ReadonlySet<string>) {
@@ -143,26 +168,79 @@ function expand(choices: typeof Services.Type) {
 }
 
 /** @throws {never} */
+export function serviceGaps(board: Board, choices: typeof Services.Type) {
+  const named = expand(choices)
+  const required: (keyof typeof actions)[] = ["joinMember", "resumeSession", "listEntries", "createEntry", ...board.required]
+  if (board.claim) required.push("claimEntry")
+  if (board.personal) required.push("saveMyFile", "readMyFile", "signOut")
+  if (board.personal === "delete") required.push("deleteMyFile")
+  const missing: string[] = required.filter(key => !named.has(key))
+  if (board.completion === "author" && !named.has("completeByAuthor")) missing.push("completeByAuthor")
+  if (board.completion === "assignee" && !named.has("completeByAssignee")) missing.push("completeByAssignee")
+  if (board.completion === "either" && !named.has("completeByAuthor") && !named.has("completeByAssignee")) missing.push("completion")
+  return missing
+}
+
+type RequestOutcome = { method: string; path: string; status: number }
+const requestKey = (row: RequestOutcome) => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\/(?:\{\w+\}|:\w+)(?=\/|$)/g, "/:id")
+
+function purpose(route: string) {
+  const [method, path] = route.split(" ")
+  const words = path.replace(/\/:\w+/g, "").replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[./_-]+/)
+  const action = words.at(-1) ?? ""
+  const identity = words.some(word => /^(?:auth|session|sessions|signin|signout|register|login|logout|join|credentials|profile|profiles)$/.test(word))
+  const retract = /^(?:remove|delete|unvote|unlike|undo|withdraw|retract|unstar|unbookmark)$/
+  const mark = /^(?:upvotes?|votes?|likes?|marks?|stars?|favou?rites?|bookmarks?|reactions?|unvote|unlike|unstar|unbookmark)$/
+  return linkedWrite(method !== "GET", identity, /^(?:reply|replies|comments?)$/.test(action),
+    mark.test(action) || (retract.test(action) && words.some(word => mark.test(word))),
+    method === "DELETE" || words.some(word => retract.test(word)),
+    /^(?:claims?|take|volunteers?|accept|reserve|assign|assignments?)$/.test(action),
+    /^(?:complet(?:e|ion)|finish|resolve|done|close|fulfil|fulfill)$/.test(action))
+}
+
+function coverBoard(board: Board, shared: boolean, named: ReadonlySet<string>, custom: readonly RequestOutcome[], offered: ReadonlySet<string>) {
+  const success = new Set(custom.filter(row => row.status >= 200 && row.status < 300).map(requestKey))
+  const denied = new Set(custom.filter(row => row.status === 401).map(requestKey))
+  const covered = new Set<string>(named)
+  for (const [key, [method, path]] of Object.entries(entries)) {
+    const route = method + " " + path
+    if (!success.delete(route)) continue
+    if (key !== "joinMember" && key !== "resumeSession" && !offered.has(key)) return false
+    if (key in privateActions && !denied.has(route)) return false
+    covered.add(key)
+  }
+  if (board.personal) {
+    const reserve = (match: (name: string) => boolean) => {
+      const route = [...success].find(match)
+      return route !== undefined && success.delete(route)
+    }
+    const list = covered.has("listEntries") || reserve(name => name.startsWith("GET ") && !denied.has(name))
+    const read = covered.has("readMyFile") || reserve(name => name.startsWith("GET ") && denied.has(name))
+    const save = covered.has("saveMyFile") || reserve(name => name.startsWith("PUT ") && denied.has(name)) ||
+      reserve(name => name.startsWith("POST ") && denied.has(name))
+    const post = covered.has("createEntry") || reserve(name => name.startsWith("POST "))
+    const remove = covered.has("deleteMyFile") || (board.personal === "delete" && reserve(name => name.startsWith("DELETE ") && denied.has(name)))
+    if (!mixedActionsFit(true, shared, list, post, save, read, board.personal === "delete", remove)) return false
+  }
+  const linked = new Set([...success].map(purpose))
+  if (board.required.some(key => !covered.has(key) && !linked.has(key)) ||
+    board.excluded.some(key => linked.has(key)) || !shared) return false
+  if (board.claim && !covered.has("claimEntry") && !linked.has("claimEntry")) return false
+  if (board.completion !== "none" && !covered.has("completeByAuthor") && !covered.has("completeByAssignee") && !linked.has("complete")) return false
+  if (!entryChangesFit(covered.has("claimEntry"), covered.has("completeByAuthor"), covered.has("completeByAssignee"))) return false
+  return entryPlan(named) && coverEntryWrites(board.claim, board.completion !== "none", covered.has("claimEntry"),
+    covered.has("completeByAuthor") || covered.has("completeByAssignee"), board.required.length,
+    board.required.filter(key => covered.has(key)).length, [...linked].filter(Boolean).length)
+}
+
+/** @throws {never} */
 export function servicePlanFits(vocabulary: ServiceVocabulary | undefined, shared: boolean, choices: typeof Services.Type,
-  custom: readonly { method: string; path: string; status: number }[]) {
+  custom: readonly RequestOutcome[]) {
   const board = typeof vocabulary === "object" ? vocabulary : undefined
   const offered = new Set<string>(board ? [...boardActions(board), "joinAndResume", "signOut"] : fileNames)
   if (!choices.every(key => offered.has(key))) return false
   const named = expand(choices)
-  if (board) {
-    const writes = new Set(custom.filter(row => row.status >= 200 && row.status < 300 && row.method !== "GET")
-      .map(row => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\/(?:\{\w+\}|:\w+)(?=\/|$)/g, "/:id")))
-    const covered = new Set<string>(named)
-    for (const [key, [method, path]] of Object.entries(entries)) {
-      if (!writes.delete(method + " " + path)) continue
-      if (key !== "joinMember" && !offered.has(key)) return false
-      covered.add(key)
-    }
-    if (!entryChangesFit(covered.has("claimEntry"), covered.has("completeByAuthor"), covered.has("completeByAssignee"))) return false
-    if (!entryPlan(named) || !coverEntryWrites(board.claim, board.completion !== "none", covered.has("claimEntry"),
-      covered.has("completeByAuthor") || covered.has("completeByAssignee"), board.required.length,
-      board.required.filter(key => covered.has(key)).length, writes.size)) return false
-  }
+  if (board && !coverBoard(board, shared, named, custom, offered)) return false
   return standardServicesFit(!!vocabulary, shared, named.size, named.has("saveMyFile"), named.has("readMyFile"), named.has("deleteMyFile")) &&
     memberServiceCoversSession(choices.includes("membership"), named.has("joinMember"), named.has("resumeSession"), named.has("signOut"))
 }
@@ -188,10 +266,14 @@ export function entryBindings(first: boolean, checks: typeof ApiChecks.Type = []
     for (const item of outcomes) if (planned.has(item)) matched.add(item)
     keys.add(key)
   }
+  if (!bindEntryFile(keys.has("saveMyFile"), keys.has("readMyFile"), keys.has("deleteMyFile"), keys.has("signOut"))) return
   if (!bindEntryActions(first, entryPlan(keys), planned.size, matched.size, expected, matched.size)) return
   const route = (key: keyof typeof entries) => entries[key][0] + " " + entries[key][1]
   return {
     join: route("joinMember"), session: route("resumeSession"), leave: keys.has("signOut") ? route("signOut") : null,
+    personal: keys.has("saveMyFile") ? {
+      save: route("saveMyFile"), read: route("readMyFile"), remove: keys.has("deleteMyFile") ? route("deleteMyFile") : undefined,
+    } : undefined,
     list: route("listEntries"), create: route("createEntry"),
     reply: keys.has("addReply") ? route("addReply") : null,
     mark: keys.has("setMark") ? route("setMark") : null,

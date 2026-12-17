@@ -1,10 +1,11 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
+import { offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
 import { entryBindings, files as standardActions } from "./planned-services.ts"
 import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
+import { responseChanges } from "./conversation-removal.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
 
@@ -45,13 +46,15 @@ const WithFile = Schema.Struct({
 type EntryActions = NonNullable<ReturnType<typeof entryBindings>>
 
 function linkedActions(batch: SessionBatch) {
-  return entryBindings(!batch.index && !batch.modules.length, batch.checks)
+  return entryBindings(!batch.index && (!batch.modules.length || !!batch.whole), batch.whole?.checks ?? batch.checks)
 }
 
 function entryLabels(actions: EntryActions) {
   const fields: Record<string, typeof label> = {
     title: label.annotate({ description: "Just the product name. Omit instructions such as Build or Create." }),
     nameLabel: label, joinButton: label, entryLabel: label, submit: label, empty: label,
+    ...(actions.personal ? { fileTitle: label, saveButton: label, downloadButton: label } : {}),
+    ...(actions.personal?.remove ? { removeButton: label } : {}),
     ...(actions.leave ? { leaveButton: label.annotate({ description: "Explicit session action such as Sign out. Never use Leave or Exit alone." }) } : {}),
     ...(actions.claim ? { claimButton: label.annotate({ description: "Action to take an open item." }) } : {}),
     ...(actions.completion ? { completeButton: label.annotate({ description: "Action to mark a taken item done." }) } : {}),
@@ -65,7 +68,7 @@ function entryLabels(actions: EntryActions) {
 function entryForm(actions: EntryActions, input: unknown) {
   const words = Option.getOrUndefined(Schema.decodeUnknownOption(entryLabels(actions))(input, strict))
   if (!words) return
-  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, claimButton, completeButton, ...labels } = words
+  const { title, nameLabel, joinButton, leaveButton, entryLabel, submit, empty, claimButton, completeButton, fileTitle, saveButton, downloadButton, removeButton, ...labels } = words
   const controls = [claimButton, completeButton, labels.replyButton, labels.markButton, labels.undoButton].filter(Boolean)
     .map(button => button.toLowerCase().replace(/\s+/g, " "))
   const misleading = [labels.markButton, labels.undoButton].some(button => button && /\b(?:done|finish|complete|take|claim|volunteer|assign)\b/i.test(button))
@@ -82,6 +85,9 @@ function entryForm(actions: EntryActions, input: unknown) {
       title, submit, empty, list: actions.list, create: actions.create, initial: actions.claim ? "Open" : "Posted",
       fields: [{ key: "text", label: entryLabel }], transitions,
     }],
+    file: actions.personal ? {
+      directory: null, directoryTitle: "", title: fileTitle, save: saveButton, download: downloadButton, remove: removeButton ?? "",
+    } : undefined,
     linked: { actions, labels },
   }
 }
@@ -137,7 +143,10 @@ function fileForm(batch: SessionBatch, input: unknown) {
 
 /** @throws {never} */
 export function specializedGuide(batch: SessionBatch) {
-  if (linkedActions(batch)) return "Use workflow for the approved public text entries and member actions. Use the app name alone as the title. Leave out the instruction to build it. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
+  const links = linkedActions(batch)
+  if (links) return "Use workflow for the approved public text entries and member actions. " +
+    (links.personal ? "It also supplies the private file for each member. Choose a short fileTitle making its privacy clear. " : "") +
+    "Use the app name alone as the title. Leave out the instruction to build it. Choose distinct labels for the requested controls. The mark button is a vote or like. Only the complete button finishes work. The approved behavior, display name, session, storage, checks and browser are automatic. Keep code and addresses out of the labels. Use routes or write for different behavior.\n"
   const file = fileBindings(batch)
   if (!file) return ""
   if (file.labels) return "Use workflow to implement this member directory and personal file in full. The approved methods, database, sign-in, storage and checks are already bound. Return only visible titles and short button labels in plain language. Do not put code or URLs in the labels. Use write only for different requirements.\n"
@@ -247,15 +256,17 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
     actions += count
     reached += count
   }
-  const bindings = fileBindings(batch)
-  if (bindings && "file" in form && (form.join !== bindings.join || form.session !== bindings.session ||
-    form.leave !== bindings.leave || form.file.directory !== bindings.directory)) {
+  const bindings = entry?.actions.personal ? { ...entry.actions.personal, join: entry.actions.join, session: entry.actions.session,
+    leave: entry.actions.leave, directory: null } : fileBindings(batch)
+  const panel = "file" in form ? form.file : undefined
+  if (bindings && panel && (form.join !== bindings.join || form.session !== bindings.session ||
+    form.leave !== bindings.leave || panel.directory !== bindings.directory)) {
     const expected = [bindings.join, bindings.session, bindings.leave, bindings.directory].filter(Boolean)
     return "Keep the approved membership and directory actions " + expected.join(", ") + ". Use routes for custom reads or other operations."
   }
-  const file = bindings && "file" in form ? {
-    ...form.file,
-    directory: form.file.directory ? bind(form.file.directory, ["GET"], [200], []) : null,
+  const file = bindings && panel ? {
+    ...panel,
+    directory: panel.directory ? bind(panel.directory, ["GET"], [200], []) : null,
     upload: bind(bindings.save, ["PUT", "POST"], [200, 201, 204], [400, 401, 413]),
     read: bind(bindings.read, ["GET"], [200], [401, 404]),
     deletion: bindings.remove ? bind(bindings.remove, ["DELETE"], [204], [401, 404]) : null,
@@ -292,9 +303,10 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
 }
 
 /** @throws {never} */
-export function workflowFiles(batch: SessionBatch, input: unknown) {
-  if (!canDescribeWorkflow(batch)) return
-  const entries = linkedActions(batch)
+export function workflowFiles(group: SessionBatch, input: unknown) {
+  if (!canDescribeWorkflow(group)) return
+  const entries = linkedActions(group)
+  const batch = entries && group.whole ? { ...group, ...group.whole } : group
   const form = entries ? entryForm(entries, input) : fileBindings(batch) ? fileForm(batch, input)
     : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
   if (!form && entries) return "Provide short, distinct labels for each action. Use markButton for a reaction like Vote, undoButton for Remove vote and completeButton only for finishing work. Include only the requested labels. Omit routes and code."
@@ -321,6 +333,91 @@ export function workflowFiles(batch: SessionBatch, input: unknown) {
   ]
 }
 
+const observedRoute = Schema.Struct({ method: Schema.String, path: Schema.String })
+const maximum = Schema.optional(Schema.Int)
+const observedForm = Schema.Struct({
+  collections: Schema.Array(Schema.Struct({
+    create: observedRoute, fields: Schema.Array(Schema.Struct({ key, label, maximum })),
+  })),
+  links: Schema.optional(Schema.Struct({
+    replyLabel: Schema.optional(label), reply: Schema.NullOr(Schema.Struct({ ...observedRoute.fields, maximum })),
+  })),
+  file: Schema.optional(Schema.Unknown),
+})
+const metadata = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+const repeated = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Int))
+
+/** @throws {never} */
+export function matchesService(prefix: string, checks: NonNullable<SessionBatch["checks"]>) {
+  const config = prefix.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
+  if (!config) return false
+  const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
+  if (!plan || !Schema.is(observedForm)(plan)) return false
+  return service(config, !!plan.file, entryBindings(true, checks)) === prefix + "export default service({ ...handlers, ...changes })\n"
+}
+
+/** @throws {never} */
+export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, worker: string, page: string,
+    check: string, action: string, table: string, fields: readonly string[], owner: string) {
+  const entries = entryBindings(true, checks)
+  if (!entries?.reply || table !== "replies" || fields.join(",") !== "entry,id" || owner !== "member") return
+  const config = worker.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
+  const counts = check.match(/const repeats = new Map\(Object.entries\((\{.*\})\)\)/)?.[1]
+  if (!config || !counts) return
+  const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
+  const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
+  if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return
+  const reply = plan.links?.reply
+  if (!reply || reply.method + " " + reply.path !== entries.reply || !action.startsWith("DELETE " + reply.path + "/:")) return
+  if (worker !== service(config, !!plan.file, entries) || page !== workflowScreen(config, !!plan.file, true, !!entries.claim) ||
+    check !== workflowJourney(config, !!plan.file, repeats, true)) return
+  return responseChanges(page, check)
+}
+
+/** @throws {never} */
+export function workflowLimits(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
+  story: string, request: string) {
+  const sizes = new Set(Array.from(request.matchAll(/\b([1-9]\d{0,3})[\s-]+(?:characters?|chars?)\b/gi), match => Number(match[1])))
+  if (!sizes.size) return []
+  const source = ["server/index.mjs", "src/App.tsx", "server/check.mjs"]
+  const config = files[source[0]]?.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
+  const counts = files[source[2]]?.match(/const repeats = new Map\(Object.entries\((\{.*\})\)\)/)?.[1]
+  if (!config || !counts) return []
+  const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
+  const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
+  if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return []
+  const entries = entryBindings(true, checks)
+  const same = files[source[0]] === service(config, !!plan.file, entries) &&
+    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim) &&
+    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries)
+  if (!same) return []
+  const choices: { description: string; edits: { path: string; before: string; after: string }[] }[] = []
+  const offer = (action: typeof observedRoute.Type, name: string, prior: number, update: (size: number) => unknown) => {
+    const outcomes = checks.filter(item => item.story === story && item.method === action.method && item.path === action.path)
+    for (const size of sizes) {
+      if (!offerInputRevision(sizes.has(size), same, outcomes.some(item => item.status < 300),
+        outcomes.some(item => item.status === 400), size, prior)) continue
+      const after = JSON.stringify(update(size), null, 2)
+      const description = name + " on " + action.method + " " + action.path + " accepts " + size +
+        " characters. Show remaining or excess while typing. Prevent submission over the limit. Return 400 on a longer direct write. Exercise both boundaries in the browser and API."
+      choices.push({ description, edits: source.map(path => ({ path, before: config, after })) })
+    }
+  }
+  const links = plan.links
+  if (links?.reply && links.replyLabel) {
+    const reply = links.reply
+    offer(reply, links.replyLabel, reply.maximum ?? 500, size => ({ ...plan, links: { ...links, reply: { ...reply, maximum: size } } }))
+  }
+  for (const collection of plan.collections) for (const field of collection.fields) {
+    offer(collection.create, field.label, field.maximum ?? 500, size => ({
+      ...plan, collections: plan.collections.map(item => item === collection ? {
+        ...item, fields: item.fields.map(control => control === field ? { ...control, maximum: size } : control),
+      } : item),
+    }))
+  }
+  return choices.length <= 6 ? choices : []
+}
+
 const members = `CREATE TABLE members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
 `
 const records = `CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
@@ -340,9 +437,9 @@ function register(route, member, handle) {
   handlers[route.method + " " + route.path] = { member, handle }
 }
 
-function text(body, key, max) {
+function text(body, key, max, maximum) {
   const raw = body[key]
-  if (typeof raw !== "string" || raw.length > max || raw.includes("\\0")) return ""
+  if (typeof raw !== "string" || (maximum ? Array.from(raw).length > maximum : raw.length > max) || raw.includes("\\0")) return ""
   return raw.trim()
 }
 
@@ -372,7 +469,7 @@ for (const collection of plan.collections) {
   register(collection.create, true, async ({ body, userId, one, json }) => {
     const values = {}
     for (const field of collection.fields) {
-      const value = text(body, field.key, 500)
+      const value = text(body, field.key, 500, field.maximum)
       if (!value) return json({ error: "Check " + field.label + "." }, 400)
       values[field.key] = value
     }

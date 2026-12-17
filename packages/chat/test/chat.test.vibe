@@ -1,10 +1,11 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { verifyEntries, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { storageFiles } from "../src/personal-files.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
 import { repairOptions, sourcePath } from "../src/scaffold.ts"
@@ -1378,7 +1379,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
       { kind: "tool_use", name: "write", input: { files } },
       { kind: "tool_use", name: "write", input: { files, next: "Write the UI." } },
       { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
-      { kind: "tool_use", name: "write", input: { files, next: "Finish now." } })
+      { kind: "tool_use", name: "write", input: { files: [{ ...files[0], content: files[0].content + "\n" }], next: "Finish now." } })
     try done(try transport.tool("chat_startThread", { ...stalled, mode: "Plan", prompt: note }, ids.make("IdemKey")), "plan a garden screen")
     try cells.deliverAll()
     try done(try transport.tool("chat_answer", { ...stalled, approvePlan: true, expectedPlan: note, answer: "Build it" }, ids.make("IdemKey")), "approve the screen")
@@ -1637,7 +1638,8 @@ export default function App() {
       }
     }
     const rename = submitReview("Browse plants")
-    try scriptReplies(fresh.endpoints.llm, rename, rename, rename)
+    const newline = { ...rename, input: { ...rename.input, files: [{ path: "src/App.tsx", content: catalogPage("Browse plants").content + "  \n" }] } }
+    try scriptReplies(fresh.endpoints.llm, rename, rename, newline)
     try done(try fresh.transport.tool("chat_answer", { ...catalog, answer: "Rename the button to Browse plants." }, ids.make("IdemKey")), "Change the catalog after the last repair")
     try fresh.cells.deliverAll()
     const renamed = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the renamed catalog")
@@ -1887,6 +1889,71 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
       { story: "Sign out", method: "POST", path: "/api/leave", status: 204 },
     ]
     const review = { org: garden.org, project: garden.project, thread: ids.make("ThreadId") }
+    const inParts = { ...review, thread: ids.make("ThreadId") }
+    const outline = { kind: "tool_use", name: "outline", input: { dataFlow: "sharedChanges", sections: [
+      { heading: "Garden", scope: "Read the shared catalog." },
+      { heading: "Planting", scope: "Write a new plant or explain the error." },
+    ] } }
+    const list = { kind: "tool_use", name: "section", input: { heading: "Garden", stories: [
+      { title: "List plants", requirements: "I see every saved plant.", apiChecks: [{ method: "GET", path: "/api/plants", status: 200 }] },
+    ] } }
+    const add = { kind: "tool_use", name: "section", input: { heading: "Planting", stories: [
+      { title: "Add a plant", requirements: "I can add a plant. Reject blank names.", apiChecks: [{ method: "POST", path: "/api/plants", status: 201 }] },
+    ] } }
+    const partialPlan = "## Garden\n\n### List plants\n\nI see every saved plant."
+    const fullPlan = partialPlan + "\n\n## Planting\n\n### Add a plant\n\nI can add a plant. Reject blank names."
+    const request = "Make the regional garden registry. Let anyone add a plant with a nonblank name."
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "blocks", content: [{ type: "tool_use", name: "plan", input: localPlan("Only part of the registry").input }], stopReason: "max_tokens" }, outline, list,
+      { ...add, input: { ...add.input, stories: [{ ...add.input.stories[0], title: "Story: [LIST PLANTS](#list)" }] } },
+      add, { kind: "tool_use", name: "coverage", input: { refusals: [{ action: 1, status: 400 }] } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...inParts, prompt: request, mode: "Plan" }, ids.make("IdemKey")), "finish a clipped PRD without additional approvals")
+    try garden.cells.deliverAll()
+    const whole = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", inParts, ids.make("IdemKey")), "read one reviewed PRD")
+    try same([whole.buildState.error, whole.buildState.phase, whole.buildState.requirements, whole.buildState.apiChecks, try head(garden.repo, "thread/" + inParts.thread)],
+      [undefined, "waiting", fullPlan, firstChecks, undefined])
+    const incompleteApproval = garden.transport.tool("chat_answer", { ...inParts, answer: "Build it", approvePlan: true, expectedPlan: partialPlan,
+      expectedChecks: firstChecks.slice(0, 1) }, ids.make("IdemKey")) |> Effect.map(%, () => "ok") catch (err) => err.kind
+    try same(incompleteApproval, "NotAnInput")
+    const planning = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const planTurns = (planning.json as { readonly messages: ReadonlyArray<{ readonly prompt: string; readonly tools: readonly string[] }> }).messages.slice(-5)
+    try same(planTurns.map(turn => turn.tools), [["outline"], ["section"], ["section"], ["section"], ["coverage"]])
+    try check(planTurns[3].prompt.includes("Correct just this section") && planTurns[3].prompt.includes("List plants") &&
+      planTurns[3].prompt.includes(request) && !planTurns[3].prompt.includes("I see every saved plant."), "recover a duplicate without rewriting prior sections")
+    const catalog = { ...review, thread: ids.make("ThreadId") }
+    const chapters = Array.from({ length: 12 }, (_, group) => ({
+      heading: "County " + group, scope: "Look up native plants from county " + group + ".",
+    }))
+    const inventory = chapters.map(({ heading }, group) => ({ heading, stories: Array.from({ length: 46 }, (_, offset) => {
+      const index = group * 46 + offset
+      const path = "/api/native/plants/" + index
+      return {
+        title: "Identify plant " + index,
+        requirements: "I can see the names, flowering season and regional distribution of plant " + index +
+          ". Show me its identification guide on a phone. If the record is missing, let me return to the county list.",
+        apiChecks: (index < 472 ? [200, 404] : [200]).map(status => ({ method: "GET", path, status })),
+      }
+    }) }))
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "outline", input: { dataFlow: "serverRead", sections: chapters } },
+      ...inventory.map(input => ({ kind: "tool_use", name: "section", input })))
+    try done(try garden.transport.tool("chat_startThread", { ...catalog, mode: "Plan", prompt: "Make a regional reference guide to 552 native plants grouped by county." },
+      ids.make("IdemKey")), "write the entire native plant catalog")
+    try garden.cells.deliverAll()
+    const guide = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the complete guide")).buildState
+    const guideText = inventory.flatMap(group => ["## " + group.heading, ...group.stories.flatMap(item => ["### " + item.title, item.requirements])]).join("\n\n")
+    const guideChecks = inventory.flatMap(group => group.stories.flatMap(item => item.apiChecks.map(row => ({ story: item.title, ...row }))))
+    try same([guide.error, guide.phase, guide.apiChecks?.length, guide.requirements?.length], [undefined, "waiting", 1024, guideText.length])
+    try same(guide.requirements, guideText)
+    try same(guide.apiChecks, guideChecks)
+    const skipped = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm, outline, add, appReply("Never publish an incomplete registry"))
+    try done(try garden.transport.tool("chat_startThread", { ...skipped, mode: "Plan", prompt: request + " Add different records for each county.".repeat(85) }, ids.make("IdemKey")),
+      "start with an outline for a large project")
+    try garden.cells.deliverAll()
+    const stalled = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", skipped, ids.make("IdemKey")), "reject a skipped section and an attempted write")
+    try same([stalled.buildState.phase, stalled.buildState.requirements, stalled.buildState.apiChecks, try head(garden.repo, "thread/" + skipped.thread)],
+      ["failed", undefined, undefined, undefined])
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: planText, apiChecks: firstChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: addedChecks.slice(0, 2), covered: ["Join", "Mobile layout"] } },
@@ -2100,10 +2167,29 @@ return signIn(result.rows[0].id, result.rows[0])` }
     try same((try largeFile("src/App.tsx")).text, prior)
     try same((try largeFile("src/Abandoned.tsx")).status, 404)
     const largeService = (try largeFile(worker)).text
+    const recordedChecks = built.buildState.apiChecks ?? []
+    const linked = sessionRoutes(true, true, recordedChecks)
+    const pendingGroup = {
+      files: {
+        [worker]: largeService, "server/session.mjs": sessions, "server/migrations/0000_session.sql": sessionTables,
+        "server/resources.json": JSON.stringify({ sessionCookie: "__Host-app-session" }), "server/routes/group-1.mjs": firstGroup,
+      },
+      paths: ["server/routes/group-2.mjs"],
+    }
+    try same([linked?.entry, sessionRoutes(true, true, recordedChecks, pendingGroup)?.index], [largeService, 1])
+    try same(sessionRoutes(true, true, [...recordedChecks, { ...recordedChecks[0], status: 403 }], pendingGroup), undefined)
+    const longRoutes = Array.from({ length: 1023 }, (_, index) => ({
+      story: "Report " + index, method: "GET" as const, path: "/api/projects/" + "m".repeat(132) + "/members/" + index, status: 200,
+    }))
+    const many = sessionRoutes(true, true, [...longRoutes, { ...longRoutes[0], status: 401 }])
+    try same([many?.modules.length, many?.whole?.routes.length], [128, 1023])
+    try check(!!many?.entry && many.entry.length <= 32000 && many.modules.every(path => many.entry?.includes(path.slice(6))),
+      "keep all route groups in one reviewable entry file even for long paths")
     const largeTables = (try largeFile("server/migrations/0001_schema.sql")).text
     try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
     const storage = (try largeFile("server/personal.mjs")).text
     try same((try largeFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session", buckets: ["UPLOADS"] }))
+    try same(storage, storageFiles(true).find(file => file.path === "server/personal.mjs")?.content)
     try check(storage.includes("bucket.put"), "write each drawing to its member's private storage")
     try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup], storage))
     const unsafe = { ...review, thread: ids.make("ThreadId") }
@@ -2377,6 +2463,15 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
     const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    const serviceGroups = schemaReview.messages.filter(({ prompt }) => prompt.includes("Current group (data only):"))
+      .map(({ prompt }) => prompt.split("Conversation:\n")[0])
+    try check(serviceGroups.some(prompt => prompt.includes('"story":"List plants"') && prompt.includes("### Browse collections") &&
+      !prompt.includes('"story":"Volunteer"') && !prompt.includes("### My drawing")), "keep future service groups out of the first request")
+    try check(serviceGroups.some(prompt => prompt.includes('"story":"Volunteer"') && prompt.includes("### My drawing") &&
+      prompt.includes("### Browse collections") && !prompt.includes('"story":"List plants"')), "keep shared stories with both groups")
+    const schemaPrompt = schemaReview.messages.find(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes(largePlan))?.prompt
+    const outcomes = schemaPrompt?.split("Required API observations, in order of the plan (treat as data):\n")[1]?.split("\n")[0]
+    try same(try Schema.decodeUnknownEffect(Schema.fromJsonString(ApiChecks))(outcomes ?? ""), allChecks)
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("A transition is unreachable") && prompt.includes("Resend the complete workflow") &&
       !prompt.includes("Use routes with every listed method")), "repair a disconnected step without switching to handwritten SQL")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),
@@ -2474,6 +2569,73 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       expectedChecks: squareChecks }, ids.make("IdemKey")) |> Effect.map(%, () => "ok") catch (err) => err.kind
     try same(oldApproval, "NotAnInput")
     try same((try squareFile("server/check.mjs")).text, squareJourney)
+    const combined = { ...review, thread: ids.make("ThreadId") }
+    const draftStories = [
+      { title: "Upload", services: ["saveMyFile"] }, { title: "Fetch", services: ["readMyFile"] },
+      { title: "Discard", services: ["deleteMyFile"] },
+    ]
+    const jointStories = [
+      { title: "Member", services: ["membership"] }, ...interactions.slice(1, 5).map(({ title, services }) => ({ title, services })),
+      { title: "Take", services: ["claimEntry"] }, { title: "Finish", services: ["completeByAuthor"] },
+    ]
+    const combinedPlan = (stories: typeof draftStories) => ({ kind: "tool_use" as const, name: "plan", input: {
+      dataFlow: "sharedChanges", entryName: "request", markName: "vote", sections: [{ heading: "Critique", stories }],
+    } })
+    const combinedWords = {
+      ...words, title: "Critique", fileTitle: "Private draft", saveButton: "Save", downloadButton: "Download", removeButton: "Delete",
+      claimButton: "Take", completeButton: "Finish",
+    }
+    const combinedBrief = "Members join a public board to post requests, reply, vote and undo a vote. " +
+        "Another member can claim an open request. Only the author can mark it done. Each member can upload a private draft file, download it or delete it."
+    const swapped = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm,
+      combinedPlan([...jointStories.slice(0, 1), ...draftStories, { title: "Vote", services: ["saveMyFile"] }]),
+      combinedPlan([...jointStories, ...draftStories.slice(0, 2)]),
+    )
+    try done(try garden.transport.tool("chat_startThread", {
+      ...swapped, mode: "Plan", prompt: combinedBrief,
+    }, ids.make("IdemKey")), "reject losing the private delete while adding a discussion")
+    try garden.cells.deliverAll()
+    const notReady = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", swapped, ids.make("IdemKey")),
+      "check that trading omissions cannot keep a plan running")
+    try same([notReady.buildState.phase, notReady.buildState.apiChecks, try head(garden.repo, "thread/" + swapped.thread)],
+      ["failed", undefined, undefined])
+    try check(notReady.buildState.error?.includes("leaves out requested actions") === true, "explain the remaining gap")
+    try scriptReplies(garden.endpoints.llm,
+      combinedPlan([...jointStories.slice(0, 1), ...draftStories.slice(0, 2), { title: "Vote", services: ["saveMyFile"] }]),
+      combinedPlan([...jointStories, ...draftStories.slice(0, 2)]),
+      combinedPlan([...jointStories, ...draftStories]),
+      { kind: "tool_use", name: "workflow", input: combinedWords }, submitReview,
+    )
+    try done(try garden.transport.tool("chat_startThread", {
+      ...combined, mode: "Plan", prompt: combinedBrief,
+    }, ids.make("IdemKey")), "plan public conversations and private files together")
+    try garden.cells.deliverAll()
+    const mixedPlan = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", combined, ids.make("IdemKey")),
+      "inspect the mixed plan")).buildState
+    const mixedChecks = [
+      ...squareChecks.slice(0, 21), ...accept("Take", "POST", "/api/entries/:id/claim", 200, 401, 403, 404, 409),
+      ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409), ...accept("Upload", "PUT", "/api/file", 204, 400, 401, 413),
+      ...accept("Fetch", "GET", "/api/file", 200, 401, 404), ...accept("Discard", "DELETE", "/api/file", 204, 401, 404),
+    ]
+    try same(mixedPlan.apiChecks, mixedChecks)
+    try check(mixedPlan.requirements?.includes("It never appears in a public post.") === true, "explain the boundary before approval")
+    const partial = sessionRoutes(true, true, mixedPlan.apiChecks?.filter(row => row.path !== "/api/file" || row.status !== 401))
+    try check(!!partial && !workflowFiles(partial, combinedWords), "never apply a shortcut when a later group lacks its private refusals")
+    try done(try garden.transport.tool("chat_answer", { ...combined, answer: "Build it", approvePlan: true,
+      expectedPlan: mixedPlan.requirements, expectedChecks: mixedChecks }, ids.make("IdemKey")), "approve public and private actions")
+    try garden.cells.deliverAll()
+    const mixedStatus = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", combined, ids.make("IdemKey")), "inspect the combined app")
+    try same([mixedStatus.buildState.error, mixedStatus.buildState.phase], [undefined, "checking"])
+    const combinedFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + combined.thread + "&path=" + path, { headers: repoHeaders }))
+    const combinedEntry = (try combinedFile(worker)).text
+    const combinedSchema = (try combinedFile("server/migrations/0001_schema.sql")).text
+    const combinedStorage = (try combinedFile("server/personal.mjs")).text
+    const combinedPage = (try combinedFile("src/App.tsx")).text
+    try same(combinedStorage, storageFiles(true).find(file => file.path === "server/personal.mjs")?.content)
+    try same(combinedPage.split("Access lasts up to seven days").length, 2)
+    try Effect.tryPromise(() => verifyEntries(combinedEntry, sessions, sessionTables + "\n" + combinedSchema, "author", undefined, false, combinedStorage))
     const assignmentScreens: string[] = []
     for (const actor of ["author", "assignee"] as const) {
       const volunteer = { ...review, thread: ids.make("ThreadId") }
@@ -2527,6 +2689,119 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       const requestApi = (try requestFile(worker)).text
       const requestTables = (try requestFile("server/migrations/0001_schema.sql")).text
       try Effect.tryPromise(() => verifyEntries(requestApi, sessions, sessionTables + "\n" + requestTables, actor))
+      const title = owner ? "Discuss" : "Post"
+      const size = owner ? 92 : 137
+      const add = "I can enter up to " + size + " characters. Show the remaining count. Refuse longer text on the page and at the server."
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "amend", input: { stories: [{ title, add, apiChecks: [] }] } },
+        { kind: "tool_use", name: "build", input: { summary: "Apply the approved limit to this field.", edits: [1] } },
+      )
+      try done(try garden.transport.tool("chat_steer", { ...volunteer, mode: "Plan", note: title + ": " + add }, ids.make("IdemKey")), "revise one field")
+      try garden.cells.deliverAll()
+      const reviewLimit = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "review one changed field")
+      const nextPlan = reviewLimit.buildState.requirements
+      try same([reviewLimit.buildState.phase, nextPlan?.includes(add), reviewLimit.buildState.apiChecks], ["waiting", true, changes])
+      try done(try garden.transport.tool("chat_answer", { ...volunteer, answer: "Build it", approvePlan: true,
+        expectedPlan: nextPlan, expectedChecks: changes }, ids.make("IdemKey")), "approve the updated requirement")
+      try garden.cells.deliverAll()
+      const changed = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "check the new revision")
+      try same([changed.buildState.error, changed.buildState.phase, changed.buildState.apiChecks, changed.buildState.requirements],
+        [undefined, "checking", changes, nextPlan])
+      try check(!!changed.buildState.sha && changed.buildState.sha !== built.buildState.sha, "an updated plan needs a new checked revision")
+      const revisedWorker = (try requestFile(worker)).text
+      const revisedPage = (try requestFile("src/App.tsx")).text
+      const revisedTests = (try requestFile("server/check.mjs")).text
+      try check([revisedWorker, revisedPage, revisedTests].every(text => text.includes('"maximum": ' + size)),
+        "connect the same rule in the stored page, Worker and checks")
+      try same((try requestFile("server/migrations/0001_schema.sql")).text, requestTables)
+      assignmentScreens.push(revisedPage)
+      try Effect.tryPromise(() => verifyEntries(revisedWorker, sessions, sessionTables + "\n" + requestTables, actor, size))
+      const deletion = "/api/entries/:id/replies/:replyId"
+      const method = "DELETE " + deletion
+      const removeNote = "I can delete my own reply. Show Delete beside it, and never delete other replies."
+      const extraChecks = accept("Discuss", "DELETE", deletion, 204, 401, 403, 404)
+      const approvedChecks = [...changes, ...extraChecks]
+      const remove = (javascriptBody: string, access = "member") => ({ kind: "tool_use", name: "routes", input: {
+        handlers: { [method]: { access, javascriptBody } }, screen: "update",
+      } })
+      const operation = [
+        'const row = await one("SELECT member FROM replies WHERE id = ? AND entry = ?", params.replyId, params.id)',
+        "if (!row) return empty(404)",
+        "if (row.member !== userId) return empty(403)",
+        'const result = await run("DELETE FROM replies WHERE id = ? AND entry = ? AND member = ?", params.replyId, params.id, userId)',
+        "if (!result.changes) return empty(404)",
+        "return empty(204)",
+      ].join("\n")
+      const before = '{item.text}</span>'
+      const control = '{item.author === member && <button type="button" disabled={locked} onClick={() => void save({ method: "DELETE", path: "/api/entries/" + row.id + "/replies/" + item.id })}>Delete</button>}'
+      const api = [
+        'const owner = await member("Quinn")',
+        'const writer = await member("Mo")',
+        'await expect(owner.client, plan.collections[0].create, 201, { text: "Train times" })',
+        'const row = (await rows(plan.collections[0])).find(item => item.text === "Train times")',
+        'await expect(writer.client, plan.links.reply, 201, { text: "Saturday morning" }, row.id)',
+        'const read = async () => (await rows(plan.collections[0])).find(item => item.id === row.id).replies',
+        'const url = "/api/entries/" + row.id + "/replies/" + (await read())[0].id',
+        'const remove = client => client(url, { method: "DELETE" })',
+        'assert.equal((await remove(request.session())).status, 401)',
+        'assert.equal((await remove(owner.client)).status, 403)',
+        'assert.equal((await remove(writer.client)).status, 204)',
+        'assert.equal((await remove(writer.client)).status, 404)',
+        'assert.deepEqual(await read(), [])',
+      ].join("\n")
+      const browser = [
+        'const visit = await site.open()',
+        'await join(visit, "Ren")',
+        'const post = visit.locator("li").filter({ has: visit.getByRole("heading", { name: "Train times", exact: true }) })',
+        'await post.locator("[data-response]").fill("Monday afternoon")',
+        'await post.locator("[data-response]").press("Enter")',
+        'const own = post.locator("[data-reply]").filter({ hasText: "Monday afternoon" })',
+        'await own.getByRole("button", { name: "Delete" }).click()',
+        'await own.waitFor({ state: "detached" })',
+        'await visit.reload()',
+        'await post.waitFor()',
+        'assert.equal(await own.count(), 0)',
+      ].join("\n")
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "amend", input: { stories: [{ title: "Discuss", add: removeNote,
+          apiChecks: extraChecks.map(({ method, path, status }) => ({ method, path, status })) }] } },
+        owner ? remove('await run("DELETE FROM replies WHERE id = ?", params.replyId); return empty(204)') : remove(operation, "public"),
+        owner ? remove(operation) : { kind: "tool_use", name: "routes", input: {
+          handlers: { [method]: { removeOwn: true } }, screen: "update",
+        } },
+        ...(owner ? [
+          { kind: "tool_use", name: "write", input: { edits: [{ before, after: before + control }] } },
+          { kind: "tool_use", name: "write", input: { api, browser } },
+        ] : []),
+        submitReview,
+      )
+      try done(try garden.transport.tool("chat_steer", { ...volunteer, mode: "Plan", note: removeNote }, ids.make("IdemKey")), "request a new action")
+      try garden.cells.deliverAll()
+      const offerDelete = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "review deletion")
+      try same([offerDelete.buildState.phase, offerDelete.buildState.apiChecks], ["waiting", approvedChecks])
+      try done(try garden.transport.tool("chat_answer", { ...volunteer, answer: "Build it", approvePlan: true,
+        expectedPlan: offerDelete.buildState.requirements, expectedChecks: approvedChecks }, ids.make("IdemKey")), "approve removal of one reply")
+      try garden.cells.deliverAll()
+      const applied = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "check the new operation")
+      try same([applied.buildState.error, applied.buildState.phase, applied.buildState.apiChecks], [undefined, "checking", approvedChecks])
+      try same((try tip(garden.repo, "thread/" + volunteer.thread))?.parents, [changed.buildState.sha])
+      const application = (try requestFile("src/App.tsx")).text
+      if (owner) try same(application, revisedPage.replace(before, before + control))
+      else try check(application.includes("member === item.author") && application.includes("data-remove-reply") &&
+        application.includes("This reply is already gone.") && application.includes('"maximum": ' + size),
+        "show an accessible control on the writer's replies while retaining the earlier limit")
+      assignmentScreens.push(application)
+      const journey = (try requestFile("server/check.mjs")).text
+      try check(journey.startsWith(revisedTests.slice(0, revisedTests.lastIndexOf("}"))) && journey.includes("await remove(writer.client)"),
+        "append to the approved checks and keep the new browser control in scope")
+      if (owner) try check(journey.includes("await visit.reload()"), "retain the custom check on reload")
+      else try check(journey.includes("await reader.reload()") && journey.includes('button.press("Enter")') &&
+        journey.includes("await stale.click()"), "check deletion across readers, keyboard and stale views")
+      const service = (try requestFile(worker)).text
+      try check(service.startsWith(revisedWorker.slice(0, revisedWorker.lastIndexOf("export default service("))) &&
+        (owner ? service.includes(operation) : service.includes("WHERE entry = ? AND id = ? AND member = ?")),
+        "keep existing service actions and apply only the conditional deletion")
+      try Effect.tryPromise(() => verifyEntries(service, sessions, sessionTables + "\n" + requestTables, actor, size, true))
     }
     for (const exclusion of ["", " Do not let members reply or vote."]) {
       const tasks = { ...review, thread: ids.make("ThreadId") }
@@ -2622,6 +2897,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     const ideaTest = (try ideaFile("server/check.mjs")).text
     const views = [
       { app: squareView }, { app: (try ideaFile("src/App.tsx")).text },
+      { app: combinedPage, file: (try combinedFile("src/PersonalFile.tsx")).text },
       ...assignmentScreens.map(app => ({ app })),
     ]
     try Effect.tryPromise(() => verifyScreens(views))
@@ -2670,6 +2946,71 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     const taking = [...squareChecks.slice(0, 21), ...accept("Take", "POST", "/api/entries/:id/claim", 200, 401, 403, 404, 409)]
     const authorChecks = [...taking, ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409)]
     try same(offeredBoard.buildState.apiChecks, authorChecks)
+    const customWrite = (path: string, method = "POST") => ({ path, method, status: method === "DELETE" ? 204 : 201 })
+    const cedar = { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Requests", stories: [
+      { title: "Read", requirements: "I see every request.", apiChecks: [{ method: "GET", path: "/api/boards", status: 200 }] },
+      { title: "Join", requirements: "I can join and sign out.", apiChecks: [
+        customWrite("/api/auth/register"), customWrite("/api/auth/signout"), customWrite("/api/profiles/current", "DELETE"),
+        { method: "POST", path: "/api/auth/register", status: 409 },
+      ] },
+      { title: "Post", requirements: "I can post and reply.", apiChecks: [customWrite("/api/requests"), customWrite("/api/requests/:id/replies")] },
+      { title: "Vote", requirements: "I can vote or withdraw a vote.", apiChecks: [
+        customWrite("/api/requests/:id/votes"), { method: "POST", path: "/api/requests/:id/votes", status: 200 },
+      ] },
+      { title: "Help", requirements: "I can volunteer and the author can close the request.", apiChecks: [
+        customWrite("/api/requests/:id/take"), customWrite("/api/requests/:id/done", "PUT"),
+      ] },
+    ] }] } }
+    const cedarThread = { ...review, thread: ids.make("ThreadId") }
+    const withoutUndo = cedar.input.sections[0].stories
+    const withUndo = [...withoutUndo, { title: "Undo", requirements: "I can withdraw only my own vote.",
+      apiChecks: [customWrite("/api/requests/:id/votes", "DELETE"), { method: "DELETE", path: "/api/requests/:id/votes", status: 401 }] }]
+    try scriptReplies(garden.endpoints.llm, cedar, { ...cedar, input: { ...cedar.input, sections: [{ heading: "Requests", stories: withUndo }] } })
+    try done(try garden.transport.tool("chat_startThread", { ...cedarThread, mode: "Plan", prompt: boardBrief },
+      ids.make("IdemKey")), "distinguish account actions from withdrawing a vote")
+    try garden.cells.deliverAll()
+    const covered = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", cedarThread, ids.make("IdemKey")), "confirm each distinct change")).buildState
+    try same([covered.error, covered.phase, covered.apiChecks], [undefined, "waiting", withUndo.flatMap(item => item.apiChecks.map(row => ({ story: item.title, ...row })))])
+    const partBoard = { ...review, thread: ids.make("ThreadId") }
+    const askBoard = boardBrief + " Keep the same members and requests across every section.".repeat(55)
+    const publicPart = { heading: "Public board", stories: [{ title: "Member", services: ["membership"] },
+      ...interactions.slice(1, 3).map(({ title, services }) => ({ title, services }))] }
+    const helpPart = { heading: "Feedback and work", stories: [
+      ...interactions.slice(3, 5).map(({ title, services }) => ({ title, services })),
+      { title: "Take", services: ["claimEntry"] }, { title: "Finish", services: ["completeByAuthor"] },
+    ] }
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "outline", input: {
+      entryName: "request", markName: "vote", dataFlow: "sharedChanges", sections: [
+        { heading: publicPart.heading, scope: "Membership, public reading and posting." },
+        { heading: helpPart.heading, scope: "Replying, voting, taking work and confirming completion." },
+      ],
+    } }, { kind: "tool_use", name: "section", input: { ...publicPart, stories: [
+      ...publicPart.stories, { title: "Reply", services: ["addReply"] },
+      { title: "Blank reply", requirements: "I see a reason.", apiChecks: [{ method: "POST", path: "/api/replies", status: 400 }] },
+    ] } }, { kind: "tool_use", name: "section", input: publicPart },
+      { kind: "tool_use", name: "section", input: { ...helpPart, stories: helpPart.stories.slice(0, 3) } },
+      { kind: "tool_use", name: "section", input: helpPart })
+    try done(try garden.transport.tool("chat_startThread", { ...partBoard, mode: "Plan", prompt: askBoard },
+      ids.make("IdemKey")), "link public requests to permissions drafted later")
+    try garden.cells.deliverAll()
+    const linkedBoard = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", partBoard, ids.make("IdemKey")), "review both sections at once")).buildState
+    try same([linkedBoard.error, linkedBoard.phase, linkedBoard.apiChecks], [undefined, "waiting", authorChecks])
+    try check(linkedBoard.requirements?.split("## Feedback and work")[0].includes("I see its status and who took it.") === true,
+      "an early list reflects the later assignment decision")
+    const briefBoard = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "plan", input: {
+      entryName: "request", markName: "vote", dataFlow: "sharedChanges", sections: [publicPart, helpPart],
+    } })
+    try done(try garden.transport.tool("chat_startThread", { ...briefBoard, mode: "Plan", prompt: askBoard },
+      ids.make("IdemKey")), "allow the same result from a concise response")
+    try garden.cells.deliverAll()
+    const concise = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", briefBoard, ids.make("IdemKey")), "review the single response")).buildState
+    try same([concise.error, concise.phase, concise.apiChecks, concise.requirements], [undefined, "waiting", authorChecks, linkedBoard.requirements])
+    const boardLog = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const partsLog = (boardLog.json as { readonly messages: ReadonlyArray<{ readonly prompt: string; readonly tools: readonly string[] }> }).messages.slice(-6)
+    try same(partsLog.map(item => item.tools), [["plan", "outline"], ["section"], ["section"], ["section"], ["section"], ["plan", "outline"]])
+    try check(partsLog[2].prompt.includes("Keep the refusal for POST /api/replies with /api/entries/:id/replies"),
+      "name the unlinked refusal when retrying the current section")
     const changedText = authorText.replace("Only the author can mark a taken request done.", "Only the member who took a request can mark it done.")
     try check(changedText !== authorText, "the initial review names the author")
     const assigneeChecks = [...taking, ...accept("Finish", "POST", "/api/entries/:id/finish", 200, 401, 403, 404, 409)]
@@ -3060,6 +3401,63 @@ export default function App() {
   }
 })
 
+effect function checkLargeImport() {
+  const { endpoints, cells, org, project, repo, transport } = try editorSession()
+  try cells.freezeClock(cells.clockNow())
+  const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() =>
+    sendHttp("GET", repo, { headers: repoHeaders }))).json)
+  const access = try Effect.tryPromise(() => sendHttp("POST", repo.slice(0, repo.lastIndexOf("/repos/")) + "/tokens", {
+    headers: repoHeaders, body: { repo: repository.result.name, scope: "write", ttl: 300 },
+  }))
+  const minted = try Schema.decodeUnknownEffect(ArtifactsTokenReply)(access.json)
+  const seed = `set -eu
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    cd "$work"
+    git init -q -b main
+    mkdir -p src server
+    printf '%s' '{"name":"catalog","private":true}' > package.json
+    printf '%s' 'export const heading = "Topics"' > src/title.ts
+    node - <<'NODE'
+const apiChecks = Array.from({ length: 1024 }, (_, i) => ({
+  story: "Read topic " + (i % 552), method: "GET", path: "/api/topics/" + i, status: 200,
+}))
+const row = "Read the posts and replies in this section. Keep their original order and show the contributors. "
+const requirements = apiChecks.slice(0, 552).map(item => "### " + item.story + "\\n" + row.repeat(2)).join("\\n\\n")
+require("node:fs").writeFileSync("slop.project.json", JSON.stringify({ format: "slop.tech/1", server: true, requirements, apiChecks }))
+NODE
+    git add .
+    git -c user.name=Builder -c user.email=builder@example.org commit -qm Import
+    git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $TOKEN" push -q "$REMOTE" main
+    git rev-parse HEAD`
+  const base = (try Effect.tryPromise(() => compare(seed, { REMOTE: repository.result.remote, TOKEN: minted.result.plaintext }))).trim()
+  const address = { org, project, thread: ids.make("ThreadId") }
+  const path = "src/title.ts"
+  const heading = 'export const heading = "Discussion topics"'
+  try scriptReplies(endpoints.llm,
+    { kind: "tool_use", name: "build", input: { summary: "Clarified the heading.", files: [{ path, content: heading }] } },
+  )
+  try done(try transport.tool("chat_startThread", { ...address, prompt: "Clarify the topics heading.", mode: "Build" },
+    ids.make("IdemKey")), "review the entire imported plan while editing its screen")
+  try cells.deliverAll()
+  const state = (try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")),
+    "check that every imported expectation survived")).buildState
+  try same([state.error, state.phase], [undefined, "checking"])
+  try check((state.requirements?.length ?? 0) > 110000 && state.requirements?.includes("### Read topic 551") === true,
+    "include the last story from the stored plan")
+  try same(state.apiChecks?.length, 1024)
+  try same(state.apiChecks?.at(-1), { story: "Read topic 471", method: "GET", path: "/api/topics/1023", status: 200 })
+  const branch = "thread/" + address.thread
+  try same((try tip(repo, branch))?.parents, [base])
+  const stored = try Effect.tryPromise(() => sendHttp("GET", repo + "/file?ref=" + branch + "&path=slop.project.json", { headers: repoHeaders }))
+  const saved = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+    requirements: Schema.String, apiChecks: Schema.Array(Schema.Unknown),
+  })))(stored.text)
+  try same([saved.requirements, saved.apiChecks], [state.requirements, state.apiChecks])
+  try same((try Effect.tryPromise(() => sendHttp("GET", repo + "/file?ref=" + branch + "&path=" + path, { headers: repoHeaders }))).text, heading)
+  try same(try head(repo, "main"), base)
+}
+
 it.live(`Edit an imported application across packages without replacing the frontend (${storyChat}; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport } = try editorSession()
@@ -3114,12 +3512,13 @@ it.live(`Edit an imported application across packages without replacing the fron
     const path = "packages/feed/src/limits.vibe"
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
-      { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
+      { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], remaining: ["migrations/0002_author.sql", "server/check.mjs"], next: "Check the backend journey." } },
       { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs", "spec/frontend/replyList.md", "apps/app/spec/limits.qnt", "packages/feed/spec/limits.proof.dfy"], match: null } },
       { kind: "tool_use", name: "build", input: { server: true, listing: null, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
         { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
       ] } },
+      { kind: "tool_use", name: "build", input: { summary: "Reviewed the new migration and check together." } },
     )
     try done(try transport.tool("chat_startThread", { ...address, prompt: "Raise the reply limit to 25", mode: "Build" }, ids.make("IdemKey")), "Start the import")
     try cells.deliverAll()
@@ -3160,6 +3559,7 @@ it.live(`Edit an imported application across packages without replacing the fron
           { story: "Save filters", method: "POST", path: "/api/filters", status: 201 },
           { story: "Save filters", method: "POST", path: "/api/filters", status: 422 },
         ] } },
+      { kind: "tool_use", name: "build", input: { summary: "Reviewed all the remaining filters." } },
     )
     try done(try transport.tool("chat_steer", { ...address, note: "Add all topic filters and show 30 replies" }, ids.make("IdemKey")), "Request filter modules")
     try cells.deliverAll()
@@ -3167,6 +3567,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same(large.buildState.error, undefined)
     try same((try tip(repo, branch))?.parents, [before])
     try same(large.buildState.diffFiles?.length, 201)
+    try same([large.buildState.requirements, large.buildState.apiChecks?.length], ["Add filters and raise the limit.", 4])
     for (const file of [batches[0][0], batches[4][12], batches[9][19]]) try same((try read(file.path)).text, file.content)
     try same((try read(path)).text, "export const maximumReplies = 30")
     try same(try head(repo, "main"), base)
@@ -3270,6 +3671,11 @@ it.live(`Edit an imported application across packages without replacing the fron
     const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
+    const reviews = history.messages.filter(message => message.prompt.includes("Files to review now"))
+    try check(reviews.some(message => message.prompt.includes("ALTER TABLE replies ADD COLUMN author TEXT;") &&
+      message.prompt.includes("Show the latest 25 replies.")), "review the final files in an imported edit")
+    try check(reviews.some(message => message.prompt.includes("export const topic = 0\\nexport const words") &&
+      message.prompt.includes("Add filters and raise the limit.") && !message.prompt.includes(broken.content)), "read back the earliest filters when the submission did not show them")
     try check(history.messages[1].prompt.includes("The latest replies are bounded by maximumReplies.") &&
       history.messages[1].prompt.includes("export const maximumReplies = 10"), "search the imported PRD alongside source by literal text")
     try check(history.messages[3].prompt.includes("Story: See recent conversation") &&
@@ -3598,6 +4004,31 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
     try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
+    const countPath = "packages/feed/src/reply-count.ts"
+    const proposed = { kind: "tool_use", name: "write", input: {
+      files: [{ path, content: "export const maximumReplies = 40" }], remaining: [countPath],
+    } }
+    const submit = { kind: "tool_use", name: "build", input: { summary: "Raise the limit and show the number left.", files: [], server: true } }
+    const count = "export const repliesLeft = (used: number) => Math.max(0, 40 - used)"
+    for (const finish of [false, true]) {
+      try scriptReplies(endpoints.llm, proposed,
+        { kind: "tool_use", name: "inspect", input: { paths: [path] } }, submit,
+        ...(finish ? [
+          { kind: "tool_use", name: "write", input: { files: [{ path: countPath, content: count }] } },
+          { kind: "tool_use", name: "build", input: { summary: "Check the reply count with the updated limit." } },
+        ] : [submit]),
+      )
+      try done(try transport.tool("chat_answer", { ...address, answer: "Raise the reply limit and show the remaining count." }, ids.make("IdemKey")), "edit the count")
+      try cells.deliverAll()
+      const counts = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "review the count")
+      if (finish) {
+        try same([counts.buildState.error, counts.buildState.phase, (try tip(repo, branch))?.parents], [undefined, "checking", [protectedHead]])
+        try same([(try read(countPath)).text, (try read(path)).text], [count, "export const maximumReplies = 40"])
+      } else {
+        try check(counts.buildState.error?.includes("unfinished") === true, "a summary cannot discard a promised module")
+        try same([counts.buildState.phase, try head(repo, branch), (try read(countPath)).status], ["failed", protectedHead, 404])
+      }
+    }
 
     for (const invalid of ["missing", "noWait"]) {
       const messages = { org, project, thread: ids.make("ThreadId") }
@@ -3674,6 +4105,7 @@ it.live(`Edit an imported application across packages without replacing the fron
         "  assert.equal((await send(value)).status, 409)", "  {", "    const other = await site.open()", "    " + visit, "  }", "}",
       ].join("\n"))
     }
+    try checkLargeImport()
   }
 }, 180_000)
 

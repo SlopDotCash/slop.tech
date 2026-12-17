@@ -1,5 +1,20 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 
+const boundaryChecks = `  const boundary = maximum => "x".repeat(maximum - 1) + "🌱"
+  async function checkLimit(input, button, maximum) {
+    const counter = input.locator("..").locator("[data-remaining]")
+    const value = boundary(maximum)
+    await input.fill(value + "x")
+    assert.equal(await counter.textContent(), "1 over")
+    assert.ok(await button.isDisabled())
+    await input.press("Enter")
+    assert.equal(await input.inputValue(), value + "x")
+    await input.fill(value)
+    assert.equal(await counter.textContent(), "0 left")
+    assert.ok(await button.isEnabled())
+  }
+`
+
 const entryServiceChecks = `  const { reply, mark, remove } = plan.links
   const stream = plan.collections[0]
   const second = await (await expect(visitors[1].client, stream.create, stream.create.status, { text: "Second author" })).json()
@@ -27,6 +42,13 @@ const entryServiceChecks = `  const { reply, mark, remove } = plan.links
       responses.push({ id: saved.id, author: current.name, text })
     }
     assert.deepEqual((await rows(stream))[1].replies, responses)
+    if (reply.maximum) {
+      const text = boundary(reply.maximum)
+      await expect(another.client, reply, 400, { text: text + "x" }, id)
+      assert.deepEqual((await rows(stream))[1].replies, responses)
+      await expect(another.client, reply, 201, { text }, id)
+      assert.equal((await rows(stream))[1].replies.at(-1).text, text)
+    }
   }
   if (mark) {
     async function checked(client, count, marked) {
@@ -70,6 +92,16 @@ const entryBrowserChecks = `      await fitsPhone()
         await response.waitFor()
         assert.equal(await response.locator("strong").textContent(), "Rue")
         assert.equal(await response.locator("span").textContent(), "Welcome aboard")
+        if (reply.maximum) {
+          const value = boundary(reply.maximum)
+          const submit = row(visitor).locator("[data-respond]")
+          await checkLimit(pending, submit, reply.maximum)
+          await submit.click()
+          await row(visitor).getByText(value, { exact: true }).waitFor()
+          await page.reload()
+          await row(page).getByText(value, { exact: true }).waitFor()
+          await fitsPhone()
+        }
       }
       if (mark) {
         const choice = browser => row(browser).locator("[data-mark]")
@@ -139,6 +171,14 @@ const fileServiceChecks = `  const { upload, read, deletion, directory } = plan.
     await transfer(owner.client, read, 404)
     await contents(other, next)
   }
+`
+
+const mixedChecks = `  await contents(other, next)
+  await transfer(other, upload, upload.status, original)
+  const discussion = await rows(stream)
+  await contents(other, original)
+  if (deletion) await transfer(other, deletion, 204)
+  assert.deepEqual(await rows(stream), discussion)
 `
 
 const fileBrowserChecks = `  if (plan.file.directory) {
@@ -258,7 +298,7 @@ export default async function check(request, site) {
     assert.equal((await current.json()).name, name)
     return { client, name }
   }
-  function values(collection, text) {
+${boundaryChecks}  function values(collection, text) {
     return Object.fromEntries(collection.fields.map(({key}, i) => [key, i ? text + " field " + i : text]))
   }
   const initial = await Promise.all(plan.collections.map(rows))
@@ -275,6 +315,15 @@ ${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collect
       await expect(owner.client, collection.create, 400, { ...fields, [key]: 42 })
     }
     assert.deepEqual(await rows(collection), initial[i])
+    for (const { key, maximum } of collection.fields) {
+      if (!maximum) continue
+      const text = boundary(maximum)
+      const before = await rows(collection)
+      await expect(owner.client, collection.create, 400, { ...fields, [key]: text + "x" })
+      assert.deepEqual(await rows(collection), before)
+      await expect(owner.client, collection.create, collection.create.status, { ...fields, [key]: text })
+      assert.equal((await rows(collection))[0][key], text)
+    }
     const paths = collection.paths.length ? [...collection.paths] : [[]]
     for (const path of collection.paths) {
       const action = collection.transitions[path.at(-1)]
@@ -323,7 +372,7 @@ ${linked ? '      if (plan.links.reply) expected.replies = []\n      if (plan.li
       }
     }
   }
-${linked ? entryServiceChecks : ""}  if (plan.leave) {
+${linked ? entryServiceChecks : ""}${personal && linked ? mixedChecks : ""}  if (plan.leave) {
     await expect(owner.client, plan.leave, 204)
     await expect(owner.client, plan.session, 401)
 ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expect(owner.client, plan.leave, 401)
@@ -342,6 +391,12 @@ ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
       const payload = values(collection, text)
       const row = browser => browser.locator("li").filter({ has: browser.getByRole("heading", { name: text, exact: true }) })
       for (const [j, field] of collection.fields.entries()) await page.locator("#field-" + i + "-" + j).fill(payload[field.key])
+      for (const [j, field] of collection.fields.entries()) {
+        if (!field.maximum) continue
+        const input = page.locator("#field-" + i + "-" + j)
+        await checkLimit(input, page.locator("#save-" + i), field.maximum)
+        await input.fill(payload[field.key])
+      }
       await page.locator("#save-" + i).click()
       await row(page).waitFor()
       await visitor.reload()
@@ -388,7 +443,11 @@ ${linked ? `        if (delayed) {
         assigned ||= step.actor === "claim"
         if (assigned) assert.equal(await row(other).locator("[data-assignee]").textContent(), "Rue")
 ${linked ? `        for (const view of [actor, other]) {
-          if (reply) assert.equal(await row(view).locator("[data-reply] span").textContent(), "Welcome aboard")
+          if (reply) {
+            const replies = ["Welcome aboard"]
+            if (reply.maximum) replies.push(boundary(reply.maximum))
+            assert.deepEqual(await row(view).locator("[data-reply] span").allTextContents(), replies)
+          }
           if (mark) {
             assert.equal(await row(view).locator("[data-count]").textContent(), remove ? "1" : "2")
             assert.equal(await row(view).locator("[data-mark]").getAttribute("aria-pressed"), String(view === page || !remove))

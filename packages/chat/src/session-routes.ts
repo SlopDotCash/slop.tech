@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import type { ApiChecks } from "@vc/kit"
+import { fingerprint, type ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { groupedRoutesReady, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -14,6 +14,7 @@ const Handler = Schema.Struct({
   }),
 })
 const Personal = Schema.Struct({ privateFile: Schema.Literal(true) })
+const Remove = Schema.Struct({ removeOwn: Schema.Literal(true) })
 const FileChoice = Schema.Union([Handler, Personal])
 const args = "{ body, params, query, userId, signIn, signOut, one, all, run, json, empty }"
 const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT NULL, expires INTEGER NOT NULL);\n" +
@@ -22,10 +23,15 @@ const schema = "CREATE TABLE _app_sessions (digest TEXT PRIMARY KEY, member NOT 
 export interface SessionRoute {
   readonly name: string
   readonly conflict: boolean
+  readonly member?: boolean
+  readonly removal?: readonly string[]
+  readonly owned?: { readonly table: string; readonly fields: readonly string[]; readonly owner: string; readonly body: string }
 }
 
 export interface SessionBatch {
+  readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string; readonly connected?: { readonly page: string; readonly check: string } }
   readonly routes: readonly SessionRoute[]
+  readonly whole?: { readonly routes: readonly SessionRoute[]; readonly checks: typeof ApiChecks.Type }
   readonly index: number
   readonly modules: readonly string[]
   readonly entry?: string
@@ -42,20 +48,22 @@ interface Pending {
 /** @throws {never} */
 export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = [], pending?: Pending): SessionBatch | undefined {
   if (!firstWorker) return
-  const names = [...new Set(checks.map(check => check.method + " " + check.path))]
+  const keys = checks.map(check => check.method + " " + check.path)
+  const names = [...new Set(keys)]
+  const conflicts = new Set(keys.filter((_, i) => checks[i].status === 409))
   const patterns = names.map(name => {
     const parts = name.split("/")
     return { parts, params: parts.filter(part => part.startsWith(":")) }
   })
   const distinct = patterns.every(({ parts, params }, i) =>
-    new Set(params).size === params.length && !patterns.some((other, j) =>
+    !params.length || new Set(params).size === params.length && !patterns.some((other, j) =>
       j < i && other.parts.length === parts.length && other.params.length === params.length &&
       parts.every((part, k) => part === other.parts[k] || part.startsWith(":") || other.parts[k].startsWith(":"))))
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
-    name, conflict: checks.some(check => check.method + " " + check.path === name && check.status === 409),
+    name, conflict: conflicts.has(name),
   }))
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
@@ -66,9 +74,14 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   }
   const modules = groups.map((_, i) => "server/routes/group-" + (i + 1) + ".mjs")
   const imports = modules.map((path, i) => "import group" + (i + 1) + " from " + JSON.stringify(path.replace("server/", "./")))
-  const assignments = groups.flatMap((group, i) => group.map(({ name }) =>
-    "  " + JSON.stringify(name) + ": group" + (i + 1) + "[" + JSON.stringify(name) + "]"))
-  const entry = 'import { service } from "./session.mjs"\n' + imports.join("\n") + "\n\nexport default service({\n" + assignments.join(",\n") + "\n})\n"
+  const contract = "routes_" + fingerprint(checks.map((check, i) => JSON.stringify([keys[i], check.story, check.status])))
+  const links = groups.map((_, i) => "  ...group" + (i + 1))
+  const entry = 'import { service } from "./session.mjs"\n' + imports.join("\n") +
+    "\n\nconst " + contract + " = {\n" + links.join(",\n") + "\n}\n" +
+    "if (Object.keys(" + contract + ").length !== " + routes.length + ') throw new Error("Incomplete service routes")\n' +
+    "export default service(" + contract + ")\n"
+  const exported = new Set(groups.flatMap(group => group.map(route => route.name)))
+  if (!groupedRoutesReady(links.length, modules.length, names.length, exported.size, entry.length)) return
   const index = pending ? modules.length - pending.paths.length : 0
   const stored = !!pending && privateStore(pending.files)
   if (pending) {
@@ -83,7 +96,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const earlier = groups.slice(0, index).flat().map(route => route.name)
   const sources = modules.slice(0, index).map(path => pending?.files[path] ?? "")
   const personal = personalPaths(checks, groups[index].map(route => route.name), earlier, sources)
-  return { routes: groups[index], index, modules, entry, personal, stored }
+  return { routes: groups[index], index, modules, entry, personal, stored, whole: pending ? undefined : { routes, checks } }
 }
 
 export const routesGuide = [
@@ -94,8 +107,15 @@ export const routesGuide = [
 ].join(" ")
 
 /** @throws {never} */
-export function routesTool({ routes, personal }: SessionBatch) {
-  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name }) => {
+export function routesTool({ routes, personal, append }: SessionBatch) {
+  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name, member, owned }) => {
+    if (append && member) {
+      const custom = Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })
+      return [name, !owned ? custom : Schema.Union([Remove.annotate({
+        description: "Remove exactly one record in " + owned.table + " by " + owned.fields.join(" and ") +
+          " if " + owned.owner + " matches the signed-in member. Return 204 or 401, 403 or 404.",
+      }), custom])]
+    }
     const file = personal?.get(name)
     return [name, !file ? Handler : !file.prior ? FileChoice : file.selected ? Personal : Handler]
   })))
@@ -103,7 +123,11 @@ export function routesTool({ routes, personal }: SessionBatch) {
     name: "routes",
     description: personal?.size ? "Implement each listed operation. Select privateFile for every method at a personal upload path. Supply JavaScript for other endpoints."
       : "Implement the listed JSON API endpoints. Return the JavaScript body for each request. Keep SQL strings on one line.",
-    input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ handlers }), strict).schema,
+    input_schema: Schema.toJsonSchemaDocument(append ? Schema.Struct({
+      handlers, screen: Schema.Literals(["update", "keep"]).annotate({
+        description: "Choose update for a visible change, including a new control. Keep only for a backend-only operation.",
+      }),
+    }) : Schema.Struct({ handlers }), strict).schema,
   }
 }
 
@@ -118,8 +142,10 @@ function parseHandler(code: string) {
 }
 
 function handlerSource(route: SessionRoute, input: unknown) {
-  const handler = Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
-  if (!handler) return
+  const handler = route.owned && Option.isSome(Schema.decodeUnknownOption(Remove)(input, strict))
+    ? { access: "member", javascriptBody: route.owned.body }
+    : Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
+  if (!handler || !addedAccess(!!route.member, handler.access === "member")) return
   let code = handler.javascriptBody.trim()
   let program = parseHandler(code)
   if (!program) {
@@ -130,18 +156,51 @@ function handlerSource(route: SessionRoute, input: unknown) {
     if (!program) return
     code = repaired
   }
-  const issue = serviceIssue(program, route.conflict)
+  const issue = serviceIssue(program, route.conflict, route.removal)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
 }
 
 const Submission = Schema.Struct({ handlers: Schema.Record(Schema.String, Schema.Unknown) })
+const Added = Schema.Struct({ ...Submission.fields, screen: Schema.Literals(["update", "keep"]) })
+
+/** @throws {never} */
+export function extensionPoint(source: string, companion: string | undefined, previous: ReadonlySet<string>,
+  workflow: (prefix: string, added: Set<string>) => boolean) {
+  if (companion !== sessionWorker || !source.startsWith('import { service } from "./session.mjs"\n')) return
+  try {
+    const last = parse(source, { sourceType: "module", ecmaVersion: "latest" }).body.at(-1)
+    if (last?.type !== "ExportDefaultDeclaration" || last.declaration.type !== "CallExpression") return
+    const call = last.declaration
+    const table = call.arguments[0]
+    if (call.callee.type !== "Identifier" || call.callee.name !== "service" || call.arguments.length !== 1 || table.type !== "ObjectExpression") return
+    const added = new Set<string>()
+    const spread: string[] = []
+    for (const item of table.properties) {
+      if (item.type === "SpreadElement") {
+        if (item.argument.type !== "Identifier") return
+        spread.push(item.argument.name)
+      } else {
+        if (item.computed || item.key.type !== "Literal" || typeof item.key.value !== "string" ||
+          !previous.has(item.key.value) || added.has(item.key.value)) return
+        added.add(item.key.value)
+      }
+    }
+    if (spread.length) {
+      if (spread.join(",") !== "handlers,changes" || !workflow(source.slice(0, last.start), added)) return
+    } else if (added.size !== previous.size) return
+    return table.start + 1
+  } catch {
+    return
+  }
+}
 
 /** @throws {never} */
 export function routeFiles(batch: SessionBatch, input: unknown) {
   const { routes, modules, index } = batch
-  const data = Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
+  const data = batch.append ? Option.getOrUndefined(Schema.decodeUnknownOption(Added)(input, strict))
+    : Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
   if (!data) return
   const selected = routes.filter(route => batch.personal?.has(route.name) &&
     Option.isSome(Schema.decodeUnknownOption(Personal)(data.handlers[route.name], strict))).map(route => route.name)
@@ -153,10 +212,24 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
     return file && selected.includes(route.name) ? personalHandler(route.name, file) : handlerSource(route, data.handlers[route.name])
   })
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
-  if (!sessionHandlersComplete(routes.length, Object.keys(data.handlers).length, matches, handlers.every(Boolean))) return
+  const submitted = Object.keys(data.handlers).length
+  if (batch.append ? !completeAddedActions(routes.length, submitted, matches && handlers.every(Boolean))
+    : !sessionHandlersComplete(routes.length, submitted, matches, handlers.every(Boolean))) return
   const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
   if (problems.length) return problems.join("\n")
   if (!handlers.every(handler => typeof handler === "string")) return
+  if (batch.append) {
+    const { worker, source, offset, screen, journey } = batch.append
+    const content = source.slice(0, offset) + "\n" + handlers.join(",\n") + ",\n " + source.slice(offset)
+    const update = "screen" in data && data.screen === "update"
+    const selected = Option.isSome(Schema.decodeUnknownOption(Remove)(data.handlers[routes[0].name], strict))
+    const linked = batch.append.connected
+    if (linked && connectOwnedRemoval(selected, update, routes.length, !!routes[0].owned, !!linked.page, !!linked.check)) {
+      return { files: [{ path: worker, content }, { path: screen, content: linked.page }, { path: journey, content: linked.check }] }
+    }
+    const remaining = update ? [screen, journey] : [journey]
+    return { files: [{ path: worker, content }], remaining }
+  }
   const table = "{\n" + handlers.join(",\n") + "\n}"
   const install = selected.length > 0 && !batch.stored
   const include = selected.length ? "import { personal } from " + JSON.stringify(modules.length ? "../personal.mjs" : "./personal.mjs") + "\n" : ""

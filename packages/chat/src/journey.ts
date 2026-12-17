@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -242,9 +242,52 @@ export function draftWorker(path: string, source: string) {
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
 
+function scopedWrite(nodes: AnyNode[], params: readonly string[]) {
+  const diagnostic = "Use one conditional DELETE. Bind every params field and userId in its WHERE clause with ?. Store const result = await run(sql, ...values), then if (!result.changes) return empty(404). Distinguish a forbidden request with 403 before the write."
+  const writes = nodes.filter((node): node is CallExpression => node.type === "CallExpression" &&
+    node.callee.type === "Identifier" && ["one", "all", "run"].includes(node.callee.name) &&
+    /^\s*(?:DELETE|UPDATE)\b/i.test(literalSql(node.arguments[0]) ?? ""))
+  if (writes.length !== 1) return diagnostic
+  const write = writes[0]
+  const sql = literalSql(write.arguments[0]) ?? ""
+  const where = sql.match(/\bWHERE\b(.+?)(?:\bRETURNING\b|;|$)/is)?.[1]
+  if (!where || /(?:\bOR\b|--|\/\*|\?\d)/i.test(where)) return diagnostic
+  const binds = where.match(/\?/g)?.length ?? 0
+  const values = write.arguments.slice(1)
+  if ((sql.match(/\?/g)?.length ?? 0) !== values.length || !binds) return diagnostic
+  const keys = new Set<string>()
+  let caller = false
+  for (const arg of values.slice(-binds)) {
+    const value = arg.type === "CallExpression" && arg.callee.type === "Identifier" &&
+      ["Number", "String"].includes(arg.callee.name) && arg.arguments.length === 1 ? arg.arguments[0] : arg
+    if (value.type === "Identifier" && value.name === "userId") caller = true
+    if (value.type === "MemberExpression" && value.object.type === "Identifier" && value.object.name === "params" &&
+      value.property.type === "Identifier" && !value.computed) keys.add(value.property.name)
+  }
+  const assigned = nodes.find(node => node.type === "VariableDeclarator" && node.init?.type === "AwaitExpression" &&
+    node.init.argument === write)
+  const name = assigned?.type === "VariableDeclarator" && assigned.id.type === "Identifier" ? assigned.id.name : undefined
+  const returns = write.callee.type === "Identifier" && write.callee.name === "one" && /\bRETURNING\b/i.test(sql)
+  const checked = !!name && nodes.some(node => {
+    if (node.type !== "IfStatement" && node.type !== "ConditionalExpression") return false
+    const condition = node.test
+    return nodes.some(item => {
+      if (item.start < condition.start || item.end > condition.end || item.start < write.end) return false
+      return returns ? item.type === "Identifier" && item.name === name
+        : item.type === "MemberExpression" && item.object.type === "Identifier" && item.object.name === name &&
+          !item.computed && item.property.type === "Identifier" && item.property.name === "changes"
+    })
+  })
+  return scopedDeletion(true, caller, params.length, params.filter(key => keys.has(key)).length, checked) ? undefined : diagnostic
+}
+
 /** @throws {never} */
-export function serviceIssue(program: Program, conflict: boolean) {
+export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[]) {
   const nodes = syntaxNodes(program)
+  if (removal) {
+    const issue = scopedWrite(nodes, removal)
+    if (issue) return issue
+  }
   const results = new Set<string>()
   const run = (node: AnyNode | null | undefined) => node?.type === "AwaitExpression" && node.argument.type === "CallExpression" &&
     node.argument.callee.type === "Identifier" && node.argument.callee.name === "run"

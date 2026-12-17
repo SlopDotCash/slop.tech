@@ -3,7 +3,7 @@ import { sessionView } from "./session-view.ts"
 
 const entryTypes = `type Reply = { id: number, author: string, text: string }
 type Actions = {
-  reply: Route | null, mark: Route | null, remove: Route | null,
+  reply: (Route & { maximum?: number }) | null, mark: Route | null, remove: Route | null,
   replyLabel?: string, replyButton?: string, markButton?: string, countLabel?: string, undoButton?: string
 }
 `
@@ -19,11 +19,12 @@ const entryControl = `function Responses({ row, member, locked, save }: {
 }) {
   const [draft, setDraft] = useState("")
   const actions = plan.links
+  const remaining = left(draft, actions.reply?.maximum)
   const change = row.marked ? actions.remove : actions.mark
   const target = (route: Route) => ({ method: route.method, path: route.path.replace(":id", String(row.id)) })
   async function reply() {
     const text = draft.trim()
-    if (text && actions.reply && await save(target(actions.reply), { text })) {
+    if (text && (remaining ?? 0) >= 0 && actions.reply && await save(target(actions.reply), { text })) {
       setDraft(current => current === draft ? "" : current)
     }
   }
@@ -46,9 +47,11 @@ const entryControl = `function Responses({ row, member, locked, save }: {
       event.preventDefault()
       void reply()
     }}>
-      <input data-response="" aria-label={actions.replyLabel} placeholder={actions.replyLabel === actions.replyButton ? "Write a reply…" : actions.replyLabel} required maxLength={500}
+      <input data-response="" aria-label={actions.replyLabel} placeholder={actions.replyLabel === actions.replyButton ? "Write a reply…" : actions.replyLabel} required maxLength={remaining === undefined ? 500 : undefined}
+        aria-invalid={(remaining ?? 0) < 0}
         className={input + " flex-1 basis-32"} value={draft} onChange={event => setDraft(event.target.value)} />
-      <button data-respond="" disabled={locked || !draft.trim()} className={link + " min-h-11 px-2"}>{actions.replyButton}</button>
+      <Counter remaining={remaining} />
+      <button data-respond="" disabled={locked || !draft.trim() || (remaining ?? 0) < 0} className={link + " min-h-11 px-2"}>{actions.replyButton}</button>
     </form>}
   </div>
 }
@@ -64,9 +67,20 @@ type Route = { method: string, path: string }
 type Form = Record<string, string>
 ${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
 type Change = Route & { from: string, actor: string, button: string }
-type Collection = { title: string, initial: string, fields: { key: string, label: string }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
+type Collection = { title: string, initial: string, fields: { key: string, label: string, maximum?: number }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
-const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : linked ? ", links: Actions" : ""} } = raw
+const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : ""}${linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : ""}${linked ? ", links: Actions" : ""} } = raw
+
+function left(value: string, maximum?: number) {
+  return maximum === undefined ? undefined : maximum - Array.from(value).length
+}
+
+function Counter({ remaining }: { remaining: number | undefined }) {
+  if (remaining === undefined) return null
+  return <span data-remaining="" role="status" aria-live="polite" className={"text-xs font-medium tabular-nums " + (remaining < 0 ? "text-red-700" : "text-stone-600")}>
+    {remaining < 0 ? -remaining + " over" : remaining + " left"}
+  </span>
+}
 
 async function list(collection: Collection, tag: string) {
   const response = await fetch(collection.list.path, { headers: { "If-Match": tag } })
@@ -237,8 +251,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       </form>}
       {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
-${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
-` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage. Your name alone can’t restore access.</p>}
+${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
+` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage.${linked ? " Your name stays on public posts." : ""} Your name alone can’t restore access.</p>}
       {member && !stale && <PersonalFile key={tag} actions={plan.file} tag={tag} switched={switched} busy={busy} block={setSavingFile} expired={() => {
         reset("Your session ended.")
       }} />}
@@ -249,7 +263,7 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
       </section>}
 ` : ""}      {plan.collections.map((collection, i) => {
         const draft = drafts[i] ?? {}
-        const ready = collection.fields.every(({key}) => draft[key]?.trim())
+        const ready = collection.fields.every(({ key, maximum }) => draft[key]?.trim() && (left(draft[key], maximum) ?? 0) >= 0)
         const rows = items[i] ?? []
         return <section data-list={i} key={collection.list.path} className="mt-10">
           {collection.title !== plan.title && <h2 className="mb-4 text-xl font-semibold tracking-tight">{collection.title}</h2>}
@@ -257,13 +271,15 @@ ${linked ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access 
             event.preventDefault()
             if (ready) void save(collection.create, Object.fromEntries(collection.fields.map(({ key }) => [key, draft[key].trim()])), i)
           }}>
-            {collection.fields.map(({ key, label }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
+            {collection.fields.map(({ key, label, maximum }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
               {label}
-              <input className={input} id={"field-" + i + "-" + j} required value={draft[key] ?? ""} maxLength={500}
+              <input className={input} id={"field-" + i + "-" + j} aria-label={label} required value={draft[key] ?? ""} maxLength={maximum ? undefined : 500}
+                aria-invalid={(left(draft[key] ?? "", maximum) ?? 0) < 0}
                 onChange={event => {
                   const value = event.currentTarget.value
                   setDrafts(all => ({ ...all, [i]: { ...all[i], [key]: value } }))
                 }} />
+              <Counter remaining={left(draft[key] ?? "", maximum)} />
             </label>)}
             <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
@@ -288,7 +304,7 @@ ${linked && !showStatus ? "" : '                  <span data-status="" className
                 <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
                   onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
                     target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}
-${linked ? '              <Responses key={tag} member={member} row={row} locked={busy || stale} save={save} />\n' : ""}            </li>)}
+${linked ? `              <Responses key={tag} member={member} row={row} locked={${personal ? "working" : "busy"} || stale} save={save} />\n` : ""}            </li>)}
           </ul>
         </section>
       })}

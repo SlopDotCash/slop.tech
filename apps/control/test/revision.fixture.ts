@@ -457,6 +457,21 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
     })));
     assert.ok(!allMissing.includes("Check post "));
     assert.match(describeProbe(readProbe(allMissing), false), /^128 backend checks .*check 1 /);
+    const product = Array.from({ length: 1024 }, (_, index) => ({
+      story: "Read post " + index, method: "GET", path: "/api/posts/" + index, status: 200,
+    }));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: product }));
+    const partial = failed(`export default async request => {
+      for (let i = 0; i < 1023; i++) await request("/api/posts/" + i)
+    }`);
+    assert.deepEqual(readProbe(partial), { expectation: 1024, method: "GET", status: 200 });
+    const absent = failed(`export default async request => { await request("/api/posts") }`);
+    assert.deepEqual(readProbe(absent), {
+      expectation: 1, method: "GET", status: 200, alsoMissing: product.slice(1).map((_, i) => i + 2),
+    });
+    assert.ok(!absent.includes("Read post "));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [...product, product[0]] }));
+    assert.match(failed(`export default async request => { await request("/api/posts") }`), /Check the approved API expectations/);
   });
 }
 

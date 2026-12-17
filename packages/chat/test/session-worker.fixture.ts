@@ -49,10 +49,11 @@ function sessionWorker(entry: string, sessions: string, groups: readonly string[
 async function workflowTag(worker: Miniflare, cookie: string, name: string) {
   const session = await worker.dispatchFetch("https://catalog.invalid/api/session", { headers: { cookie } })
   assert.equal(session.status, 200)
+  const member = await session.json()
   const db = await worker.getD1Database("DB")
   const expires = await db.prepare("SELECT expires FROM _app_sessions JOIN members ON member = members.id WHERE name = ?").bind(name).first("expires")
   assert.isNumber(expires)
-  assert.deepEqual(await session.json(), { name, expires })
+  assert.deepEqual(member, { name, expires })
   const tag = session.headers.get("etag") ?? ""
   assert.match(tag, /^"app-view-[0-9a-f]{64}"$/)
   assert.isFalse(tag.includes(cookie.split("=")[1]))
@@ -115,8 +116,8 @@ export async function verifyPrivateDirectory(entry: string, sessions: string, mi
   }
 }
 
-export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee") {
-  const worker = sessionWorker(entry, sessions)
+export async function verifyEntries(entry: string, sessions: string, migration: string, completion?: "author" | "assignee", limit?: number, deletion = false, personal?: string) {
+  const worker = sessionWorker(entry, sessions, [], personal)
   try {
     const db = await worker.getD1Database("DB")
     for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
@@ -129,6 +130,14 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     }
     const { cookie: me, tag: oldTab } = await join("Ari")
     const { cookie: other, tag: current } = await join("Rue")
+    const draft = (method: string, cookie: string, tag: string, body?: string) =>
+      worker.dispatchFetch("https://catalog.invalid/api/file", { method, headers: { cookie, "if-match": tag }, body })
+    if (personal) {
+      assert.equal((await draft("PUT", me, oldTab, "Ari’s first draft")).status, 204)
+      assert.equal((await draft("GET", other, current)).status, 404)
+      assert.equal((await draft("PUT", other, current, "Rue’s copy")).status, 204)
+      assert.equal((await draft("PUT", other, oldTab, "Unsent")).status, 412)
+    }
     const unsubmitted = await send("POST", "entries", other, { text: "Unsent" }, oldTab)
     assert.equal(unsubmitted.status, 412)
     assert.deepEqual(await (await send("GET", "entries")).json(), [])
@@ -150,12 +159,14 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
     const reactions = await Promise.all([apply(other), apply(other)])
     assert.deepEqual(reactions.map(item => item.status), [204, 204])
     const initial = completion ? "Open" : "Posted"
-    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null) {
+    async function read(cookie: string, count: number, marked: boolean, status = initial, assignee: string | null = null, more?: { post: string; reply?: string; replyId?: number }) {
       const list = await send("GET", "entries", cookie)
       assert.deepEqual(await list.json(), [
+        ...(more ? [{ id: 3, owner: "Rue", status: initial, text: more.post, assignee: null, replies: [], count: 0, marked: false }] : []),
         { id: 2, owner: "Rue", status: initial, text: "Watering", assignee: null, replies: [], count: 0, marked: false },
         { id: 1, owner: "Ari", status, text: "Seed swap", assignee, count, marked,
-          replies: [{ id: 1, author: "Rue", text: "When?" }, { id: 2, author: "Ari", text: "Saturday" }] },
+          replies: [{ id: 1, author: "Rue", text: "When?" }, { id: 2, author: "Ari", text: "Saturday" },
+            ...(more?.reply !== undefined ? [{ id: more.replyId ?? 3, author: "Rue", text: more.reply }] : [])] },
       ])
     }
     await read("", 1, false)
@@ -199,9 +210,47 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
       await read(me, 1, true, finalStatus, winnerName)
       await read("", 1, false, finalStatus, winnerName)
     }
+    if (personal) {
+      assert.equal((await draft("GET", me, oldTab)).status, 200)
+      assert.equal(await (await draft("GET", me, oldTab)).text(), "Ari’s first draft")
+      assert.equal((await draft("DELETE", other, oldTab)).status, 412)
+      assert.equal((await draft("DELETE", me, oldTab)).status, 204)
+      assert.equal((await draft("GET", me, oldTab)).status, 404)
+      assert.equal(await (await draft("GET", other, current)).text(), "Rue’s copy")
+      await read("", 1, false, finalStatus, winnerName)
+    }
+    if (deletion) assert.equal((await send("DELETE", "entries/1/replies/1", me, forged)).status, 403)
     assert.equal((await send("DELETE", "session", me)).status, 204)
     assert.equal((await apply(me)).status, 401)
     await read(me, 1, false, finalStatus, winnerName)
+    if (limit) {
+      const post = "entries"
+      const reply = "entries/1/replies"
+      const action = completion === "author" ? reply : post
+      const text = "a".repeat(limit - 1) + "🌱"
+      assert.equal((await send("POST", action, other, { text: text + "b" })).status, 400)
+      await read(other, 1, false, finalStatus, winnerName)
+      assert.equal((await send("POST", action, other, { text })).status, 201)
+      assert.equal((await send("POST", action === post ? reply : post, other, { text: text + "b" })).status, 201)
+      await read(other, 1, false, finalStatus, winnerName, {
+        post: action === post ? text : text + "b", reply: action === reply ? text : text + "b",
+      })
+      if (deletion) {
+        const target = reply + "/3"
+        assert.equal((await send("DELETE", target, "", forged)).status, 401)
+        assert.equal((await send("DELETE", "entries/2/replies/3", other)).status, 404)
+        assert.equal((await send("DELETE", reply + "/2", other, forged)).status, 403)
+        assert.equal((await send("DELETE", target, other, forged, oldTab)).status, 412)
+        const concurrent = await Promise.all([send("DELETE", target, other), send("DELETE", target, other)])
+        assert.deepEqual(concurrent.map(result => result.status).sort(), [204, 404])
+        assert.equal((await send("DELETE", target, other)).status, 404)
+        const savedPost = action === post ? text : text + "b"
+        await read("", 1, false, finalStatus, winnerName, { post: savedPost })
+        assert.equal((await send("POST", reply, other, { text: "Fresh" })).status, 201)
+        assert.equal((await send("DELETE", target, other)).status, 404)
+        await read("", 1, false, finalStatus, winnerName, { post: savedPost, reply: "Fresh", replyId: 4 })
+      }
+    }
   } finally {
     await worker.dispose()
   }

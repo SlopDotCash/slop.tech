@@ -449,9 +449,99 @@ replacement, a new story or a different structure. If the model returns
 the same plan with just spacing changes and no new outcomes, ask for a
 correction once. A repeated failure must leave the working app untouched.
 The designer still sees and approves the full resulting plan.
-Do not silently drop a story or outcome to fit the limits of 32,000
-characters and 128 checks. A malformed first draft can be requested
-again once before stopping. Never put the invalid plan up for approval.
+When implementing a revision, show the agent what changed last, after
+the relevant source. Keep the other requirements and the exact checks
+beside it. The designer should not have to repeat a change on approval.
+When applying a revised plan, read both the existing requirements and
+the source from its exact base revision. A file-only cache cannot stand
+in for the previous plan.
+
+Adding a new operation to a running application must not replace an
+unrelated one. Compare the approved checks with the stored ones. When a
+story adds actions to one known session service, offer the new handlers
+alone. The old routes and their checks stay in place. Route names come
+from the plan. A parameter is a whole path segment. Detect overlap even
+when the parameters have different names or one segment is literal.
+Reject repeated parameter names. Never guess which of several Workers
+to extend. Keep ordinary editing available for custom code, changed
+contracts, more than twelve operations at once and ambiguous matches.
+
+Require every approved handler, no extras and a successful outcome per
+action. A planned signed-out refusal requires member access. Check syntax
+and database calls before staging. Tell the agent the existing tables,
+path parameters, identity and approved outcomes. Scope changes to all
+the named records and the signed-in person. Check two different records
+owned by the same person, the wrong person, a missing record, and what
+another browser sees. Keep unrelated actions, data and tests intact.
+For a new member deletion with a forbidden and a missing outcome,
+bind the caller and every named record in the same conditional write.
+Check the result before reporting success. If two requests arrive at
+once, only one can delete the record. Reject a blind delete even after
+a successful ownership read. The generated service must still pass
+the approved checks with real requests.
+
+When a member deletes their own record, the agent may select a
+conditional removal derived from one table. Require a numeric primary
+key, one reference to the member, an exact resource name, the parent
+reference for a nested URL and all four outcomes (204, 401, 403, 404).
+Read the migration files that belong to this Worker. Decline this
+shortcut for ambiguous names, later schema changes or a custom policy.
+Do not use the request body as the caller. Refuse a noncanonical or
+missing identifier. Existing rights, sign-in and storage stay in place.
+New reply tables must not reuse deleted identifiers. A stale control
+must never remove a subsequent reply.
+
+After adding the operation, automatically return for the affected screen
+and the service and browser checks. A backend-only change can keep its
+existing screen. The agent can ask to see more code. Preserve prior
+assertions, review each changed module and submit the files together.
+Use short, unique replacements on the current screen. For a service
+check with a single async entry point, append the new checks in a
+separate block inside the entry point. Run them after the existing
+checks. Show the agent the changed screen when writing a browser test.
+A focused check extension cannot replace the previous checks, return
+early from the enclosing function, or introduce a second entry point.
+When the approved action removes a member's own response from a
+recognized conversation and its existing screen and journey match
+exactly, the agent may connect all three parts in one choice. If a
+file changed or the relationship differs, keep the short edit path.
+Review each affected file before submitting. Never replace a custom
+screen or its checks. Preserve the accepted field limits.
+Only the writer sees a keyboard-accessible Delete button. A second
+reader sees the removal after refreshing. An outdated tab explains
+that the response is already gone and refreshes the list. Check that
+simultaneous requests produce only one success, and that the original
+entry, votes, status and remaining responses are unchanged.
+Keep the current preview while the replacement is being checked.
+
+For a shorter text limit on an existing shared form, let the agent
+select the affected input by its action, label and story. Only offer
+limits from the changed paragraph, on actions that already check success
+and invalid text. Confirm that the web page, Worker and journey agree on
+the current form. Apply the same setting in all three or none. Keep the
+other controls, sessions, checks and stored data untouched. Never change
+configuration in a custom module by guessing at its format. Use ordinary
+source edits for custom behavior, an incompatible layout or changes
+outside the range covered by the form's existing validation examples.
+
+A visible remaining count belongs by the field. People can keep typing,
+see how far over they are and correct the draft. Neither the button nor
+submitting the form by keyboard saves an oversized value. The server
+enforces the same boundary on direct writes. Count Unicode code points
+before trimming. Check that the limit itself works and one more character
+is refused in the actual page and API. Keep the other tests running.
+Keep one approved product plan across its modules, including large
+imports and amendments. Preserve the ordering of the checks across the
+whole plan. A failure in a later module refers to its position there.
+Do not silently drop a story or outcome to fit the limits of 128,000
+characters and 1,024 checks. A malformed first draft can be requested
+again once before stopping. A well-formed service plan with missing
+operations is different. Identify the missing actions. After the first
+correction, continue only while each new list of gaps is a proper
+nonempty subset of the previous one, on the original project version
+and inside the existing draft limit. Never renew a retry by changing
+wording, duplicating a check or trading one omission for another.
+Never put the invalid plan up for approval.
 Write the requirements before choosing requests. Keep the designer’s
 own actions, roles and labels. Avoid a sample product in the planning
 instructions. For a new shared product, compare the story headings
@@ -651,6 +741,15 @@ last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
 
+Keep the same commitments when editing an existing application. Naming
+a path in an imported workspace is a promise to write that module, even
+if the repository already contains an older version. Reading it, leaving
+it unchanged or sending a summary does not finish it. Trailing spaces or
+line breaks alone are not progress on a draft or a repair. Compare the
+actual bytes for review and commit. Ask for the missing
+work automatically. If the agent tries to submit again without progress,
+keep the branch unchanged and explain what is unfinished.
+
 While writing the first server app, parse the new JavaScript Worker,
 React entry screen and browser check before staging their first batches.
 Parse the React screen as TypeScript with JSX. Show nearby lines around
@@ -729,6 +828,16 @@ only unchanged files shown to that review or confirmed earlier. Writing
 a new version cancels that module's confirmation. Ask for just a short
 summary to confirm a review and a separate write to correct a file.
 Accept a summary alone only during a staged application review.
+For an existing application, review the exact staged changes across
+packages. An attempted submission may supply the last files or confirm
+those in view. Return unseen and changed files for review automatically,
+preserving the approved requirements, listing and API outcomes. In
+each follow-up review, include the outstanding modules first. Do not
+repeat already reviewed files or unrelated source unless the agent
+asks for context. Offer a write or a read while promised files in an
+approved change are missing. An import without a saved plan can submit
+the last files with the requirements. A focused repair keeps the context
+needed to review and finish its checks.
 An optional selection can arrive as JSON null. Treat that as no
 selection during this review only. Never treat an empty or invalid
 selection as confirmation. If a submission includes edits, check and
@@ -954,6 +1063,23 @@ identify the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
+For a long new brief, or when the first plan runs out of room,
+write an outline and finish one section per reply. Each section names a
+different part of the same application. Keep the original request, the
+outline and earlier story titles and service paths available. Finish
+the sections in order without asking the designer to coordinate them.
+Show the name of the section in progress. Keep an unfinished plan
+private. Store large drafts in the same verified parts as source.
+
+A reply can fill only the next section. Reuse no story title, even
+with different casing or link formatting. A truncated or invalid
+response may correct that section once, preserving the earlier ones.
+Refuse a repeated failure, a stale draft, excess size or a skipped
+section. Each part must fit one manageable request. The combined
+plan must fit the same limits and pass the same checks for sharing,
+story coverage and refused changes as a one-reply plan. Never write
+files or ask for approval between sections.
+
 A new brief that asks members to manage their own uploaded files can
 describe standard service actions alongside custom requests. Only offer
 the file vocabulary for a personal file request. A public post, task
@@ -987,6 +1113,18 @@ member. A repeated request must not add a second mark. When removal
 is planned, it clears only the caller's mark and is safe to retry.
 Show each total publicly. Indicate the current person's own choice
 without listing who else marked the entry.
+
+When the same brief asks for a public discussion and a separate
+personal file, offer both groups of actions. Keep membership together.
+Do not propose a directory in place of posts, store a reply as a
+private file, or count uploading as a vote. Require a public read and
+a distinct post, a private save and read, and deletion when requested.
+A visitor can read the discussion without gaining access to any file.
+Keep custom requests available. For an original service reserve distinct
+successful operations for the public list, post, private read and write
+before allocating the remaining interactions. Require signed-out
+refusals for private operations. Do not count a repeated link twice.
+Ask the agent to fill gaps before a person approves the plan.
 
 For a new standard membership story keep joining, resuming and
 signing out together. Include all three before asking for approval.
@@ -1038,6 +1176,16 @@ in the plan, the approved request and the conditional database update.
 Never accept two conflicting policies or completion without assignment.
 Use custom actions for other policies.
 
+For a combined implementation, match the entire approved discussion,
+session and file contract, including failures. Keep the file private,
+including its name, even when public replies and marks change. Show a
+single session explanation. Exercise public writes while a file is
+saved and check that the same bytes survive. Changing or deleting a
+personal file must leave the conversation unchanged. When more than
+one group of handlers is needed, the visible-label shortcut must still
+account for every group at once. Keep the ordinary route editor and its
+grouping available for custom implementations.
+
 Taking work links a member to a post even when the board has no
 votes or replies. A custom check for a standard route has the same
 permissions as the named action. Decline an excluded action or a
@@ -1059,6 +1207,27 @@ for each uncovered action before counting assignment or completion.
 Only offer a standard action when requested and unambiguous. Do not
 invent a permission from a story title or turn an edited plan back
 into a new proposal. A custom action keeps its own wording and tests.
+
+A long description can still describe one small board. When the
+requested services fit, offer the same concise story plan on the first
+turn. After an outline or a cutoff, finish in order. A refusal attached
+only to a shorter route such as posting to all replies needs review
+when the named operation creates a reply under one specific request.
+Return the conflicting path for correction before approval. Do not
+rewrite a path chosen by the designer. Never collapse a separate
+operation with its own success into another action.
+
+On a board split into sections, keep the same words for the entry
+and the choice throughout. Offer the same member actions in each
+section as in a short plan. Write the behavior against the complete
+set of choices so the public list accounts for later replies and marks.
+A partial list of choices can advance to the next section. Before
+approval all requested actions must still be present. For custom paths
+use the action in the route and the method to match its purpose.
+Signing in, signing out, publishing a post or deleting a profile
+cannot stand in for undoing a vote. Multiple successful status codes
+on the same route have only one purpose. Keep unrelated custom
+operations in the plan and ask the agent to clarify ambiguous routes.
 
 Check that the author cannot take their own work, that concurrent
 volunteers produce one winner, and that a visitor, the wrong member
@@ -1373,6 +1542,17 @@ second deletion. Use fresh members for repeated joins and sign-outs.
 Start a fresh record for each required repeat of a state change,
 following its prerequisites again. Leave the interactive check in place.
 
+For a grouped service, bind the entry module to the entire ordered
+plan, including the expected responses. Link each group once. Keep
+the routing file inside the review window even for the longest valid
+paths. On resume check the same plan and remaining modules. Refuse to
+load a Worker if even one handler is lost or overwritten. Every group
+must supply exactly its requested handlers.
+While writing a group, show its own outcomes and the stories they
+check. Keep any shared requirements and the original brief. Preserve
+all outcomes for schema, UI, tests and final review. If a workflow can
+generate every group in one operation, give it the whole plan.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
@@ -1456,7 +1636,9 @@ The next read must add context instead of repeating the same request.
 Only Build can stage source
 changes. Each follow-up uses the same reviewed base and a distinct request
 receipt. Allow 24 follow-ups, then up to one more per distinct file staged
-in Build, with an absolute limit of 64. If work stalls or the source moves,
+in Build, with an absolute limit of 192 so the builder can finish and
+review all the handler groups in a large service. The allowance only
+grows with new files. If work stalls or the source moves,
 report the interruption without publishing a partial revision.
 
 If the provider reaches its output limit during an approved build or
@@ -1478,6 +1660,14 @@ Reading files or changing the description of the next step cannot reset
 this limit. Planning, an unapproved build and an unresolved charge never
 trigger this recovery.
 
+Do not let a large saved plan crowd out the code needed to revise it.
+If the project record exceeds the small inline allowance, read it in
+bounded, ordered parts from the same isolated editor as the selected Git
+revision. Check authorization before and after each read. Verify each part
+and the whole record before decoding the project. A missing, reordered,
+damaged or malformed record must never turn into an empty plan. The
+serialized project record is limited to one MiB.
+
 Keep a large draft in private, numbered parts bound to the current turn.
 Transfer larger edits to the editor in bounded parts, without repository
 credentials. Verify every part before committing. A missing or damaged
@@ -1487,7 +1677,7 @@ chat's view of large changes bounded and preserve the full result in Git.
 
 ```quint
 pure def draftLimit(mode: Mode, staged: int): int =
-  if (mode != Build or staged < 1) 24 else if (staged < 40) 24 + staged else 64
+  if (mode != Build or staged < 1) 24 else if (staged < 168) 24 + staged else 192
 
 pure def mayContinueDraft(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   sameBase and (not(writing) or mode == Build) and stepNumber > 0 and stepNumber <= draftLimit(mode, staged)
@@ -1529,14 +1719,53 @@ pure def lawRepairNeedsChangedSource(changedSource: bool): bool =
 
 pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
-    (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
+    (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 192 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def planPartsReady(pieces: int, verified: int, intact: bool, bytes: int): bool =
+  0 < pieces and pieces <= 32 and verified == pieces and intact and 0 < bytes and bytes <= 1048576
+
+pure def lawReadCompletePlanOnly(pieces: int, verified: int, intact: bool, bytes: int): bool =
+  (planPartsReady(pieces, verified, intact, bytes) implies
+    (pieces > 0 and pieces <= 32 and pieces == verified and intact and 0 < bytes and bytes <= 1048576)) and
+  planPartsReady(22, 22, true, 1048576) and not(planPartsReady(22, 21, true, 1000000)) and
+  not(planPartsReady(22, 22, false, 1000000)) and not(planPartsReady(22, 22, true, 1048577))
 
 pure def draftByStory(mode: Mode, committed: bool, hasPlan: bool): bool =
   mode == Plan and not(committed or hasPlan)
 
 pure def lawKeepExistingPlanFormat(mode: Mode, committed: bool, hasPlan: bool): bool =
   (draftByStory(mode, committed, hasPlan) iff (mode == Plan and not(committed) and not(hasPlan)))
+
+pure def beginOutline(fresh: bool, chars: int, clipped: bool): bool =
+  fresh and (clipped or chars > 3000)
+
+pure def outlineFits(total: int, distinct: int): bool =
+  2 <= total and total <= 16 and total == distinct
+
+pure def sectionFits(total: int, done: int, matches: bool, stories: int, chars: int, checks: int): bool =
+  2 <= total and total <= 16 and 0 <= done and done < total and matches and
+    1 <= stories and stories <= 64 and 0 < chars and chars <= 32000 and 0 <= checks and checks <= 128
+
+pure def completeOutline(total: int, done: int, valid: bool): bool =
+  2 <= total and total <= 16 and done == total and valid
+
+pure def lawOutlineOnlyNewPlans(fresh: bool, chars: int, clipped: bool, total: int, distinct: int): bool =
+  (beginOutline(fresh, chars, clipped) implies (fresh and (clipped or chars > 3000))) and
+  (outlineFits(total, distinct) implies (2 <= total and total <= 16 and total == distinct)) and
+  beginOutline(true, 3001, false) and beginOutline(true, 1, true) and not(beginOutline(false, 4000, true)) and
+  outlineFits(16, 16) and not(outlineFits(2, 1))
+
+pure def lawWriteOnlyNextSection(total: int, done: int, matches: bool, stories: int, chars: int, checks: int): bool =
+  (sectionFits(total, done, matches, stories, chars, checks) implies
+    (0 <= done and done < total and matches and 1 <= stories and stories <= 64 and
+      0 < chars and chars <= 32000 and 0 <= checks and checks <= 128)) and
+  sectionFits(16, 15, true, 64, 32000, 128) and not(sectionFits(2, 0, false, 1, 256, 1)) and
+  not(sectionFits(2, 2, true, 1, 256, 1))
+
+pure def lawProposeWholeOutline(total: int, done: int, valid: bool): bool =
+  (completeOutline(total, done, valid) implies (2 <= total and total <= 16 and done == total and valid)) and
+  completeOutline(16, 16, true) and not(completeOutline(16, 15, true)) and not(completeOutline(16, 16, false))
 
 pure def offerFileVocabulary(fresh: bool, personal: bool, files: bool, transfer: bool): bool =
   fresh and personal and files and transfer
@@ -1657,6 +1886,76 @@ pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWr
   not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
   not(coverEntryWrites(false, false, false, false, 3, 1, 1))
 
+pure def compactBoardPlan(fresh: bool, board: bool, started: bool): bool =
+  fresh and board and not(started)
+
+pure def lawKeepSectionOrderWhenCompact(fresh: bool, board: bool, started: bool): bool =
+  (compactBoardPlan(fresh, board, started) implies (fresh and board and not(started))) and
+  compactBoardPlan(true, true, false) and not(compactBoardPlan(true, true, true)) and
+  not(compactBoardPlan(false, true, false))
+
+pure def checkRefusalRoute(refused: bool, linked: bool, ownSuccess: bool, nested: bool): bool =
+  refused and not(linked or ownSuccess) and nested
+
+pure def lawKeepRefusalsOnTheirOperation(refused: bool, linked: bool, ownSuccess: bool, nested: bool): bool =
+  (checkRefusalRoute(refused, linked, ownSuccess, nested) iff (refused and not(linked) and not(ownSuccess) and nested)) and
+  checkRefusalRoute(true, false, false, true) and not(checkRefusalRoute(true, true, false, true)) and
+  not(checkRefusalRoute(true, false, true, true))
+
+pure def linkedWrite(success: bool, account: bool, reply: bool, mark: bool, revoke: bool,
+    claim: bool, complete: bool): str =
+  if (not(success) or account) "" else
+    if (mark) (if (revoke) "removeMark" else "setMark") else
+    if (revoke) "" else if (reply) "addReply" else
+    if (claim) "claimEntry" else if (complete) "complete" else ""
+
+pure def lawMatchEachBoardWrite(success: bool, account: bool, reply: bool, mark: bool, revoke: bool,
+    claim: bool, complete: bool): bool =
+  (linkedWrite(success, account, reply, mark, revoke, claim, complete) != "" implies (success and not(account))) and
+  (linkedWrite(success, account, reply, mark, revoke, claim, complete) == "removeMark" implies (mark and revoke)) and
+  (linkedWrite(success, account, reply, mark, revoke, claim, complete) == "setMark" implies (mark and not(revoke))) and
+  linkedWrite(true, false, false, true, true, false, false) == "removeMark" and
+  linkedWrite(true, true, false, true, true, false, false) == "" and
+  linkedWrite(true, false, false, false, false, false, false) == ""
+
+pure def serviceSectionsReady(total: int, done: int, fits: bool, complete: bool): bool =
+  2 <= total and total <= 16 and 1 <= done and done <= total and fits and (done < total or complete)
+
+pure def lawCheckAllSectionActions(total: int, done: int, fits: bool, complete: bool): bool =
+  (serviceSectionsReady(total, done, fits, complete) implies
+    (fits and 1 <= done and done <= total and (done == total implies complete))) and
+  serviceSectionsReady(3, 1, true, false) and not(serviceSectionsReady(3, 3, true, false)) and
+  serviceSectionsReady(3, 3, true, true)
+
+pure def closesServiceGaps(initial: bool, samePlan: bool, prior: int, remaining: int, retained: int): bool =
+  initial and samePlan and 0 < remaining and remaining < prior and remaining == retained
+
+pure def lawRequireFewerMissingActions(initial: bool, samePlan: bool, prior: int, remaining: int, retained: int): bool =
+  (closesServiceGaps(initial, samePlan, prior, remaining, retained) implies
+    (initial and samePlan and 0 < remaining and remaining < prior and remaining == retained)) and
+  closesServiceGaps(true, true, 4, 2, 2) and not(closesServiceGaps(true, true, 3, 2, 1)) and
+  not(closesServiceGaps(true, true, 2, 2, 2)) and not(closesServiceGaps(true, false, 4, 2, 2))
+
+pure def mixedActionsFit(mixed: bool, shared: bool, list: bool, post: bool, save: bool, read: bool,
+    wantsDelete: bool, removes: bool): bool =
+  not(mixed) or (shared and list and post and save and read and (wantsDelete implies removes))
+
+pure def lawSeparatePublicAndPersonal(shared: bool, list: bool, post: bool, save: bool, read: bool, wantsDelete: bool, removes: bool): bool =
+  (mixedActionsFit(true, shared, list, post, save, read, wantsDelete, removes) implies
+    (shared and list and post and save and read and (wantsDelete implies removes))) and
+  mixedActionsFit(true, true, true, true, true, true, false, false) and
+  not(mixedActionsFit(true, true, false, false, true, true, true, true)) and
+  not(mixedActionsFit(true, true, true, true, true, true, true, false))
+
+pure def bindEntryFile(upload: bool, download: bool, remove: bool, leave: bool): bool =
+  (upload or download or remove) implies (upload and download and leave)
+
+pure def lawKeepFilesBehindMembership(upload: bool, download: bool, remove: bool, leave: bool): bool =
+  ((bindEntryFile(upload, download, remove, leave) and (upload or download or remove)) implies
+    (upload and download and leave)) and
+  bindEntryFile(true, true, true, true) and not(bindEntryFile(true, false, false, true)) and
+  not(bindEntryFile(false, false, true, true)) and not(bindEntryFile(true, true, false, false))
+
 pure def bindEntryActions(first: bool, complete: bool, supplied: int, matched: int, expected: int, covered: int): bool =
   first and complete and supplied > 0 and supplied == matched and expected > 0 and expected == covered
 
@@ -1675,12 +1974,14 @@ pure def lawKeepStandardServicePairs(offered: bool, shared: bool, named: int, wr
   not(standardServicesFit(false, true, 3, true, true, false))
 
 pure def storyPlanFits(stories: int, titles: int, chars: int, checks: int): bool =
-  stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128
+  stories > 0 and stories == titles and chars > 0 and chars <= 128000 and checks >= 0 and checks <= 1024
 
 pure def lawKeepStoryLinks(stories: int, titles: int, chars: int, checks: int): bool =
   (storyPlanFits(stories, titles, chars, checks) implies
-    (stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128)) and
-  storyPlanFits(2, 2, 32000, 128) and not(storyPlanFits(2, 1, 400, 3))
+    (stories > 0 and stories == titles and chars > 0 and chars <= 128000 and checks >= 0 and checks <= 1024)) and
+  storyPlanFits(2, 2, 32000, 128) and not(storyPlanFits(2, 1, 400, 3)) and
+  storyPlanFits(552, 552, 128000, 1024) and not(storyPlanFits(552, 552, 128001, 1024)) and
+  not(storyPlanFits(552, 552, 128000, 1025))
 
 pure def reviseSharedPlan(mode: Mode, revision: bool, shared: bool, known: bool, reclassifying: bool): bool =
   mode == Plan and revision and shared and known and not(reclassifying)
@@ -1695,9 +1996,20 @@ pure def mayExtendStories(edits: int, unique: int, known: bool, chars: int, orig
 
 pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int, original: int, extra: int): bool =
   (mayExtendStories(edits, unique, known, chars, original, extra) implies
-    (edits > 0 and unique == edits and known and chars > 0 and chars <= 32000 and
-      original > 0 and original <= original + extra and original + extra <= 128)) and
-  mayExtendStories(1, 1, true, 32000, 128, 0) and not(mayExtendStories(1, 1, true, 100, 128, 1))
+    (edits > 0 and unique == edits and known and chars > 0 and chars <= 128000 and
+      original > 0 and original <= original + extra and original + extra <= 1024)) and
+  mayExtendStories(1, 1, true, 32000, 128, 0) and mayExtendStories(1, 1, true, 128000, 1023, 1) and
+  not(mayExtendStories(1, 1, true, 100, 1024, 1))
+
+pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
+  approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500
+
+pure def lawInputRevisionUsesCheckedAction(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
+  (offerInputRevision(approved, unchanged, linked, validated, maximum, existingMax) implies
+    (approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500)) and
+  offerInputRevision(true, true, true, true, 32, 500) and
+  not(offerInputRevision(true, true, true, false, 120, 500)) and
+  not(offerInputRevision(true, true, true, true, 500, 500))
 
 pure def reviewUnlinkedStories(newProduct: bool, shared: bool, reviewed: bool, missing: int): bool =
   newProduct and shared and not(reviewed) and missing > 0
@@ -1728,12 +2040,13 @@ pure def lawReuseOnlyOriginalChecks(targets: int, sources: int, resolved: int, d
   not(acceptCheckLinks(1, 1, 1, true, true))
 
 pure def storyReviewComplete(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
-  stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128
+  stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 1024
 
 pure def lawAccountForEveryStory(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
   (storyReviewComplete(stories, answered, sameStories, distinct, original, extra) implies
-    (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128)) and
-  storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2))
+    (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 1024)) and
+  storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2)) and
+  storyReviewComplete(2, 2, true, true, 1023, 1) and not(storyReviewComplete(2, 2, true, true, 1024, 1))
 
 pure def reviewMissingRefusal(fresh: bool, shared: bool, reviewed: bool, readOk: bool, changed: bool, refused: bool): bool =
   fresh and shared and not(reviewed) and readOk and changed and not(refused)
@@ -1744,12 +2057,13 @@ pure def lawReviewOnlyMissingRefusal(fresh: bool, shared: bool, reviewed: bool, 
   reviewMissingRefusal(true, true, false, true, true, false) and not(reviewMissingRefusal(true, true, false, true, true, true))
 
 pure def acceptRefusals(original: int, extra: int, matched: bool, distinct: bool): bool =
-  original > 0 and extra > 0 and original + extra <= 128 and matched and distinct
+  original > 0 and extra > 0 and original + extra <= 1024 and matched and distinct
 
 pure def lawRefusalsKeepWrites(original: int, extra: int, matched: bool, distinct: bool): bool =
   (acceptRefusals(original, extra, matched, distinct) implies
-    (original > 0 and extra > 0 and original + extra <= 128 and matched and distinct)) and
-  acceptRefusals(127, 1, true, true) and not(acceptRefusals(128, 1, true, true)) and not(acceptRefusals(2, 1, false, true))
+    (original > 0 and extra > 0 and original + extra <= 1024 and matched and distinct)) and
+  acceptRefusals(127, 1, true, true) and acceptRefusals(1023, 1, true, true) and
+  not(acceptRefusals(1024, 1, true, true)) and not(acceptRefusals(2, 1, false, true))
 
 pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
   saved or correcting or shared
@@ -1894,6 +2208,71 @@ pure def lawMoveOnlyNewWorker(firstWorker: bool, standalone: bool, wrongPath: bo
     (firstWorker and standalone and wrongPath and not(more))) and
   placeInitialWorker(true, true, true, false) and not(placeInitialWorker(false, true, true, false))
 
+pure def extendService(approved: bool, stable: bool, services: int, original: bool,
+    disjoint: bool, actions: int, successful: int): bool =
+  approved and stable and services == 1 and original and disjoint and
+  0 < actions and actions <= 12 and successful == actions
+
+pure def lawExtendOnlyNewServiceActions(approved: bool, stable: bool, services: int, original: bool,
+    disjoint: bool, actions: int, successful: int): bool =
+  (extendService(approved, stable, services, original, disjoint, actions, successful) implies
+    (approved and stable and services == 1 and original and disjoint and
+      actions > 0 and actions <= 12 and successful == actions)) and
+  extendService(true, true, 1, true, true, 1, 1) and
+  not(extendService(true, true, 1, true, false, 1, 1)) and
+  not(extendService(true, true, 1, true, true, 2, 1))
+
+pure def completeAddedActions(planned: int, submitted: int, valid: bool): bool =
+  1 <= planned and planned <= 12 and submitted == planned and valid
+
+pure def lawRequireAllAddedHandlers(planned: int, submitted: int, valid: bool): bool =
+  (completeAddedActions(planned, submitted, valid) implies
+    (1 <= planned and planned <= 12 and submitted == planned and valid)) and
+  completeAddedActions(1, 1, true) and not(completeAddedActions(2, 1, true)) and
+  not(completeAddedActions(1, 2, true))
+
+pure def connectOwnedRemoval(selected: bool, update: bool, actions: int, matched: bool, page: bool, checks: bool): bool =
+  selected and update and actions == 1 and matched and page and checks
+
+pure def lawKeepCustomResponseEdits(selected: bool, update: bool, actions: int, matched: bool, page: bool, checks: bool): bool =
+  (connectOwnedRemoval(selected, update, actions, matched, page, checks) implies
+    (selected and update and actions == 1 and matched and page and checks)) and
+  connectOwnedRemoval(true, true, 1, true, true, true) and
+  not(connectOwnedRemoval(true, true, 1, true, false, true)) and
+  not(connectOwnedRemoval(true, true, 1, true, true, false))
+
+pure def offerRowRemoval(statuses: bool, tables: int, primaryId: bool, owners: int, parents: int,
+    parameters: int, unmodified: bool): bool =
+  statuses and tables == 1 and primaryId and owners == 1 and unmodified and
+  ((parameters == 1 and parents == 0) or (parameters == 2 and parents == 1))
+
+pure def lawInferOneOwnedRow(tables: int, owners: int, parents: int, parameters: int, unmodified: bool): bool =
+  (offerRowRemoval(true, tables, true, owners, parents, parameters, unmodified) implies
+    (tables == 1 and owners == 1 and unmodified and parameters >= 1 and
+      parameters <= 2 and parents == parameters - 1)) and
+  offerRowRemoval(true, 1, true, 1, 1, 2, true) and
+  not(offerRowRemoval(false, 1, true, 1, 1, 2, true)) and
+  not(offerRowRemoval(true, 1, false, 1, 1, 2, true))
+
+pure def checkMemberDeletion(deleting: bool, signedIn: bool, forbidden: bool, missing: bool, keyCount: int): bool =
+  deleting and signedIn and forbidden and missing and keyCount > 0
+
+pure def scopedDeletion(guarded: bool, caller: bool, keyCount: int, boundCount: int, checked: bool): bool =
+  not(guarded) or (caller and keyCount > 0 and keyCount == boundCount and checked)
+
+pure def lawCheckScopedDeletion(caller: bool, keyCount: int, boundCount: int, checked: bool): bool =
+  (checkMemberDeletion(true, true, true, true, keyCount) implies
+    (scopedDeletion(true, caller, keyCount, boundCount, checked) == (caller and keyCount == boundCount and checked))) and
+  scopedDeletion(true, true, 2, 2, true) and not(scopedDeletion(true, true, 2, 1, true)) and
+  not(scopedDeletion(true, false, 2, 2, true)) and not(scopedDeletion(true, true, 2, 2, false))
+
+pure def addedAccess(anonymousDenied: bool, membersOnly: bool): bool =
+  not(anonymousDenied) or membersOnly
+
+pure def lawKeepAddedActionPrivate(anonymousDenied: bool, membersOnly: bool): bool =
+  (anonymousDenied and addedAccess(anonymousDenied, membersOnly) implies membersOnly) and
+  addedAccess(true, true) and addedAccess(false, false)
+
 pure def offerSessionRoutes(firstWorker: bool, shared: bool, restricted: bool, routes: int, distinct: bool): bool =
   firstWorker and shared and restricted and 2 <= routes and routes <= 12 and distinct
 
@@ -1909,6 +2288,26 @@ pure def lawHandlerGroupsFit(left: int): bool =
   (left >= 2 implies (2 <= sessionBatchWidth(left) and sessionBatchWidth(left) <= 12 and
     (left == sessionBatchWidth(left) or left - sessionBatchWidth(left) >= 2))) and
   sessionBatchWidth(12) == 12 and sessionBatchWidth(13) == 8 and sessionBatchWidth(5) == 5
+
+pure def focusHandlerGroup(groups: int, whole: bool, position: int): bool =
+  groups > 1 and not(whole) and 0 <= position and position < groups
+
+pure def lawGuideOnlyPendingGroup(groups: int, whole: bool, position: int): bool =
+  (focusHandlerGroup(groups, whole, position) implies
+    (groups > 1 and not(whole) and 0 <= position and position < groups)) and
+  focusHandlerGroup(128, false, 127) and not(focusHandlerGroup(2, true, 0)) and
+  not(focusHandlerGroup(1, false, 0)) and not(focusHandlerGroup(2, false, 2))
+
+pure def groupedRoutesReady(groups: int, files: int, routes: int, exported: int, characters: int): bool =
+  2 <= groups and groups == files and routes > 0 and routes == exported and 0 < characters and characters <= 32000
+
+pure def lawLinkAllHandlerGroups(groups: int, files: int, routes: int, exported: int, characters: int): bool =
+  (groupedRoutesReady(groups, files, routes, exported, characters) implies
+    (groups == files and routes == exported and 0 < characters and characters <= 32000)) and
+  groupedRoutesReady(128, 128, 1024, 1024, 18000) and
+  not(groupedRoutesReady(128, 127, 1024, 1024, 18000)) and
+  not(groupedRoutesReady(128, 128, 1024, 1023, 18000)) and
+  not(groupedRoutesReady(128, 128, 1024, 1024, 32001))
 
 pure def resumeHandlerGroup(fresh: bool, sameEntry: bool, samePlan: bool, done: int, groups: int): bool =
   fresh and sameEntry and samePlan and 0 < done and done < groups
@@ -2315,6 +2714,24 @@ pure def moduleReviewed(unchanged: bool, shown: bool, prior: bool): bool =
 
 pure def reviewComplete(total: int, reviewed: int): bool =
   total > 0 and reviewed == total
+
+pure def reviewExistingBatch(committed: bool, repairing: bool, staged: int, promised: bool): bool =
+  committed and staged > 0 and (not(repairing) or promised)
+
+pure def batchDecision(outstanding: int, stalled: bool, total: int, seen: int): str =
+  if (outstanding > 0) (if (stalled) "stop" else "write")
+  else if (reviewComplete(total, seen)) "submit" else "review"
+
+pure def lawFinishExistingBatch(committed: bool, repairing: bool, staged: int, promised: bool,
+    outstanding: int, stalled: bool, seen: int): bool =
+  (committed and staged > 0 and (promised or not(repairing)) implies
+    reviewExistingBatch(committed, repairing, staged, promised)) and
+  (batchDecision(outstanding, stalled, staged, seen) == "submit" implies
+    (outstanding <= 0 and staged > 0 and seen == staged)) and
+  batchDecision(1, false, 2, 2) == "write" and
+  batchDecision(1, true, 2, 2) == "stop" and
+  batchDecision(0, false, 2, 1) == "review" and
+  batchDecision(0, false, 2, 2) == "submit"
 
 pure def lawReviewCoversEveryModule(total: int, reviewed: int, shown: bool, prior: bool): bool =
   not(moduleReviewed(false, shown, prior)) and not(moduleReviewed(true, false, false)) and

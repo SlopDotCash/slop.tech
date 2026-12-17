@@ -577,12 +577,32 @@ Spec: [checks](../checks/). Prototype: `#build`.
   to inspect. The coordinator can propose a plan, start work or ask
   a blocking question. For a new plan, each story and its expected server
   responses are drafted together so the designer can review them by action.
+  On a long brief, or when a single reply cannot hold the whole product,
+  work through a short outline automatically. Show the current section
+  while writing. Recover an interrupted section without losing the rest.
+  Offer one complete PRD for review before building anything.
   Before presenting a new shared app’s plan, Chat
   looks for stories missing from the server checks. It accounts for each
   one and adds missing actions and permissions in the same proposal.
+  Use a single proposal when a long description fits the usual board
+  actions. Check that successful actions and their errors belong to
+  the same operation before offering the plan.
+  Keep public actions and permissions consistent across sections.
+  An unrelated successful change cannot stand in for a missing action,
+  such as withdrawing a vote.
   Only the latest proposed plan can be approved.
   Ask before staging files. Once writing starts, the coordinator can
   reread staged paths even before the first commit and finish the build.
+  When a story adds an action to a recognized session service, have
+  the agent write the new handlers separately, then update the screen
+  and extend the checks. Preserve the working features. Verify who may
+  perform the action and that the intended record alone changes.
+  For edits to existing projects, remember every file the agent still
+  needs to write. Keep the same branch intact until all promised work
+  is present and the agent has reviewed every staged module. Continue
+  automatically across packages and across reviews. For a large backend,
+  keep each group focused on the linked stories. Check that every route
+  is still present before accepting the whole application.
   It accepts omitted and null optional arguments
   consistently with the JSON contract it sends, rejects unexpected
   fields and never treats an invalid call as permission to change files.
@@ -605,6 +625,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   isolated database and private file storage before a preview is ready.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
+  Keep one reviewable plan for a large product, including its later
+  stories and refusal cases. Support up to 128,000 characters and 1,024
+  approved backend outcomes within a one MiB project record. Opening or
+  revising it must retain the full plan and leave room to inspect code.
   For larger services, split the approved work into modules. Finish every
   endpoint and its storage before advancing. Keep the work under the
   same approval and show the current step without asking the designer
@@ -620,7 +644,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the agent alongside the current plan. Let it extend a single story
   while retaining its original behavior and all approved checks. Show
   the full revision for approval. Do not present an unchanged plan as a
-  requested update. Keep the previous preview until a new revision passes.
+  requested update. A change to a field's limit must reach the form,
+  its server and the checks for both. Keep text editable when it is over
+  the limit. Show the characters remaining or how many to remove. Keep the previous preview until a new revision passes.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
@@ -653,8 +679,13 @@ Spec: [checks](../checks/). Prototype: `#build`.
   controls readable on a phone. Show the total with the vote action.
   Use distinct labels for each action on an entry. Voting never takes
   or finishes the work. Respect an explicit list of actions to omit.
+  In an app with public discussion and a private file for each member,
+  show both in one plan. Personal storage never substitutes for posting,
+  replying or voting. Check that a private draft stays with its member
+  while others use the public discussion, including after a reload.
   Before showing the plan, check separately for each requested reply,
-  vote and undo. Let the agent repair a missing operation automatically.
+  vote and undo. Let the agent repair missing operations automatically.
+  Continue while each correction closes gaps without losing prior work.
   When people reply or vote, keep each reply with its entry. Show the
   count and the current member’s choice. Confirm that double submission
   cannot create an extra vote and that one person cannot undo another

@@ -1,12 +1,13 @@
 // spec/checks/index.md, "Checks declares its cross-area wires and read tool"
 import { Schema } from "effect"
 
-export const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))
-export const AdditionalExpectations = Schema.Array(ExpectationIndex).check(Schema.isMinLength(1), Schema.isMaxLength(127))
+export const maxExpectations = 1024
+export const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxExpectations }))
+export const AdditionalExpectations = Schema.Array(ExpectationIndex).check(Schema.isMinLength(1), Schema.isMaxLength(maxExpectations - 1))
 export const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
 const Observation = Schema.Struct({
   database: Schema.optionalKey(Schema.Literals(["conflictKey", "column", "table", "bindings", "duplicate", "required", "reference", "syntax"])),
-  request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
+  request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4096 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
 })

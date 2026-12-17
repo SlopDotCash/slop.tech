@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
 import { fingerprint } from "./store.ts"
-import { AdditionalExpectations, coordinate, ServerProbe } from "@repo/check-report"
+import { AdditionalExpectations, coordinate, maxExpectations, ServerProbe } from "@repo/check-report"
 
 export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "@repo/check-report"
 
@@ -12,6 +12,7 @@ export function cleanStoryTitle(title: string) {
   return title.trim().replace(/^Story:\s*/, "").replaceAll("`", "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim()
 }
 
+export const planCharacters = 128000
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -20,7 +21,7 @@ export const ApiChecks = Schema.Array(Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })),
     Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 499 })),
   ]),
-})).check(Schema.isMinLength(1), Schema.isMaxLength(128))
+})).check(Schema.isMinLength(1), Schema.isMaxLength(maxExpectations))
 
 /** @throws {never} */
 export function checkedApiKey(sha: string, requirements: string, checks: typeof ApiChecks.Type) {
