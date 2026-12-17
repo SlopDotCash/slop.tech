@@ -1866,18 +1866,18 @@ pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWr
   not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
   not(coverEntryWrites(false, false, false, false, 3, 1, 1))
 
-pure def linkedWrite(action: bool, identity: bool, reply: bool, mark: bool, revoke: bool,
+pure def linkedWrite(success: bool, account: bool, reply: bool, mark: bool, revoke: bool,
     claim: bool, complete: bool): str =
-  if (not(action) or identity) "" else
-    if (mark) if (revoke) "removeMark" else "setMark" else
+  if (not(success) or account) "" else
+    if (mark) (if (revoke) "removeMark" else "setMark") else
     if (revoke) "" else if (reply) "addReply" else
     if (claim) "claimEntry" else if (complete) "complete" else ""
 
-pure def lawMatchEachBoardWrite(action: bool, identity: bool, reply: bool, mark: bool, revoke: bool,
+pure def lawMatchEachBoardWrite(success: bool, account: bool, reply: bool, mark: bool, revoke: bool,
     claim: bool, complete: bool): bool =
-  (linkedWrite(action, identity, reply, mark, revoke, claim, complete) != "" implies (action and not(identity))) and
-  (linkedWrite(action, identity, reply, mark, revoke, claim, complete) == "removeMark" implies (mark and revoke)) and
-  (linkedWrite(action, identity, reply, mark, revoke, claim, complete) == "setMark" implies (mark and not(revoke))) and
+  (linkedWrite(success, account, reply, mark, revoke, claim, complete) != "" implies (success and not(account))) and
+  (linkedWrite(success, account, reply, mark, revoke, claim, complete) == "removeMark" implies (mark and revoke)) and
+  (linkedWrite(success, account, reply, mark, revoke, claim, complete) == "setMark" implies (mark and not(revoke))) and
   linkedWrite(true, false, false, true, true, false, false) == "removeMark" and
   linkedWrite(true, true, false, true, true, false, false) == "" and
   linkedWrite(true, false, false, false, false, false, false) == ""
