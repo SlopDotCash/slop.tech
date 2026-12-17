@@ -7,6 +7,7 @@ import { Twins, startTwins } from "@vc/twins"
 import { verifyAssignments, verifyEntries, verifyMemberChanges, verifyRecordModel, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { storageFiles } from "../src/personal-files.ts"
 import { actionBatch, actionRevision, removalMigrationIssue } from "../src/action-revision.ts"
+import { memberDraft } from "../src/member-actions.ts"
 import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles, workflowRevisions } from "../src/workflow.ts"
 import { repairOptions, sourcePath, workerPath } from "../src/scaffold.ts"
@@ -2319,6 +2320,14 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const sharedWork = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", teamJobs, ids.make("IdemKey")), "review live jobs")
     const sharedPlan = sharedWork.buildState.requirements
     const sharedChecks = sharedWork.buildState.apiChecks ?? []
+    const suggested = "Give the job a title (1-50 chars) and 1 to 50 points."
+    const preliminary = (message: string, first = true, attached = false) =>
+      memberDraft([{ role: "user", text: message }], sharedChecks, suggested, first, attached)
+    try same(preliminary(contribution + " Limit titles to 50 characters."), suggested)
+    try same(preliminary(contribution, false), suggested)
+    try same(preliminary(contribution, true, true), suggested)
+    try same(preliminary("One point for a job."), suggested)
+    try same(preliminary(contribution), "Give the job a title and 1 to 50 points.")
     try check(!!sharedPlan?.includes("a title and 1 to 50 points") && !sharedPlan.includes("for this GET") && !sharedPlan.includes("completedByAssignee"),
       "keep points on the numeric field and service configuration out of the story")
     const replyPath = "/api/jobs/:id/replies"
@@ -2344,7 +2353,8 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const sharedTables = (try sharedFile("server/migrations/0000_session.sql")).text + (try sharedFile("server/migrations/0001_schema.sql")).text
     try check(sharedScreen.includes("summary(report.read, tag, signal)") && sharedCode.includes("await credit.locator") &&
       sharedCode.includes("await draft.inputValue()"), "the second browser checks discussion, drafts and final credit before reloading")
-    try Effect.tryPromise(() => verifyAssignments(sharedService, rankedSessions, sharedTables, true))
+    const sharedSession = (try sharedFile("server/session.mjs")).text
+    try Effect.tryPromise(() => verifyAssignments(sharedService, sharedSession, sharedTables, true))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
