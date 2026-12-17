@@ -1254,6 +1254,9 @@ contributes. On a network failure keep the last view, explain that
 updates are paused and retry with a delay. Retain manual refresh.
 Check that a second browser already on the page sees the entry,
 replies and count changes before any reload, with its draft intact.
+To test a claim race on a live page, delay one actual claim until the
+other one wins. Confirm the losing request returns a conflict and names
+the winner. Never use a cancellable refresh as the delayed request.
 
 On the screen, show the session limit and the consequence of signing
 out where the visitor chooses a name. Provide an unambiguous sign-out

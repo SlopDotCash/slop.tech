@@ -2952,6 +2952,8 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       const requestScreen = (try requestFile("src/App.tsx")).text
       assignmentScreens.push(requestScreen)
       const requestCheck = (try requestFile("server/check.mjs")).text
+      try same([requestCheck.includes("await resumeClaim.promise"), requestCheck.includes("assert.equal((await result).status(), 409)")],
+        [owner, owner])
       try same([requestScreen.includes("Updates paused."), requestCheck.includes("await waiting.inputValue()")], [owner, owner])
       try check(requestScreen.includes("Volunteer") && requestScreen.includes("Mark done") && requestScreen.includes("Remove vote"),
         "keep the assignment and vote controls with each post")
