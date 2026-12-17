@@ -278,6 +278,7 @@ export effect function replayApplication(directory: string, seed: string, data: 
       { kind: "tool_use", name: "build", input: { summary: "Ported the app and added its checks.", files: [
         { path: "server/check.mjs", content: check },
       ] } },
+      { kind: "tool_use", name: "build", input: { summary: "Reviewed the staged application journey against the approved checks." } },
     ])
     try approvePlan(session, requirements, apiChecks)
     const submission = try fetchApplication(session, directory)
