@@ -577,6 +577,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   to inspect. The coordinator can propose a plan, start work or ask
   a blocking question. For a new plan, each story and its expected server
   responses are drafted together so the designer can review them by action.
+  On a long brief, or when a single reply cannot hold the whole product,
+  work through a short outline automatically. Show the current section
+  while writing. Recover an interrupted section without losing the rest.
+  Offer one complete PRD for review before building anything.
   Before presenting a new shared app’s plan, Chat
   looks for stories missing from the server checks. It accounts for each
   one and adds missing actions and permissions in the same proposal.

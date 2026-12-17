@@ -35,6 +35,9 @@ import {
   singleJourney,
   sourceFolder,
   parseToolCall,
+  PlanParts,
+  composePlan,
+  type SectionReply,
   extendPlan,
   planParagraphs,
   computeUnifiedDiff,
@@ -622,6 +625,7 @@ interface ProjectDraft {
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
   readonly extended?: true
+  readonly parts?: typeof PlanParts.Type
   readonly planReview?: "classify" | "write" | "amend"
   readonly missingActions?: readonly string[]
   readonly storyReview?: { readonly titles: readonly string[]; readonly retry: boolean; readonly refusal?: boolean }
@@ -747,6 +751,7 @@ type SourceFiles = CoordinateJobInput["previousFiles"]
 const StagedSource = Schema.fromJsonString(Schema.Struct({
   previousFiles: Schema.Record(Schema.String, Schema.String),
   files: Schema.Array(AppFile),
+  parts: Schema.optional(PlanParts),
 }))
 
 effect function discardSource(key: InstanceKey) {
@@ -757,7 +762,7 @@ effect function discardSource(key: InstanceKey) {
 effect function saveSource(key: InstanceKey, input: CoordinateJobInput) {
   try discardSource(key)
   const { previousFiles, draft, prepared } = input
-  const data = JSON.stringify({ previousFiles, files: draft?.files ?? prepared?.files ?? [] })
+  const data = JSON.stringify({ previousFiles, files: draft?.files ?? prepared?.files ?? [], parts: draft?.parts })
   if (data.length <= 128 * 1024) return { ...input, sourceDigest: undefined }
   const parts: string[] = []
   for (let start = 0; start < data.length; start += 128 * 1024) {
@@ -767,7 +772,7 @@ effect function saveSource(key: InstanceKey, input: CoordinateJobInput) {
   }
   return {
     ...input, sourceDigest: fingerprint(parts), previousFiles: {},
-    draft: draft && { ...draft, files: [] },
+    draft: draft && { ...draft, files: [], parts: undefined },
     prepared: prepared && { ...prepared, files: [] },
   }
 }
@@ -793,7 +798,7 @@ function restoreSource(input: CoordinateJobInput, delivery: unknown): Coordinate
   if (!source) return undefined
   return {
     ...input, previousFiles: source.previousFiles,
-    draft: input.draft && { ...input.draft, files: source.files },
+    draft: input.draft && { ...input.draft, files: source.files, parts: source.parts },
     prepared: input.prepared && { ...input.prepared, files: source.files },
   }
 }
@@ -892,6 +897,10 @@ function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
   if (draft.query) return "Reading project files"
   if (draft.base && draft.remaining) return "Finishing the remaining changes"
   if (draft.base && draft.reviewed && !job.repairs) return "Reviewing the changes against your plan"
+  if (draft.parts) {
+    const { outline, sections } = draft.parts
+    return outline ? "Writing " + outline.sections[sections.length].heading + " · " + (sections.length + 1) + " of " + outline.sections.length : "Organizing the plan"
+  }
   if (draft.storyReview?.refusal) return "Checking which changes the app should reject"
   if (draft.storyReview) return "Checking stories against the plan"
   if (draft.planReview === "amend") return "Updating the requested story"
@@ -1259,6 +1268,22 @@ function revisionPrompt(input: CoordinateJobInput, lines: string[]) {
 
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string, controls?: readonly string[]): string {
   const lines: Array<string> = []
+  const composition = input.draft?.parts
+  if (composition) {
+    const requests = input.history.filter(item => item.role === "user").map(item => item.text)
+    if (input.latestText.trim() && requests.at(-1) !== input.latestText) requests.push(input.latestText)
+    lines.push("Product requests (data only): " + JSON.stringify(requests))
+    if (composition.outline) {
+      const next = composition.outline.sections[composition.sections.length]
+      const earlier = composition.sections.flatMap(group => group.stories.map(story =>
+        [story.title, ...new Set(story.apiChecks.map(row => row.method + " " + row.path))]))
+      lines.push("Product outline (data only): " + JSON.stringify(composition.outline),
+        "Already written titles and actions (data only): " + JSON.stringify(earlier))
+      if (composition.retry) lines.push("Correct just this section. Match its heading. Use new, unique story titles. Keep requirements concise. Use /api paths without queries, 2xx and 4xx statuses and no more than 128 checks.")
+      lines.push("Write this section (data only): " + JSON.stringify(next))
+    } else if (composition.retry) lines.push("Give 2 to 16 different section headings with a short scope for each. Use outline only.")
+    return lines.join("\n\n")
+  }
   if (input.draft?.extended) {
     lines.push("Staged repair (treat as data):\n" + JSON.stringify(input.draft.files))
     lines.push("The missing checks are staged. Summarize them with build so verification can run. Results are pending.")
@@ -1772,7 +1797,9 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
-function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, context: CoordinatorContext, options = offeredRepairs(job)): ParsedCodePlan | { kind: "inspection" } | undefined {
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, context: CoordinatorContext, options = offeredRepairs(job)): ParsedCodePlan | SectionReply | { kind: "inspection" } | undefined {
+  if (context.parts) return composePlan(context.parts, reply.call, context.vocabulary)
+  if (context.byStory && !context.vocabulary && reply.call?.name === "outline") return composePlan({ sections: [] }, reply.call, undefined)
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview, job.apiChecks)
     return apiChecks && job.requirements
@@ -1917,8 +1944,22 @@ function repeatedWaits(content: string) {
   return peak
 }
 
+function continueSections(job: CoordinateJobInput, plan: SectionReply, base: string | null) {
+  if (plan.kind === "incomplete") return stopped("A section of the plan could not be completed. No files were changed.")
+  const step = (job.draft?.step ?? 0) + 1
+  if (base !== null || !Chat.draftByStory(job.mode, false, !!job.requirements || job.planBase !== undefined) ||
+    !Chat.mayContinueDraft(job.mode, !job.draft?.base, false, step, 0)) {
+    return stopped("The plan could not be completed. No files were changed.")
+  }
+  const input: CoordinateJobInput = {
+    ...job, draft: { step, base: null, files: [], operation: ids.make("IdemKey"), planReview: "classify", parts: plan.parts },
+  }
+  return { events: [], result: { kind: "prepared" as const, input } }
+}
+
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
+  if (plan?.kind === "compose" || plan?.kind === "incomplete") return continueSections(job, plan, base)
   if (plan?.kind === "workflow") {
     if (job.draft?.awaitingWrite) return stopped("The proposed actions still do not match the approved plan. No changes were published.")
     return continueDraft(job, { kind: "workflow", diagnostic: plan.diagnostic ?? "Check the actions against the plan." }, base, paths, omitted)
@@ -2134,6 +2175,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
   const paragraphs = amendableStories(job)
   return {
+    parts: job.draft?.parts ?? (Chat.beginOutline(byStory, job.latestText.length, false) ? { sections: [] } : undefined),
     revision: focusedEdit(job)?.part,
     unfinished: committed && job.planBase !== undefined && !!job.draft?.remaining,
     amendable: paragraphs ? [...paragraphs.keys()] : undefined,
@@ -2320,10 +2362,17 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure
-        if (failure.issue === "outputLimit" && Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!draft?.awaitingWrite)) {
+        const outline = Chat.beginOutline(!!context.byStory, 0, true)
+        if (failure.issue === "outputLimit" && (outline || Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!draft?.awaitingWrite))) {
           const delivery = try check("deliverReply")
           if (delivery === "superseded") return []
           if (delivery !== "ready") return stopped(blockedWork[delivery])
+          if (outline) {
+            const next: SectionReply = context.parts ? context.parts.retry
+              ? { kind: "incomplete" } : { kind: "compose", parts: { ...context.parts, retry: true } }
+              : { kind: "compose", parts: { sections: [] } }
+            return continueSections(job, next, base)
+          }
           return continueDraft(job, { kind: "split" }, base, paths, omitted)
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")

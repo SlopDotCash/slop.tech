@@ -1889,6 +1889,71 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
       { story: "Sign out", method: "POST", path: "/api/leave", status: 204 },
     ]
     const review = { org: garden.org, project: garden.project, thread: ids.make("ThreadId") }
+    const inParts = { ...review, thread: ids.make("ThreadId") }
+    const outline = { kind: "tool_use", name: "outline", input: { dataFlow: "sharedChanges", sections: [
+      { heading: "Garden", scope: "Read the shared catalog." },
+      { heading: "Planting", scope: "Write a new plant or explain the error." },
+    ] } }
+    const list = { kind: "tool_use", name: "section", input: { heading: "Garden", stories: [
+      { title: "List plants", requirements: "I see every saved plant.", apiChecks: [{ method: "GET", path: "/api/plants", status: 200 }] },
+    ] } }
+    const add = { kind: "tool_use", name: "section", input: { heading: "Planting", stories: [
+      { title: "Add a plant", requirements: "I can add a plant. Reject blank names.", apiChecks: [{ method: "POST", path: "/api/plants", status: 201 }] },
+    ] } }
+    const partialPlan = "## Garden\n\n### List plants\n\nI see every saved plant."
+    const fullPlan = partialPlan + "\n\n## Planting\n\n### Add a plant\n\nI can add a plant. Reject blank names."
+    const request = "Make the regional garden registry. Let anyone add a plant with a nonblank name."
+    try scriptReplies(garden.endpoints.llm,
+      { ...localPlan("Only part of the registry"), stopReason: "max_tokens" }, outline, list,
+      { ...add, input: { ...add.input, stories: [{ ...add.input.stories[0], title: "Story: [LIST PLANTS](#list)" }] } },
+      add, { kind: "tool_use", name: "coverage", input: { refusals: [{ action: 1, status: 400 }] } },
+    )
+    try done(try garden.transport.tool("chat_startThread", { ...inParts, prompt: request, mode: "Plan" }, ids.make("IdemKey")), "finish a clipped PRD without additional approvals")
+    try garden.cells.deliverAll()
+    const whole = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", inParts, ids.make("IdemKey")), "read one reviewed PRD")
+    try same([whole.buildState.error, whole.buildState.phase, whole.buildState.requirements, whole.buildState.apiChecks, try head(garden.repo, "thread/" + inParts.thread)],
+      [undefined, "waiting", fullPlan, firstChecks, undefined])
+    const incompleteApproval = garden.transport.tool("chat_answer", { ...inParts, answer: "Build it", approvePlan: true, expectedPlan: partialPlan,
+      expectedChecks: firstChecks.slice(0, 1) }, ids.make("IdemKey")) |> Effect.map(%, () => "ok") catch (err) => err.kind
+    try same(incompleteApproval, "NotAnInput")
+    const planning = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const planTurns = (planning.json as { readonly messages: ReadonlyArray<{ readonly prompt: string; readonly tools: readonly string[] }> }).messages.slice(-5)
+    try same(planTurns.map(turn => turn.tools), [["outline"], ["section"], ["section"], ["section"], ["coverage"]])
+    try check(planTurns[3].prompt.includes("Correct just this section") && planTurns[3].prompt.includes("List plants") &&
+      planTurns[3].prompt.includes(request) && !planTurns[3].prompt.includes("I see every saved plant."), "recover a duplicate without rewriting prior sections")
+    const catalog = { ...review, thread: ids.make("ThreadId") }
+    const chapters = Array.from({ length: 12 }, (_, group) => ({
+      heading: "County " + group, scope: "Look up native plants from county " + group + ".",
+    }))
+    const inventory = chapters.map(({ heading }, group) => ({ heading, stories: Array.from({ length: 46 }, (_, offset) => {
+      const index = group * 46 + offset
+      const path = "/api/native/plants/" + index
+      return {
+        title: "Identify plant " + index,
+        requirements: "I can see the names, flowering season and regional distribution of plant " + index +
+          ". Show me its identification guide on a phone. If the record is missing, let me return to the county list.",
+        apiChecks: (index < 472 ? [200, 404] : [200]).map(status => ({ method: "GET", path, status })),
+      }
+    }) }))
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "outline", input: { dataFlow: "serverRead", sections: chapters } },
+      ...inventory.map(input => ({ kind: "tool_use", name: "section", input })))
+    try done(try garden.transport.tool("chat_startThread", { ...catalog, mode: "Plan", prompt: "Make a regional reference guide to 552 native plants grouped by county." },
+      ids.make("IdemKey")), "write the entire native plant catalog")
+    try garden.cells.deliverAll()
+    const guide = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the complete guide")).buildState
+    const guideText = inventory.flatMap(group => ["## " + group.heading, ...group.stories.flatMap(item => ["### " + item.title, item.requirements])]).join("\n\n")
+    const guideChecks = inventory.flatMap(group => group.stories.flatMap(item => item.apiChecks.map(row => ({ story: item.title, ...row }))))
+    try same([guide.error, guide.phase, guide.apiChecks?.length, guide.requirements?.length], [undefined, "waiting", 1024, guideText.length])
+    try same(guide.requirements, guideText)
+    try same(guide.apiChecks, guideChecks)
+    const skipped = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm, outline, add, appReply("Never publish an incomplete registry"))
+    try done(try garden.transport.tool("chat_startThread", { ...skipped, mode: "Plan", prompt: request + " Add different records for each county.".repeat(85) }, ids.make("IdemKey")),
+      "start with an outline for a large project")
+    try garden.cells.deliverAll()
+    const stalled = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", skipped, ids.make("IdemKey")), "reject a skipped section and an attempted write")
+    try same([stalled.buildState.phase, stalled.buildState.requirements, stalled.buildState.apiChecks, try head(garden.repo, "thread/" + skipped.thread)],
+      ["failed", undefined, undefined, undefined])
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: planText, apiChecks: firstChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: addedChecks.slice(0, 2), covered: ["Join", "Mobile layout"] } },

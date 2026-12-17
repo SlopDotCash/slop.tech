@@ -1063,6 +1063,23 @@ identify the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
+For a long new brief, or when the first plan runs out of room,
+write an outline and finish one section per reply. Each section names a
+different part of the same application. Keep the original request, the
+outline and earlier story titles and service paths available. Finish
+the sections in order without asking the designer to coordinate them.
+Show the name of the section in progress. Keep an unfinished plan
+private. Store large drafts in the same verified parts as source.
+
+A reply can fill only the next section. Reuse no story title, even
+with different casing or link formatting. A truncated or invalid
+response may correct that section once, preserving the earlier ones.
+Refuse a repeated failure, a stale draft, excess size or a skipped
+section. Each part must fit one manageable request. The combined
+plan must fit the same limits and pass the same checks for sharing,
+story coverage and refused changes as a one-reply plan. Never write
+files or ask for approval between sections.
+
 A new brief that asks members to manage their own uploaded files can
 describe standard service actions alongside custom requests. Only offer
 the file vocabulary for a personal file request. A public post, task
@@ -1687,6 +1704,36 @@ pure def draftByStory(mode: Mode, committed: bool, hasPlan: bool): bool =
 
 pure def lawKeepExistingPlanFormat(mode: Mode, committed: bool, hasPlan: bool): bool =
   (draftByStory(mode, committed, hasPlan) iff (mode == Plan and not(committed) and not(hasPlan)))
+
+pure def beginOutline(fresh: bool, chars: int, clipped: bool): bool =
+  fresh and (clipped or chars > 3000)
+
+pure def outlineFits(total: int, distinct: int): bool =
+  2 <= total and total <= 16 and total == distinct
+
+pure def sectionFits(total: int, done: int, matches: bool, stories: int, chars: int, checks: int): bool =
+  2 <= total and total <= 16 and 0 <= done and done < total and matches and
+    1 <= stories and stories <= 64 and 0 < chars and chars <= 32000 and 0 <= checks and checks <= 128
+
+pure def completeOutline(total: int, done: int, valid: bool): bool =
+  2 <= total and total <= 16 and done == total and valid
+
+pure def lawOutlineOnlyNewPlans(fresh: bool, chars: int, clipped: bool, total: int, distinct: int): bool =
+  (beginOutline(fresh, chars, clipped) implies (fresh and (clipped or chars > 3000))) and
+  (outlineFits(total, distinct) implies (2 <= total and total <= 16 and total == distinct)) and
+  beginOutline(true, 3001, false) and beginOutline(true, 1, true) and not(beginOutline(false, 4000, true)) and
+  outlineFits(16, 16) and not(outlineFits(2, 1))
+
+pure def lawWriteOnlyNextSection(total: int, done: int, matches: bool, stories: int, chars: int, checks: int): bool =
+  (sectionFits(total, done, matches, stories, chars, checks) implies
+    (0 <= done and done < total and matches and 1 <= stories and stories <= 64 and
+      0 < chars and chars <= 32000 and 0 <= checks and checks <= 128)) and
+  sectionFits(16, 15, true, 64, 32000, 128) and not(sectionFits(2, 0, false, 1, 256, 1)) and
+  not(sectionFits(2, 2, true, 1, 256, 1))
+
+pure def lawProposeWholeOutline(total: int, done: int, valid: bool): bool =
+  (completeOutline(total, done, valid) implies (2 <= total and total <= 16 and done == total and valid)) and
+  completeOutline(16, 16, true) and not(completeOutline(16, 15, true)) and not(completeOutline(16, 16, false))
 
 pure def offerFileVocabulary(fresh: bool, personal: bool, files: bool, transfer: bool): bool =
   fresh and personal and files and transfer
