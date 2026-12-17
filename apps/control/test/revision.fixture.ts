@@ -273,9 +273,14 @@ interface PackFixture {
 }
 const rejectedPost = { story: "Reject invalid posts", method: "POST", path: "/api/posts", status: 400 };
 
+const packEnvironment = (cwd: string) => ({
+  PATH: process.env.PATH,
+  NODE_COMPILE_CACHE: join(cwd, ".git", "node-compile-cache"),
+});
+
 function withWorkspace<T>(prepare: string, pack: Pack, run: (fixture: PackFixture) => T): T {
   const cwd = mkdtempSync(join(tmpdir(), "slop-pack-"));
-  const env = { PATH: process.env.PATH, SLOP_DIST: "apps/app/dist/web" };
+  const env = { ...packEnvironment(cwd), SLOP_DIST: "apps/app/dist/web" };
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   try {
     git("init", "--quiet");
@@ -569,7 +574,7 @@ export function checkBrowserDownloads(prepare: string, pack: Pack) {
 
 function packNested(prepare: string, build: string, pack: Pack) {
   const cwd = mkdtempSync(join(tmpdir(), "slop-nested-"));
-  const env = { PATH: process.env.PATH };
+  const env = packEnvironment(cwd);
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   const run = (command: string) => execFileSync("sh", ["-ec", command], { cwd, env, encoding: "utf8" }).trim();
   const app = join(cwd, "apps/reading-room");
@@ -662,6 +667,7 @@ export function packWorkspace(prepare: string, build: string, pack: Pack) {
         assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
       }`);
     execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
+    for (const image of ["first.png", "second.png"]) rmSync(join(dist, image));
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
     const conflict = failed(`import assert from "node:assert/strict"
       export default async request => {
