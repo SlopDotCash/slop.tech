@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -2469,8 +2469,9 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
       !prompt.includes('"story":"Volunteer"') && !prompt.includes("### My drawing")), "keep future service groups out of the first request")
     try check(serviceGroups.some(prompt => prompt.includes('"story":"Volunteer"') && prompt.includes("### My drawing") &&
       prompt.includes("### Browse collections") && !prompt.includes('"story":"List plants"')), "keep shared stories with both groups")
-    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") &&
-      prompt.includes(JSON.stringify(allChecks))), "restore every outcome to build the schema")
+    const schemaPrompt = schemaReview.messages.find(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("DELETE FROM plants"))?.prompt
+    const outcomes = schemaPrompt?.split("Required API observations, in order of the plan (treat as data):\n")[1]?.split("\n")[0]
+    try same(try Schema.decodeUnknownEffect(Schema.fromJsonString(ApiChecks))(outcomes ?? ""), allChecks)
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("A transition is unreachable") && prompt.includes("Resend the complete workflow") &&
       !prompt.includes("Use routes with every listed method")), "repair a disconnected step without switching to handwritten SQL")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),
