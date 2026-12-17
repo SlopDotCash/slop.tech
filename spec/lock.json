@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "499051fc1e5a",
-        "1e84f692e4c0",
+        "8daa3b624666",
+        "142c651d6896",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "dcc6c7dbc2ce",
+        "8d216193934e",
         "31e211cb2e0e",
         "74a1d395d6ee"
       ],
@@ -1647,8 +1647,8 @@
         "05362f5f4e73"
       ],
       "Story: Check every change / GitHub Actions checks the selected commit without spending Slop credits": [
-        "1838f9c45587",
-        "40c637867da3",
+        "420b17bdedd7",
+        "a64a0430a65e",
         "05362f5f4e73"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "a897963dc34a"
+        "b03159857412"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
