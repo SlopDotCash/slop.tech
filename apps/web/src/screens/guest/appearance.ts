@@ -36,6 +36,10 @@ export const styles = {
   pop: "min-w-9 justify-center",
   viewport: "relative mx-2 flex flex-1 overflow-auto rounded-xl border border-border bg-card md:mx-4",
   desktop: layout.desktop,
+  feed: layout.feed,
+  markets: layout.markets,
+  chats: layout.chats,
+  feedFit: "min-h-11 min-w-11 md:hidden",
   phone: "mx-auto w-full max-w-[390px]",
   full: layout.full,
   disclaimer:

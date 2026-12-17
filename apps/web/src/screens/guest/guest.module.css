@@ -3,6 +3,35 @@
   min-height: 620px;
 }
 
+.feed {
+  --frame-width: 352px;
+}
+
+.markets {
+  --frame-width: 448px;
+}
+
+.chats {
+  --frame-width: 560px;
+}
+
+.feed iframe {
+  min-width: var(--frame-width);
+}
+
+.feed:not(.full) {
+  container-type: size;
+  overflow: hidden;
+}
+
+.feed:not(.full) iframe {
+  --ratio: min(1, tan(atan2(100cqw, var(--frame-width))));
+
+  height: calc(100cqh / var(--ratio));
+  transform-origin: left top;
+  transform: scale(var(--ratio));
+}
+
 @media (width < 64rem) {
   .desktop:not(.full) {
     container-type: size;
