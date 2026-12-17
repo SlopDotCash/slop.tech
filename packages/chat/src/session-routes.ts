@@ -30,6 +30,8 @@ export interface SessionRoute {
   readonly whole?: boolean
   readonly limits?: readonly (readonly [number, number])[]
   readonly metric?: "sum" | "count"
+  readonly labels?: readonly string[]
+  readonly roles?: readonly string[]
   readonly removal?: readonly string[]
   readonly owned?: { readonly table: string; readonly fields: readonly string[]; readonly owner: string; readonly body: string }
 }
@@ -80,7 +82,8 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
       ? name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1)) : undefined
     const owned = newRemoval(membership, name, removal, outcomes)
     return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned,
-      automatic: !!owned && details?.automatic, whole: details?.whole, limits: details?.limits, metric: details?.metric }
+      automatic: !!owned && details?.automatic, whole: details?.whole, limits: details?.limits,
+      metric: details?.metric, labels: details?.labels, roles: details?.roles }
   })
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []

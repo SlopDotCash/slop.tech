@@ -2130,7 +2130,8 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       (sources.get("server/migrations/0000_session.sql") ?? "") + plantSchema))
     const produce = { ...named, thread: ids.make("ThreadId") }
     const harvest = [
-      actions[0], { ...actions[1], requirements: "I can save a plant with a name and a whole number of seeds from 1 to 99." }, actions[2],
+      { ...actions[0], requirements: "Anyone can read the latest plants with the grower’s name." },
+      { ...actions[1], requirements: "A plant has a name and seeds (1–99). Reject blank names, decimals or out-of-range amounts." }, actions[2],
       { title: "Seed totals", requirements: "Anyone can see the total seeds per grower, highest first.",
         operations: [{ ...actions[0].operations[0], path: "/api/seeds" }] },
       { title: "Latest plots", requirements: "Anyone can see plots.",
@@ -2148,7 +2149,9 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const plots = "GET /api/plots"
     const amount = { key: "seeds", label: "Seeds", kind: "integer", minimum: 1, maximum: 99 }
     const plot = { title: "Plots", submit: "Add plot", empty: "No plots yet.", fields: [{ key: "name", label: "Name", kind: "text" }] }
-    const bloom = { title: "Plants", submit: "Save", empty: "No plants yet.", fields: [...plot.fields, amount] }
+    const bloom = { title: "Plants", submit: "Save", empty: "No plants yet.", fields: [
+      { key: "grower", label: "Grower's Name", kind: "text" }, ...plot.fields, amount,
+    ] }
     const tally = { title: "Seed totals", label: "seeds", source: seedList, operation: "sum", field: "seeds" }
     const seedModel = {
       title: "Growers", lists: { [seedList]: bloom, [plots]: plot }, summaries: {

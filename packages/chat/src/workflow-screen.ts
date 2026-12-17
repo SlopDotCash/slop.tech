@@ -83,13 +83,16 @@ function within(value: string, range?: number[]) {
 
 const rankings = `          {plan.reports.map((report, j) => report.source === collection.list.path &&
             <section key={report.read.path} aria-labelledby={"report-" + j} data-report={j} className="mb-6 rounded-xl bg-stone-200/60 px-5 py-4">
-              <h3 id={"report-" + j} className="mb-1 font-semibold tracking-tight">{report.title}</h3>
+              <header className="mb-1 flex items-baseline justify-between gap-3">
+                <h3 id={"report-" + j} className="font-semibold tracking-tight">{report.title}</h3>
+                <span className="text-right text-xs font-medium text-stone-600">{report.label}</span>
+              </header>
               {totals[j]?.length ? <ol className="max-h-64 divide-y divide-stone-300 overflow-y-auto">
                 {totals[j].map(({ name, total }, rank) => (
                   <li key={name} className="flex items-baseline gap-3 py-2 text-sm">
                     <span className="tabular-nums text-stone-600">{rank + 1}</span>
                     <span className="min-w-0 flex-1 font-medium" data-name="">{name}</span>
-                    <span className="min-w-0 text-end"><strong className="tabular-nums" data-total="">{total}</strong> {report.label}</span>
+                    <strong className="tabular-nums" data-total="">{total}</strong>
                   </li>
                 ))}
               </ol> : !busy && !stale && <p className="text-sm text-stone-600">No results yet.</p>}

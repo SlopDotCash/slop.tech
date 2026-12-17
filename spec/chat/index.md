@@ -1605,6 +1605,12 @@ Bind each list to its approved read and member write. A total must name
 its source. A sum must name an integer field from that source. Do not
 exchange a count and a sum or publish an extra endpoint or partial model.
 Leave application-specific handlers available for custom behavior.
+The name of a member in a list or ranking comes from the current
+session when that person saves a record. Do not ask for the same name
+a second time. If the list shows a role’s name and the matching report
+groups by that role, the name is supplied by membership. Only infer
+this connection when the creation story does not ask for a separate
+name for that role. Preserve other names such as a plant or a location.
 Keep the field names, bounds and visible controls together. Match both
 ends of any stated range. Enforce them in the interface and on direct
 writes. Bind the creator to the signed-in account in the insert. Reject
@@ -2522,6 +2528,15 @@ pure def lawOnlyCompleteDataModels(managed: bool, allKnown: bool, lists: int, ch
   (modelMemberData(managed, allKnown, lists, changes, mapped, total) implies
     (managed and allKnown and 1 <= lists and lists <= 5 and changes > 0 and mapped == total)) and
   modelMemberData(true, true, 2, 3, 10, 10) and not(modelMemberData(true, true, 2, 3, 9, 10))
+
+pure def useMemberLabel(isText: bool, displayName: bool, visibleRole: bool, perRole: bool, entered: bool): bool =
+  isText and (displayName or (visibleRole and perRole and not(entered)))
+
+pure def lawKeepTheSignedInName(isText: bool, displayName: bool, visibleRole: bool, perRole: bool, entered: bool): bool =
+  (useMemberLabel(isText, displayName, visibleRole, perRole, entered) implies
+    (isText and (displayName or (visibleRole and perRole and not(entered))))) and
+  useMemberLabel(true, false, true, true, false) and not(useMemberLabel(true, false, true, true, true)) and
+  not(useMemberLabel(true, false, true, false, false)) and useMemberLabel(true, true, false, false, true)
 
 pure def fieldRange(low: int, high: int, stated: int, matched: int): bool =
   low <= high and stated == matched

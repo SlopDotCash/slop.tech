@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { fieldRange, measureRecords, modelMemberData } from "../gen/chat.ts"
+import { fieldRange, measureRecords, modelMemberData, useMemberLabel } from "../gen/chat.ts"
 import type { SessionBatch } from "./session-routes.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -37,7 +37,8 @@ export function recordBindings(group: SessionBatch) {
     const path = row.name.slice(5)
     const list = "GET " + path
     const remove = "DELETE " + path + "/:id"
-    return { list, create: row.name, whole: row.whole, limits: row.limits, remove: routes.get(remove)?.automatic ? remove : null }
+    return { list, create: row.name, whole: row.whole, limits: row.limits, visible: routes.get(list)?.labels, entered: row.labels,
+      remove: routes.get(remove)?.automatic ? remove : null }
   })
   const summaries = custom.filter(row => row.name.startsWith("GET /api/") && !lists.some(list => list.list === row.name))
   const complete = lists.every(row => !row.list.includes(":") && fits(row.list, [200]) && fits(row.create, [201, 400, 401])) &&
@@ -51,7 +52,7 @@ export function recordBindings(group: SessionBatch) {
 
 type Bindings = NonNullable<ReturnType<typeof recordBindings>>
 
-export const recordGuide = "Use workflow to implement the full model together. It creates the member service, public lists sorted newest first, required forms, permitted removals and public totals per member ranked highest first. Copy the lists and summaries keys exactly. Set title to the product name. Each field needs a short key and a clear visible label. Lead with text. Whole numbers require kind integer with both limits. Totals have operation sum and field equal to an integer key. Use count with field null to count records. Only use routes if the app needs a different storage model or custom behavior."
+export const recordGuide = "Use workflow to implement the full model together. It creates the member service, public lists sorted newest first, required forms, permitted removals and public totals per member ranked highest first. Copy the lists and summaries keys exactly. Set title to the product name. The signed-in name and member ranking are automatic. Never ask who is signed in. Each field needs a short key and a clear visible label. Lead with text. Whole numbers require kind integer with both limits. Totals have operation sum and field equal to an integer key. Use count with field null to count records. Only use routes if the app needs a different storage model or custom behavior."
 
 /** @throws {never} */
 export function recordTool({ lists, summaries }: Bindings) {
@@ -76,15 +77,22 @@ export function recordForm({ lists, summaries }: Bindings, input: unknown) {
   const collections = []
   for (const spec of lists) {
     const list = model.lists[spec.list]
-    if (!list || list.fields[0].kind !== "text") return "Start " + spec.list + " with a required text field."
-    const numbers = list.fields.filter(field => field.kind === "integer")
+    const roles = summaries.filter(route => model.summaries[route.name]?.source === spec.list).flatMap(route => route.roles ?? [])
+    const controls = list?.fields.filter(field => {
+      const name = field.label.toLowerCase().replace(/[’']s?\b/g, "").replace(/[^a-z]/g, "")
+      const role = name.endsWith("name") ? name.slice(0, -4) : ""
+      const member = /^(?:display|your|member|creator|signedin|user|author|owner)name$/.test(name)
+      return !useMemberLabel(field.kind === "text", member, !!spec.visible?.includes(role), roles.includes(role), !!spec.entered?.includes(role))
+    })
+    if (!list || controls?.[0]?.kind !== "text") return "Start " + spec.list + " with a required text field."
+    const numbers = controls.filter(field => field.kind === "integer")
     const limits = spec.limits ?? []
     const matched = limits.filter(([low, high]) => numbers.some(field => field.minimum === low && field.maximum === high))
     if ((spec.whole && !numbers.length) || matched.length !== limits.length ||
       numbers.some(row => !fieldRange(row.minimum, row.maximum, limits.length, matched.length))) {
       return "Use integer fields and match all requested ranges in " + spec.list + ". Required limits: " + JSON.stringify(limits)
     }
-    const fields = list.fields.map(field => field.kind === "integer"
+    const fields = controls.map(field => field.kind === "integer"
       ? { key: field.key, label: field.label, range: [field.minimum, field.maximum] }
       : { key: field.key, label: field.label })
     collections.push({ ...list, fields, list: spec.list, create: spec.create, removal: spec.remove, initial: "Saved", transitions: [] })
