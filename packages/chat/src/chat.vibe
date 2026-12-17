@@ -15,7 +15,7 @@ import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
 import { memberAccessIssue, preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
-import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
+import { actionBatch, actionRevision, removalMigrationIssue, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
 import { canDescribeWorkflow, workflowLimits } from "./workflow.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
@@ -1142,6 +1142,8 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
       lines.push("Correct the workflow with workflow. Resend the complete workflow, including all transitions and the missing fields in the previous note. Keep every other action and label. Use the exact method and path for sign-out when approved.")
     } else if (input.draft.awaitingWrite === "syntax" && plannedRoutes(input)) {
       lines.push("The complete server batch was rejected. Use routes with every listed method and path, no extra keys. Supply JavaScript statements including a return in each body. Keep SQL on one line.")
+    } else if (input.draft.awaitingWrite === "syntax" && schemaStep(input)) {
+      lines.push("The migration was discarded. Correct the table in the previous note and resend the complete migration with write.")
     } else if (input.draft.awaitingWrite === "syntax" && applicationPart(input) === "AppInterface") {
       lines.push("The React screen did not parse. Only the latest batch was discarded. Resend the complete screen and its client modules with write. Keep the staged server. Match every JSX tag and expression. Prefer simple lists like {rows.map(row => <p key={row.id}>{row.title}</p>)}. Keep the empty state separate.")
     } else if (input.draft.awaitingWrite === "syntax") {
@@ -1577,7 +1579,7 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
   if (input.draft?.remaining) {
     if (schemaStep(input) && files["server/migrations/0000_session.sql"]) {
       if (files["server/migrations/0000_session.sql"].includes("CREATE TABLE members ")) lines.push("The members table already exists. Do not define it again. Only create the other tables.")
-      lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs and any imported route modules. Create each app table, its primary key, constraints and all columns. SQLite assigns IDs to INTEGER PRIMARY KEY. Session storage already exists. Leave it out of this migration.")
+      lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs and any imported route modules. Create each app table, its primary key, constraints and all columns. For automatic owner deletion use id INTEGER PRIMARY KEY AUTOINCREMENT and owner INTEGER NOT NULL REFERENCES members(id). Session storage already exists. Leave it out of this migration.")
     } else if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
       ". Match every column and constraint to the approved behavior and staged SQL. Leave the Worker in place.")
     lines.push("Continue this part. Still to write: " + input.draft.remaining.paths.join(", ") + ". Supply the missing modules before moving on.")
@@ -2074,6 +2076,13 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     return continueDraft(job, plan?.kind === "format" || plan?.kind === "inspection" ? plan : { kind: "runtime" }, base, paths, omitted)
   }
   if (part && base === null) {
+    if (schemaStep(job) && plan?.kind === "write" && job.apiChecks) {
+      const diagnostic = removalMigrationIssue(stagedSource(stageFiles(job, plan.batch.files)), job.apiChecks)
+      if (diagnostic) {
+        if (job.draft?.awaitingWrite) return stopped(diagnostic + " No changes were published.")
+        return continueDraft(job, { kind: "syntax", diagnostic }, base, paths, omitted)
+      }
+    }
     const fresh = proposed.find(file => {
       if (!("content" in file)) return false
       const staged = !!job.draft?.files.some(item => item.path === file.path)
@@ -2168,6 +2177,8 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     }
   }
   if (base === null && part === "AppReview" && job.draft) {
+    const issue = apiChecks && removalMigrationIssue(stagedSource(files), apiChecks)
+    if (issue) return stopped(issue + " No changes were published.")
     const draft = job.draft
     const worker = files.find(file => file.path === "server/index.mjs")
     const conflict = apiChecks?.some(item => item.method === "POST" && item.status === 409)

@@ -589,7 +589,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     || name === "swarm_steerTask" || name === "swarm_rebase"
   const device = name === "builds_openDevice"
   const retryChecks = name === "checks_retryRevision"
-  const projectWrite = mode === "write" && (name.startsWith("chat_") || name.startsWith("prd_"))
+  const projectWrite = mode === "write" && (name.startsWith("chat_") || name.startsWith("prd_") || name.startsWith("swarm_"))
   if (generation || device || retryChecks || projectWrite) {
     const project = projectOf(at.cell)
     if (!project) return { status: 409, reply: refused({ kind: "NoLease" }) }

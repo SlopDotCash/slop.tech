@@ -2,7 +2,7 @@
 import { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
-import { ownedRemoval } from "./member-actions.ts"
+import { newRemoval, ownedRemoval } from "./member-actions.ts"
 import { matchesService, responseRevision } from "./workflow.ts"
 import { checkMemberDeletion, extendService, offerRowRemoval } from "../gen/chat.ts"
 import { extensionPoint, type SessionBatch } from "./session-routes.ts"
@@ -73,7 +73,7 @@ function ownedRow(action: string, params: readonly string[], outcomes: readonly 
     return match?.[1] === table ? [match[2]] : []
   })
   const columns = (definitions[0] ?? "").split(",").map(column => column.trim())
-  const primary = columns.some(column => /^id INTEGER PRIMARY KEY(?: AUTOINCREMENT)?$/i.test(column))
+  const stableId = columns.some(column => /^id INTEGER PRIMARY KEY AUTOINCREMENT$/i.test(column))
   const references = columns.flatMap(column => {
     const match = /^([a-z][a-z0-9_]*) INTEGER NOT NULL REFERENCES ([a-z][a-z0-9_]*)\(id\)$/i.exec(column)
     return match ? [{ field: match[1], table: match[2] }] : []
@@ -84,10 +84,26 @@ function ownedRow(action: string, params: readonly string[], outcomes: readonly 
     (!parent || parents.every(ref => ref.table === parent || ref.field + "s" === parent || ref.field.replace(/y$/, "ie") + "s" === parent))
   const statuses = new Set(outcomes.map(check => check.status))
   if (!offerRowRemoval(statuses.size === 4 && [204, 401, 403, 404].every(status => statuses.has(status)), definitions.length,
-    primary, owners.length, parents.length, params.length, stable)) return
+    stableId, owners.length, parents.length, params.length, stable)) return
   const owner = owners[0].field
   const fields = [...parents.map(ref => ref.field), "id"]
   return ownedRemoval(table, fields, owner, params)
+}
+
+/** @throws {never} */
+export function removalMigrationIssue(files: Source, checks: typeof ApiChecks.Type) {
+  const deletions = checks.filter(check => check.method === "DELETE")
+  if (!deletions.length) return
+  const workers = Object.keys(files).filter(path => /^server\/(?:index|routes\/group-\d+)\.mjs$/.test(path))
+  const migrations = Object.keys(files).filter(path => /^(?:server\/)?migrations\/[^/]+\.sql$/.test(path)).map(path => files[path])
+  for (const [name, outcomes] of Map.groupBy(deletions, route)) {
+    const expected = newRemoval(true, name, ["id"], new Set(outcomes.map(check => check.status)))
+    if (!expected || !workers.some(path => files[path].includes(expected.body))) continue
+    if (ownedRow(name, ["id"], outcomes, migrations)?.owner !== expected.owner) {
+      return "For automatic deletion, define " + expected.table +
+        " with id INTEGER PRIMARY KEY AUTOINCREMENT and owner INTEGER NOT NULL REFERENCES members(id)."
+    }
+  }
 }
 
 /** @throws {never} */

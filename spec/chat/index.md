@@ -486,9 +486,13 @@ a successful ownership read. The generated service must still pass
 the approved checks with real requests.
 
 When a member deletes their own record, the agent may select a
-conditional removal derived from one table. Require a numeric primary
-key, one reference to the member, an exact resource name, the parent
-reference for a nested URL and all four outcomes (204, 401, 403, 404).
+conditional removal derived from one table. Require a stable identifier
+declared as `id INTEGER PRIMARY KEY AUTOINCREMENT`. A plain integer primary
+key can reuse the highest deleted identifier, so decline the shortcut
+even if the new row belongs to the same author and parent. Keep the
+ordinary handler editor available. Require one reference to the member,
+an exact resource name, the parent reference for a nested URL and all
+four outcomes (204, 401, 403, 404).
 Read the migration files that belong to this Worker. Decline this
 shortcut for ambiguous names, later schema changes or a custom policy.
 Do not use the request body as the caller. Refuse a noncanonical or
@@ -1108,9 +1112,16 @@ read stays public. Do not treat a session operation as an app change.
 Bind the standard handler group only for the unchanged member story and
 the complete matching check list. Reuse the same session store and member
 table for the agent's own handlers. In a new table the agent can select
-the same guarded removal for one owner and a numeric primary key. Only
+the same guarded removal for one owner and a stable primary key. Only
 offer it for the exact success, signed-out, other-owner and missing
-outcomes. Keep custom logic available. Require a returned row when
+outcomes. Check every selected removal, including those in separate
+route modules, against the same migration rules used for existing tables.
+Require an automatically assigned, non-reusable id and the owner reference
+to members. Return a mismatched migration for one correction, keeping
+the other staged files. Recheck the final draft before publishing.
+After the author creates a replacement, a stale delete must return 404
+and leave the replacement intact. Keep custom logic available.
+Require a returned row when
 reading the result of an insert with one. Match a single literal array
 of bound arguments in the same order as individual arguments. Keep
 the agent responsible for its
@@ -2333,9 +2344,9 @@ pure def lawKeepCustomResponseEdits(selected: bool, update: bool, actions: int, 
   not(connectOwnedRemoval(true, true, 1, true, false, true)) and
   not(connectOwnedRemoval(true, true, 1, true, true, false))
 
-pure def offerRowRemoval(statuses: bool, tables: int, primaryId: bool, owners: int, parents: int,
+pure def offerRowRemoval(statuses: bool, tables: int, stableId: bool, owners: int, parents: int,
     parameters: int, unmodified: bool): bool =
-  statuses and tables == 1 and primaryId and owners == 1 and unmodified and
+  statuses and tables == 1 and stableId and owners == 1 and unmodified and
   ((parameters == 1 and parents == 0) or (parameters == 2 and parents == 1))
 
 pure def lawInferOneOwnedRow(tables: int, owners: int, parents: int, parameters: int, unmodified: bool): bool =

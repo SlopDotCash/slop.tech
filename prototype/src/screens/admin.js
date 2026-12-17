@@ -364,7 +364,7 @@
     const s = VC.state;
     const k = s.ui.newKey;
     if (!(k.uses >= 1)) { VC.toast("A deal key needs at least one use"); return; }
-    const label = k.label.trim() || (k.kind === "unlimited" ? "Free usage" : `${k.percent}% off`);
+    const label = k.label.trim() || (k.kind === "unlimited" ? `${ui.dollars(k.capCents)} free usage` : `${k.percent}% off`);
     const word = label.toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 10) || "KEY";
     const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     const tail = Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");

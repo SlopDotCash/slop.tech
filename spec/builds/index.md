@@ -215,7 +215,8 @@ type StoreTarget = {
   rejections: int, download: int, publishing: bool, requestedListed: bool,
   releases: int, listed: bool, approvals: int, recorded: int,
   device: Device, idle: int, billed: int, opened: int, recordings: int,
-  keptRecordings: int, recordingAgeDays: int, unreleasedKept: bool, unreleasedAgeDays: int, expiredArtifacts: int,
+  keptRecordings: int, recordingAgeDays: int, recordingDay: int, recordingDays: List[int],
+  unreleasedKept: bool, unreleasedAgeDays: int, expiredArtifacts: int,
   testers: int, invitedTesters: int,
   paused: bool, waiting: bool, charged: int
 }
@@ -227,7 +228,8 @@ pure val initial: StoreTarget = {
   rejections: 0, download: 0, publishing: false, requestedListed: false,
   releases: 0, listed: false, approvals: 0, recorded: 0,
   device: NoDevice, idle: 0, billed: 0, opened: 0, recordings: 0,
-  keptRecordings: 0, recordingAgeDays: 0, unreleasedKept: false, unreleasedAgeDays: 0, expiredArtifacts: 0,
+  keptRecordings: 0, recordingAgeDays: 0, recordingDay: 0, recordingDays: [],
+  unreleasedKept: false, unreleasedAgeDays: 0, expiredArtifacts: 0,
   testers: 0, invitedTesters: 0,
   paused: false, waiting: false, charged: 0
 }
@@ -868,7 +870,8 @@ pure def useDevice(t: StoreTarget): StoreTarget = { ...t, idle: 0 }
 
 pure def canEndRun(t: StoreTarget): bool = t.device == Live
 pure def endRun(t: StoreTarget): StoreTarget =
-  { ...t, device: Closing, recordings: t.recordings + 1, keptRecordings: t.keptRecordings + 1 }
+  { ...t, device: Closing, recordings: t.recordings + 1, keptRecordings: t.keptRecordings + 1,
+    recordingDays: t.recordingDays.append(t.recordingDay) }
 ```
 
 ### Time passing bills a live session by the second, and closes it after 10 idle minutes
@@ -877,6 +880,9 @@ Seconds past the limit are not billed: the session was already gone.
 The session clock counts elapsed seconds and those eligible for payment.
 After it stops, the target waits for a matching provider report before
 it can start another session.
+When the signed report arrives at the idle deadline before the alarm,
+use that same session's report for the idle close. Never request a
+second settlement or lose the recording in the race.
 
 ```quint
 pure val idleLimit = 600
@@ -890,8 +896,7 @@ pure def elapse(t: StoreTarget, seconds: int): StoreTarget =
   val total = t.idle + billable
   val owed = if (t.paused) t.charged else t.charged + billable
   if (total >= idleLimit)
-    { ...t, device: Closing, idle: total, billed: t.billed + billable, charged: owed,
-      recordings: t.recordings + 1, keptRecordings: t.keptRecordings + 1 }
+    { ...endRun(t), idle: total, billed: t.billed + billable, charged: owed }
   else { ...t, idle: total, billed: t.billed + billable, charged: owed }
 ```
 
@@ -971,11 +976,37 @@ pure val eval_witness_sometimesClosedAtTheIdleLimit = (
 
 ### Every session that ends leaves a recording
 
-The agent drives the device, so the recording is how the builder sees the
-app work: the target shows it as "Watch recording". A recording is never
-lost.
+Every session that ends leaves a recording for the builder. Never lose a
+recording during retention. Count each ended session exactly once, even
+while its recording is pending. Elapsed time, an idle
+timeout or a successful close alone cannot establish that a video exists.
+
+Ship offers the latest recording only for a retained, ended session when
+the provider supplies a usable recording link for its exact session ID.
+A previously saved link stays available as a saved recording while retained,
+including a legacy link with no session ID. Never label it as the latest
+without matching evidence. With no confirmed link for the ended session,
+say so and let the builder check again. Keep a matching signed link that
+arrives during close pending until that close is confirmed. Never offer it
+after an unconfirmed close. A signed update for that same
+session may supply the missing link until another session starts or the
+retention window closes. It neither settles usage again nor replaces a
+confirmed link. Never restore an expired link for a later session.
 
 ```quint
+pure def latestRecording(device: Device, kept: int, endedSession: str, recordingSession: str, hasRecording: bool): bool =
+  device == Ended and kept > 0 and endedSession != "" and endedSession == recordingSession and hasRecording
+
+pure def lawOnlyOfferConfirmedPlayback(device: Device, kept: int, endedSession: str, recordingSession: str, hasRecording: bool): bool =
+  (latestRecording(device, kept, endedSession, recordingSession, hasRecording) implies
+    (device == Ended and kept > 0 and endedSession != "" and endedSession == recordingSession and hasRecording)) and
+  latestRecording(Ended, 1, "run", "run", true) and
+  not(latestRecording(Ended, 2, "run", "prior", true)) and
+  not(latestRecording(Ended, 1, "", "", true)) and
+  not(latestRecording(Closing, 1, "run", "run", true)) and
+  not(latestRecording(Ended, 0, "run", "run", true)) and
+  not(latestRecording(Ended, 1, "run", "run", false))
+
 pure def alwaysEveryEndedSessionIsRecorded(t: StoreTarget): bool =
   t.recordings >= 0 and t.recordings == (if (t.device == Live) t.opened - 1 else t.opened)
 
@@ -996,14 +1027,34 @@ Session recordings and builds on the test track that have not been released
 expire 30 days after they were produced (`artifactRetentionDays`). A build
 that has been released or is currently with a store for review is never expired.
 
+Keep the day each session ended in order, including sessions awaiting a
+recording. The oldest retained session sets the age shown for the target.
+Each session also has its own 30-day timer starting at the instant it ends.
+The deadline applies to both incoming links and playback, even if an alarm
+has not yet run. A saved link keeps its own deadline when the next session
+starts. Older links without an individual deadline use the retained count.
+Removing an older recording never removes a newer link or stops the newer
+session from receiving its link. A late link does not extend retention.
+Sessions saved before individual dates were available keep their previous
+shared deadline. They expire ahead of all individually dated sessions.
+
 ```quint
 pure val artifactRetentionDays = 30
 pure val daysValues = Set(1, 15, 30)
+
+pure def recordingRetained(kept: int, deadline: int, now: int): bool =
+  kept > 0 and (deadline == 0 or now < deadline)
+
+pure def lawRecordingDeadlineDoesNotWaitForCleanup(deadline: int): bool =
+  deadline > 0 implies
+    (recordingRetained(1, deadline, deadline - 1) and
+      not(recordingRetained(1, deadline, deadline)) and not(recordingRetained(0, 0, deadline)))
 
 pure def canAgeArtifacts(t: StoreTarget, days: int): bool =
   days > 0 and (t.keptRecordings > 0 or t.unreleasedKept)
 pure def ageArtifacts(t: StoreTarget, days: int): StoreTarget = {
   ...t,
+  recordingDay: if (t.keptRecordings > 0) t.recordingDay + days else 0,
   recordingAgeDays: if (t.keptRecordings > 0) atMost(t.recordingAgeDays + days, artifactRetentionDays) else 0,
   unreleasedAgeDays: if (t.unreleasedKept) atMost(t.unreleasedAgeDays + days, artifactRetentionDays) else 0
 }
@@ -1012,7 +1063,11 @@ pure def canExpireRecording(t: StoreTarget): bool =
   t.keptRecordings > 0 and t.recordingAgeDays >= artifactRetentionDays
 pure def expireRecording(t: StoreTarget): StoreTarget =
   val left = t.keptRecordings - 1
-  { ...t, keptRecordings: left, recordingAgeDays: if (left == 0) 0 else t.recordingAgeDays,
+  val dates = if (t.keptRecordings == t.recordingDays.length()) t.recordingDays.removeAt(0) else t.recordingDays
+  val age = if (left > dates.length()) t.recordingAgeDays
+    else atMost(t.recordingDay - dates.nthOr(0, t.recordingDay), artifactRetentionDays)
+  { ...t, keptRecordings: left, recordingAgeDays: age, recordingDays: dates,
+    recordingDay: if (left == 0) 0 else t.recordingDay,
     expiredArtifacts: t.expiredArtifacts + 1 }
 
 pure def canExpireUnreleasedBuild(t: StoreTarget): bool =
@@ -1023,6 +1078,8 @@ pure def expireUnreleasedBuild(t: StoreTarget): StoreTarget =
 
 pure def alwaysArtifactRetentionWithinBounds(t: StoreTarget): bool =
   0 <= t.keptRecordings and t.keptRecordings <= t.recordings and
+  t.recordingDay >= 0 and t.recordingDays.length() <= t.keptRecordings and
+  t.recordingDays.every(d => 0 <= d and d <= t.recordingDay) and
   0 <= t.recordingAgeDays and t.recordingAgeDays <= artifactRetentionDays and
   (t.keptRecordings == 0 implies t.recordingAgeDays == 0) and
   0 <= t.unreleasedAgeDays and t.unreleasedAgeDays <= artifactRetentionDays and

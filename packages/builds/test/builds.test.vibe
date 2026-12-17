@@ -1,7 +1,7 @@
 // spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "Story: Manage store testers"
 import { assert, it } from "@effect/vitest"
 import {
-  accept, bindTools, defineArea, emit, host, ids,
+  accept, bindTools, cellName, defineArea, emit, host, ids,
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type SqlDriver, type WireInstance, type UsageReading, type UsageSink,
 } from "@vc/kit"
 import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
@@ -190,7 +190,7 @@ effect function readCellState<S>(
   return frames[0]!.state as S
 }
 
-it.live(`Build for every screen: builds conformance driver matches spec oracle on journeys and rejects malformed untrusted events (spec/builds/index.md, "Story: Build for every screen")`, () => effect {
+it.live(`Build for every screen: builds conformance driver matches spec oracle on journeys and rejects malformed untrusted events (spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Try it on a device I don't own")`, () => effect {
   try promise(() => Promise.resolve(driver.reset()))
   const journey: ReadonlyArray<readonly [Event, oracle.Actor, "accepted" | "refused"]> = [
     [{ type: "addTarget", target: "Web", held: false }, "Person", "refused"],
@@ -225,6 +225,21 @@ it.live(`Build for every screen: builds conformance driver matches spec oracle o
     [{ type: "addKey" }, "Person", "accepted"],
     [{ type: "useNativeEngine", engine: "InternalNative" }, "Staff", "accepted"],
     [{ type: "startBuild" }, "Person", "refused"],
+    [{ type: "setPaused", paused: false }, "Staff", "accepted"],
+    [{ type: "openDevice", target: "Ios" }, "Person", "accepted"],
+    [{ type: "deviceReady", ready: true }, "Staff", "accepted"],
+    [{ type: "endRun" }, "Person", "accepted"],
+    [{ type: "deviceClosed", confirmed: true, seconds: 0 }, "Staff", "accepted"],
+    [{ type: "ageArtifacts", days: 15 }, "Staff", "accepted"],
+    [{ type: "openDevice", target: "Ios" }, "Person", "accepted"],
+    [{ type: "deviceReady", ready: true }, "Staff", "accepted"],
+    [{ type: "elapse", seconds: 600 }, "Staff", "accepted"],
+    [{ type: "deviceClosed", confirmed: true, seconds: 600 }, "Staff", "accepted"],
+    [{ type: "ageArtifacts", days: 15 }, "Staff", "accepted"],
+    [{ type: "expireRecording" }, "Staff", "accepted"],
+    [{ type: "expireRecording" }, "Staff", "refused"],
+    [{ type: "ageArtifacts", days: 15 }, "Staff", "accepted"],
+    [{ type: "expireRecording" }, "Staff", "accepted"],
   ]
   let expected: StoreTarget = oracle.initial
   for (const [ev, by, want] of journey) {
@@ -598,6 +613,7 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     ])
 
     const target = { org, project, key: "windows", device: "desktop", target: "Windows" }
+    try cells.freezeClock(cells.clockNow())
     try windowsBuild(cells, acting, project, target.key)
     try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
     const session = buildsVault.view(org, project, target.key).activeDeviceSessionId ?? ""
@@ -609,14 +625,23 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
       artifactUrl: Schema.String, clientReference: Schema.String, platform: Schema.String,
     }))(started.json)
     try same([live.platform, live.artifactUrl.endsWith("/artifacts/app.msi")], ["desktop", true])
-    const report = (id: string) => effect {
+    const beforeAlarm = (advance: number) => effect {
+      const previous = cells.clockNow()
+      const clock = cells.endpoints.clock.replace(/\/clock$/, "/__control/clock")
+      const response = try promise(() => sendHttp("POST", clock, { namespace: cells.namespace, body: { advance } }))
+      try same([response.status, try cells.clock.now], [200, previous + advance])
+    }
+    const notify = (id: string, current: string, recordingUrl: string | null, clientReference: string) => effect {
       const ts = Math.floor(cells.clockNow() / 1000)
       const payload = JSON.stringify({ id, type: "session.ended", session: {
-        id: session, status: "ended", billedSeconds: 15, clientReference: live.clientReference, recordingUrl: `${sessionUrl}/recording.mp4`,
+        id: current, status: "ended", billedSeconds: 15, clientReference, recordingUrl,
       } })
       const signature = try promise(() => hmacSha256Hex(twinWebhookSecrets.DEVICES_WEBHOOK_SECRET, `${ts}.${payload}`))
       const result = try cells.receiveWebhook("devices", toWebHeaders({ "x-devices-signature": `t=${ts},v1=${signature}` }), payload)
       try same(result.status, 200)
+    }
+    const report = (id: string, current = session, recordingUrl: string | null = sessionUrl + "/recording.mp4") => effect {
+      try notify(id, current, recordingUrl, live.clientReference)
       return try readCellState<StoreTarget>(cells, ref, "builds", target.key, acting)
     }
     try cells.advance(60_000)
@@ -639,7 +664,47 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     try transport.tool("builds_endRun", { ...target, session: next }, ids.make("IdemKey"))
     const afterStop = try readCellState<BillingState>(cells, orgRef, "billing", "", acting)
     try same(afterStop.charged, 620)
+    const playback = () => effect {
+      const reply = try transport.tool("builds_readTarget", target, ids.make("IdemKey"))
+      const targetInfo = try Schema.decodeUnknownEffect(Schema.Struct({
+        metadata: Schema.Struct({ lastRecordingUrl: Schema.optional(Schema.String), recordingForLatest: Schema.Boolean }),
+      }))(reply.kind === "done" ? reply.value : undefined)
+      return [targetInfo.metadata.lastRecordingUrl, targetInfo.metadata.recordingForLatest]
+    }
+    const priorRecording = cells.endpoints.devices + "/v1/sessions/" + next + "/recording.mp4"
+    try same(try playback(), [priorRecording, true])
+    try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
+    const delayed = buildsVault.view(org, project, target.key).activeDeviceSessionId ?? ""
+    try same(try playback(), [priorRecording, false])
+    try cells.advance(5_000)
+    const noVideo = try report("no-video", delayed, null)
+    try same([noVideo.device, noVideo.opened, noVideo.recordings, noVideo.keptRecordings], ["Ended", 3, 3, 3])
+    try cells.crash(ref)
+    buildsVault.reset()
+    try same(try playback(), [priorRecording, false])
+    try report("wrong-session", session)
+    try report("invalid-link", delayed, "http://insecure.example/video.mp4")
+    try same(try playback(), [priorRecording, false])
+    const latest = cells.endpoints.devices + "/v1/sessions/" + delayed + "/recording.mp4"
+    const updated = try report("recording-ready", delayed, latest)
+    try same(updated, noVideo)
+    try same(try playback(), [latest, true])
+    try report("second-recording", delayed, "https://unrelated.example/video.mp4")
+    try cells.crash(ref)
+    buildsVault.reset()
+    try same(try playback(), [latest, true])
+    try same((try readCellState<BillingState>(cells, orgRef, "billing", "", acting)).charged, 625)
+    try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
+    const closing = buildsVault.view(org, project, target.key).activeDeviceSessionId ?? ""
+    try cells.advance(5_000)
     const rt = try cells.at(ref)
+    try rt.command({ kind: "outside", type: "builds.devices.session", id: "ended-before-video",
+      body: { source: cellName(ref), key: target.key, receipt: { id: closing, status: "ended", billedSeconds: 5, recordingUrl: null } } })
+    const arrived = cells.endpoints.devices + "/v1/sessions/" + closing + "/recording.mp4"
+    const closed = try report("closing-video", closing, arrived)
+    try same([closed.device, closed.recordings], ["Ended", 4])
+    try same(try playback(), [arrived, true])
+    try same((try readCellState<BillingState>(cells, orgRef, "billing", "", acting)).charged, 630)
     for (const device of ["unknown", "browser"]) {
       const reply = try rt.command({
         kind: "tool", tool: "builds_openDevice", acting, idem: ids.make("IdemKey"),
@@ -647,6 +712,69 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
       })
       try same(reply.kind === "refused" ? reply.why.kind : reply.kind, "NotAnInput")
     }
+    const lifetime = 30 * 86_400_000
+    const previousExpiry = cells.clockNow() + lifetime
+    try cells.advance(lifetime - 180_000)
+    try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
+    const recent = buildsVault.view(org, project, target.key).activeDeviceSessionId ?? ""
+    try cells.advance(5_000)
+    const pending = try report("awaiting-recent", recent, null)
+    try same([pending.device, pending.recordings, pending.keptRecordings], ["Ended", 5, 5])
+    const recentExpiry = cells.clockNow() + lifetime
+    try cells.advance(previousExpiry - cells.clockNow() - 1)
+    const retained = () => readCellState<StoreTarget>(cells, ref, "builds", target.key, acting)
+    try same((try retained()).keptRecordings, 2)
+    try same(try playback(), [arrived, false])
+    try beforeAlarm(1)
+    try cells.crash(ref)
+    buildsVault.reset()
+    try same(try playback(), [undefined, false])
+    try cells.freezeClock(previousExpiry)
+    try same((try retained()).keptRecordings, 1)
+    try cells.crash(ref)
+    buildsVault.reset()
+    try same(try playback(), [undefined, false])
+    try report("expired-video", closing, arrived)
+    try same(try playback(), [undefined, false])
+    const recentUrl = cells.endpoints.devices + "/v1/sessions/" + recent + "/recording.mp4"
+    try report("recent-video", recent, recentUrl)
+    try same(try playback(), [recentUrl, true])
+    try cells.advance(recentExpiry - cells.clockNow() - 1)
+    try same(try playback(), [recentUrl, true])
+    try beforeAlarm(1)
+    try same(try playback(), [undefined, false])
+    try cells.freezeClock(recentExpiry)
+    try same((try retained()).keptRecordings, 0)
+    try report("recent-expired", recent, recentUrl)
+    try same(try playback(), [undefined, false])
+    try same((try readCellState<BillingState>(cells, orgRef, "billing", "", acting)).charged, 635)
+
+    const idleTarget = { ...target, key: "idle" }
+    try windowsBuild(cells, acting, project, idleTarget.key)
+    try transport.tool("builds_openDevice", idleTarget, ids.make("IdemKey"))
+    const idle = buildsVault.view(org, project, idleTarget.key).activeDeviceSessionId ?? ""
+    const idleHost = try promise(() => sendHttp("GET", cells.endpoints.devices + "/v1/sessions/" + idle))
+    const { clientReference } = try Schema.decodeUnknownEffect(Schema.Struct({ clientReference: Schema.String }))(idleHost.json)
+    const signedVideo = "https://devices.example/idle.mp4"
+    try beforeAlarm(600_000)
+    try notify("idle-before-alarm", idle, signedVideo, clientReference)
+    try notify("idle-redelivered", idle, signedVideo, clientReference)
+    const timedOut = try readCellState<StoreTarget>(cells, ref, "builds", idleTarget.key, acting)
+    const confirmed = buildsVault.view(org, project, idleTarget.key)
+    try same([timedOut.device, timedOut.recordings, confirmed.lastDeviceSeconds, confirmed.lastRecordingUrl], ["Ended", 1, 15, signedVideo])
+    try same((try readCellState<BillingState>(cells, orgRef, "billing", "", acting)).charged, 650)
+    try transport.tool("builds_openDevice", idleTarget, ids.make("IdemKey"))
+    const missing = buildsVault.view(org, project, idleTarget.key).activeDeviceSessionId ?? ""
+    try cells.advance(5_000)
+    try notify("no-recording", missing, null, clientReference)
+    try same((try readCellState<StoreTarget>(cells, ref, "builds", idleTarget.key, acting)).device, "Ended")
+    try beforeAlarm(lifetime)
+    const expiredLink = "https://devices.example/too-late.mp4"
+    try notify("too-late", missing, expiredLink, clientReference)
+    try same(buildsVault.view(org, project, idleTarget.key).lastRecordingUrl === expiredLink, false)
+    try cells.freezeClock(cells.clockNow())
+    try same(buildsVault.view(org, project, idleTarget.key).lastRecordingUrl, undefined)
+    try same((try readCellState<BillingState>(cells, orgRef, "billing", "", acting)).charged, 655)
   }
   provide startTwins(["clock", "runners"]) {
     const { area } = try meteredBuilds()
