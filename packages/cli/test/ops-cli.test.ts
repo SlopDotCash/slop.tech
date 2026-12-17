@@ -1560,7 +1560,8 @@ function verifySimulationGroups(project: string, workflow: string) {
   fs.writeFileSync(file, gzipSync("{}"));
   const imports = workflow.slice(workflow.indexOf("import fs from 'node:fs'"), workflow.indexOf("const output = temp"));
   const digest = workflow.slice(workflow.indexOf("function simulationProof("), workflow.indexOf("function precompute("));
-  const proof = (env: NodeJS.ProcessEnv = {}) => run(imports + digest + "\nconsole.log(simulationProof(process.cwd(), Number(process.env.SLOP_PART)))", {
+  const receipt = (fn: "simulationProof" | "matchesGroup", env: NodeJS.ProcessEnv) => run(imports + digest +
+    "\nconsole.log(" + fn + "(process.cwd(), Number(process.env.SLOP_PART)))", {
     SLOP_REQUEST: "request",
     SLOP_SHA: sha,
     SLOP_BRANCH: "main",
@@ -1569,7 +1570,21 @@ function verifySimulationGroups(project: string, workflow: string) {
     GITHUB_RUN_ATTEMPT: "1",
     ...env,
   });
+  const proof = (env: NodeJS.ProcessEnv = {}) => receipt("simulationProof", env);
+  const matches = (env: NodeJS.ProcessEnv = {}) => receipt("matchesGroup", env) === "true";
   const expected = proof();
+  const seal = path.join(project, "digest");
+  fs.writeFileSync(seal, expected);
+  expect(matches()).toBe(true);
+  expect(matches({ GITHUB_RUN_ID: "102" })).toBe(false);
+  expect(matches({ SLOP_REQUEST: "another" })).toBe(false);
+  expect(matches({ SLOP_BRANCH: "another" })).toBe(false);
+  const saved = path.join(project, "saved");
+  fs.renameSync(seal, saved);
+  fs.symlinkSync(saved, seal);
+  expect(matches()).toBe(false);
+  fs.unlinkSync(seal);
+  fs.renameSync(saved, seal);
   expect(expected).toMatch(/^[a-f0-9]{64}$/);
   expect(proof()).toBe(expected);
   expect(proof({ SLOP_SHA: small })).not.toBe(expected);
@@ -1578,6 +1593,7 @@ function verifySimulationGroups(project: string, workflow: string) {
   expect(() => proof({ SLOP_PART: "9" })).toThrow(/Unknown simulation group/);
   fs.writeFileSync(file, gzipSync("[]"));
   expect(proof()).not.toBe(expected);
+  expect(matches()).toBe(false);
   const link = path.join(folder, "action-1234567890abcdef12345678.json.gz");
   fs.symlinkSync(file, link);
   expect(() => proof()).toThrow(/Unexpected simulation file/);

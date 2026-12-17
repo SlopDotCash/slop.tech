@@ -838,6 +838,17 @@ pure val eval_witness_sometimesMergedAfterStop =
 
 ### Swarm declares its cross-area wires and external tools
 
+Reading a goal through a tool or following its live updates requires Build.
+Owners, Admins and Developers have this permission. The Billing role does
+not. Goal commands also require Build and a project that is active or
+provisioning. After deletion, the control plane refuses goal commands
+even when the user opened the task before the project was removed.
+
+The hosted tools manage existing goals. They have no command to submit a
+new goal. The local journey supplies `swarm.plan` and worker reports such
+as `swarm.handIn` directly. A hosted launch needs a trusted producer of
+those messages and a configured worker service.
+
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
@@ -924,7 +935,7 @@ pure val acceptChecksFinalSwarm: W::Wire = {
 
 pure val toolReadGoal: T::Tool = {
   name: "readGoal", fullName: "swarm_readGoal", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Build", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolRetryTask: T::Tool = {
   name: "retryTask", fullName: "swarm_retryTask", does: T::Sends("retryTask"),

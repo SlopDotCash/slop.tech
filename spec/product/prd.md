@@ -1379,7 +1379,7 @@ Stories: [Redeem a key](../keys/index.md#story-redeem-a-key),
 | Container | 10 idle minutes | 7 days asleep | [containers](../containers/) |
 | Project snapshot | never | 14 days unused | [Later](#later) |
 | Device or browser session | never | 10 idle minutes, or when its run ends | [builds](../builds/) |
-| Session recording | never | 30 days | [Later](#later) |
+| Session recording | never | 30 days | [Playback](../builds/#every-session-that-ends-leaves-a-recording), [provider deletion](#later) |
 | Build that was not released | never | 30 days | [Later](#later) |
 | Preview | never | 7 days after its last deploy | [hosting](../hosting/) |
 | Logs | never | 7 days | [Later](#later) |
@@ -1787,8 +1787,9 @@ main branch and use `--check` to verify a checkout. Under Settings → Code, an 
 GitHub Actions and verifies the active workflow against the connected
 repository. A missing or revoked workflow never falls back to a paid runner.
 On a large compatible project the workflow can run simulations in
-parallel without a setup step for the designer. The final build still
-verifies the entire revision. A partial result cannot publish an app.
+parallel without a setup step for the designer. The final build fills
+in any missing results and verifies the entire revision. A partial
+result cannot publish an app.
 
 For a local website check, run `pnpm install` and `pnpm start` in a trusted
 [vibestack-emulators](https://github.com/SlopDotCash/vibestack-emulators)

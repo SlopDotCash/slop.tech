@@ -604,7 +604,7 @@
       const d = s.devices.find((x) => x.id === c.device);
       if (!d) return "";
       const go = `ship/${DEVICE_TARGET[d.id] || "web"}?session=${d.id}`;
-      return `<span>Tried on ${esc(d.name)}</span><span class="chat-sep">·</span><a href="#${go}" data-go="${go}">Watch recording</a>`;
+      return `<span>Tried on ${esc(d.name)}</span><span class="chat-sep">·</span><a href="#${go}" data-go="${go}">${d.recordingForLatest && d.recording ? "Watch latest recording" : "View session"}</a>`;
     }
     if (c.kind === "handoff") {
       const to = VC.account(c.to);

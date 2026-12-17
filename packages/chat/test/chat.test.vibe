@@ -6,9 +6,10 @@ import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { verifyAssignments, verifyEntries, verifyMemberChanges, verifyRecordModel, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { storageFiles } from "../src/personal-files.ts"
+import { actionBatch, actionRevision, removalMigrationIssue } from "../src/action-revision.ts"
 import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
-import { repairOptions, sourcePath } from "../src/scaffold.ts"
+import { repairOptions, sourcePath, workerPath } from "../src/scaffold.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   ChatProviders,
@@ -2112,6 +2113,8 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     try same(plain?.automatic, true)
     const extended = sessionRoutes(true, true, required, undefined, record?.replace("Other records stay unchanged.", "Also archive its notes."))
     try same(extended?.routes.find(route => route.name === removeName)?.automatic, false)
+    const archiveShortcut = extended && routeFiles(extended, { handlers: { ...ownPlants, [removeName]: { removeOwn: true } } })
+    try check(typeof archiveShortcut === "string" && archiveShortcut.includes(removeName), "a simple delete would skip the approved archive step")
     const numeric = sessionRoutes(true, true, required, undefined, record?.replace("nonempty name", "nonempty name and an integer count"))
     const truncated = numeric && routeFiles(numeric, { handlers: { ...ownPlants,
       "POST /api/plants": { access: "member", javascriptBody: "return json({ count: parseInt(body.count) }, 201)" },
@@ -2144,7 +2147,16 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     } })
     try same(automatic, assembled)
     const sources = new Map((assembled && typeof assembled === "object" && !("files" in assembled) ? assembled : []).map(file => [file.path, file.content] as const))
-    const plantSchema = initialSql.slice(initialSql.indexOf("CREATE TABLE plants"))
+    const plantSchema = "CREATE TABLE plants (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id));"
+    const wrongId = plantSchema.replace(" AUTOINCREMENT", "")
+    const wrongOwner = plantSchema.replace(" REFERENCES members(id)", "")
+    const inspectTable = (schema: string, group = worker) => removalMigrationIssue({
+      [group]: sources.get(worker) ?? "", "server/migrations/0000_session.sql": sources.get("server/migrations/0000_session.sql") ?? "",
+      "server/migrations/0001_schema.sql": schema,
+    }, required)
+    try check(!!inspectTable(wrongId)?.includes("plants"), "decline an automatic deletion with a reusable id")
+    try check(!!inspectTable(wrongOwner, "server/routes/group-2.mjs")?.includes("plants"), "check ownership in every generated route group")
+    try same(inspectTable(plantSchema), undefined)
     try Effect.tryPromise(() => verifyMemberChanges(sources.get(worker) ?? "", sources.get("server/session.mjs") ?? "",
       (sources.get("server/migrations/0000_session.sql") ?? "") + plantSchema))
     const produce = { ...named, thread: ids.make("ThreadId") }
@@ -2206,6 +2218,12 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const seedBackend = (try seedFile(worker)).text
     const seedSessions = (try seedFile("server/session.mjs")).text
     const seedStorage = (try seedFile("server/migrations/0000_session.sql")).text + (try seedFile("server/migrations/0001_schema.sql")).text
+    const checkSeedTable = (schema: string) => removalMigrationIssue({
+      [worker]: seedBackend, "server/migrations/0001_schema.sql": schema,
+    }, growers.buildState.apiChecks ?? [])
+    try same(checkSeedTable(seedStorage), undefined)
+    const reusableIds = seedStorage.replace("records (id INTEGER PRIMARY KEY AUTOINCREMENT,", "records (id INTEGER PRIMARY KEY,")
+    try check(!!checkSeedTable(reusableIds)?.includes("records"), "check the shared table even when the API path names a list")
     try Effect.tryPromise(() => verifyRecordModel(seedBackend, seedSessions, seedStorage))
     const earned = { ...named, thread: ids.make("ThreadId") }
     const contribution = "Visitors can read jobs and a leaderboard of points earned by contributors. Members join with a unique display name and sign out. " +
@@ -2970,6 +2988,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       try Effect.tryPromise(() => verifyEntries(revisedWorker, sessions, sessionTables + "\n" + requestTables, actor, size))
       const deletion = "/api/entries/:id/replies/:replyId"
       const method = "DELETE " + deletion
+      const shortcut = { handlers: { [method]: { removeOwn: true } }, screen: "update" }
       const removeNote = "I can delete my own reply. Show Delete beside it, and never delete other replies."
       const extraChecks = accept("Discuss", "DELETE", deletion, 204, 401, 403, 404)
       const approvedChecks = [...changes, ...extraChecks]
@@ -3018,9 +3037,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
         { kind: "tool_use", name: "amend", input: { stories: [{ title: "Discuss", add: removeNote,
           apiChecks: extraChecks.map(({ method, path, status }) => ({ method, path, status })) }] } },
         owner ? remove('await run("DELETE FROM replies WHERE id = ?", params.replyId); return empty(204)') : remove(operation, "public"),
-        owner ? remove(operation) : { kind: "tool_use", name: "routes", input: {
-          handlers: { [method]: { removeOwn: true } }, screen: "update",
-        } },
+        owner ? remove(operation) : { kind: "tool_use", name: "routes", input: shortcut },
         ...(owner ? [
           { kind: "tool_use", name: "write", input: { edits: [{ before, after: before + control }] } },
           { kind: "tool_use", name: "write", input: { api, browser } },
@@ -3031,6 +3048,16 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       try garden.cells.deliverAll()
       const offerDelete = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", volunteer, ids.make("IdemKey")), "review deletion")
       try same([offerDelete.buildState.phase, offerDelete.buildState.apiChecks], ["waiting", approvedChecks])
+      if (!owner) {
+        const source = { [worker]: revisedWorker, "server/session.mjs": sessions, "src/App.tsx": revisedPage, "server/check.mjs": revisedTests }
+        const revision = actionRevision(true, source, undefined, changed.buildState.apiChecks ?? [], offerDelete.buildState.apiChecks ?? [], workerPath)
+        if (!revision) throw new UnexpectedReply({ label: "recognize the service before offering reply deletion" })
+        const choose = (tables: string) => routeFiles(actionBatch(revision, revisedWorker, [sessionTables, tables]), shortcut)
+        const reusable = requestTables.replace("replies (id INTEGER PRIMARY KEY AUTOINCREMENT,", "replies (id INTEGER PRIMARY KEY,")
+        try check(typeof choose(requestTables) === "object", "offer automatic deletion for stable reply identifiers")
+        const rejected = choose(reusable)
+        try check(typeof rejected === "string" && rejected.includes(method), "a reusable reply id requires a custom handler")
+      }
       try done(try garden.transport.tool("chat_answer", { ...volunteer, answer: "Build it", approvePlan: true,
         expectedPlan: offerDelete.buildState.requirements, expectedChecks: approvedChecks }, ids.make("IdemKey")), "approve removal of one reply")
       try garden.cells.deliverAll()
