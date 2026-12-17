@@ -623,6 +623,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   remain read-only. Chat can edit screens, server modules and their tests
   independently in one revision. The agent builds and exercises shared behavior against an
   isolated database and private file storage before a preview is ready.
+  A plan must agree with the checks on who can read the data. If a
+  public list would expose replies or scores described as private,
+  correct the conflict first. Keep permission to read distinct from
+  permission to post.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
   For simple membership by unique display name, show how long I keep

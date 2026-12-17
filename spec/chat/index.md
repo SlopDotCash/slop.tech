@@ -1153,6 +1153,20 @@ For an owner's record, check a different signed-in person and a missing
 record too. Invalid input cannot stand in for either refusal. Keep the
 agent's other checks and preserve the links to every story. A public
 read stays public. Do not treat a session operation as an app change.
+Review who can read each collection, its replies and totals before
+showing a member plan. A successful public read cannot promise that
+the same information is hidden from visitors. Read the designer’s
+restrictions too. A reply sent by a signed-in member is still public
+when returned on a public list. A restriction on who can post does
+not restrict reading. When replies are private, require a separate
+protected read or a protected list. Do not silently change permissions.
+
+Return all conflicting reads and missing assignment rules to Chat
+together. Identify each affected operation once. Only continue a
+correction while the original set of problems strictly shrinks. Do
+not trade a missing permission for a missing review or accept a
+contradictory plan. Keep the previous project on a stalled correction.
+
 Bind the standard handler group only for the unchanged member story and
 the complete matching check list. Reuse the same session store and member
 table for the agent's own handlers. In a new table the agent can select
@@ -2105,6 +2119,16 @@ pure def lawCheckEachMemberBoundary(status: int): bool =
   not(accessRefusal("public", status)) and
   (accessRefusal("member", status) iff (status == 401)) and
   (accessRefusal("owner", status) iff (status == 401 or status == 403 or status == 404))
+
+pure def checkReaderBoundary(readable: bool, restricted: bool, wordingBlocks: bool, requestBlocks: bool): bool =
+  readable and not(restricted) and (wordingBlocks or requestBlocks)
+
+pure def lawKeepGuestAccessConsistent(readable: bool, restricted: bool, wordingBlocks: bool, requestBlocks: bool): bool =
+  (checkReaderBoundary(readable, restricted, wordingBlocks, requestBlocks) iff
+    (readable and not(restricted) and (wordingBlocks or requestBlocks))) and
+  checkReaderBoundary(true, false, true, false) and checkReaderBoundary(true, false, false, true) and
+  not(checkReaderBoundary(false, false, true, false)) and not(checkReaderBoundary(true, true, false, true)) and
+  not(checkReaderBoundary(true, false, false, false))
 
 pure def revisitMemberAccess(statedPublic: bool, privateRead: bool, conflict: bool): bool =
   conflict or (statedPublic and privateRead)
