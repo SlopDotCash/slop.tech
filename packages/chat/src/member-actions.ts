@@ -133,7 +133,7 @@ export function memberDraft(history: readonly { readonly role: string; readonly 
     proposed: string, first: boolean, attached: boolean) {
   const brief = history.filter(row => row.role === "user").map(row => row.text).join("\n")
   const requested = /\b(?:chars?|characters?|letters?|words?|bytes?|length|limit the title|shorter than)\b/i.test(brief)
-  const ranges = [...brief.matchAll(/\b(\d+)\s*(?:[-–…]|to|through|and)\s*(\d+)\s+[\w-]+/gi)]
+  const ranges = [...brief.matchAll(/\b(\d+)\s*(?:[-–…]|to|through|and)\s*(\d+)\b/gi)]
   const text = proposed.replace(/[ \t]+\((\d+)\s*(?:[-–…]|to|through|and)\s*(\d+)\s*char(?:acter)?s?\)/gi,
     (match, low: string, high: string) => omitCopiedTextRange(first, attached, requested,
       ranges.some(range => low === range[1] && high === range[2])) ? "" : match)
