@@ -158,6 +158,13 @@ export interface TargetMetadata {
   publishedDownloadUrl?: string;
   activeDeviceSessionId?: string;
   lastDeviceSeconds?: number;
+  lastClosedDeviceSessionId?: string;
+  closingReceipt?: { readonly id: string; readonly status: "ended"; readonly billedSeconds: number; readonly recordingUrl?: string | null };
+  recordingDeadline?: number;
+  pendingRecording?: { readonly session: string; readonly url: string };
+  lastRecordingDeadline?: number;
+  lastRecordingSessionId?: string;
+  lastRecordingNumber?: number;
   lastRecordingUrl?: string;
   lastRejectionReason?: string;
   lastState?: StoreTarget;

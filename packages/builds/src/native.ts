@@ -18,7 +18,7 @@ export const NativeSession = Schema.Struct({
   streamUrl: Schema.String,
   billedSeconds: nonnegative,
   idleSeconds: nonnegative,
-  recordingUrl: Schema.NullOr(Schema.String),
+  recordingUrl: Schema.optional(Schema.NullOr(Schema.String)),
   artifactUrl: Schema.optional(Schema.NullOr(Schema.String)),
   url: Schema.optional(Schema.NullOr(Schema.String)),
 });

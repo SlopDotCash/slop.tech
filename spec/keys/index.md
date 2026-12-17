@@ -443,8 +443,10 @@ Issuing a key gives it a code of the form VC-<WORD>-<4 characters>, such as
 VC-LAUNCH-7Q2K, that no other key has, so a typed code names at most one
 key. Apply reads a typed code without its surrounding spaces and without
 regard to capitals. Staff give the key a label, shown with it in Billing and
-the Staff console; a key issued with no label is labelled by its size, such
-as "50% off" or "Free usage". A key's code and label never change once it
+the Staff console. Trim surrounding spaces. A missing or blank label on a
+local key shows its exact size,
+such as "50% off", "$5 free usage" or "$0.99 free usage". Preserve all
+cents in a fractional dollar amount. A key's code and label never change once it
 is issued.
 
 ```quint

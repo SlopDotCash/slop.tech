@@ -113,6 +113,12 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       try Effect.try(() => assert.deepStrictEqual([read.kind, retry.kind], ["refused", "refused"]))
     }
     const limited = try env.transport(staff).tool("keys_issueUnlimited", { ...offer, uses: 1, allowance: 5000, days: 14 }, ids.make("IdemKey"))
+    for (const [allowance, label] of [[99, "$0.99 free usage"], [105, "$1.05 free usage"], [500, "$5 free usage"]] as const) {
+      const key = "cents-" + allowance
+      try request("keys_issueUnlimited", { org, key, uses: 1, allowance, days: 14, word: "CENTS", suffix: String(allowance), label: allowance === 105 ? "  " : undefined }, staff)
+      const issued = try deal(key)
+      try Effect.try(() => assert.strictEqual(issued.label, label))
+    }
     const code = limited.kind === "done" ? (limited.value as { readonly code: string }).code : ""
     const otherOffer = try request("keys_redeem", { ...offer, code: issuedCode })
     try Effect.try(() => assert.strictEqual(otherOffer.kind, "refused"))
