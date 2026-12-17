@@ -1,0 +1,1733 @@
+name: Verify a large imported application
+on:
+  push:
+    branches: [codex/slop-record-fullstack-cash-ag]
+permissions:
+  contents: read
+jobs:
+  adapt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      sha: ${{ steps.replay.outputs.sha }}
+      branch: ${{ steps.replay.outputs.branch }}
+      request: ${{ steps.replay.outputs.request }}
+    steps:
+      - &builder
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - &tools
+        uses: pnpm/action-setup@v6
+      - &runtime
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - &dependencies
+        run: pnpm install --frozen-lockfile
+      - &generate
+        run: pnpm gen
+      - id: replay
+        name: Apply the reviewed edits through Chat
+        working-directory: apps/control
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/commit" "$RUNNER_TEMP/checkout" "$RUNNER_TEMP/home"
+          git init -b main -q "$RUNNER_TEMP/checkout"
+          git -C "$RUNNER_TEMP/checkout" -c credential.helper= fetch --depth=1 --no-tags https://github.com/SlopDotCash/slopdotcash.git a18b17bda139e8982c429449cec56b779e018748
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP" CI=true GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 node --import vibelang/register --input-type=module - "$RUNNER_TEMP" <<'ADAPT'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+          import { Effect } from 'effect'
+          import { randomUUID } from 'node:crypto'
+          import assert from "node:assert/strict"
+          import { replayApplication } from './test/application.vibe'
+          const temp = process.argv[2], dir = temp+"/checkout"
+          const git=(...args)=>execFileSync('git',args,{cwd:dir, encoding:'utf8'}).trim()
+          const base="../../packages/cli/fixtures/app-check/cash"
+          const source=JSON.parse(readFileSync(base+'.json','utf8'))
+          const plan={...source.plan,check:readFileSync(base+'.mjs','utf8')}
+          assert.equal(git("rev-parse","FETCH_HEAD"),source.source)
+          const original=git("rev-parse","FETCH_HEAD^{tree}")
+          assert.equal(original,"f80d9ce13d4f2b39abad5acae4a7b22d4cd576ab")
+          const seed=git("-c","user.name=Slop","-c","user.email=check@slop.invalid","commit-tree",original,"-m",source.source)
+          const result=await Effect.runPromise(Effect.scoped(replayApplication(dir,seed,plan)))
+          const {sha,branch,expectations}=result
+          assert.equal(expectations,15)
+          assert.match(branch,/^thread\/[a-zA-Z0-9_-]+$/)
+          assert.equal(git("rev-parse","FETCH_HEAD"),sha)
+          assert.equal(git("show","-s","--format=%P",sha),seed)
+          assert.equal(git("rev-parse",sha+"^{tree}"),source.tree)
+          git("update-ref","refs/heads/adapted",sha)
+          git("bundle","create",temp+"/commit/edits.bundle","refs/heads/adapted","^"+seed)
+          writeFileSync(temp+"/commit/seed",execFileSync("git",["cat-file","commit",seed],{cwd:dir}))
+          writeFileSync(temp+"/submitted",["sha="+sha,"branch="+branch,"request="+randomUUID(),""].join("\n"))
+          console.log("Adapted tree",source.tree,sha,expectations)
+          ADAPT
+          cat "$RUNNER_TEMP/submitted" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-edits
+          path: ${{ runner.temp }}/commit
+          if-no-files-found: error
+          retention-days: 1
+  check:
+    needs: [adapt, scope, simulate]
+    if: ${{ !cancelled() && needs.scope.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Reserve disk for the contract toolchains and web build
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if [ "$(df --output=avail -k /tmp | tail -1)" -lt 41943040 ]; then
+            sudo rm -rf -- /usr/local/lib/android /usr/share/swift /opt/ghc /usr/local/.ghcup
+          fi
+          df -h /tmp
+          nproc
+          free -h
+      - &patch
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: verified-edits
+          path: ${{ runner.temp }}/commit
+      - &checkout
+        name: Check out the matching public revision
+        env:
+          SHA: ${{ needs.adapt.outputs.sha }}
+        run: |
+          set -eu
+          git init -b main -q
+          git -c credential.helper= fetch --depth=1 --no-tags https://github.com/SlopDotCash/slopdotcash.git a18b17bda139e8982c429449cec56b779e018748
+          test "$(git rev-parse FETCH_HEAD)" = a18b17bda139e8982c429449cec56b779e018748
+          seed=$(git hash-object -t commit -w "$RUNNER_TEMP/commit/seed")
+          git update-ref refs/heads/main "$seed"
+          test "$(git rev-parse 'main^{tree}')" = f80d9ce13d4f2b39abad5acae4a7b22d4cd576ab
+          git bundle verify "$RUNNER_TEMP/commit/edits.bundle"
+          git fetch -q "$RUNNER_TEMP/commit/edits.bundle" refs/heads/adapted
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = 85b22ddf8a33a597b0506ec9bb4f3150a3c66106
+          git -c core.hooksPath=/dev/null checkout -q --detach "$SHA"
+          test -z "$(git status --porcelain)"
+          df -h .
+      - &pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Collect this attempt's simulation results
+        if: needs.scope.outputs.groups == '8'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: simulations-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/simulations
+      - id: budget
+        env:
+          START: ${{ needs.scope.outputs.start }}
+        run: |
+          set -eu
+          left=$((360 - ($(date +%s) - START + 59) / 60))
+          test "$left" -gt 0
+          echo "minutes=$left" >> "$GITHUB_OUTPUT"
+      - name: Verify source and build the preview
+        env:
+          SLOP_REQUEST: ${{ needs.adapt.outputs.request }}
+          SLOP_SHA: ${{ needs.adapt.outputs.sha }}
+          SLOP_BRANCH: ${{ needs.adapt.outputs.branch }}
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        run: &verify |
+          set -eu
+          if [ -z "${SLOP_PART:-}" ] && [ "$(nproc)" -gt 3 ]; then
+            cpus=$(python3 -c 'import os;print(",".join(map(str,sorted(os.sched_getaffinity(0))[:3])))')
+            taskset -pc "$cpus" "$$"
+          fi
+          node -e '
+            const os = require("node:os"), fs = require("node:fs")
+            const start=Date.now()
+            const measure=()=>{
+              const disk=fs.statfsSync(".")
+              const available=Number(fs.readFileSync("/proc/meminfo","utf8").match(/MemAvailable:\s+(\d+)/)[1])
+              console.log("Runner at",Math.round((Date.now()-start)/60000),"min. Cores",os.availableParallelism(),"available MiB",Math.trunc(available/1024),"free disk MiB",Math.trunc(disk.bavail*disk.bsize/1048576))
+            }
+            measure()
+            setInterval(measure,60000)
+          ' &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
+          node <<'SLOP_CHECK'
+          import fs from 'node:fs'
+          import { createHash } from 'node:crypto'
+          import { execFileSync, spawnSync } from 'node:child_process'
+          const { SLOP_REQUEST: request, SLOP_SHA: sha, SLOP_BRANCH: branch, RUNNER_TEMP: temp } = process.env
+          const output = temp + '/result.bin'
+          const seconds = []
+          let started = performance.now()
+          const duration = n => Math.max(1, Math.ceil(n))
+          const elapsed = () => duration((performance.now() - started) / 1000)
+          function pass(n = elapsed()) {
+            seconds.push(n)
+            started = performance.now()
+          }
+          const pnpm = (...args) => execFileSync('pnpm', args, { stdio: 'inherit' })
+          const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+          function emit(receipt, payload = []) {
+            const data = Buffer.from(JSON.stringify({ request, sha, branch, seconds, ...receipt }) + '\n')
+            fs.writeFileSync(output, Buffer.concat([data, ...payload]), { flag: 'wx' })
+          }
+          try {
+            if (head() !== sha || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Unexpected checkout')
+            const tools = fs.mkdtempSync(temp + '/slop-tools-')
+            const part = process.env.SLOP_PART
+            const available = await installApplicationTools(tools, true, process.env.GITHUB_ACTIONS === "true", !!part)
+            const spec = [tools + '/spec.mjs']
+            const verify = (...args) => execFileSync(process.execPath, [...spec, ...args], { stdio: 'inherit' })
+            verify('doctor', '--install')
+            fs.rmSync('.spec-cache', { recursive: true, force: true })
+            if (part) {
+              if (!available) throw Error("Unsupported simulation toolchain")
+              precompute(spec, tools, Number(part))
+              process.exit(0)
+            }
+            if (available && fs.existsSync(temp + "/simulations")) await restoreGroups(tools)
+            pass()
+            verify('gen')
+            if (fs.existsSync('vendor/eliza/packages/core/src')) pnpm('--if-present', 'run', 'eliza:gen')
+            const app = applicationWorkspace()
+            if (app) {
+              pnpm('--filter', '{packages/design-system}', '--if-present', 'run', 'build')
+              pnpm('--filter', '{packages/ui}', '--if-present', 'run', 'gen')
+              pnpm('--filter', '{' + app + '}^...', '--filter', '!{.}', '--filter', '!{vendor/**}', '--filter', '!{packages/design-system}', '--if-present', 'run', 'build')
+            }
+            pass()
+            const report = await verifyApplication(spec, tools)
+            for (const result of report.results) {
+              if (!result.ok) {
+                const failure = new Error("Check failed at " + result.phase)
+                failure.duration = result.seconds
+                failure.compiler = result.compiler
+                failure.testFinding = result.testFinding
+                failure.issue = result.issue
+                throw failure
+              }
+              pass(result.seconds)
+            }
+            const folder = app ? app + '/dist' : 'dist'
+            fs.rmSync(folder, { recursive: true, force: true })
+            const scripts = JSON.parse(fs.readFileSync((app ? app + '/' : '') + 'package.json', 'utf8')).scripts
+            const dir = app ? ['--dir', app] : []
+            pnpm(...dir, 'run', scripts?.['build:web'] ? 'build:web' : 'build')
+            if (scripts?.['build:worker']) pnpm(...dir, 'run', 'build:worker')
+            const root = fs.existsSync(folder + '/web/index.html') ? folder + '/web' : folder
+            const parts = await packageApplication(root, sha, tools)
+            if (head() !== sha) throw new Error('Unexpected revision')
+            execFileSync('git', ['diff', '--quiet', 'HEAD'])
+            pass()
+            emit({}, parts)
+          } catch (error) {
+            if (!process.env.SLOP_PART && seconds.length < 10) emit({ failedSeconds: error.duration ?? elapsed(), issue: error.issue, probe: error.probe, compiler: error.compiler, testFinding: error.testFinding })
+            throw error
+          }
+          function simulationProof(folder, part) {
+            const current = path => {
+              const file = fs.lstatSync(path)
+              if (!file.isFile() || file.size > 67108864 || file.nlink !== 1 || fs.realpathSync(path) !== path)
+                throw Error("Unexpected simulation file")
+              return fs.readFileSync(path)
+            }
+            const { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt } = process.env
+            if (!/^[0-9]+$/.test(run) || !/^[0-9]+$/.test(attempt) || !Number.isInteger(part) || part < 1 || part > 8)
+              throw Error("Unknown simulation group")
+            if (fs.realpathSync(folder + "/entries") !== folder + "/entries") throw Error("Unexpected simulation directory")
+            const files = fs.readdirSync(folder + "/entries").sort()
+            if (files.length === 0 || files.length > 20000) throw Error("Unexpected simulation count")
+            const hash = createHash("sha256").update(JSON.stringify({ request, sha, branch, run, attempt, part, files }))
+            for (const name of files) {
+              if (!/^(action|simulate)-[a-f0-9]{24}\.json\.(zst|gz)$/.test(name)) throw Error("Unexpected simulation receipt")
+              hash.update(createHash("sha256").update(current(folder + "/entries/" + name)).digest())
+            }
+            return hash.digest("hex")
+          }
+          function matchesGroup(folder, part) {
+            const path = folder + "/digest"
+            const info = fs.lstatSync(path)
+            return info.isFile() && info.size === 64 && info.nlink === 1 && fs.realpathSync(path) === path &&
+              simulationProof(folder, part) === fs.readFileSync(path, "utf8")
+          }
+          function precompute(spec, tools, part) {
+            const output = tools + "/simulation-result"
+            const args = ["ci", "precompute-simulations", "--shard", String(part), "--shards", "8", "--out", tools, "--github-output", output]
+            const result = execFileSync(process.execPath, [...spec, ...args], { encoding: "utf8", maxBuffer: 8388608 })
+            if (!result.includes("complete seed")) throw Error("Incomplete simulation group")
+            const seed = fs.readFileSync(output, "utf8").trim().replace(/^directory=/, "")
+            if (!seed.startsWith(tools + "/simulation-receipts-") || !seed.endsWith("/seed") || fs.realpathSync(seed) !== seed)
+              throw Error("Unexpected simulation source")
+            const folder = temp + "/prepared"
+            fs.mkdirSync(folder)
+            fs.renameSync(seed, folder + "/entries")
+            fs.writeFileSync(folder + "/digest", simulationProof(folder, part), { flag: "wx" })
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "ready=yes\n")
+            console.log("Prepared simulation group", part, "of 8")
+          }
+          async function restoreGroups(tools) {
+            const { seedPool } = await import(tools + "/vibestack/remote/warm.ts")
+            const { slugOf } = await import(tools + "/vibestack/remote/depot.ts")
+            const { cacheDirectory } = await import(tools + "/vibestack/config.ts")
+            const { relative } = await import("node:path")
+            const root = process.cwd()
+            const slug = slugOf(relative(root, cacheDirectory(root)))
+            if (slug !== ".spec-cache") return
+            let count = 0
+            for (let part = 1; part <= 8; part++) {
+              const folder = temp + "/simulations/simulations-" + process.env.GITHUB_RUN_ATTEMPT + "-" + part
+              try {
+                if (!matchesGroup(folder, part))
+                  throw Error("Mismatched simulation group")
+                const pool = fs.mkdtempSync(tools + "/receipt-pool-")
+                fs.renameSync(folder + "/entries", pool + "/" + slug)
+                count += seedPool(pool, root, "copied")
+              } catch {
+                console.log("Recomputing simulation group", part)
+              }
+            }
+            console.log("Restored", count, "simulation receipts for this revision")
+          }
+          function applicationWorkspace() {
+            const fail = () => { throw Object.assign(new Error("SLOP_SERVER:appWorkspace Expected a single web package in this checkout"), { issue: "appWorkspace" }) }
+            const local = path => {
+              const stat = fs.lstatSync(path, { throwIfNoEntry: false })
+              if (stat && (stat.isSymbolicLink() || fs.realpathSync(path) !== process.cwd() + "/" + path)) fail()
+              return stat
+            }
+            if (local("apps/app/package.json")?.isFile()) return "apps/app"
+            const web = dir => {
+              const path = dir + "package.json"
+              if (!local(path)?.isFile()) return false
+              const scripts = JSON.parse(fs.readFileSync(path, "utf8")).scripts
+              return typeof scripts?.["build:web"] === "string" ||
+                (typeof scripts?.build === "string" && local(dir + "index.html")?.isFile())
+            }
+            if (web("")) return ""
+            let selected = ""
+            for (const base of ["apps", "packages"]) {
+              if (!local(base)?.isDirectory()) continue
+              for (const name of fs.readdirSync(base, { withFileTypes: true })) {
+                if (!name.isDirectory()) continue
+                const dir = base + "/" + name.name
+                if (!web(dir + "/")) continue
+                if (selected || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(name.name)) fail()
+                selected = dir
+              }
+            }
+            return selected
+          }
+          async function installApplicationTools(dir, verify, systemPackages = true, partition = false) {
+            let available = false
+            if (fs.existsSync('.gitmodules')) {
+              const urls = execFileSync('git', ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.url$'], { encoding: 'utf8' })
+              if (!urls.trim().split('\n').every(line => /^submodule\.[a-zA-Z0-9_./-]+\.url https:\/\/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(\.git)?$/.test(line))) throw new Error('Invalid submodule URL')
+              execFileSync('git', ['-c', 'credential.helper=', '-c', 'http.followRedirects=false', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', 'submodule', 'update', '--init', '--depth=1', '--checkout'], { stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+            }
+            const { createHash } = await import("node:crypto")
+            const options = { cwd: dir, stdio: "inherit" }
+            fs.writeFileSync(dir + "/package.json", '{"private":true,"type":"module"}', { flag: "wx" })
+            const workspace = applicationWorkspace()
+            const serverCheck = ["server/check.mjs", (workspace ? workspace + "/" : "") + "server/check.mjs"].some(path => fs.lstatSync(path, { throwIfNoEntry: false })?.isFile())
+            const packages = [
+              "esbuild@0.28.2", "miniflare@5.20261113.0-beta", "jsonc-parser@3.3.1",
+              "unenv@2.0.0-rc.24", "@cloudflare/unenv-preset@2.16.2",
+              "@electric-sql/pglite@0.6.3", "@electric-sql/pglite-socket@0.3.3",
+              ...(serverCheck ? ["playwright@1.65.0"] : []),
+            ]
+            if (verify) {
+              const unsupported = message => Object.assign(new Error(message), { issue: "unsupportedToolchain" })
+              const releases = {
+                "0.3.5": "8d3c59ed17df8034d257de78f762de6267e129df43a63ceffa2e0f84058e2c13",
+                "0.3.8": "5dd3ef07044fe69bf6a0f47d6a518d49f01a07431abb3eba39787d7ec6182593",
+                "0.4.3": "575cc522eac47e6aef66df0d3ca8584986ac441f060d4f5ae1444939913930d7",
+                "0.4.7": "17b20181d6f90ace14e75817d9ba3741a037d474645bcc487198a4657a1ac035",
+              }
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const dependency = pkg.devDependencies?.vibestack ?? pkg.dependencies?.vibestack
+              const vendored = fs.existsSync("vibestack/spec.ts")
+              const versioned = fs.existsSync("vibestack/VERSION")
+              const legacy = vendored && !versioned && dependency === undefined
+              const pin = dependency ?? (versioned ? fs.readFileSync("vibestack/VERSION", "utf8").trim() : "0.3.5")
+              const release = Object.keys(releases).find(v => pin === v || ["lalalune", "SlopDotCash"].some(owner =>
+                pin === "https://github.com/" + owner + "/vibestack/releases/download/v" + v + "/vibestack-" + v + ".tgz"))
+              if (!release) throw unsupported("Unsupported Vibestack release")
+              const url = "https://github.com/lalalune/vibestack/releases/download/v" + release + "/vibestack-" + release + ".tgz"
+              execFileSync("curl", ["--fail", "--silent", "--show-error", "--retry", "2", "--connect-timeout", "10",
+                "--proto", "=https", "--proto-redir", "=https", "--location", url, "-o", "vibestack.tgz"], options)
+              const digest = createHash("sha256").update(fs.readFileSync(dir + "/vibestack.tgz")).digest("hex")
+              if (digest !== releases[release]) throw unsupported("Invalid Vibestack archive")
+              const variant = "patches/vibestack@0.4.7.patch"
+              if (release === "0.4.7" && fs.existsSync(variant)) {
+                const seal = "800c80dced412d8c15f95c463f09babc87c3d6ceeb8e086eadc48ac85132ed0e"
+                const file = fs.lstatSync(variant)
+                const lock = fs.readFileSync("pnpm-lock.yaml", "utf8").replaceAll("\r\n", "\n")
+                if (!file.isFile() || file.size > 4096 || !lock.includes("\n  vibestack@0.4.7:\n    hash: " + seal + "\n    path: " + variant + "\n"))
+                  throw unsupported("Unsupported Vibestack release variant")
+                const bytes = fs.readFileSync(variant)
+                if (createHash("sha256").update(bytes).digest("hex") !== seal) throw unsupported("Unsupported Vibestack release variant")
+                fs.writeFileSync(dir + "/sealed.patch", bytes, { flag: "wx" })
+                const pnpm = { patchedDependencies: { "vibestack@0.4.7": "sealed.patch" } }
+                fs.writeFileSync(dir + "/package.json", JSON.stringify({ private: true, pnpm }))
+              }
+              function vendoredSource() {
+                const entries = execFileSync("git", ["ls-files", "-z", "--", "vibestack/"], { encoding: "utf8" })
+                  .split("\0").filter(path => path && !/^vibestack\/(studio|examples|fixtures|selftests)\//.test(path) && !path.includes("/test/"))
+                const digest = createHash("sha256")
+                const files = []
+                let total = 0
+                for (const path of entries) {
+                  const file = fs.lstatSync(path)
+                  total += file.size
+                  if (!file.isFile() || total > 16777216 || fs.realpathSync(path) !== process.cwd() + "/" + path) throw new Error("Invalid tool source")
+                  const bytes = fs.readFileSync(path)
+                  digest.update(path).update("\0").update(createHash("sha256").update(bytes).digest())
+                  files.push([path, bytes])
+                }
+                return { files, digest: digest.digest("hex") }
+              }
+              let verifier = "./node_modules/vibestack/dist/spec.js"
+              if (legacy || (release === "0.3.8" && vendored)) {
+                const { files, digest } = vendoredSource()
+                const reviewed = legacy ? [
+                  "9a4ddc8b01fedf2b63b728e6c0a1bee8355d46a390e2a7ef77bbe4a71c8f82a9",
+                ] : [
+                  "ef2f2e359a30c00ef040be75f7814d3d78dbc27936c0d4a55d8fc7fbede771cd",
+                  "da0685f6d9cc65499ad1c2040b29a92a3a0baeb2aa5bc1f3baf9c64e81889f73",
+                  "45597fc17b0684567f9812b82cc7716c3026ed41d70c0027bb33285e823785c0",
+                  "c24a526490500331c58543eeb6606f01fe0de14955e07890ed28d94d5fbb268d",
+                ]
+                if (!reviewed.includes(digest)) {
+                  throw unsupported("Unsupported vendored Vibestack release variant")
+                }
+                for (const [path, bytes] of files) {
+                  fs.mkdirSync(dir + "/" + path.slice(0, path.lastIndexOf("/")), { recursive: true })
+                  fs.writeFileSync(dir + "/" + path, bytes, { flag: "wx" })
+                }
+                packages.push("@informalsystems/quint@0.33.1", "typescript@6.0.3", "lemmascript@0.6.9")
+                verifier = "./vibestack/spec.ts"
+                available = release === "0.3.8" && fs.existsSync(dir + "/vibestack/remote/warm.ts")
+              }
+              async function listen() {
+                if (process.argv[2] !== "check") return
+                const { subscribe } = await import("node:diagnostics_channel")
+                const { writeSync } = await import("node:fs")
+                const names = new Map([
+                  ["tests", "Tests"], ["traces", "Stories"], ["simulation", "Simulation"], ["types", "Types"],
+                  ["proof", "Proofs"], ["explore", "Browser"], ["generation", "Models"], ["review", "Review"],
+                ])
+                const active = new Set()
+                let last
+                subscribe("vibestack:check:phase", message => {
+                  if (!names.has(message?.phase) || !["start", "end"].includes(message.event)) return
+                  if (message.event === "start") active.add(message.phase)
+                  else active.delete(message.phase)
+                  const current = names.get([...names.keys()].find(key => active.has(key))) ?? "Verify"
+                  if (current !== last) writeSync(3, "SLOP_PHASE " + current + "\n")
+                  last = current
+                })
+              }
+              const invoke = legacy
+                ? [
+                    'if (process.argv[2] === "doctor" && process.argv[3] === "--install") {',
+                    '  process.argv[3] = "--install-dafny"',
+                    '  const quint = await import("./node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js")',
+                    '  await quint.getRustEvaluatorPath()',
+                    '}',
+                    'await import("./vibestack/spec.ts")',
+                  ].join("\n")
+                : "await import(" + JSON.stringify(verifier) + ")"
+              fs.writeFileSync(dir + "/spec.mjs", "await (" + listen.toString() + ")()\n" + invoke, { flag: "wx" })
+              packages.push("./vibestack.tgz")
+            }
+            async function installContractTools() {
+              const foundry = fs.existsSync("packages/contracts/evm/foundry.toml")
+              const solana = fs.existsSync("packages/contracts/solana/Cargo.toml")
+              if (!foundry && !solana) return
+              if (process.platform !== "linux" || process.arch !== "x64") throw new Error("Unsupported contract platform")
+              const root = dir + "/contracts"
+              const bin = root + "/bin"
+              const home = process.env.HOME
+              fs.mkdirSync(bin, { recursive: true })
+              const run = (name, args) => execFileSync(name, args, { cwd: root, stdio: "inherit" })
+              if (systemPackages) {
+                const install = args => process.getuid() === 0 ? run("/usr/bin/apt-get", args) : run("/usr/bin/sudo", ["-n", "/usr/bin/apt-get", ...args])
+                install(["update", "-q"])
+                install(["install", "-y", "--no-install-recommends", "bzip2", "xz-utils", "build-essential", "pkg-config",
+                  "libcurl4-openssl-dev", "libssl-dev", "clang", "cmake", "python3"])
+              }
+              const download = async (file, url, sha) => {
+                run("curl", ["--fail", "--silent", "--show-error", "--retry", "2", "--connect-timeout", "10",
+                  "--proto", "=https", "--proto-redir", "=https", "--location", url, "-o", file])
+                const hash = createHash("sha256")
+                for await (const chunk of fs.createReadStream(root + "/" + file)) hash.update(chunk)
+                if (hash.digest("hex") !== sha) throw new Error("Invalid contract tool archive")
+              }
+              if (foundry) {
+                await download("foundry.tgz", "https://github.com/foundry-rs/foundry/releases/download/v1.7.1/foundry_v1.7.1_linux_amd64.tar.gz",
+                  "cf7e688ed0c4c48adffca788b496076e31060b67ac5afe1e43dbb5499c20c88b")
+                run("tar", ["-xzf", "foundry.tgz", "--no-same-owner", "-C", "bin", "forge", "anvil"])
+                await download("solc", "https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.30+commit.73712a01",
+                  "f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7")
+                fs.mkdirSync(home + "/.svm/0.8.30", { recursive: true })
+                run("install", ["-m755", "solc", home + "/.svm/0.8.30/solc-0.8.30"])
+                await download("z3.zip", "https://github.com/Z3Prover/z3/releases/download/z3-4.13.4/z3-4.13.4-x64-glibc-2.35.zip",
+                  "93f91f9c6f4a00a041c19fc7a74adc1f441c8244ce70d486e19abcd89c6a014b")
+                run("unzip", ["-qj", "z3.zip", "*/bin/z3", "-d", "bin"])
+                for (const tool of ["forge", "anvil", "z3"]) run(bin + "/" + tool, ["--version"])
+              }
+              if (solana) {
+                await download("agave.tar.bz2", "https://github.com/anza-xyz/agave/releases/download/v2.1.21/solana-release-x86_64-unknown-linux-gnu.tar.bz2",
+                  "5da3359e296f1e6c13522b874317cb4cfe33e73301a9dc60b1e1435cc133b397")
+                run("tar", ["-xjf", "agave.tar.bz2", "--no-same-owner"])
+                for (const tool of ["solana-genesis", "solana-test-validator"]) run(root + "/solana-release/bin/" + tool, ["--version"])
+                await download("rustup-init", "https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-linux-gnu/rustup-init",
+                  "4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10")
+                fs.chmodSync(root + "/rustup-init", 0o755)
+                execFileSync(root + "/rustup-init", ["-q", "-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", "1.97.1"],
+                  { cwd: root, stdio: "inherit", env: { ...process.env, CARGO_HOME: root + "/cargo", RUSTUP_HOME: root + "/rustup" } })
+                await download("sbf.tar.bz2", "https://github.com/anza-xyz/platform-tools/releases/download/v1.52/platform-tools-linux-x86_64.tar.bz2",
+                  "8b3861e93daf085ec12b65c4fac374d9bec4587a3de16871da6b08ab0c1d907e")
+                const sdk = home + "/.cache/solana/v1.52/platform-tools"
+                fs.mkdirSync(sdk, { recursive: true })
+                run("tar", ["-xjf", "sbf.tar.bz2", "--no-same-owner", "-C", sdk])
+              }
+            }
+            if (verify && !partition) {
+              try {
+                await installContractTools()
+              } catch {
+                throw Object.assign(new Error("SLOP_SETUP:contractTools"), { issue: "contractTools" })
+              }
+            }
+            execFileSync("pnpm", ["add", "--ignore-scripts", ...packages], options)
+            if (serverCheck && !partition) {
+              try {
+                execFileSync(process.execPath, ["node_modules/playwright/cli.js", "install", ...(systemPackages ? ["--with-deps"] : []), "--only-shell", "chromium"], options)
+              } catch {
+                throw Object.assign(new Error("SLOP_SERVER:serverBrowserSetup Chromium installation failed"), { issue: "serverBrowserSetup" })
+              }
+            }
+            const hook = ".pnpmfile.cjs"
+            const file = fs.lstatSync(hook, { throwIfNoEntry: false })
+            const approved = file?.isFile() && file.size < 4096 && createHash("sha256").update(fs.readFileSync(hook)).digest("hex") ===
+              "ccbd350ded66ec8ffb8dbeaacb00acab48aeea9d8ae39ffdd175c9c2041211b8"
+            const lockPath = "pnpm-lock.yaml"
+            const lockFile = fs.lstatSync(lockPath, { throwIfNoEntry: false })
+            const starterLocks = [
+              "2f8e5f7d955fec3368e2b6a36d2561ec5b9db1cc87372bf4c7b4c34c79d9ed93",
+              "14c3fcc4558acc9e5b79506c9aa9a0e0382f310c16898cca6b8708c6192348a2",
+              "8c00f27f351359cf88e774d9e049fda34e14ca829bd8aaf55da6cef5686ca9b7",
+            ]
+            const lock = lockFile?.isFile() && lockFile.nlink === 1 && lockFile.size <= 150000 ? fs.readFileSync(lockPath) : undefined
+            const original = lock && starterLocks.includes(createHash("sha256").update(lock).digest("hex")) ? lock : undefined
+            try {
+              if (original) {
+                const tarball = "tarball: https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz"
+                const integrity = "sha512-QGybckLww0FxEah8cj/43WUeZFpf1S8ZdSppb5LdfR90j8yWzC3Vebv+pqxHGJlFbE4Euica1Jn9CYdon7L9OQ=="
+                fs.writeFileSync(lockPath, original.toString().replace(tarball, "integrity: " + integrity + ", " + tarball))
+              }
+              execFileSync("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--loglevel=error",
+                approved ? "--config.pnpmfile=" + hook : "--ignore-pnpmfile"], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 })
+            } catch (error) {
+              const message = [error.stdout, error.stderr].join("\n")
+              if (/ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|MISSING_TARBALL_INTEGRITY|TARBALL_INTEGRITY)\b/.test(message))
+                throw Object.assign(new Error("SLOP_SETUP:staleLockfile"), { issue: "staleLockfile" })
+              throw new Error("Application dependency installation failed")
+            } finally {
+              if (original) fs.writeFileSync(lockPath, original)
+            }
+            return available
+          }
+          async function verifyApplication(spec, tools) {
+            const contracts = tools + "/contracts"
+            if (fs.existsSync(contracts + "/bin")) {
+              process.env.PATH = [contracts + "/bin", contracts + "/solana-release/bin", contracts + "/cargo/bin", process.env.PATH].join(":")
+              process.env.CARGO_HOME = contracts + "/cargo"
+              process.env.RUSTUP_HOME = contracts + "/rustup"
+              process.env.CARGO_BUILD_JOBS = "4"
+            }
+            const checkEarlierServer = async () => {
+              const config = fs.lstatSync("tsconfig.json", { throwIfNoEntry: false })
+              if (!config?.isFile() || config.size > 2048 || !fs.lstatSync("server", { throwIfNoEntry: false })?.isDirectory()) return
+              const { createHash } = await import("node:crypto")
+              const hash = createHash("sha256").update(fs.readFileSync("tsconfig.json")).digest("hex")
+              const clientOnly = hash === "beb080540d5b7a1e1c38f1a145c0346404049660828a76c366c5dc1da13d8156"
+              const typesOnly = hash === "be95061625f2960870f5aaae96fb6b1654a16bab355155499560d81d7c8982ed"
+              if (!clientOnly && !typesOnly) return
+              const pattern = clientOnly ? "server/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}" : "server/**/*.{js,jsx,mjs,cjs}"
+              if (!fs.globSync(pattern).length) return
+              const root = process.cwd()
+              const project = tools + "/server.json"
+              fs.writeFileSync(project, JSON.stringify({
+                extends: root + "/tsconfig.json", include: [root + "/server"],
+                compilerOptions: { allowJs: true, typeRoots: [root + "/node_modules/@types", root + "/node_modules"] },
+              }), { flag: "wx" })
+              const result = spawnSync("pnpm", ["exec", "tsc", "-p", project, "--pretty", "false"], { encoding: "utf8" })
+              if (result.error || result.signal || result.status == null) throw new Error("Server type check interrupted")
+              if (result.status !== 0) return { summary: "Server type check failed", detail: result.stdout }
+            }
+            const trackedSource = async (row, path) => {
+              const { relative, resolve } = await import("node:path")
+              const roots = ["."]
+              if (typeof row.where === "string" && /^(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(row.where)) roots.push(row.where)
+              const names = new Set(roots.map(root => relative(".", resolve(root, path))).filter(name =>
+                name.length <= 256 && !name.startsWith("../") && /^(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/)?(?:src|server|test)\//.test(name)))
+              if (!names.size) return
+              const tree = spawnSync("git", ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", ...names], { encoding: "utf8" })
+              if (tree.status !== 0) return
+              const tracked = tree.stdout.split("\0").filter(entry => /^100(?:644|755) blob /.test(entry)).map(entry => entry.split("\t")[1])
+              if (tracked.length !== 1 || !names.has(tracked[0])) return
+              const { createHash } = await import("node:crypto")
+              return { path: tracked[0], file: createHash("sha256").update(JSON.stringify([tracked[0]])).digest("hex") }
+            }
+            const testLocation = async row => {
+              if (typeof row.detail !== "string") return
+              const message = row.detail.slice(0, 65536).replace(/\x1b\[[\d;]*m/g, "")
+              const generated = /\btests touch only generated code\b/.test(row.summary)
+              const first = /^[ \t]*FAIL[ \t]+[^\r\n]*/m.exec(message)
+              const block = first ? message.slice(first.index + first[0].length).split(/^[ \t]*FAIL(?:[ \t]|$)/m, 1)[0] : ""
+              const hit = generated ? /^\s*([A-Za-z0-9_./-]+):(\d+)\s*$/m.exec(message) :
+                first && /^\s*FAIL\s+(?:[^\s/]+\s+)?([A-Za-z0-9_./-]+)\s+>\s+(.+)/.exec(first[0])
+              if (!hit || !/^(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/)?test\/(?:[\w-]+\/)*[\w.-]+\.(?:[jt]sx?|mjs|vibe)$/.test(hit[1])) return
+              const target = await trackedSource(row, hit[1])
+              if (!target) return
+              const source = spawnSync("git", ["cat-file", "blob", "HEAD:" + target.path], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 })
+              if (source.status !== 0 || source.stdout.includes("\0") || source.stdout.includes("\ufffd")) return
+              const lines = source.stdout.split("\n")
+              const title = generated ? "" : hit[2].trim().slice(0, 100)
+              const match = title.length >= 5 ? lines.findIndex(line => line.includes(title)) : -1
+              const unique = match !== -1 && !lines.some((line, index) => index !== match && line.includes(title))
+              const frames = new Set([...block.matchAll(/^[ \t]*❯[ \t]+([A-Za-z0-9_./-]+):(\d+):\d+\b/gm)]
+                .filter(row => row[1] === hit[1]).map(row => Number(row[2])))
+              const line = generated ? Number(hit[2]) : unique ? match + 1 : frames.size === 1 ? [...frames][0] : undefined
+              if (!Number.isInteger(line) || line <= 0 || line > Math.min(131073, lines.length)) return
+              const reason = generated ? "generatedOnly" : /\bAssertionError\b/.test(block) ? "assertion" :
+                /\b(?:TimeoutError|Test timed out|Hook timed out)\b/i.test(block) ? "timeout" : "exception"
+              return { file: target.file, line, reason }
+            }
+            const submittedSource = path => {
+              const file = spawnSync("git", ["cat-file", "blob", "HEAD:" + path], { encoding: "utf8", maxBuffer: 128 * 1024 })
+              if (file.status === 0 && file.stdout && !file.stdout.includes("\0") && !file.stdout.includes("\ufffd")) return file.stdout
+            }
+            const closingHint = async (path, locations) => {
+              if (!locations.length || locations.length > 4 || !/\.(?:[cm]?[jt]s|[jt]sx)$/.test(path)) return
+              const source = submittedSource(path)
+              if (!source) return
+              const lines = source.split("\n")
+              const positions = locations.sort((a, b) => b.line - a.line || b.column - a.column)
+              if (positions.some(({ line, column }) => lines[line - 1] === undefined || column > lines[line - 1].length + 1)) return
+              const { createRequire } = await import("node:module")
+              const { transform } = createRequire(tools + "/package.json")("esbuild")
+              const loader = path.split(".").at(-1).replace(/^[cm]/, "")
+              const parses = text => transform(text, { loader, logLevel: "silent" }).then(() => true, () => false)
+              if (await parses(source)) return
+              const choices = []
+              for (const replace of [false, true]) for (const token of [")", "]", "}"]) {
+                const next = [...lines]
+                let applicable = true
+                for (const { line, column } of positions) {
+                  const value = next[line - 1]
+                  const start = column - 1
+                  if (replace && (![")", "]", "}"].includes(value[start]) || token === value[start])) {
+                    applicable = false
+                    break
+                  }
+                  next[line - 1] = value.slice(0, start) + token + value.slice(start + Number(replace))
+                }
+                if (applicable && await parses(next.join("\n"))) choices.push({ token, replace })
+                if (choices.length > 1) return
+              }
+              return choices[0]
+            }
+            const importFinding = async row => {
+              if (row.stage !== "explore" || typeof row.detail !== "string") return
+              const message = row.detail.slice(0, 65536).replace(/\x1b\[[\d;]*m/g, "")
+              const pattern = /^[ \t]*([A-Za-z0-9_./-]+\.(?:[cm]?[jt]sx?|vibe)):(\d{1,6}):(\d{1,6}): ERROR: (No matching export in|Could not resolve) "/gm
+              const hit = pattern.exec(message)
+              if (!hit) return
+              const target = await trackedSource(row, hit[1])
+              if (!target) return
+              const lines = submittedSource(target.path)?.split("\n")
+              if (!lines) return
+              const seen = new Set()
+              const issues = []
+              for (const [, path, number, offset, problem] of message.matchAll(new RegExp(pattern))) {
+                const line = Number(number)
+                if (path !== hit[1] || !lines[line - 1]) continue
+                const bytes = Buffer.from(lines[line - 1])
+                if (Number(offset) >= bytes.length) continue
+                const prefix = bytes.subarray(0, Number(offset)).toString("utf8")
+                if (prefix.includes("\ufffd")) continue
+                const column = prefix.length + 1
+                const key = line + ":" + column
+                if (seen.has(key)) continue
+                seen.add(key)
+                issues.push({ line, column, code: problem === "Could not resolve" ? "ESBUILD_RESOLVE" : "ESBUILD_EXPORT" })
+                if (issues.length === 12) break
+              }
+              const [first, ...related] = issues
+              if (first) return { file: target.file, ...first, ...(related.length && { related }) }
+            }
+            const compilerFinding = async row => {
+              if (typeof row.detail !== "string") return
+              const message = row.detail.slice(0, 65536).replace(/\x1b\[[\d;]*m/g, "")
+              const diagnostics = /^\s*([A-Za-z0-9_./-]+\.(?:[cm]?[jt]sx?|vibe))(?:\((\d+),(\d+)\):|:(\d+):(\d+)\s*-?)\s*(?:error )?(TS[1-9]\d{3,4}):/gm
+              const hit = diagnostics.exec(message)
+              if (!hit) return
+              const line = Number(hit[2] ?? hit[4])
+              const column = Number(hit[3] ?? hit[5])
+              if (![line, column].every(value => value >= 1 && value <= 128 * 1024 + 1)) return
+              const target = await trackedSource(row, hit[1])
+              if (!target) return
+              const related = []
+              let truncated = row.detail.length > 65536
+              const locations = new Set([line + ":" + column])
+              for (const match of message.matchAll(diagnostics)) {
+                if (match[1] !== hit[1]) continue
+                const row = Number(match[2] ?? match[4]), col = Number(match[3] ?? match[5])
+                if (![row, col].every(value => value >= 1 && value <= 128 * 1024 + 1)) continue
+                const key = row + ":" + col
+                if (locations.has(key)) continue
+                locations.add(key)
+                if (related.length === 11) { truncated = true; break }
+                related.push({ line: row, column: col, code: match[6] })
+              }
+              const closing = !truncated && hit[6] === "TS1005" ? await closingHint(target.path,
+                [{ line, column }, ...related.filter(place => place.code === "TS1005")]).catch(() => undefined) : undefined
+              return { file: target.file, line, column, code: hit[6],
+                ...(closing && { closing }), ...(related.length && { related }) }
+            }
+            let suite
+            if (fs.existsSync(tools + "/vibestack/spec.ts") && !fs.existsSync(tools + "/vibestack/VERSION")) {
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+              if (pkg.name === "vibestack" && pkg.scripts?.test === "vitest run") {
+                const start = performance.now()
+                process.stderr.write("SLOP_PHASE Tests\n")
+                const run = spawnSync("pnpm", ["run", "test"], { stdio: "ignore" })
+                if (run.error || run.signal || run.status == null) throw new Error("Runner tests interrupted")
+                suite = { ok: run.status === 0, seconds: (performance.now() - start) / 1000 }
+              }
+            }
+            const { createInterface } = await import("node:readline")
+            const explorationIssue = row => {
+              if (row?.stage !== "explore" || typeof row.detail !== "string") return
+              const detail = row.detail.slice(0, 65536)
+              if (/\bnoConsoleErrors\b/.test(row.summary) && detail.includes("noConsoleErrors was violated:")) return "explorerConsole"
+              if (/Bombadil could not explore the page/.test(row.summary) && (
+                detail.includes("timed out waiting for response for Page.captureScreenshot") ||
+                detail.includes("timed out while waiting for chrome/chromium to log 'DevTools listening on"))) return "explorerTimeout"
+              if (/Bombadil could not explore the page \(exit 1\)$/.test(row.summary)) {
+                const actions = detail.replace(/^[ \t]*\[[^\]\n]+ WARN +bombadil_browser::browser\] quiescence timer [^\n]*$/gm, "").trim()
+                const end = /\d\d:\d\d\.\d{3} Reloading page(?:\s+\d\d:\d\d\.\d{3} Waiting)*\s+Error: no actions available$/.exec(actions)
+                if (end && end.index === 0) return "explorerEmpty"
+                if (end && /\d\d:\d\d\.\d{3} Clicking /.test(actions)) return "explorerReload"
+              }
+              if (/noUncaughtExceptions/.test(row.summary) && /Uncaught TypeError:[^\n]{1,192}\.(?:map|filter|forEach|reduce|some|every|find) is not a function/.test(detail)) return "listResponse"
+            }
+            const transient = row => ["explorerTimeout", "explorerReload"].includes(explorationIssue(row))
+            const missingPage = { stage: "explore", ok: false, summary: "No browser page was checked" }
+            const exploredApp = (row, app) => {
+              if (row.stage !== "explore" || !row.ok) return false
+              const where = typeof row.where === "string" ? row.where.replace(/^\.\//, "").replace(/\/$/, "") : ""
+              return app ? where === app || where.startsWith(app + "/") : !/^(?:apps|packages)\//.test(where)
+            }
+            const exploreWorkspace = async app => {
+              const dist = tools + "/node_modules/vibestack/dist/"
+              if (!app || !fs.existsSync(dist + "explore.js") || !fs.existsSync(dist + "config.js")) return [missingPage]
+              const { pathToFileURL } = await import("node:url")
+              const { ownerConfigFor } = await import(pathToFileURL(dist + "config.js").href)
+              const { explore } = await import(pathToFileURL(dist + "explore.js").href)
+              const owner = ownerConfigFor(process.cwd(), app)
+              if (owner.stages.explore === "skip") return [missingPage]
+              process.stderr.write("SLOP_PHASE Browser\n")
+              const rows = await explore(app, (_key, run) => run(), "normal", process.cwd(), { owner })
+              if (!rows.length || rows.some(([ok, stage]) => stage !== "explore" || typeof ok !== "boolean")) return [missingPage]
+              return rows.map(([ok, stage, summary, detail]) => ({ ok, stage, summary, detail, where: app }))
+            }
+            const runFrozen = async () => {
+              const files = ["out", "err"].map(name => tools + "/verification." + name)
+              const scratch = fs.mkdtempSync(process.platform === "win32" ? tools + "/vc-" : "/tmp/vc-")
+              const handles = []
+              const args = "check --frozen --json --timings".split(" ")
+              try {
+                for (const file of files) handles.push(fs.openSync(file, "wx"))
+                const check = spawnSync(process.execPath, [...spec, ...args], {
+                  stdio: ["ignore", ...handles, 2], env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch }
+                })
+                if (check.error || check.signal || check.status == null) throw new Error("Verifier interrupted")
+                let last
+                const lines = file => createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity })
+                for await (const line of lines(files[0])) if (line.trim()) last = line
+                const report = JSON.parse(last)
+                if (report.ok !== (check.status === 0) || !Array.isArray(report.results) ||
+                    report.results.some(row => typeof row?.stage !== "string" || typeof row.ok !== "boolean") ||
+                    report.ok !== report.results.every(row => row.ok)) throw new Error("Invalid check report")
+                const timings = new Map()
+                for await (const line of lines(files[1])) {
+                  const match = /^\s+([a-z-]+)\s+([\d.]+)s\s*$/.exec(line)
+                  if (match) timings.set(match[1], Number(match[2]))
+                }
+                const app = report.ok ? applicationWorkspace() : ""
+                if (report.ok && !report.results.some(row => exploredApp(row, app))) {
+                  const before = performance.now()
+                  const rows = await exploreWorkspace(app).catch(() => [missingPage])
+                  timings.set("explore", (timings.get("explore") ?? 0) + (performance.now() - before) / 1000)
+                  report.results.push(...rows)
+                  report.ok = rows.every(row => row.ok)
+                }
+                return { report, timings }
+              } finally {
+                for (const handle of handles) fs.closeSync(handle)
+                fs.rmSync(scratch, { force: true, recursive: true, maxRetries: 5 })
+                for (const file of files.slice(0, handles.length)) fs.rmSync(file, { force: true })
+              }
+            }
+            {
+              let { report, timings } = await runFrozen()
+              if (!report.ok && suite?.ok !== false && report.results.every(row => row.ok || transient(row))) {
+                const retry = await runFrozen()
+                for (const [phase, seconds] of retry.timings) retry.timings.set(phase, seconds + timings.get(phase))
+                report = retry.report
+                timings = retry.timings
+              }
+              const problems = report.results.filter(row => !row.ok)
+              const needsReview = problems.length > 0 && problems.every(row => row.stage === "review" &&
+                typeof row.summary === "string" && /--frozen|to reconcile|spec\/lock\.json|pnpm accept/.test(row.summary))
+              const results = []
+              for (const [phase, ...labels] of [["generation","model"], ["simulation","always","sometimes"], ["replay","replay"], ["types","types"], ["proof","proof"], ["tests","tests"], ["explore","explore"]]) {
+                const rows = report.results.filter(row => labels.includes(row.stage))
+                if (!rows.length) throw new Error("Missing result for " + phase)
+                let failed = rows.find(row => !row.ok && !transient(row)) ?? rows.find(row => !row.ok) ??
+                  (phase === "explore" && needsReview ? problems[0] : undefined)
+                let seconds = timings.get(phase)
+                if (phase === "tests" && suite) {
+                  seconds += suite.seconds
+                  if (!suite.ok && !failed) failed = { summary: "The vendored runner tests failed" }
+                }
+                if (phase === "replay" && !failed) {
+                  const from = performance.now()
+                  process.stderr.write("SLOP_PHASE Replay\n")
+                  const replay = spawnSync(process.execPath, [...spec, "conformance"], { stdio: "ignore" })
+                  if (replay.error || replay.signal || replay.status == null) throw new Error("Replay interrupted")
+                  if (replay.status !== 0) failed = { summary: "Conformance failed" }
+                  seconds = (performance.now() - from) / 1000
+                }
+                if (phase === "types" && !failed) {
+                  const from = performance.now()
+                  process.stderr.write("SLOP_PHASE Types\n")
+                  failed = await checkEarlierServer()
+                  seconds += (performance.now() - from) / 1000
+                }
+                if (!Number.isFinite(seconds) || seconds < 0) throw new Error("Invalid timing for " + phase)
+                const browserIssue = failed === missingPage ? "explorerPage" : failed?.stage === "review" ? "staleSpec" : phase === "explore" ? explorationIssue(failed) : undefined
+                results.push({ phase, ok: !failed, seconds: Math.max(1, Math.ceil(seconds)),
+                  issue: browserIssue ?? (
+                    phase === "proof" && /unproved obligation|proof obligation failed|obligations? not proved|Dafny could not check/i.test(failed?.summary) ? "unproved" : undefined),
+                  compiler: failed && phase === "types" ? await compilerFinding(failed) :
+                    failed && phase === "explore" && !browserIssue ? await importFinding(failed) : undefined,
+                  testFinding: failed && phase === "tests" ? await testLocation(failed) : undefined,
+                  summary: typeof failed?.summary === "string" ? failed.summary.slice(0, 2048) : undefined })
+                if (failed) break
+              }
+              if (!report.ok && results.every(result => result.ok)) throw new Error("Verification failed")
+              return { ok: results.every(result => result.ok), results }
+            }
+          }
+          async function packageApplication(root, sha, tools) {
+            const { createHash } = await import("node:crypto")
+            const { createRequire } = await import("node:module")
+            const { pathToFileURL } = await import("node:url")
+            const { resolve, relative } = await import("node:path")
+            const file = name => fs.lstatSync(name, { throwIfNoEntry: false })?.isFile() && fs.realpathSync(name) === resolve(name)
+            const workspace = applicationWorkspace()
+            const app = workspace ? workspace + "/" : ""
+            const dist = app + "dist"
+            if (app && root !== dist && root !== dist + "/web") throw Object.assign(new Error("SLOP_SERVER:appWorkspace Build changed directories"), { issue: "appWorkspace" })
+            const scripts = JSON.parse(fs.readFileSync(app + "package.json", "utf8")).scripts ?? {}
+            if (!fs.lstatSync(root).isDirectory() || fs.realpathSync(root) !== process.cwd() + "/" + root) throw new Error("Expected a dist directory")
+            const endpoints = [...new Set(["server/index.mjs", "server/index.ts", app + "server/index.mjs", app + "server/index.ts", dist + "/server/worker.js", root + "/_worker.js"])]
+              .filter(name => fs.existsSync(name))
+            const fail = (issue, detail, probe) => {
+              const error = new Error("SLOP_SERVER:" + issue + " " + (probe ? JSON.stringify(probe) + " " : "") + detail)
+              error.probe = probe
+              error.issue = issue
+              throw error
+            }
+            const project = file("slop.project.json") ? JSON.parse(fs.readFileSync("slop.project.json", "utf8")) : {}
+            const checks = project.apiChecks ?? []
+            if ((project.shared !== undefined && project.shared !== true) || !Array.isArray(checks) || checks.length > 1024 || checks.some(row => !row ||
+                typeof row.story !== "string" || !row.story.trim() || row.story.length > 120 ||
+                !["GET","POST","PUT","PATCH","DELETE"].includes(row.method) ||
+                typeof row.path !== "string" || row.path.length > 180 || !/^\/api(?:\/(?::[A-Za-z]\w*|[A-Za-z0-9_-][A-Za-z0-9_.-]*))*$/.test(row.path) ||
+                !Number.isInteger(row.status) || ![2,4].includes(Math.floor(row.status / 100)))) {
+              fail("serverJourney", "Check the approved API expectations")
+            }
+            const needsServer = project.server === true || project.shared === true || checks.length > 0
+            if (endpoints.length > 1 || (endpoints.length === 0 && (needsServer || scripts["build:worker"] || fs.existsSync("server") ||
+                fs.existsSync(app + "server") || fs.existsSync("migrations") || fs.existsSync(app + "migrations") || fs.existsSync(dist + "/server") || fs.existsSync(root + "/notify.js")))) {
+              fail("serverEntry", "Expected one server entry")
+            }
+            const [entry] = endpoints
+            const privateFiles = new Set(["_worker.js", "notify.js", "_headers", "_redirects", "_routes.json", "server"])
+            const excluded = new Set()
+            const files = [], contents = []
+            const pattern = /^\/(?:(?!_worker\.js(?:\/|$))(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\/)*[A-Za-z0-9_@-][A-Za-z0-9_.@-]*|\.well-known\/agent-skills\/(?:index\.json|[a-z0-9-]+\/SKILL\.md))$/
+            let total = 0
+            function walk(dir) {
+              for (const item of fs.readdirSync(root + dir, { withFileTypes: true })) {
+                const path = dir + "/" + item.name
+                if ((!dir && privateFiles.has(item.name)) || excluded.has(path.slice(1)) || item.name.endsWith(".map")) continue
+                if (path.length > 256) throw new Error("Unsupported asset path")
+                if (item.isDirectory()) { walk(path); continue }
+                if (!item.isFile() || !pattern.test(path)) throw new Error("Invalid preview file")
+                const { size } = fs.statSync(root + path)
+                total += size
+                if (files.length >= 1000 || size > 8388608 || total > 41943040) throw new Error("Preview too large")
+                files.push({ path, size })
+                contents.push(fs.readFileSync(root + path))
+              }
+            }
+            let server, code
+            if (entry) {
+              if (!file(entry)) fail("serverEntry", "Invalid server entry")
+              const mode = entry === root + "/_worker.js" || entry.startsWith(dist + "/") ? "worker" : "api"
+              const check = app && file(app + "server/check.mjs") ? app + "server/check.mjs" : "server/check.mjs"
+              const require = createRequire(resolve(tools, "package.json"))
+              const { parse } = require("jsonc-parser")
+              const configs = ["wrangler.json", "wrangler.jsonc", "wrangler.staging.jsonc", "wrangler.production.jsonc", "wrangler/pages.production.jsonc", "wrangler/pages.staging.jsonc"]
+              const databases = new Set(), stores = new Set(), mail = new Set(), pg = new Set(), clocks = new Set(), values = new Set()
+              const targets = new Map(), urls = new Set(), keys = new Set(), options = new Set()
+              let readOnly, sessionCookie
+              const service = item => {
+                const name = typeof item === "string" ? item : item?.binding
+                if (targets.has(name) && targets.get(name) !== item?.entrypoint) fail("serverBinding", "Conflicting service entrypoints")
+                targets.set(name, item?.entrypoint)
+              }
+              const validConfig = name => {
+                if (!file(name) || fs.statSync(name).size > 1024 * 1024) fail("serverBinding", "Invalid resource file")
+                const errors = []
+                const data = parse(fs.readFileSync(name, "utf8"), errors, { allowTrailingComma: true })
+                if (errors.length || !data || Array.isArray(data) || typeof data !== "object") fail("serverBinding", "Invalid resource file")
+                return data
+              }
+              const list = collection => {
+                if (collection === undefined) return []
+                if (!Array.isArray(collection) || new Set(collection).size !== collection.length) fail("serverBinding", "Expected a list of names")
+                return collection
+              }
+              for (const filename of new Set(["server/resources.json", app + "server/resources.json"])) {
+                if (!fs.existsSync(filename)) continue
+                const resources = validConfig(filename)
+                if (Object.keys(resources).some(key => !["database","buckets","postgres","secrets","settings","generatedKeys","email","schedules","services","origins","readOnly","sessionCookie"].includes(key))) {
+                  fail("serverBinding", "Only logical application resources are allowed")
+                }
+                for (const name of list(resources.origins)) urls.add(name)
+                if (resources.readOnly !== undefined) {
+                  if (resources.readOnly !== true || readOnly) fail("serverBinding", "Expected one read-only declaration")
+                  readOnly = true
+                }
+                if (resources.sessionCookie !== undefined) {
+                  if (sessionCookie || typeof resources.sessionCookie !== "string" ||
+                      !/^__Host-[a-zA-Z][a-zA-Z0-9_-]{0,55}$/.test(resources.sessionCookie) ||
+                      /^__Host-(?:vc|vibecloud)[_-]/i.test(resources.sessionCookie)) fail("serverBinding", "Invalid host session cookie")
+                  sessionCookie = resources.sessionCookie
+                }
+                if (resources.database !== undefined) databases.add(resources.database)
+                if (resources.postgres !== undefined) pg.add(resources.postgres)
+                if (resources.email !== undefined) mail.add(resources.email)
+                for (const name of list(resources.buckets)) stores.add(name)
+                for (const name of list(resources.secrets)) values.add(name)
+                for (const name of list(resources.settings)) options.add(name)
+                for (const name of list(resources.generatedKeys)) keys.add(name)
+                for (const name of list(resources.services)) {
+                  if (typeof name !== "string") fail("serverBinding", "Expected a service name")
+                  service(name)
+                }
+                for (const cron of list(resources.schedules)) clocks.add(cron)
+              }
+              for (const name of configs.map(name => app + name).filter(name => fs.existsSync(name))) {
+                const config = validConfig(name)
+                if (config.durable_objects?.bindings?.length || config.queues?.producers?.length || config.queues?.consumers?.length ||
+                    config.kv_namespaces?.length || config.workflows?.length || config.analytics_engine_datasets?.length || config.vectorize?.length ||
+                    config.ai || config.browser || config.dispatch_namespaces?.length || config.mtls_certificates?.length) {
+                  fail("serverBinding", "Unresolved Worker resources")
+                }
+                for (const item of list(config.hyperdrive)) pg.add(item?.binding)
+                for (const item of list(config.send_email)) mail.add(item?.name)
+                for (const item of list(config.services)) service(item)
+                for (const cron of list(config.triggers?.crons)) clocks.add(cron)
+                for (const item of list(config.d1_databases)) databases.add(item?.binding)
+                for (const item of list(config.r2_buckets)) stores.add(item?.binding)
+              }
+              if (fs.existsSync(app + "wrangler.toml") || databases.size + pg.size > 1 || mail.size > 1) fail("serverBinding", "Unresolved Worker resources")
+              const postgres = [...pg][0], email = [...mail][0]
+              const database = pg.size ? null : databases.size ? [...databases][0] : "DB"
+              const buckets = [...stores].sort(), secrets = [...values].sort(), schedules = [...clocks].sort()
+              const origins = [...urls].sort(), settings = [...options].sort(), generatedKeys = [...keys].sort()
+              const services = [...targets].map(([name, entrypoint]) => ({ name, entrypoint }))
+              const names = [...(pg.size ? pg : [database]), ...buckets, ...secrets, ...mail, ...targets.keys(), ...origins, ...settings, ...generatedKeys]
+              if (keys.size > 8 || options.size > 16 || urls.size > 8 || (readOnly && sessionCookie) || stores.size > 8 || values.size > 32 || targets.size > 16 || new Set(names).size !== names.length ||
+                  services.some(s => s.entrypoint !== undefined && (typeof s.entrypoint !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]{0,62}$/.test(s.entrypoint))) ||
+                  names.some(name => typeof name !== "string" || !/^[A-Z][A-Z0-9_]{0,62}$/.test(name) || name === "ASSETS")) {
+                fail("serverBinding", "Invalid application bindings")
+              }
+              if (clocks.size > 8 || schedules.some(cron => typeof cron !== "string" ||
+                  !/^(?:\*|\*\/[1-9]|\*\/[1-5][0-9]|[0-9]|[1-5][0-9]) (?:\*|[0-9]|1[0-9]|2[0-3]) \* \* \*$/.test(cron))) {
+                fail("serverSchedule", "Unknown schedule")
+              }
+              if (!file(check)) fail("serverCheckMissing", "Missing server/check.mjs")
+              const migrations = []
+              const folders = [...new Set(["server/migrations", app + "server/migrations", "migrations", app + "migrations"])].filter(name => fs.existsSync(name))
+              if (database && folders.length) {
+                if (folders.length !== 1 || fs.realpathSync(folders[0]) !== resolve(folders[0])) fail("serverMigration", "Expected a single migrations directory")
+                const { DatabaseSync } = await import("node:sqlite")
+                const local = new DatabaseSync(":memory:")
+                try {
+                  const directory = folders[0]
+                  const files = fs.readdirSync(directory).filter(name => name.endsWith(".sql")).sort()
+                  let total = 0
+                  for (const name of files) {
+                    const filename = directory + "/" + name
+                    if (!/^[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/.test(name) || !file(filename) || migrations.length >= 512 ||
+                        (total += fs.statSync(filename).size) > 4194304) fail("serverMigration", "Invalid migration")
+                    const source = fs.readFileSync(filename, "utf8")
+                    if (source.includes("\0") || source.includes("\ufffd")) fail("serverMigration", "Expected UTF-8 SQL")
+                    let sql = source.trim()
+                    const statements = []
+                    while (sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim()) {
+                      const statement = local.prepare(sql)
+                      const query = statement.sourceSQL
+                      if (!query || Buffer.byteLength(query) > 100000 || /_slop_migrations/i.test(query)) fail("serverMigration", "Invalid SQL")
+                      statement.all()
+                      statements.push(query)
+                      sql = sql.slice(query.length).trim()
+                    }
+                    migrations.push({ name, digest: createHash("sha256").update(source).digest("hex"), statements })
+                  }
+                } catch { fail("serverMigration", "SQLite could not apply the migrations") }
+                finally { local.close() }
+              }
+              async function prepareDatabase(env) {
+                const db = env[database]
+                await db.prepare("CREATE TABLE IF NOT EXISTS _slop_migrations (position INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, digest TEXT NOT NULL)").run()
+                const previous = (await db.prepare("SELECT position,name,digest FROM _slop_migrations ORDER BY position").all()).results
+                for (const [index, row] of previous.entries()) {
+                  if (row.position !== index || migrations[index]?.name !== row.name || migrations[index]?.digest !== row.digest) throw new Error("Migration history changed")
+                }
+                const changes = []
+                for (const [index, step] of migrations.entries()) {
+                  if (index < previous.length) continue
+                  const record = db.prepare("INSERT INTO _slop_migrations (position,name,digest) VALUES (?,?,?)").bind(index, step.name, step.digest)
+                  changes.push(record, ...step.statements.map(sql => db.prepare(sql)))
+                }
+                if (changes.length) await db.batch(changes)
+              }
+              const { build } = require("esbuild")
+              const { Miniflare, convertV4MiniflareOptions } = require("miniflare")
+              const { defineEnv } = require("unenv")
+              const { getCloudflarePreset } = await import(pathToFileURL(resolve(require.resolve("@cloudflare/unenv-preset/package.json"), "../dist/index.mjs")).href)
+              const compat = { compatibilityDate: "2026-01-01", compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"] }
+              const { env } = defineEnv({ presets: [getCloudflarePreset(compat)] })
+              const alias = {}
+              for (const [name, target] of Object.entries(env.alias)) if (target.startsWith("unenv/node/")) alias[name] = require.resolve(target)
+              const input = migrations.length ? {
+                stdin: { resolveDir: process.cwd(), contents: [
+                  "import app from " + JSON.stringify("./" + entry) + ";",
+                  "const database = " + JSON.stringify(database) + ";",
+                  "const migrations = " + JSON.stringify(migrations) + ";",
+                  prepareDatabase.toString(),
+                  "export default { fetch: (...args) => app.fetch(...args), scheduled: (...args) => app.scheduled(...args), prepareDatabase };",
+                ].join("\n") },
+              } : { entryPoints: [entry] }
+              async function bundleWorker(input, test = false) {
+                let bundle
+                try {
+                  bundle = await build({ ...input, bundle: true, write: false, format: "esm", platform: "node", target: "es2024",
+                    conditions: ["workerd", "worker", "browser"], mainFields: ["module", "main"], external: ["cloudflare:*"], alias,
+                    banner: { js: 'import { createRequire as _slopRequire } from "node:module";const require = _slopRequire("/server.mjs");' },
+                    minify: true, metafile: true, sourcemap: false, legalComments: "none" })
+                } catch { fail("serverEntry", "The server did not bundle") }
+                if (bundle.outputFiles.length !== 1) fail("serverEntry", "Expected a single Worker module")
+                const content = bundle.outputFiles[0].contents
+                if (!content.length || content.length > 10 * 1024 * 1024) fail("serverEntry", "Invalid Worker size")
+                for (const name of Object.keys(bundle.metafile.inputs)) {
+                  if (test && resolve(name).startsWith(resolve(root) + "/")) fail("serverJourney", "Test services must be private")
+                  if (!test) excluded.add(relative(root, name))
+                }
+                return content
+              }
+              code = await bundleWorker(input)
+              server = {
+                mode, database, buckets, postgres, email, services, secrets, settings, generatedKeys, schedules, origins, readOnly, sessionCookie, migrations: migrations.length ? true : undefined,
+                size: code.length, sha256: createHash("sha256").update(code).digest("hex"),
+              }
+              walk("")
+              if (!files.some(file => file.path === "/index.html")) fail("serverBrowser", "Missing application homepage")
+              const assets = new Map(files.map(({ path }, i) => [path, contents[i]]))
+              const types = {
+                html: "text/html; charset=utf-8", js: "text/javascript", mjs: "text/javascript", css: "text/css",
+                json: "application/json", txt: "text/plain", md: "text/markdown", webmanifest: "application/manifest+json",
+                svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+                webp: "image/webp", ico: "image/x-icon", avif: "image/avif", mp4: "video/mp4", webm: "video/webm",
+                woff2: "font/woff2", woff: "font/woff", ttf: "font/ttf", wasm: "application/wasm", pdf: "application/pdf"
+              }
+              function staticFile(request) {
+                if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 })
+                const path = new URL(request.url).pathname
+                const file = assets.has(path) ? path : path === "/" || request.headers.get("sec-fetch-mode") === "navigate" ? "/index.html" : undefined
+                if (!file) return new Response(null, { status: 404 })
+                const type = types[file.split(".").at(-1)] ?? "application/octet-stream"
+                return new Response(request.method === "HEAD" ? null : assets.get(file), { headers: { "content-type": type } })
+              }
+              const storageHeader = "x-slop-check-" + crypto.randomUUID()
+              function databaseFailure(error) {
+                if (typeof error?.message !== "string" || !error.message.startsWith("D1_ERROR: ")) return
+                const text = error.message.slice(10, 2048)
+                if (text.startsWith("ON CONFLICT clause does not match")) return "conflictKey"
+                if (/^no such column:|^table .+ has no column named /.test(text)) return "column"
+                if (text.startsWith("no such table:")) return "table"
+                if (text.startsWith("Wrong number of parameter bindings")) return "bindings"
+                if (text.startsWith("UNIQUE constraint failed:")) return "duplicate"
+                if (text.startsWith("NOT NULL constraint failed:")) return "required"
+                if (text.startsWith("FOREIGN KEY constraint failed")) return "reference"
+                if (text.includes("syntax error")) return "syntax"
+              }
+              const testModule = [
+                databaseFailure.toString(),
+                'import app from "./server.mjs";',
+                'export default { async fetch(request, env, ctx) {',
+                'if (request.headers.has("x-slop-prepare")) { await app.prepareDatabase(env); return new Response(null, {status:204}); }',
+                'if (request.headers.has("x-slop-cron")) {',
+                '  const cron = request.headers.get("x-slop-cron");',
+                '  const tasks = [];',
+                '  await app.scheduled({cron, scheduledTime: Date.now(), noRetry() {}}, env, { waitUntil(task) { tasks.push(task); } });',
+                '  while (tasks.length) await Promise.all(tasks.splice(0)); return new Response(null, {status:204});',
+                '}',
+                'if (request.headers.has("x-slop-navigate")) {',
+                '  const headers = new Headers(request.headers);',
+                '  headers.delete("x-slop-navigate"); headers.set("sec-fetch-mode", "navigate");',
+                '  request = new Request(request, { headers });',
+                '}',
+                'try { return await app.fetch(request, env, ctx); } catch (error) {',
+                '  const reason = databaseFailure(error);',
+                '  if (!reason) throw error;',
+                '  return new Response(null, { status: 500, headers: { "' + storageHeader + '": reason } });',
+                '}',
+                '} };',
+              ].join("\n")
+              const checkPath = resolve(check)
+              const journeyURL = pathToFileURL(checkPath).href
+              function orderChanged({ operator, actual, expected }) {
+                if (operator !== "deepStrictEqual" || !Array.isArray(actual) || !Array.isArray(expected) ||
+                    actual.length < 2 || actual.length > 256 || actual.length !== expected.length) return false
+                const counts = new Map()
+                let different = false
+                for (let index = 0; index < expected.length; index++) {
+                  const value = expected[index]
+                  if (!Number.isSafeInteger(value) && (typeof value !== "string" || value.length > 2048)) return false
+                  counts.set(value, (counts.get(value) ?? 0) + 1)
+                  if (value !== actual[index]) different = true
+                }
+                for (const value of actual) {
+                  const count = counts.get(value)
+                  if (!count) return false
+                  counts.set(value, count - 1)
+                }
+                return different
+              }
+              function journeyFinding(error) {
+                const check = ["ERR_MODULE_NOT_FOUND","ERR_PACKAGE_PATH_NOT_EXPORTED","ERR_UNKNOWN_FILE_EXTENSION"].includes(error?.code) ? "import"
+                  : error?.code === "ERR_ASSERTION" ? "assertion" : error?.name === "TimeoutError" ? "wait"
+                  : typeof error?.message === "string" && error.message.slice(0, 512).includes("strict mode violation:") ? "ambiguous"
+                  : error?.name === "TypeError" && error?.code === "ERR_INVALID_URL" ? "type"
+                  : error instanceof SyntaxError ? "syntax" : error instanceof ReferenceError ? "name" : error instanceof TypeError ? "type" : undefined
+                if (!check) return
+                const markers = [journeyURL + ":", checkPath + ":"]
+                for (const frame of typeof error.stack === "string" ? error.stack.slice(0, 8192).split("\n").slice(1) : []) {
+                  if (!frame.trimStart().startsWith("at ")) continue
+                  const marker = markers.find(value => frame.includes(value))
+                  if (!marker) continue
+                  const index = frame.lastIndexOf(marker)
+                  const match = /^([1-9]\d{0,5}):([1-9]\d{0,5})\)?$/.exec(frame.slice(index + marker.length))
+                  if (!match) continue
+                  const line = Number(match[1]), column = Number(match[2])
+                  if (line > 131073 || column > 131073) continue
+                  if (check === "wait" && typeof error.message === "string" && /^[ \t]*- element is not enabled[ \t]*$/m.test(error.message.slice(-8192))) {
+                    return { check: "disabled", at: { line, column } }
+                  }
+                  const finding = { check, at: { line, column } }
+                  if (check !== "assertion") return finding
+                  if (orderChanged(error)) return { ...finding, check: "order", ...(probe ? { last: probe } : {}) }
+                  if (!probe) return finding
+                  const matches = error.operator === "strictEqual" && error.actual === probe.status
+                    ? recent.filter(row => row.status === error.expected && row.status !== probe.status) : []
+                  return { ...finding, last: probe, ...(matches.length === 1 ? { expectation: matches[0].id } : {}) }
+                }
+                if (check !== "wait" && check !== "assertion") return { check }
+              }
+              let sql, socket, runtime, probe, listener, browser, failed, recent = []
+              try {
+                const journey = await import(journeyURL).catch(error => fail("serverJourney", "Could not load the check", journeyFinding(error)))
+                const origin = "https://app-" + crypto.randomUUID().replaceAll("-", "") + "--preview.slop.tech"
+                const testValues = new Map(Object.entries(journey.testBindings ?? {}))
+                for (const [name, value] of testValues) {
+                  if ((!secrets.includes(name) && !settings.includes(name)) || typeof value !== "string" || value.length > 2048) fail("serverJourney", "Unknown test setting")
+                }
+                const hyperdrives = {}
+                if (postgres) {
+                  const { PGlite } = require("@electric-sql/pglite")
+                  const { PGLiteSocketServer } = require("@electric-sql/pglite-socket")
+                  sql = new PGlite()
+                  await sql.waitReady
+                  socket = new PGLiteSocketServer({ db: sql, host: "127.0.0.1", port: 0, maxConnections: 32 })
+                  await socket.start()
+                  hyperdrives[postgres] = "postgresql://postgres:postgres@" + socket.getServerConn() + "/postgres"
+                }
+                const offline = () => new Response(null, { status: 503 })
+                const links = { ASSETS: staticFile, ...Object.fromEntries(services.map(({ name }) => [name, offline])) }
+                const workers = []
+                const record = value => value && typeof value === "object" && !Array.isArray(value)
+                const linked = journey.testWorkers ?? {}
+                const binding = name => typeof name === "string" && /^[A-Z][A-Z0-9_]{0,62}$/.test(name)
+                if (!record(linked)) fail("serverJourney", "Expected service names")
+                for (const [name, config] of Object.entries(linked)) {
+                  if (!targets.has(name) || targets.get(name) || !record(config) ||
+                      Object.keys(config).some(key => !["entry","database","bindings"].includes(key))) fail("serverJourney", "Expected a declared HTTP service")
+                  const { entry, database: shared, bindings = {} } = config
+                  if (typeof entry !== "string" || entry.length > 256 || !/^(?:server|apps\/[A-Za-z0-9_-]+\/(?:server|dist))\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|mjs|ts)$/.test(entry) ||
+                      entry.startsWith(root + "/") || !file(entry) || fs.statSync(entry).size > 10 * 1024 * 1024 ||
+                      (shared !== undefined && (!database || !binding(shared))) || !record(bindings) || Object.keys(bindings).length > 32 ||
+                      Object.entries(bindings).some(([key, value]) => !binding(key) || key === shared || typeof value !== "string" || value.length > 2048))
+                    fail("serverJourney", "Invalid test service")
+                  const module = await bundleWorker({ entryPoints: [entry] }, true)
+                  const service = "service-" + workers.length
+                  links[name] = service
+                  workers.push({
+                    ...compat, name: service, modules: [{ type: "ESModule", path: service + ".mjs", contents: module }],
+                    bindings, d1Databases: shared ? { [shared]: database } : {}, outboundService: offline,
+                  })
+                }
+                runtime = new Miniflare(convertV4MiniflareOptions({
+                  cf: false, host: "127.0.0.1",
+                  workers: [{
+                    ...compat, name: "app", modules: [
+                      { type: "ESModule", path: "test.mjs", contents: testModule },
+                      { type: "ESModule", path: "server.mjs", contents: code },
+                    ], hyperdrives, d1Databases: database ? { [database]: database } : {}, r2Buckets: buckets,
+                    bindings: Object.fromEntries([
+                      ...[...secrets, ...settings].map(name => [name, testValues.get(name) ?? crypto.randomUUID()]),
+                      ...generatedKeys.map(name => [name, crypto.getRandomValues(new Uint8Array(32)).toHex()]),
+                      ...origins.map(name => [name, origin]),
+                    ]),
+                    serviceBindings: links, outboundService: offline,
+                  }, ...workers],
+                }))
+                await runtime.ready
+                if (migrations.length) {
+                  const bootstrap = await runtime.dispatchFetch(origin + "/", { method: "POST", headers: { "x-slop-prepare": "1" } })
+                  if (bootstrap.status !== 204) fail("serverMigration", "Could not apply the migrations")
+                }
+                const rows = journey.testRows ?? []
+                if (!Array.isArray(rows) || rows.length > 100 || (rows.length && !database)) fail("serverJourney", "Expected test records for SQLite")
+                const sqlite = database ? await runtime.getD1Database(database, "app") : undefined
+                if (rows.length) {
+                  const column = name => typeof name === "string" && /^[a-zA-Z][a-zA-Z0-9_]{0,62}$/.test(name)
+                  const inserts = rows.map(({ table, values }) => {
+                    if (!column(table) || !record(values)) fail("serverJourney", "Invalid test row")
+                    const names = Object.keys(values)
+                    const args = Object.values(values)
+                    if (!names.length || names.length > 64 || !names.every(column) ||
+                        args.some(item => item !== null && !Number.isFinite(item) && !(typeof item === "string" && item.length <= 4096)))
+                      fail("serverJourney", "Invalid test fields")
+                    const sql = 'INSERT INTO "' + table + '" ("' + names.join('","') + '") VALUES (' + names.map(() => "?").join(",") + ')'
+                    return sqlite.prepare(sql).bind(...args)
+                  })
+                  await sqlite.batch(inserts)
+                }
+                async function writes() {
+                  if (sqlite) return sqlite.prepare("SELECT total_changes() AS changes").first("changes")
+                  await sql.exec("SELECT pg_stat_force_next_flush()")
+                  const stats = await sql.query("SELECT coalesce(sum(n_tup_ins+n_tup_upd+n_tup_del),0) AS writes FROM pg_stat_user_tables")
+                  return Number(stats.rows[0].writes)
+                }
+                async function storedRows() {
+                  const tables = await sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").raw()
+                  const hashes = []
+                  for (const [name] of tables) {
+                    if (/^(?:sqlite_|_cf_|d1_migrations$|_slop_migrations$)/i.test(name)) continue
+                    const table = '"' + name.replaceAll('"', '""') + '"'
+                    const select = sqlite.prepare("SELECT * FROM " + table + " LIMIT 32 OFFSET ?")
+                    for (let offset = 0; ; offset += 32) {
+                      const batch = await select.bind(offset).raw()
+                      for (const row of batch) hashes.push(createHash("sha256").update(JSON.stringify([name, row])).digest("hex"))
+                      if (batch.length < 32) break
+                    }
+                  }
+                  return createHash("sha256").update(hashes.sort().join("")).digest("hex")
+                }
+                const baseline = sqlite && !readOnly ? await storedRows() : undefined
+                const initial = await writes()
+                async function storageChanged() {
+                  if (await writes() > initial) return true
+                  if (baseline !== undefined && await storedRows() !== baseline) return true
+                  for (const name of buckets) {
+                    const bucket = await runtime.getR2Bucket(name, "app")
+                    if ((await bucket.list({ limit: 1 })).objects.length) return true
+                  }
+                  return false
+                }
+                function concreteSegment(part) {
+                  try {
+                    const value = decodeURIComponent(part)
+                    return !!value.trim() && !/[/\\]/.test(value) && !/^(?::[A-Za-z]\w*|\$?\{[^{}]*\})$/.test(value)
+                  } catch {
+                    return false
+                  }
+                }
+                const planned = checks.map(({ path, method, status }, index) => ({
+                  id: index + 1, path, segments: path.split("/"), parameters: path.split(":").length - 1, method, status,
+                }))
+                const missing = new Map(planned.map(check => [check.id, check]))
+                let firstEligible = planned.length + 1
+                const actions = planned.filter(check => check.status < 300 && (readOnly ? check.method === "GET" : check.method !== "GET"))
+                const reads = planned.filter(check => check.status < 300 && check.method === "GET")
+                const previewReads = planned.filter(({ method, path, status }) => method === "GET" && !path.includes(":") &&
+                  (status === 401 || status === 403 || (!sessionCookie && status >= 200 && status < 300)))
+                if (project.shared && (readOnly || !actions.length || !reads.length)) fail("serverJourney", "Expected a shared read and write", { check: "sharing" })
+                const plannedApi = checks.length > 0 && typeof project.requirements === "string" && project.requirements.length > 0
+                const canDownload = plannedApi && mode === "api" && !!sessionCookie && buckets.length > 0 && reads.some(check => check.status === 200)
+                const attachments = new Set(), downloads = []
+                let observedDownloads = 0
+                const limit = 8 * 1024 * 1024
+                const digestKey = (visitor, digest) => visitor + ":" + digest.digest("hex")
+                const attachment = response => response.status === 200 && response.headers.get("content-disposition") === "attachment" &&
+                  response.headers.get("content-type") === "application/octet-stream"
+                async function downloaded(visitKey, download) {
+                  const digest = createHash("sha256")
+                  let size = 0
+                  for await (const data of await download.createReadStream()) {
+                    size += data.length
+                    if (size > limit) return false
+                    digest.update(data)
+                  }
+                  return !!size && attachments.has(digestKey(visitKey, digest))
+                }
+                const visitors = new Set(), writers = new Set()
+                let requests = 0, successful = 0, mutated = false, writeStarted = false, verified = false, readBack = false, sharedRead = false
+                const allowed = new Set(["accept","accept-language","range","content-type","if-match","if-none-match","idempotency-key","x-app-token","x-slop-expected-github-id"])
+                const visible = ["content-type","content-encoding","content-range","accept-ranges","etag","retry-after"]
+                function issued(headers) {
+                  const session = headers.getSetCookie().filter(row => row.startsWith(sessionCookie + "="))
+                  if (session.length !== 1 || /;\s*domain\s*=/i.test(session[0])) return
+                  const pair = session[0].split(";")[0]
+                  const value = pair.slice(sessionCookie.length + 1)
+                  if (value && !/^[a-zA-Z0-9!#$%&'*+.^_\x60|~:/=-]{1,3800}$/.test(value)) return
+                  const until = Date.parse(/;\s*expires=([^;]+)/i.exec(session[0])?.[1] ?? "")
+                  return { pair, value, expired: !value || /;\s*max-age=(?:0|-\d+)(?:;|$)/i.test(session[0]) || until <= Date.now() }
+                }
+                async function send(url, method, headers, body, browserCall) {
+                  const backend = url.pathname === "/api" || url.pathname.startsWith("/api/")
+                  if (mode === "api" && !backend) return staticFile(new Request(url, { method: ["GET","HEAD"].includes(method) ? method : "POST", headers }))
+                  if (headers.get("sec-fetch-mode") === "navigate") headers.set("x-slop-navigate", "1")
+                  const observe = !browserCall || backend
+                  if ((observe && ++requests > (checks.length > 128 ? 4096 : 1000)) || !["GET","HEAD","POST","PUT","DELETE","PATCH"].includes(method)) fail("serverJourney", "Invalid API request")
+                  const request = requests
+                  if (method !== "HEAD" && method !== "GET") writeStarted = true
+                  const afterWrite = mutated
+                  const afterBrowserWrite = browserCall && !readOnly && interacted
+                  const otherWriter = afterBrowserWrite && (writers.size > 1 || !writers.has(browserCall))
+                  const candidates = backend && method === "GET" && !writeStarted && !rows.length && !url.search &&
+                    [...headers.keys()].every(name => name === "accept" && headers.get(name) === "application/json")
+                    ? previewReads.filter(check => check.path === url.pathname) : []
+                  if (candidates.length && !headers.has("accept")) headers.set("accept", "application/json")
+                  const upstream = readOnly && method !== "GET" && method !== "HEAD" ? new Response(null, { status: 405 }) :
+                    await runtime.dispatchFetch(url.href, { method, headers, body, redirect: "manual" })
+                  let response = upstream.body ? new Response(upstream.body.pipeThrough(new TransformStream()), upstream) : upstream
+                  const status = response.status >= 300 && response.status < 400 ? 502 : response.status
+                  if (observe) {
+                    const database = status === 500 ? response.headers.get(storageHeader) : null
+                    probe = { request, method, status, ...(database && { database }) }
+                    recent = []
+                    const api = !/^\s*text\/html\b/i.test(response.headers.get("content-type") ?? "")
+                    if (api && response.status === status && !(readOnly && method !== "GET")) {
+                      const parts = url.pathname.split("/")
+                      const matching = planned.filter(check => method === check.method && parts.length === check.segments.length &&
+                        check.segments.every((part, i) => part.startsWith(":") ? concreteSegment(parts[i]) : part === parts[i]))
+                      const fewest = Math.min(...matching.map(check => check.parameters))
+                      const best = matching.filter(check => check.parameters === fewest)
+                      const routes = best.every(check => check.path === best[0].path) ? best : []
+                      recent = routes
+                      const matches = check => status === check.status && routes.includes(check)
+                      if (firstEligible > 1 && !writeStarted && candidates.length &&
+                          !response.headers.has("set-cookie") && !/^\s*text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")) {
+                        const eligible = candidates.find(matches)
+                        if (eligible && await storageChanged()) writeStarted = true
+                        if (!writeStarted && eligible && eligible.id < firstEligible) {
+                          firstEligible = eligible.id
+                          server.previewRead = { path: url.pathname, status }
+                        }
+                      }
+                      for (const [id, check] of missing) {
+                        if (!matches(check)) continue
+                        missing.delete(id)
+                        break
+                      }
+                      if (response.ok && method !== "HEAD") {
+                        successful++
+                        if (afterWrite && method === "GET") verified = true
+                        if (afterBrowserWrite && reads.some(matches)) {
+                          readBack = true
+                          if (otherWriter) sharedRead = true
+                        }
+                      if (canDownload && browserCall && method === "GET" && headers.has("cookie") && reads.some(matches) && attachment(response) && response.body) {
+                        let size = 0
+                        const digest = createHash("sha256")
+                        response = new Response(response.body.pipeThrough(new TransformStream({
+                          transform(data, out) {
+                            size += data.byteLength
+                            if (size <= limit) digest.update(data)
+                            out.enqueue(data)
+                          },
+                          flush() {
+                            if (size && size <= limit) attachments.add(digestKey(browserCall, digest))
+                          }
+                        })), response)
+                      }
+                        if (method !== "GET") mutated = true
+                        if (browserCall && (readOnly || method !== "GET") && (!actions.length || actions.some(matches))) {
+                          interacted = true
+                          if (!readOnly) writers.add(browserCall)
+                        }
+                      }
+                    }
+                    if (status >= 500) failed ??= probe
+                  } else if (status >= 500) browserIssue ??= "serverBrowser"
+                  if (status !== response.status) return new Response(null, { status })
+                  return response
+                }
+                function actor(ownDomain) {
+                  let cookie
+                  return async (path, init) => {
+                    const url = new URL(path, origin)
+                    const headers = new Headers(init?.headers)
+                    if (url.origin !== origin || url.username || url.password ||
+                        [...headers.keys()].some(name => !allowed.has(name)) ||
+                        (mode === "api" && url.pathname !== "/api" && !url.pathname.startsWith("/api/"))) {
+                      fail("serverJourney", "The check must use the hosted application API")
+                    }
+                    const method = (init?.method ?? "GET").toUpperCase()
+                    if (ownDomain) {
+                      if (!sessionCookie) fail("serverJourney", "Declare an application session cookie")
+                      if (cookie) headers.set("cookie", cookie)
+                      if (method !== "GET" && method !== "HEAD") headers.set("origin", url.origin)
+                    }
+                    const response = await send(url, method, headers, init?.body, false)
+                    if (ownDomain) {
+                      const session = issued(response.headers)
+                      if (session) cookie = session.expired ? undefined : session.pair
+                    }
+                    const output = new Headers()
+                    for (const name of visible) if (response.headers.has(name)) output.set(name, response.headers.get(name))
+                    return new Response(response.body, { status: response.status, headers: output })
+                  }
+                }
+                const request = Object.assign(actor(false), { session: () => actor(true) })
+                const audience = "__Host-app-" + crypto.randomUUID()
+                let browserIssue, interacted = false
+                const bridge = async (req, res) => {
+                  const method = req.method
+                  const url = new URL(req.url, origin)
+                  const cookies = (req.headers.cookie ?? "").split(";").map(pair => pair.trim())
+                  const visitKey = cookies.find(pair => visitors.has(pair))
+                  const safe = method === "GET" || method === "HEAD"
+                  if (url.origin !== origin || req.headers.host !== url.host || !visitKey ||
+                      (req.headers.origin && req.headers.origin !== origin) ||
+                      (!safe && (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin"))) {
+                    return res.writeHead(403).end()
+                  }
+                  const headers = new Headers()
+                  for (const name of allowed) if (req.headers[name]) headers.set(name, req.headers[name])
+                  if (req.headers["sec-fetch-mode"] === "navigate") headers.set("sec-fetch-mode", "navigate")
+                  const cookie = cookies.filter(pair => pair.startsWith(audience + "="))
+                  if (sessionCookie && cookie.length === 1) headers.set("cookie", sessionCookie + cookie[0].slice(audience.length))
+                  if (sessionCookie && req.headers.origin === origin) headers.set("origin", origin)
+                  const response = await send(url, method, headers, safe ? undefined : await buffer(req), visitKey)
+                  res.setHeader("Cache-Control", "no-store")
+                  res.setHeader("Referrer-Policy", "no-referrer")
+                  res.setHeader("X-Content-Type-Options", "nosniff")
+                  res.setHeader("Content-Security-Policy", [
+                    "sandbox allow-scripts allow-forms allow-same-origin" + (canDownload ? " allow-downloads" : ""), "default-src 'none'", "worker-src 'none'",
+                    "frame-ancestors https://slop.tech", "form-action 'none'", "base-uri 'none'",
+                    "script-src " + origin + " 'unsafe-inline'", "style-src " + origin + " 'unsafe-inline'",
+                    "connect-src " + origin, "img-src " + origin + " data: blob:", "font-src " + origin + " data:", "media-src " + origin + " blob:"
+                  ].join("; "))
+                  for (const name of visible) if (response.headers.has(name)) res.setHeader(name, response.headers.get(name))
+                  if (canDownload && method === "GET" && attachment(response)) res.setHeader("Content-Disposition", "attachment")
+                  if (sessionCookie) {
+                    const session = issued(response.headers)
+                    if (session) res.setHeader("Set-Cookie", audience + "=" + (session.expired ? "; Max-Age=0" : session.value) + "; HttpOnly; Secure; Path=/; SameSite=Lax")
+                  }
+                  res.writeHead(response.status)
+                  res.flushHeaders()
+                  if (!response.body) return res.end()
+                  const stream = Readable.fromWeb(response.body)
+                  res.once("close", () => stream.destroy())
+                  stream.on("error", () => res.destroy()).pipe(res)
+                }
+                const { createServer } = await import("node:https")
+                const { X509Certificate } = await import("node:crypto")
+                const { execFileSync } = await import("node:child_process")
+                const { tmpdir } = await import("node:os")
+                const { buffer } = await import("node:stream/consumers")
+                const { Readable } = await import("node:stream")
+                const dir = fs.mkdtempSync(resolve(tmpdir(), "slop-https-"))
+                try {
+                  const { chromium } = require("playwright")
+                  const keyfile = dir + "/key.pem"
+                  const cert = execFileSync("openssl", ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-x509", "-days", "1", "-subj", "/CN=" + new URL(origin).host, "-keyout", keyfile], { stdio: ["ignore", "pipe", "pipe"] })
+                  const key = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" })
+                  listener = createServer({ key: fs.readFileSync(keyfile), cert }, (req, res) => {
+                    void bridge(req, res).catch(() => { browserIssue ??= "serverBrowser"; res.destroy() })
+                  })
+                  await new Promise((ready, reject) => listener.once("error", reject).listen(0, "127.0.0.1", ready))
+                  browser = await chromium.launch({ args: [
+                    "--no-proxy-server", "--host-resolver-rules=MAP * 127.0.0.1:" + listener.address().port,
+                    "--ignore-certificate-errors-spki-list=" + createHash("sha256").update(key).digest("base64")
+                  ] })
+                } catch {
+                  fail("serverBrowserSetup", "Chromium could not start")
+                } finally {
+                  fs.rmSync(dir, { recursive: true, force: true })
+                }
+                const open = async () => {
+                  const context = await browser.newContext({ serviceWorkers: "block" })
+                  context.setDefaultTimeout(20000)
+                  const visitKey = "__Host-slop-preview=" + crypto.randomUUID()
+                  visitors.add(visitKey)
+                  await context.addCookies([{ name: "__Host-slop-preview", value: visitKey.split("=")[1], url: origin + "/", httpOnly: true, secure: true, sameSite: "Strict" }])
+                  await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+                  const page = await context.newPage()
+                  page.on("pageerror", () => { browserIssue ??= "serverClient" })
+                  context.on("download", download => {
+                    observedDownloads++
+                    if (canDownload && observedDownloads <= 16) downloads.push(downloaded(visitKey, download).catch(() => false))
+                  })
+                  page.on("response", response => {
+                    if (response.status() >= 400 && response.request().resourceType() === "script") browserIssue ??= "serverClient"
+                  })
+                  page.on("requestfailed", request => {
+                    if (request.resourceType() === "script" && request.failure()?.errorText !== "net::ERR_ABORTED") browserIssue ??= "serverClient"
+                  })
+                  try {
+                    const home = await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 45000 })
+                    if (!home?.ok() || !/^text\/html\b/i.test(home.headers()["content-type"] ?? "")) fail("serverBrowser", "Could not open the app")
+                    await page.waitForFunction(() => document.body?.innerText.trim() ||
+                      document.querySelector('canvas,svg,img,input,button,[contenteditable="true"]')?.getClientRects().length)
+                  } catch {
+                    fail(browserIssue ?? "serverBrowser", "Could not render the application page")
+                  }
+                  return page
+                }
+                const page = await open()
+                try {
+                  const deadline = AbortSignal.timeout(3 * 60_000)
+                  const expired = new Promise((_, reject) => deadline.addEventListener("abort", () => reject(deadline.reason), { once: true }))
+                  await Promise.race([journey.default(request, { page, open }), expired])
+                  const verifiedDownloads = await Promise.race([Promise.all(downloads), expired])
+                  await browser.close()
+                  browser = undefined
+                  if (observedDownloads !== verifiedDownloads.length || !verifiedDownloads.every(Boolean)) {
+                    fail("serverJourney", "Every download must match a complete attachment for that visitor")
+                  }
+                } catch (error) {
+                  const finding = journeyFinding(error)
+                  if (finding?.check === "assertion" && missing.size < planned.length) {
+                    const unseen = [...missing.keys()].filter(id => id !== finding.expectation)
+                    if (unseen.length) finding.unseen = unseen
+                  }
+                  if (failed) fail("serverJourney", "An API request failed", !failed.database && finding?.last === failed && error.actual === failed.status ? finding : failed)
+                  if (error?.issue === "serverJourney") throw error
+                  if (browserIssue) fail(browserIssue, "Browser check failed")
+                  if (error?.name === "TimeoutError" && !finding) fail("serverInteraction", "Browser check failed")
+                  fail("serverJourney", "Server check failed", finding ?? (probe?.status >= 400 ? probe : undefined))
+                }
+                if (failed) fail("serverJourney", "An API request failed", failed)
+                if (browserIssue) fail(browserIssue, "Could not run the application page")
+                for (const [expectation, { method, status }] of missing) {
+                  const alsoMissing = [...missing.keys()].slice(1)
+                  fail("serverJourney", "Missing API result from the plan", { expectation, method, status, ...(alsoMissing.length ? { alsoMissing } : {}) })
+                }
+                if (successful < 2 || (!readOnly && !verified)) fail("serverJourney", "Check an action and verify the result with a new request", probe?.status >= 400 ? probe : undefined)
+                if (needsServer && !interacted) fail("serverInteraction", "Exercise the main API action through the browser")
+                if (!readOnly && actions.length && reads.length && !readBack) {
+                  fail("serverJourney", "Read saved changes in the browser", { check: "readback" })
+                }
+                if (project.shared && !sharedRead) fail("serverJourney", "Verify in a second browser", { check: "sharing" })
+                if (!readOnly && !(await storageChanged())) {
+                  fail("serverPersistence", "The journey did not persist its changes")
+                }
+                for (const cron of schedules) {
+                  const job = await runtime.dispatchFetch(origin + "/", { method: "POST", headers: { "x-slop-cron": cron } })
+                  if (job.status !== 204) fail("serverSchedule", "The scheduled handler failed")
+                }
+                if (plannedApi) {
+                  const outcomes = checks.flatMap(({ story, method, path, status }) => [story, method, path, String(status)])
+                  server.checkedApi = createHash("sha256").update(JSON.stringify([sha, project.requirements, ...outcomes])).digest("hex")
+                  if (observedDownloads) server.downloads = true
+                }
+              } catch (error) {
+                if (["serverMigration", "serverSchedule", "serverJourney", "serverPersistence",
+                    "serverBrowserSetup", "serverBrowser", "serverClient", "serverInteraction"].includes(error?.issue)) throw error
+                fail("serverJourney", "Server check failed", probe)
+              } finally {
+                await browser?.close()
+                listener?.closeAllConnections()
+                listener?.close()
+                await runtime?.dispose()
+                await socket?.stop()
+                await sql?.close()
+              }
+            }
+            if (!entry) walk("")
+            if (!files.some(file => file.path === "/index.html")) throw new Error("Missing index.html")
+            const index = Buffer.from(JSON.stringify({ sha, files, server }))
+            const length = Buffer.alloc(4)
+            length.writeUInt32BE(index.length)
+            if (code) contents.push(code)
+            return [length, index, ...contents]
+          }
+          SLOP_CHECK
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success() || failure()
+        with:
+          name: slop-checks-${{ needs.adapt.outputs.request }}
+          path: ${{ runner.temp }}/result.bin
+          compression-level: 0
+          if-no-files-found: error
+  scope:
+    needs: adapt
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.size.outputs.groups }}
+      start: ${{ steps.size.outputs.start }}
+    steps:
+      - *patch
+      - *checkout
+      - id: size
+        env:
+          SLOP_SHA: ${{ needs.adapt.outputs.sha }}
+        run: |
+          set -eu
+          echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+          node <<'SLOP_SCOPE'
+          import { execFileSync } from "node:child_process"
+          const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 16777216 })
+          if (git("rev-parse", "HEAD").trim() !== process.env.SLOP_SHA) throw Error("Wrong revision")
+          const files = git("ls-tree", "-r", "--name-only", "-z", "HEAD", "--", "spec").split("\0")
+          const count = files.filter(path => path.endsWith(".md")).length
+          const vendored = count >= 160 && git("ls-tree", "HEAD", "--", "vibestack/VERSION").startsWith("100644") &&
+            git("show", "HEAD:vibestack/VERSION").trim() === "0.3.8"
+          const { appendFileSync } = await import("node:fs")
+          appendFileSync(process.env.GITHUB_OUTPUT, "groups=" + (vendored ? 8 : 0) + "\n")
+          SLOP_SCOPE
+  simulate:
+    needs: [adapt, scope]
+    if: needs.scope.outputs.groups == '8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - *patch
+      - *checkout
+      - *pnpm
+      - *node
+      - name: Precompute simulations
+        id: group
+        env:
+          SLOP_REQUEST: ${{ needs.adapt.outputs.request }}
+          SLOP_SHA: ${{ needs.adapt.outputs.sha }}
+          SLOP_BRANCH: ${{ needs.adapt.outputs.branch }}
+          SLOP_PART: ${{ matrix.part }}
+        run: *verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.group.outputs.ready == 'yes'
+        with:
+          name: simulations-${{ github.run_attempt }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/prepared
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  preview:
+    needs: [adapt, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - *builder
+      - *tools
+      - *runtime
+      - *dependencies
+      - *generate
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: slop-checks-${{ needs.adapt.outputs.request }}
+          path: ${{ runner.temp }}/checked
+      - name: Verify the result and open its private preview
+        working-directory: apps/control
+        env:
+          SHA: ${{ needs.adapt.outputs.sha }}
+          BRANCH: ${{ needs.adapt.outputs.branch }}
+          REQUEST: ${{ needs.adapt.outputs.request }}
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/home"
+          sed 's/^function summary(checked:/export function summary(checked:/' test/application.vibe >test/application-receipt.vibe
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/home" CI=true TMPDIR="$RUNNER_TEMP" node --import vibelang/register --input-type=module - "$RUNNER_TEMP" "$SHA" "$BRANCH" "$REQUEST" <<'PREVIEW'
+          import { readFileSync, writeFileSync } from "node:fs"
+          import { createHash } from "node:crypto"
+          import assert from "node:assert/strict"
+          import { Effect } from "effect"
+          import { summary, verifyApplicationPreview } from "./test/application-receipt.vibe"
+          import { readCheckArtifact } from "./src/revision.platform.ts"
+          import { checksWorkflow } from "@vc/checks"
+          const [temp,sha,branch,request] = process.argv.slice(2)
+          const scenario=JSON.parse(readFileSync("../../packages/cli/fixtures/app-check/cash.json","utf8"))
+          const checked=await readCheckArtifact(readFileSync(temp+"/checked/result.bin"),{request,sha,branch,conclusion:"success"})
+          const details=summary(checked)
+          assert.equal(details.kind,"passed")
+          assert.equal(details.database,"SLOP_DB")
+          assert(details.assets>0)
+          const preview=await Effect.runPromise(Effect.scoped(Effect.timeout(verifyApplicationPreview(checked,sha,branch,"cash"),"3 minutes")))
+          assert.equal(preview.sha,sha)
+          assert.equal(preview.private,true)
+          assert.equal(preview.providers,"simulated")
+          assert.equal(preview.api,"directory")
+          const apiChecks=scenario.plan.apiChecks
+          const data={source:scenario.source,original:"f80d9ce13d4f2b39abad5acae4a7b22d4cd576ab",sha,tree:scenario.tree,
+            workflow:createHash("sha256").update(checksWorkflow).digest("hex"),scenario:"cash",model:"scripted",
+            expectations:apiChecks.length,apiChecks,scope:"isolated",...details,preview}
+          assert.equal(apiChecks.length,15)
+          console.log(JSON.stringify({ok:true,data},null,2))
+          writeFileSync(temp+"/receipt.json",JSON.stringify({ok:true,data},null,2)+"\n")
+          PREVIEW
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-cash
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+          retention-days: 14
