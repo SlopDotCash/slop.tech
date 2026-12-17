@@ -1,4 +1,4 @@
-import { isExpired, lruOrder, ttlMsFor, VALID_CACHE_KINDS } from "./types.ts";
+import { isExpired, lruOrder, PART_BYTES, ttlMsFor, VALID_CACHE_KINDS } from "./types.ts";
 import type {
   ArtifactEventRecord,
   BlobHead,
@@ -11,6 +11,7 @@ import type {
   MetadataStore,
   MeteringRecord,
   R2BucketLike,
+  R2ObjectLike,
   UsageGroup,
 } from "./types.ts";
 
@@ -48,9 +49,10 @@ export function createMemoryBlobStore(): BlobStore & { readonly rawMap: Map<stri
 
 export function r2BucketToBlobStore(bucket: R2BucketLike): BlobStore {
   return {
-    async get(key: string): Promise<BlobObject | null> {
+    createMultipartUpload: (key) => bucket.createMultipartUpload(key),
+    async get(key: string): Promise<BlobObject | R2ObjectLike | null> {
       const obj = await bucket.get(key);
-      if (obj === null) return null;
+      if (obj === null || obj.size > PART_BYTES) return obj;
       const bytes = new Uint8Array(await obj.arrayBuffer());
       return { body: bytes, ...(obj.customMetadata !== undefined ? { customMetadata: obj.customMetadata } : {}) };
     },
@@ -123,10 +125,12 @@ function localIndex(store: MetadataStore): MetadataIndex {
       const removed: CacheEntryRecord[] = [];
       if (record.orgId !== null) {
         const entries = await store.listNamespace(record.namespace);
+        const admittedAtMs = record.admittedAtMs ?? record.createdAtMs;
         let used = record.sizeBytes;
         for (const entry of [...entries].sort(lruOrder).reverse()) {
-          if (!isExpired(entry, record.createdAtMs)) used += entry.sizeBytes;
-          if (isExpired(entry, record.createdAtMs) || used > quotaBytes) removed.push(entry);
+          const expired = isExpired(entry, admittedAtMs);
+          if (!expired) used += entry.sizeBytes;
+          if (expired || used > quotaBytes) removed.push(entry);
         }
         removed.reverse();
         for (const entry of removed) await drop(entry);
@@ -136,7 +140,7 @@ function localIndex(store: MetadataStore): MetadataIndex {
     }),
     touch: (record, access) => change(record.namespace, async () => {
       const current = await store.get(record.namespace, record.key);
-      if (current?.r2Key !== record.r2Key) return null;
+      if (current?.r2Key !== record.r2Key || isExpired(current, access.at)) return null;
       const touched = {
         ...current,
         lastAccessedAtMs: Math.max(current.lastAccessedAtMs, access.at),
@@ -375,7 +379,7 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
         .bind(record.namespace, record.key, JSON.stringify(record));
       if (record.orgId === null) return (await insert.first()) === null ? null : [];
       const evict = db.prepare(admissionEvictions).bind(
-        record.namespace, record.key, record.r2Key, record.createdAtMs, quotaBytes - record.sizeBytes,
+        record.namespace, record.key, record.r2Key, record.admittedAtMs ?? record.createdAtMs, quotaBytes - record.sizeBytes,
       );
       const [added, removed] = await db.batch<{ data: string }>([insert, evict]);
       if (added.results.length === 0) return null;
@@ -389,8 +393,9 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
           '$.hits', json_extract(data,'$.hits') + ?,
           '$.lent', json_extract(data,'$.lent') + ?,
           '$.relied', json_extract(data,'$.relied') + ?)
-        WHERE namespace = ? AND key = ? AND json_extract(data,'$.r2Key') = ? RETURNING data`)
-        .bind(access.at, Number(!access.isLent), Number(access.isLent), Number(access.isRelied), record.namespace, record.key, record.r2Key)
+        WHERE namespace = ? AND key = ? AND json_extract(data,'$.r2Key') = ?
+          AND json_extract(data,'$.lastAccessedAtMs') + ${retentionMs} > ? RETURNING data`)
+        .bind(access.at, Number(!access.isLent), Number(access.isLent), Number(access.isRelied), record.namespace, record.key, record.r2Key, access.at)
         .first<{ data: string }>();
       return row === null ? null : JSON.parse(row.data) as CacheEntryRecord;
     },

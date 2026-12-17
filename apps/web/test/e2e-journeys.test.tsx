@@ -431,7 +431,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
 
   for (const { id, name } of options.billingOrgs ?? []) scenes[`org:${id}/identity/mara`] = { name, role: "Billing", ...active }
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
-  const devices = new Map<string, { activeDeviceSessionId?: string; lastRecordingUrl?: string; lastDeviceSeconds?: number }>([
+  const devices = new Map<string, { activeDeviceSessionId?: string; lastRecordingUrl?: string; lastDeviceSeconds?: number; recordingForLatest?: boolean }>([
     ["ios", { activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }],
     ["macos", { activeDeviceSessionId: "mac-1" }],
   ])
@@ -2897,6 +2897,8 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await page.shows("Reused from your organization")
   await page.shows("Demo account missing (Guideline 2.1)")
   await page.shows("Idle 8m of 10m")
+  await page.shows("Watch saved recording")
+  assert.notInclude(page.text(), "Watch latest recording")
   assert.isNotNull(document.querySelector('a[href="https://devices.slop.example/preview/ios"]'))
   assert.isNotNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
   const project = { org: "tidewater", project: "harbor" }
@@ -2913,6 +2915,19 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await page.shows("83 seconds")
   assert.isNull(document.querySelector('a[href^="javascript:"]'))
   assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
+  await page.shows("No recording confirmed for this session.")
+  page.srv.devices.set("ios", { lastDeviceSeconds: 83, lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" })
+  await clickButton("Check for recording")
+  await page.shows("Watch saved recording")
+  await page.shows("No recording confirmed for this session.")
+  assert.notInclude(page.text(), "Watch latest recording")
+  const recording = "https://r2.slop.example/rec-2.mp4"
+  page.srv.devices.set("ios", { lastDeviceSeconds: 83, lastRecordingUrl: recording, recordingForLatest: true })
+  await clickButton("Check for recording")
+  await page.shows("Watch latest recording")
+  assert.isNotNull(document.querySelector('a[href="' + recording + '"]'))
+  assert.notInclude(page.text(), "Watch saved recording")
+  assert.notInclude(page.text(), "No recording confirmed for this session.")
 
   await clickButton("Android")
   await page.shows("Submit to Google Play")

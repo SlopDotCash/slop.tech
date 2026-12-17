@@ -55,6 +55,16 @@ pure def alwaysCachedIsIntact(e: Entry): bool = e.phase == Cached implies intact
 ### What is cached is restored, not produced again
 
 A second write of a cached entry is refused: its content is already there.
+A Turborepo retry with identical content may report an existing entry
+only after hashing the upload, checking the stored object's size and
+confirming that the same entry still exists and has not expired. The
+retry does not count as a restore. If another writer replaced it or it
+expired while the upload was in progress, the caller must retry.
+Check project ownership and trusted-writer restrictions before probing
+storage. For a retry with the same digest, compare the stored size with
+the recorded size even if the retry's length differs from that record.
+A mismatch between storage and metadata retires the damaged version
+and reports an integrity error so the next upload can rebuild it.
 
 ```quint
 pure def stepCachedIsNotWrittenAgain(before: Entry, after: Entry): bool =
@@ -74,6 +84,27 @@ unavailable gateway or a missing key before it attempts a transfer.
 A missing blob or a size or digest mismatch
 retires only the damaged version, so the next writer can rebuild it
 without disturbing a concurrent replacement.
+
+The gateway checks the stored size on both a probe and a restore. It
+hashes large uploads in parts and admits the entry only after validating
+all the bytes. An interrupted upload, wrong length, bad digest or excess
+over quota must leave the previous entry and its neighbors alone. For a
+large restore, verify the full digest before streaming the same immutable
+object version. A storage adapter without streaming support returns 413
+for a transfer beyond its buffer on PUT, GET and HEAD. That response is
+neither a miss nor damage and must not refresh or remove a valid entry.
+The organization quota limits new writes. Lowering it does not block a
+probe or restore of an entry that is still cached.
+
+A restore counts when byte verification finishes. Check the same object
+and its current lifetime together with the counter update. A concurrent
+restore can extend that lifetime. If the entry expires during verification,
+return a miss without refreshing it or counting a hit, loan or trusted use.
+If it was replaced, leave its successor alone and report a changed entry.
+
+When an upload is known to have failed before admission, try to delete
+its temporary object even when the cleanup queue is unavailable. If
+admission may have succeeded, establish which object is current first.
 
 ```quint
 pure def stepOnlyCachedIsRestored(before: Entry, after: Entry): bool =
@@ -279,9 +310,13 @@ pure val fair_expire = "weak"
 
 Only the organization's own entries count. The bounded model represents capacity
 in whole GB. The gateway uses admitted bytes (one GB is 2^30 bytes), including
-fractions of a GB. Making room evicts nothing while the incoming entry fits,
-and otherwise removes the shortest prefix of least recently used entries
-that brings the organization back within its quota.
+fractions of a GB. After the upload is verified and stored, the gateway
+uses the admission time to start its unused lifetime and to check which
+other entries still count. Entries that expired during the upload take
+no space in the quota and do not appear in the eviction report. Making
+room evicts nothing while the incoming entry fits, and otherwise removes
+the shortest prefix of least recently used entries that brings the
+organization back within its quota.
 
 ```quint
 pure val quotaGb = 20

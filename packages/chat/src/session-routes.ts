@@ -82,9 +82,9 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
     const outcomes = details?.statuses
     const removal = name.startsWith("DELETE ") && name.includes(":") && outcomes?.has(403)
       ? name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1)) : undefined
-    const owned = newRemoval(membership, name, removal, outcomes)
+    const owned = details?.automatic ? newRemoval(membership, name, removal, outcomes) : undefined
     return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned,
-      automatic: !!owned && details?.automatic, whole: details?.whole, limits: details?.limits,
+      automatic: !!owned, whole: details?.whole, limits: details?.limits,
       metric: details?.metric, labels: details?.labels, roles: details?.roles, step: details?.step, credit: details?.credit }
   })
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
