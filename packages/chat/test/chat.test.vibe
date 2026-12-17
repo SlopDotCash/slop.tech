@@ -2219,15 +2219,16 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       { title: "Browse jobs", requirements: "Anyone can see the latest jobs.", operations: [{ ...actions[0].operations[0], path: "/api/jobs" }] },
       { title: "Post", requirements: "Jobs have a title and 1 to 50 points, whole numbers only.",
         operations: [{ ...actions[1].operations[0], path: "/api/jobs" }] },
-      advance("Claim", "take", "claim"), advance("Submit a note", "submit", "assigned", true), advance("Accept", "approve", "author"),
+      advance("Claim", "take", "claim"), advance("Submit a note", "submit", "assigned"), advance("Accept", "approve", "author"),
     ]
-    const ranking = { title: "Leaderboard", requirements: "Sum accepted points per contributor.",
+    const ranking = { title: "Leaderboard", requirements: "Sum accepted points per contributor. Public GET with completedByAssignee=true.",
       operations: [{ ...actions[0].operations[0], path: "/api/scores", completedByAssignee: true }] }
     try scriptReplies(garden.endpoints.llm, planPlants(queue), planPlants([...queue, ranking]))
     try done(try garden.transport.tool("chat_startThread", { ...earned, prompt: contribution, mode: "Plan" }, ids.make("IdemKey")), "plan contributor credit")
     try garden.cells.deliverAll()
     const rankedWork = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", earned, ids.make("IdemKey")), "read corrected contribution steps")
     const rankedPlan = rankedWork.buildState.requirements
+    try check(!!rankedPlan && !rankedPlan.includes("completedByAssignee") && rankedPlan.includes("nonempty note"), "explain the role and its required submission")
     const rankedChecks = rankedWork.buildState.apiChecks ?? []
     const rankedRoutes = sessionRoutes(true, true, rankedChecks, undefined, rankedPlan)
     try same(rankedRoutes?.routes.filter(route => route.step).map(route => route.step), ["claim", "assigned", "author"])

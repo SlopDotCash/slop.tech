@@ -1100,7 +1100,11 @@ Only the winner can submit work. Only the author can approve it.
 Give every change a different action. A conflicting or repeated change
 must not advance the record. Include checks for a signed-out person,
 the wrong member, a missing item and a conflict. When a step takes a
-note, check invalid input too. Summarize completed contributions on
+note, check invalid input too. A clearly required submission note in
+the story needs a blank-note check even if the agent omitted the
+invalid-input marker. Do not infer a required note from an optional
+one. Show the behavior to the designer without planner option names.
+Summarize completed contributions on
 their own public read. A vote or public comment cannot serve as an
 approval or as work that only the assigned person can submit. Send a
 missing role, a missing independent calculation or a shared action back
@@ -1921,6 +1925,14 @@ pure def lawHonorTheVisitorRole(onlyRead: bool, publicRead: bool, restrictedWrit
   (memberReaders(onlyRead, publicRead, restrictedWrite, guestWrite) implies
     (not(guestWrite) and (onlyRead or (publicRead and restrictedWrite)))) and
   memberReaders(false, true, true, false) and not(memberReaders(true, true, true, true))
+
+pure def requiresStepInput(flag: bool, assignee: bool, note: bool, optional: bool): bool =
+  flag or (assignee and note and not(optional))
+
+pure def lawKeepTheRequiredSubmission(flag: bool, assignee: bool, note: bool, optional: bool): bool =
+  (requiresStepInput(flag, assignee, note, optional) iff (flag or (assignee and note and not(optional)))) and
+  requiresStepInput(false, true, true, false) and not(requiresStepInput(false, true, true, true)) and
+  not(requiresStepInput(false, false, true, false))
 
 pure def changeRefusal(role: str, status: int): bool =
   (role == "claim" or role == "assigned" or role == "author") and

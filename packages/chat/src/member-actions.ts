@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
 import { Schema } from "effect"
-import { changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
+import { requiresStepInput, changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
 import { serviceChecks } from "./planned-services.ts"
 
 const title = "Join, return and sign out"
@@ -45,11 +45,18 @@ export const memberGuide = "Use sharedChanges. The platform adds one story for j
 
 /** @throws {never} */
 export function memberStory({ title, requirements, operations }: { title: string; requirements: string; operations: typeof MemberOperations.Type }) {
-  const apiChecks = operations.flatMap(({ method, path, status, access, invalidInput, errors }) => {
+  const description = requirements.replace(/(?:^|\s)(?:public )?GET with completedByAssignee\s*(?:=|:|is)?\s*true\.?(?=\s|$)/gi, " ")
+    .replace(/(?:^|\s)use sharedChanges for data flow\.?(?=\s|$)/gi, " ").trim()
+  const note = /\b(?:submit|send|provide|include|enter|write|require|add)(?:s|ted|d|ting|ing)?\b[^.!?\n]{0,48}\bnotes?\b/i.test(description)
+  const optional = /\b(?:optional|optionally|without|no note|not required)\b/i.test(description)
+  const input = (operation: typeof operations[number]) =>
+    requiresStepInput(operation.invalidInput, operation.access === "assigned", note, optional)
+  const apiChecks = operations.flatMap(operation => {
+    const { method, path, status, access, errors } = operation
     const actor = access === "ownerWithEffects" ? "owner" : access
     const added = errors.map(item => item.status)
     const inferred = [400, 401, 403, 404, 409].filter(code => !added.includes(code) &&
-      (code === 400 ? invalidInput : accessRefusal(actor, code) || changeRefusal(actor, code)))
+      (code === 400 ? input(operation) : accessRefusal(actor, code) || changeRefusal(actor, code)))
     return [status, ...added, ...inferred].map(status => ({ method, path, status }))
   })
   const constraints = operations.flatMap(row => row.errors.map(error => error.when.trim()))
@@ -59,12 +66,12 @@ export function memberStory({ title, requirements, operations }: { title: string
   if (changes.length === 1) {
     const change = changes[0]
     const role = roles.find(value => value === change.access)
-    if (role) constraints.push(roleText[role], ...(change.invalidInput ? [noteText] : []), stepText)
+    if (role) constraints.push(roleText[role], ...(input(change) ? [noteText] : []), stepText)
   }
   if (operations.length === 1 && operations[0].method === "GET" && operations[0].access === "public" && operations[0].completedByAssignee) {
     constraints.push(creditText)
   }
-  return { title, requirements: [requirements, ...constraints].join(" "), apiChecks }
+  return { title, requirements: [description, ...constraints].join(" "), apiChecks }
 }
 
 type Outcomes = typeof ApiChecks.Type
@@ -176,9 +183,9 @@ export function memberAccessIssue(history: readonly { readonly role: string; rea
   const stages = /\b(?:claim|take|takes|claimed|taken)\b/i.test(intent) && /\bsubmit(?:s|ted|ting)?\b/i.test(intent) &&
     /\b(?:approve|approved|accept|accepted|approval)\b/i.test(intent) && /\b(?:original|opener|owner|author|creator|who (?:opened|created|posted))\b/i.test(intent)
   const ranking = /\b(?:leaderboard|rankings?|standings)\b/i.test(intent) && /\b(?:contributors?|assignees?|winners?|claimants?|earned)\b/i.test(intent)
-  const actions = [...(memberContracts(text, checks)?.values() ?? [])]
-  const steps = actions.flatMap(action => action.step ? [action.step] : [])
-  if (!contributionPlan(stages, new Set(steps).size, Math.min(3, steps.length), ranking, actions.some(action => action.credit))) {
+  const actions = [...(memberContracts(text, checks) ?? [])]
+  const steps = new Map(actions.flatMap(([name, action]) => action.step ? [[action.step, name] as const] : []))
+  if (!contributionPlan(stages, steps.size, new Set(steps.values()).size, ranking, actions.some(([, action]) => action.credit))) {
     return "Keep separate stories and changes for taking one item (access claim), submitting work (assigned), and accepting it (author). Use a different /:id/ action for each. " +
       (ranking ? "Add a separate public GET for the ranking with completedByAssignee true. " : "") + "Preserve all other actions and input rules."
   }
