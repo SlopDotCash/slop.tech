@@ -1743,6 +1743,11 @@ and previously approved wording alone. Explain who may act and what
 happens. Keep generated routing hints and model property names out of
 the prose. Preserve every operation and response in the linked checks.
 
+When one list shows every stage of a task, name it for the whole
+collection. Drop its initial status from a heading only when that
+would leave the exact collection name. Keep custom headings. Show
+the guest a single session notice, including what remains public.
+
 When members can reply to work on a public list, include the missing
 parent refusal as well as signed-out and empty input refusals. Associate
 the reply with its exact parent and the signed-in author. Show replies
@@ -2771,6 +2776,14 @@ pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool
   measureRecords(false, true, true, true) and not(measureRecords(false, true, false, true)) and
   measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
   not(measureRecords(false, true, true, false))
+
+pure def useWholeListTitle(changes: bool, initial: bool, collection: bool): bool =
+  changes and initial and collection
+
+pure def lawNameAllVisibleStages(changes: bool, initial: bool, collection: bool): bool =
+  (useWholeListTitle(changes, initial, collection) iff (changes and initial and collection)) and
+  useWholeListTitle(true, true, true) and not(useWholeListTitle(false, true, true)) and
+  not(useWholeListTitle(true, false, true)) and not(useWholeListTitle(true, true, false))
 
 pure def omitCopiedTextRange(first: bool, attached: bool, requested: bool, numeric: bool): bool =
   first and not(attached) and not(requested) and numeric

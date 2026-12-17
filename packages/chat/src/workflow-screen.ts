@@ -404,8 +404,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       </form>}
 ${live ? '      {paused && !error && !busy && <p role="status" className="mt-4 text-sm text-amber-800">Updates paused. Reconnecting…</p>}\n' : ""}      {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
-${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out ends access. Your name stays registered.</p>}
-` : ""}${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
+${modeled && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out ends access. Your name stays registered${linked ? " and visible on public posts" : ""}.</p>}
+` : ""}${linked && !personal && !modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
 ` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage.${linked ? " Your name stays on public posts." : ""} Your name alone can’t restore access.</p>}
       {member && !stale && <PersonalFile key={tag} actions={plan.file} tag={tag} switched={switched} busy={busy} block={setSavingFile} expired={() => {
         reset("Your session ended.")
