@@ -239,7 +239,7 @@ const j4Cite = `spec/prd/index.md, "Story: Edit the PRD and keep the specs in st
 const j5Cite = `spec/handoff/index.md, "Story: Start on my computer, continue in the browser"`
 const releaseActivityCite = `spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"`
 const j6Cite = `spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; ${releaseActivityCite}`
-const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"; spec/checks/index.md, "Story: Check every change"`
+const j7Cite = `spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"; spec/checks/index.md, "Story: Check every change"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
 const j10Cite = `spec/builds/index.md, "Story: Build for every screen"`
@@ -4220,6 +4220,44 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       try same((try readTask(picker.thread)).group, "Ready for review")
       try same(try checked(failedKey, false), { ...failure, seq: failure.seq + 1 })
       try same(try planCount(), priorPlans + 1)
+      try same(env.stack.cells.usageReadings(), charged)
+
+      const target = { org, project, goal: serial }
+      const developer = ids.make("PersonId")
+      const billing = ids.make("PersonId")
+      try env.seatMember(org, developer, "Developer")
+      try env.seatMember(org, billing, "Billing")
+      const visible = try env.apiTool("swarm_readGoal", `session:${developer}`, target)
+      try expectStatus(visible, 200, "j7 Developer may inspect the goal")
+      try same(visible.json.value, (try env.apiTool("swarm_readGoal", `session:${owner}`, target)).json.value)
+      try expectStatus(try env.watchCell(projRef, "swarm", `session:${developer}`, serial), 200, "j7 Developer may follow the goal")
+      const denied = try env.apiTool("swarm_readGoal", `session:${billing}`, target)
+      try expectStatus(denied, 403, "j7 Billing cannot inspect the goal")
+      try same(denied.json.why, { kind: "NotPermitted", needs: "Build" })
+      try expectStatus(try env.watchCell(projRef, "swarm", `session:${billing}`, serial), 403, "j7 Billing cannot follow the goal")
+
+      try env.apiPasskeyTool("projects_remove", owner, { org, project })
+      try env.stack.cells.settle()
+      try same((try env.readMachineState<{ readonly phase: string }>(projRef, "projects", project as unknown as InstanceKey))?.phase, "Deleted")
+      const retained = try env.readMachineState(projRef, "swarm", serialKey)
+      try check(retained !== undefined, "j7 deleting a project retains its goal until purge")
+      const deletedTask = { ...target, which: "Working", thread: grid.thread }
+      for (const [name, input] of [
+        ["swarm_dropTask", deletedTask],
+        ["swarm_mergeTask", { ...target, which: "Unchecked", thread: picker.thread, unblocks: 0 }],
+        ["swarm_setAutoMerge", { ...target, allowed: true }],
+        ["swarm_stopGoal", target],
+        ["swarm_retryTask", { ...target, thread: grid.thread }],
+        ["swarm_steerTask", { ...deletedTask, message: "Add week numbers." }],
+        ["swarm_rebase", { ...target, thread: picker.thread }],
+      ] as const) {
+        const refused = try env.apiTool(name, `session:${owner}`, input)
+        try expectStatus(refused, 409, `j7 reject ${name} on a deleted project`)
+        try same(refused.json.why, { kind: "NoLease" })
+      }
+      try env.stack.cells.settle()
+      try same(try env.readMachineState(projRef, "swarm", serialKey), retained)
+      try same(try serialWorkers(), reopened)
       try same(env.stack.cells.usageReadings(), charged)
       try env.stack.close()
     }

@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import { generateEd25519KeyPair, mintCacheToken, sha256Hex, verifyTrustedManifest } from "../src/crypto.ts";
+import { PART_BYTES } from "../src/types.ts";
 import { cacheGateway } from "./cache-gateway.ts";
 
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
@@ -175,4 +176,21 @@ test(`Never install twice: CacheGateway boots in local workerd with real R2, D1,
     return sha256Hex(new Uint8Array(await read.arrayBuffer()));
   });
   expect(proof).toBe(digest);
+  yield* Effect.promise(async () => {
+    const target = `${url}/v8/artifacts/multipart?teamId=org_alpha`;
+    const headers = { authorization: `Bearer ${alphaToken}` };
+    const body = new Uint8Array(PART_BYTES + 317).fill(23);
+    body.fill(61, PART_BYTES);
+    const sha256 = await sha256Hex(body);
+    const rejected = await fetch(target, { method: "PUT", headers: { ...headers, "x-content-sha256": "0".repeat(64) }, body });
+    expect(rejected.status).toBe(422);
+    expect((await fetch(target, { method: "HEAD", headers })).status).toBe(404);
+    const accepted = await fetch(target, { method: "PUT", headers: { ...headers, "x-content-sha256": sha256 }, body });
+    expect(accepted.status).toBe(200);
+    const head = await fetch(target, { method: "HEAD", headers });
+    expect([head.status, head.headers.get("content-length")]).toEqual([200, String(body.length)]);
+    const restored = await fetch(target, { headers });
+    expect([restored.status, restored.headers.get("x-content-sha256")]).toEqual([200, sha256]);
+    expect(await sha256Hex(new Uint8Array(await restored.arrayBuffer()))).toBe(sha256);
+  });
 }));

@@ -21,6 +21,7 @@ schema DeviceMetadata {
   activeDeviceSessionId?: SessionId
   lastDeviceSeconds?: Count
   lastRecordingUrl?: string
+  recordingForLatest?: boolean
 }
 schema DeviceReceipt { state: DeviceState; platform: string; deviceConfigured?: boolean; deviceAvailable: boolean; metadata: DeviceMetadata; browserUrl?: string }
 

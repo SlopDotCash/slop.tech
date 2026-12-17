@@ -2,7 +2,8 @@
 import { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
-import { ownedRemoval } from "./member-actions.ts"
+import { newRemoval, ownedRemoval } from "./member-actions.ts"
+import { removeRecord } from "./record-model.ts"
 import { matchesService, responseRevision } from "./workflow.ts"
 import { checkMemberDeletion, extendService, offerRowRemoval } from "../gen/chat.ts"
 import { extensionPoint, type SessionBatch } from "./session-routes.ts"
@@ -67,13 +68,17 @@ function ownedRow(action: string, params: readonly string[], outcomes: readonly 
   if (parts[1] !== "api" || parts.length !== 2 + params.length * 2 || !table || !/^[a-z][a-z0-9_]*$/.test(table) ||
     parts.at(-1) !== ":" + params.at(-1) || parent && parts[3] !== ":" + params[0] ||
     params.some(key => !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key))) return
+  return ownedTable(table, parent, params, outcomes, migrations)
+}
+
+function ownedTable(table: string, parent: string | undefined, params: readonly string[], outcomes: readonly Check[], migrations: readonly string[]) {
   const statements = migrations.flatMap(source => source.split(";").map(sql => sql.trim())).filter(Boolean)
   const definitions = statements.flatMap(sql => {
     const match = /^CREATE\s+TABLE\s+(\w+)\s*\((.+)\)$/is.exec(sql)
     return match?.[1] === table ? [match[2]] : []
   })
   const columns = (definitions[0] ?? "").split(",").map(column => column.trim())
-  const primary = columns.some(column => /^id INTEGER PRIMARY KEY(?: AUTOINCREMENT)?$/i.test(column))
+  const stableId = columns.some(column => /^id INTEGER PRIMARY KEY AUTOINCREMENT$/i.test(column))
   const references = columns.flatMap(column => {
     const match = /^([a-z][a-z0-9_]*) INTEGER NOT NULL REFERENCES ([a-z][a-z0-9_]*)\(id\)$/i.exec(column)
     return match ? [{ field: match[1], table: match[2] }] : []
@@ -84,10 +89,28 @@ function ownedRow(action: string, params: readonly string[], outcomes: readonly 
     (!parent || parents.every(ref => ref.table === parent || ref.field + "s" === parent || ref.field.replace(/y$/, "ie") + "s" === parent))
   const statuses = new Set(outcomes.map(check => check.status))
   if (!offerRowRemoval(statuses.size === 4 && [204, 401, 403, 404].every(status => statuses.has(status)), definitions.length,
-    primary, owners.length, parents.length, params.length, stable)) return
+    stableId, owners.length, parents.length, params.length, stable)) return
   const owner = owners[0].field
   const fields = [...parents.map(ref => ref.field), "id"]
   return ownedRemoval(table, fields, owner, params)
+}
+
+/** @throws {never} */
+export function removalMigrationIssue(files: Source, checks: typeof ApiChecks.Type) {
+  const deletions = checks.filter(check => check.method === "DELETE")
+  if (!deletions.length) return
+  const workers = Object.keys(files).filter(path => /^server\/(?:index|routes\/group-\d+)\.mjs$/.test(path))
+  const migrations = Object.keys(files).filter(path => /^(?:server\/)?migrations\/[^/]+\.sql$/.test(path)).map(path => files[path])
+  const shared = files["server/index.mjs"]?.includes(removeRecord)
+  for (const [name, outcomes] of Map.groupBy(deletions, route)) {
+    const expected = newRemoval(true, name, ["id"], new Set(outcomes.map(check => check.status)))
+    if (!expected || (!shared && !workers.some(path => files[path].includes(expected.body)))) continue
+    const table = shared ? "records" : expected.table
+    if (ownedTable(table, undefined, ["id"], outcomes, migrations)?.owner !== expected.owner) {
+      return "For automatic deletion, define " + table +
+        " with id INTEGER PRIMARY KEY AUTOINCREMENT and owner INTEGER NOT NULL REFERENCES members(id)."
+    }
+  }
 }
 
 /** @throws {never} */

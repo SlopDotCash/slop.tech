@@ -540,7 +540,7 @@ const JOURNEYS = [
     await thread("root");
     if (!await page.evaluate(() => VC.state.goal?.text === "Add a waitlist" && VC.state.goal.done === 0 && VC.state.goal.total === 1)) throw new Error("the previous goal advanced the waitlist");
   }],
-  ["Ship to the stores", "ship", async ({ at, press, toast, see, route, wait, tap, dialog, page, passkey, expect, reach, fill, nav }) => {
+  ["Ship to the stores", "ship", async ({ at, press, toast, see, route, wait, tap, dialog, page, passkey, expect, reach, fill, nav, has }) => {
     const head = () => page.locator(".ship-head .btn.primary").filter({ visible: true }).first();
     const walk = async (until) => {
       for (let i = 0; i < 10; i += 1) {
@@ -562,6 +562,9 @@ const JOURNEYS = [
     at("follow the checklist"); await walk("Build");
     at("build it"); await press("Build", page.locator(".ship-head")); await toast("Build 1 started"); await wait(14);
     at("try it on a Mac"); await press("Try on Mac"); await route("ship/macos"); await expect('[data-act="ship-try-stop"]', "no Try panel");
+    at("stop without a recording receipt"); await tap('[data-act="ship-try-stop"]');
+    await see("No recording confirmed for this session.");
+    if (await has('[data-act="ship-watch"]')) throw new Error("Stopped session offered a recording without evidence");
     at("release the download"); await press("Release download"); if (await dialog().count()) await passkey(); await toast("public download"); await see("HarborBooking-1.dmg");
     at("start a new project"); await reach('.rail [data-act="new-project"]'); await fill("#np-prompt", "A booking page for my yoga studio with class passes"); await fill("#np-name", "Yoga Studio"); await press("Start", dialog()); await route("chat");
     at("approve the plan for this project"); await press("Review plan"); await press("Approve plan & build"); await route("design");
@@ -1100,6 +1103,12 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.bill(VC.state).plan === 5000 && VC.wallet(VC.state).current === 6000)) throw new Error("renewal ignored the discount end");
     await open("admin/keys");
     at("issue a sample deal key"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
+    at("show the size of an unlabeled allowance");
+    if (!await has('[data-act="admin-new-key"]')) await tap('summary:has-text("Preview planned key management")');
+    await tap('[data-act="admin-new-key"]'); await tap('.dialog button:text-is("Free usage")');
+    await tap('.dialog button[type="submit"]'); await toast("Issued");
+    if (!await has('[data-act="admin-new-key"]')) await tap('summary:has-text("Preview planned key management")');
+    await see("$50 free usage", "Harbor meetup");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
     at("on leap day export the filtered Activity back through March 1 at midnight UTC");
     await page.clock.setFixedTime(new Date("2028-02-29T15:00:00Z"));

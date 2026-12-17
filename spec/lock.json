@@ -126,32 +126,32 @@
       "Story: Bring my own subscriptions / The login goes when I sign out or when its box is deleted, and new work moves to my other vendor or the key": [
         "c88d3f795b17",
         "372206af29e8",
-        "bdd5c2447cb2"
+        "793359d3e750"
       ],
       "Story: Bring my own subscriptions / When I forget my computer, its logins end here as when I sign out, never under a running turn": [
         "9580cfb8a37b",
         "6266a3ba7f67",
-        "9ab027a4123e"
+        "1101db22d445"
       ],
       "Story: Bring my own subscriptions / A cloud box holds a vendor's login only while VibeCloud offers it under that vendor's terms": [
         "4cd5c2ade664",
         "7cb0c81b181d",
-        "9ab027a4123e"
+        "1101db22d445"
       ],
       "Story: Bring my own subscriptions / My cloud box is made when I first sign in in it, and goes with its last login": [
         "b99083dd356d",
         "256c79d4f4e3",
-        "55e21b5f3340"
+        "cf925ee2b3b1"
       ],
       "Story: Bring my own subscriptions / Only an enabled vendor can use a provider-managed key": [
         "7b8c3ef27621",
         "712cd3434321",
-        "50a19ce22c09"
+        "ee46d01d2963"
       ],
       "Story: Bring my own subscriptions / Work by a key spends up to a cap that only I set, and never past it": [
         "084887e1e6e9",
         "f9ddc3be5e34",
-        "bdd5c2447cb2"
+        "793359d3e750"
       ],
       "Story: Bring my own subscriptions / I can work in my cloud box on my subscription, or by my key": [
         "e3b0c44298fc",
@@ -161,7 +161,7 @@
       "Story: Bring my own subscriptions / When I stop building in an organization, VibeCloud deletes my keys and cloud-box logins there, never under a running turn": [
         "8f0dba6724b0",
         "5d2dc20c94ca",
-        "55e21b5f3340"
+        "cf925ee2b3b1"
       ],
       "## Story: See my limits": [
         "f306d2b3cf31"
@@ -177,8 +177,8 @@
         "183b520cb7ac"
       ],
       "Story: See my limits / Only its owner starts a turn on an account, and only while its window has room": [
-        "a9aedb0e4ee4",
-        "507d2ba9f2f0",
+        "280d9217ca4f",
+        "cf31c0368324",
         "572ae314134a"
       ],
       "Story: See my limits / VibeCloud never sends a prompt to hold or start a window": [
@@ -202,12 +202,12 @@
       "Story: Keep working when a limit hits / At a limit new work goes to the first entry in my order with room: another vendor or the key up to its cap, then the reset": [
         "8a97d3131e6d",
         "a66054807999",
-        "0b7544d924e9"
+        "06e3785d2ab7"
       ],
       "Story: Keep working when a limit hits / Work waits only when no other vendor and no key has room": [
         "43d4f8a16379",
         "0f879568b227",
-        "2dce417ac2cf"
+        "143d4b9ab72b"
       ],
       "Story: Keep working when a limit hits / Whenever new work moves, it says to which account and why": [
         "234938b7db16",
@@ -222,23 +222,23 @@
       "Story: Keep working when a limit hits / Moving to my second account of the same vendor asks first, and each move uses up one yes": [
         "b9b34c0edb2d",
         "2b9b63df064a",
-        "fe85dbc372a5"
+        "36116e71796f"
       ],
       "Story: Keep working when a limit hits / Waiting work resumes on my subscription once its window has room, and not before": [
         "1718072d2c16",
         "747c5b7899cb",
-        "fe85dbc372a5"
+        "36116e71796f"
       ],
       "Story: Keep working when a limit hits / Work can move to the other vendor, fall back to the key, wait, or move to my second account": [
         "2f154fd37f89",
         "77b05e5f0b45",
-        "bdd5c2447cb2"
+        "793359d3e750"
       ],
       "## Story: Wire and tool bindings for agents and subscriptions": [
         "e181abc517e8"
       ],
       "Story: Wire and tool bindings for agents and subscriptions / Agents declares its cross-area wires and external tools": [
-        "a84501f06a99",
+        "a971d032a905",
         "342420c25926",
         "678a048cc563"
       ]
@@ -951,38 +951,38 @@
       ],
       "Story: Build for every screen / A target starts with only what its organization does not hold yet open on its checklist, and no build": [
         "95b65aa381d3",
-        "c1fd8962ebf1",
+        "01e0e45b9334",
         "c15af1a2cdd9"
       ],
       "Story: Build for every screen / Only a person, never the agent, ticks off a checklist item or adds the signing key": [
         "f15a90a75f0f",
         "ea936fb46189",
-        "9c735b8c05d4"
+        "15e12bfbb31a"
       ],
       "Story: Build for every screen / A Windows target may ship unsigned: choosing it completes its checklist and adds no key": [
         "39b265e6da77",
         "e5cc7fafc215",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Build for every screen / A store build cannot start until the checklist is complete and a signing key is present": [
         "c2cfe22ae609",
         "f93540020f8d",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Build for every screen / A build can start once the user has done their part": [
         "e3b0c44298fc",
         "047612665592",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Build for every screen / While builds are paused only a free GitHub build can start": [
         "a7b787c31d8f",
         "8d28c742e45f",
-        "9c735b8c05d4"
+        "15e12bfbb31a"
       ],
       "Story: Build for every screen / A build asked for while builds are paused waits on its target, and starts when they resume": [
         "a416a438dcc0",
         "dee7411c780a",
-        "9c735b8c05d4"
+        "15e12bfbb31a"
       ],
       "## Story: Reach the store": [
         "94d5c30ef454"
@@ -990,82 +990,82 @@
       "Story: Reach the store / The signing key is released only to the step that signs, and taken back when that step ends": [
         "9891161d0ec6",
         "d17ccadc5dbc",
-        "9c735b8c05d4"
+        "15e12bfbb31a"
       ],
       "Story: Reach the store / A member who may build can stop a build underway, and the key comes back": [
         "52eae1689fd2",
         "5a8bf5fe8739",
-        "9c735b8c05d4"
+        "15e12bfbb31a"
       ],
       "Story: Reach the store / A build that signs, or a Windows build that ships unsigned, goes to the test track, and no other build is there": [
         "4b263eb7ef0b",
         "f1c341d3e139",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / A build that starts, fails or is stopped leaves the test track as it was": [
         "bd350687961a",
         "ea672a27da63",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / A released key always comes back": [
         "1254339385c1",
         "4241c0b465e5",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / Each native platform offers its own store channels": [
         "f4c55ea94e2f",
         "3910cc51877b",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / Submitting for review waits for a person's approval": [
         "249e2c7f240c",
         "97843c63920a",
-        "7f8f340bea54"
+        "c73839d84711"
       ],
       "Story: Reach the store / A build sent for store review stays with the store until the store answers": [
         "079c72b4f6e9",
         "85bfe92020cc",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / The store's approval puts the build live with no second approval": [
         "278a237fa7f5",
         "fc4cfb631b22",
-        "114a4816be7b"
+        "98ffd7cb1175"
       ],
       "Story: Reach the store / The store's rejection shows on the target and in the thread that submitted it, and waits on the person": [
         "0aaedc10f444",
         "76d991c6b485",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / A desktop build becomes the public download only when a member who may build releases it, and installed apps update to it from the feed": [
         "0e93950f731c",
         "17631816ea9c",
-        "99f554736380"
+        "c13e4805362e"
       ],
       "Story: Reach the store / Every submission uses up one approval": [
         "e3b0c44298fc",
         "7a392f4075e6",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / Each approval here is for one submission or one desktop release": [
         "7e40dd2b61eb",
         "a8e038a864ec",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / A second build can be submitted, with a second approval": [
         "e3b0c44298fc",
         "2edc4569e0b4",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / Every store submission, store answer and desktop release is recorded once": [
         "34ca9ceb2f64",
         "c8afc0f1c391",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Reach the store / Nothing else in builds adds an entry to the record, and nothing takes one away": [
         "e3b0c44298fc",
         "df28774a36a7",
-        "74c779e61f22"
+        "bb55985ebd0b"
       ],
       "## Story: Try it on a device I don't own": [
         "c4a3764129de"
@@ -1077,48 +1077,48 @@
       ],
       "Story: Try it on a device I don't own / A run opens a session, using it starts its idle time again, and it ends when the run ends": [
         "919d47327816",
-        "9b15f8cd4efd",
-        "8a6bb90d2400"
+        "b797d54e468a",
+        "90014109663b"
       ],
       "Story: Try it on a device I don't own / Time passing bills a live session by the second, and closes it after 10 idle minutes": [
-        "a3ca321f57e4",
-        "8d019b318a2e",
-        "8a6bb90d2400"
+        "fde52ac02079",
+        "43ac94007341",
+        "b52432a3307b"
       ],
       "Story: Try it on a device I don't own / A session pays only for eligible seconds the provider confirms": [
         "7d5ffd701d4f",
         "e9ecb17eb068",
-        "927c9d75e713"
+        "0018979f157c"
       ],
       "Story: Try it on a device I don't own / A live session has been idle for less than the limit": [
         "e3b0c44298fc",
         "e2d713f4ff64",
-        "927c9d75e713"
+        "0018979f157c"
       ],
       "Story: Try it on a device I don't own / Only a live session is billed, one second for each second it stayed open": [
         "e3b0c44298fc",
         "c9968383a482",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Try it on a device I don't own / A session open when builds pause goes on, its seconds billed and charged nothing": [
         "ea0015ef5f8e",
         "78723ef83eff",
-        "8a6bb90d2400"
+        "90014109663b"
       ],
       "Story: Try it on a device I don't own / A session can end with its run, or be closed for idling": [
         "e3b0c44298fc",
         "1d5bc49d20aa",
-        "927c9d75e713"
+        "0018979f157c"
       ],
       "Story: Try it on a device I don't own / Every session that ends leaves a recording": [
-        "6e059962ff6d",
-        "e0a2c369da2d",
-        "927c9d75e713"
+        "4cbf72e7e9d1",
+        "c1dfdb7fde9f",
+        "0018979f157c"
       ],
       "Story: Try it on a device I don't own / Session recordings and unreleased builds are deleted after 30 days, and released builds stay kept": [
-        "bb7083890c08",
-        "3446fead97bf",
-        "20d5df4c29aa"
+        "a2ab28c1c0e0",
+        "594fc57e5235",
+        "b8ceb78de5d2"
       ],
       "## Story: Manage store testers": [
         "1150d2383edb"
@@ -1126,7 +1126,7 @@
       "Story: Manage store testers / Only a builder invites, cancels or removes testers, and only on a store target whose checklist is complete": [
         "db325d2dd7c0",
         "150188310c3f",
-        "99f554736380"
+        "c13e4805362e"
       ],
       "## Story: Wire and tool bindings for app builds and stores": [
         "27954a27a8e4"
@@ -1154,12 +1154,12 @@
         "d72c8f096c2b"
       ],
       "Story: Never install twice / What is cached is restored, not produced again": [
-        "5f912eea1528",
+        "98a38aeb71dc",
         "225d7cf75a2e",
         "d72c8f096c2b"
       ],
       "Story: Never install twice / Only a cached entry is restored, and a restore counts as a use": [
-        "cd53a3fb1840",
+        "421c7e2a3cef",
         "3577101d65ac",
         "d72c8f096c2b"
       ],
@@ -1244,7 +1244,7 @@
         "ef82f3d3802c"
       ],
       "Story: Forget what nobody uses / An organization holds at most 20 GB: making room for an entry evicts just enough": [
-        "57a4d2e0fa63",
+        "7e74e92801e6",
         "b4255c47b765",
         "857b14f62e75"
       ],
@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "90740236bd20",
-        "77320c95ab3f",
+        "7ca611583327",
+        "b9fb987e3d3a",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -2868,7 +2868,7 @@
         "8b23fb26903c"
       ],
       "Story: Issue and revoke keys / Each key has its own code, matched ignoring capitals and surrounding spaces, and a label that defaults to its size": [
-        "2c3a5ec72690",
+        "4b0d48a633f8",
         "a4eac8d475a5",
         "8b23fb26903c"
       ],
@@ -3552,8 +3552,8 @@
         "023400b64558"
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
-        "e3b0c44298fc",
-        "e4e445310c12",
+        "e0d80687a85f",
+        "8825164cf207",
         "678a048cc563"
       ]
     },

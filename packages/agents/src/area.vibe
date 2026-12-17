@@ -37,6 +37,7 @@ import {
   toolSetKeyCap,
   toolSetOrder,
   toolSignInAgent,
+  windowFull,
   type Account,
   type Actor,
   type Event,
@@ -70,16 +71,24 @@ schema AnswerSecondInput { person: string; org?: string; key?: string; yes: bool
 
 schema EmptyWirePayload { person?: string; org?: string }
 
-schema PlatformControlPayload {
-  action: "offerBox" | "offerMetered" | "offerRotation" | "startTurn" | "endTurn" | "startKeyTurn" | "reroute" | "askForSecond" | "moveToSecond" | "resume" | "reportReset" | "resetWindow" | "clearBoxLogin"
-  vendor?: "VendorA" | "VendorB"
-  account?: "FirstA" | "SecondA" | "OnlyB"
-  offered?: boolean
-  percent?: number
-  cents?: number
-  minutes?: number
-  org?: string
-}
+const PlatformControlPayload = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["offerBox", "offerMetered"]), vendor: SignInInput.fields.vendor, offered: Schema.Boolean,
+  }),
+  Schema.Struct({ action: Schema.Literal("offerRotation"), offered: Schema.Boolean }),
+  Schema.Struct({ action: Schema.Literals(["endTurn", "reroute", "moveToSecond", "resume"]) }),
+  Schema.Struct({
+    action: Schema.Literal("askForSecond"),
+    org: Schema.String.check(Schema.makeFilter((value) => ids.parse("OrgId", value) !== undefined)),
+  }),
+  Schema.Struct({ action: Schema.Literal("reportReset"), account: AccountInput.fields.account, minutes: Schema.Natural }),
+  Schema.Struct({ action: Schema.Literals(["resetWindow", "clearBoxLogin"]), account: AccountInput.fields.account }),
+])
+
+const TurnPayload = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("startTurn"), percent: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: windowFull })) }),
+  Schema.Struct({ action: Schema.Literal("startKeyTurn"), cents: Schema.Int.check(Schema.isGreaterThan(0)) }),
+])
 
 function personAt(input: { readonly person: string; readonly key?: string }) {
   return { cell: { kind: "person" as const, person: input.person as PersonId } as CellRef, key: (input.key ?? "") as InstanceKey }
@@ -294,28 +303,17 @@ export const agents = defineArea({
     {
       type: "agents.platform",
       decode: PlatformControlPayload,
-      event: (msg) => {
-        if (msg.action === "offerBox") return [{ event: { type: "offerBox" as const, vendor: (msg.vendor ?? "VendorA") as Vendor, offered: msg.offered ?? true }, detail: undefined }]
-        if (msg.action === "offerMetered") return [{ event: { type: "offerMetered" as const, vendor: (msg.vendor ?? "VendorA") as Vendor, offered: msg.offered ?? true }, detail: undefined }]
-        if (msg.action === "offerRotation") return [{ event: { type: "offerRotation" as const, offered: msg.offered ?? true }, detail: undefined }]
-        if (msg.action === "endTurn") return [{ event: { type: "endTurn" as const }, detail: undefined }]
-        if (msg.action === "reroute") return [{ event: { type: "reroute" as const }, detail: undefined }]
-        if (msg.action === "askForSecond") return [{ event: { type: "askForSecond" as const }, detail: { org: msg.org } }]
-        if (msg.action === "moveToSecond") return [{ event: { type: "moveToSecond" as const }, detail: undefined }]
-        if (msg.action === "resume") return [{ event: { type: "resume" as const }, detail: undefined }]
-        if (msg.action === "reportReset") return [{ event: { type: "reportReset" as const, account: (msg.account ?? "FirstA") as Account, minutes: msg.minutes ?? 60 }, detail: undefined }]
-        if (msg.action === "resetWindow") return [{ event: { type: "resetWindow" as const, account: (msg.account ?? "FirstA") as Account }, detail: undefined }]
-        return [{ event: { type: "clearBoxLogin" as const, account: (msg.account ?? "FirstA") as Account }, detail: undefined }]
+      event: (msg: typeof PlatformControlPayload.Type) => {
+        if (msg.action === "askForSecond") return [{ event: { type: msg.action }, detail: { org: msg.org } }]
+        const { action, ...fields } = msg
+        return [{ event: { type: action, ...fields }, detail: undefined }]
       },
       sender: () => succeed(asVibeCloud()),
     },
     {
       type: "agents.turn",
-      decode: PlatformControlPayload,
-      event: (msg) => {
-        if (msg.action === "startKeyTurn") return [{ event: { type: "startKeyTurn" as const, cents: msg.cents ?? 100 }, detail: undefined }]
-        return [{ event: { type: "startTurn" as const, percent: msg.percent ?? 50 }, detail: undefined }]
-      },
+      decode: TurnPayload,
+      event: ({ action, ...fields }: typeof TurnPayload.Type) => [{ event: { type: action, ...fields }, detail: undefined }],
       sender: () => succeed(asMe()),
     },
   ],
