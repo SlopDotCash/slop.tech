@@ -435,7 +435,11 @@ preview step without printing URLs, response bodies, keys or cookies.
 With `--case feed` or `--case cash` start at the recorded source commit
 for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
 reviewed plan, approval, source inspections and edits through Chat
-using scripted model replies. Build the commit fetched from the thread.
+using scripted model replies. Include the final review of the staged
+browser and service journey. The reply that first supplies that file
+cannot also stand for reading it back. If the thread never reaches a
+commit, report that the import stopped before verification. Build the
+commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
 In The Feed, post from one account. Check delivery on an open stream
 and read the saved conversation in a separately signed-in browser.

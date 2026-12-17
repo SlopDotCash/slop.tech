@@ -247,12 +247,14 @@ effect function fetchApplication(session: Session, directory: string) {
   const address = { org, project, thread }
   const read = try tools.tool("chat_readThread", address, ids.make("IdemKey"))
   const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
-    buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha, repairs: Schema.optional(Schema.Int) }),
+    buildState: Schema.Struct({ sha: Schema.optional(SourceRevisionSchema.fields.sha), repairs: Schema.optional(Schema.Int) }),
   }))(read.kind === "done" ? read.value : null)
+  const sha = snapshot.buildState.sha
+  if (!sha) throw "Chat did not commit the reviewed project. Verification has not started."
   const branch = `thread/${thread}`
   const token = try access("read")
   try Effect.tryPromise(() => transfer(directory, remote, token, "fetch", "refs/heads/" + branch))
-  return { ...snapshot.buildState, branch }
+  return { ...snapshot.buildState, sha, branch }
 }
 
 const Scenario = Schema.Struct({
@@ -278,6 +280,7 @@ export effect function replayApplication(directory: string, seed: string, data: 
       { kind: "tool_use", name: "build", input: { summary: "Ported the app and added its checks.", files: [
         { path: "server/check.mjs", content: check },
       ] } },
+      { kind: "tool_use", name: "build", input: { summary: "Reviewed the staged application journey against the approved checks." } },
     ])
     try approvePlan(session, requirements, apiChecks)
     const submission = try fetchApplication(session, directory)

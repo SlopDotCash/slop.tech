@@ -201,7 +201,7 @@ async function prepare(context: CliContext, input: Project, scratch: string, ste
   if (git("rev-parse", "FETCH_HEAD") !== source) throw new Error("Unexpected checkout");
   let submission = { sha: source, branch: "main", expectations: 0 };
   if (scenario && selected) {
-    step("Replaying the plan and edits through Chat");
+    step("Reviewing the plan, edits and application checks through Chat before committing");
     const seed = git("-c", "user.name=Slop", "-c", "user.email=check@slop.invalid", "commit-tree", original, "-m", source);
     const plan = join(scratch, "plan.json");
     writeFileSync(plan, JSON.stringify({ ...selected.plan, check: readFileSync(join(at, scenario + ".mjs"), "utf8") }));
