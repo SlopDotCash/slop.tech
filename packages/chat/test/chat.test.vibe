@@ -2120,6 +2120,25 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       "POST /api/plants": { access: "member", javascriptBody: "return json({ count: parseInt(body.count) }, 201)" },
     } })
     try check(typeof truncated === "string" && truncated.includes("Reject fractions"), "never round down an invalid integer field")
+    for (const body of [
+      'return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id", userId, body.owner), 201)',
+      'return json(await one("INSERT INTO plants(name) VALUES (?) RETURNING id", body.name), 201)',
+      'return json(await one("INSERT INTO plants(owner, name) VALUES (?, ?) RETURNING id", [body.owner, userId]), 201)',
+    ]) {
+      const forged = planned && routeFiles(planned, { handlers: {
+        "GET /api/plants": handlers["GET /api/plants"], "POST /api/plants": { access: "member", javascriptBody: body },
+      } })
+      try check(typeof forged === "string" && forged.includes("owner position"), "bind the owner in the approved table")
+    }
+    for (const body of [
+      'const [row] = await run("INSERT INTO plants(name,owner) VALUES (?,?)", [body.name,userId]); return json(row, 201)',
+      'const saved = await run("INSERT INTO plants(name,owner) VALUES (?,?)", body.name,userId); return json(saved[0], 201)',
+    ]) {
+      const array = planned && routeFiles(planned, { handlers: {
+        "GET /api/plants": handlers["GET /api/plants"], "POST /api/plants": { access: "member", javascriptBody: body },
+      } })
+      try check(typeof array === "string" && array.includes("id, changes"), "a run result is an object")
+    }
     const manual = planned && routeFiles(planned, { handlers: ownPlants })
     try check(Array.isArray(manual), "custom conditional deletion stays available")
     const assembled = planned && routeFiles(planned, { handlers: { ...ownPlants, "DELETE /api/plants/:id": { removeOwn: true } } })
@@ -2206,6 +2225,36 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const reusableIds = seedStorage.replace("records (id INTEGER PRIMARY KEY AUTOINCREMENT,", "records (id INTEGER PRIMARY KEY,")
     try check(!!checkSeedTable(reusableIds)?.includes("records"), "check the shared table even when the API path names a list")
     try Effect.tryPromise(() => verifyRecordModel(seedBackend, seedSessions, seedStorage))
+    const earned = { ...named, thread: ids.make("ThreadId") }
+    const contribution = "Visitors can read jobs and a leaderboard of points earned by contributors. Members join with a unique display name and sign out. " +
+      "Anyone signed in can post a job worth an integer number of points from 1 to 50. Another member can claim it and submit a note. Only the author may accept it."
+    const advance = (title: string, verb: string, access: string, invalidInput = false) => ({
+      title, requirements: title + " on this job.", operations: [
+        { method: "POST", path: "/api/jobs/:id/" + verb, status: 200, invalidInput, access, errors: [] },
+      ],
+    })
+    const queue = [
+      { title: "Browse jobs", requirements: "Anyone can see the latest jobs.", operations: [{ ...actions[0].operations[0], path: "/api/jobs" }] },
+      { title: "Post", requirements: "Jobs have a title and 1 to 50 points, whole numbers only.",
+        operations: [{ ...actions[1].operations[0], path: "/api/jobs" }] },
+      advance("Claim", "take", "claim"), advance("Submit a note", "submit", "assigned"), advance("Accept", "approve", "author"),
+    ]
+    const ranking = { title: "Leaderboard", requirements: "Sum accepted points per contributor. Public GET with completedByAssignee=true.",
+      operations: [{ ...actions[0].operations[0], path: "/api/scores", completedByAssignee: true }] }
+    try scriptReplies(garden.endpoints.llm, planPlants(queue), planPlants([...queue, ranking]))
+    try done(try garden.transport.tool("chat_startThread", { ...earned, prompt: contribution, mode: "Plan" }, ids.make("IdemKey")), "plan contributor credit")
+    try garden.cells.deliverAll()
+    const rankedWork = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", earned, ids.make("IdemKey")), "read corrected contribution steps")
+    const rankedPlan = rankedWork.buildState.requirements
+    try check(!!rankedPlan && !rankedPlan.includes("completedByAssignee") && rankedPlan.includes("nonempty note"), "explain the role and its required submission")
+    const rankedChecks = rankedWork.buildState.apiChecks ?? []
+    const rankedRoutes = sessionRoutes(true, true, rankedChecks, undefined, rankedPlan)
+    try same(rankedRoutes?.routes.filter(route => route.step).map(route => route.step), ["claim", "assigned", "author"])
+    try same(rankedRoutes?.routes.filter(route => route.credit).map(route => route.name), ["GET /api/scores"])
+    for (const stage of ["take", "submit", "approve"]) {
+      try same(rankedChecks.filter(row => row.path === "/api/jobs/:id/" + stage).map(row => row.status),
+        stage === "submit" ? [200, 400, 401, 403, 404, 409] : [200, 401, 403, 404, 409])
+    }
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))

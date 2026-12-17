@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { ownerInsert, losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -284,8 +284,23 @@ function scopedWrite(nodes: AnyNode[], params: readonly string[]) {
   return scopedDeletion(true, caller, params.length, params.filter(key => keys.has(key)).length, checked) ? undefined : diagnostic
 }
 
+function bindsOwner(write: CallExpression, sql: string, table: string) {
+  const columns = /^\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+"?(\w+)"?\s*\(([^()]*)\)\s*VALUES\s*\(([^()]*)\)(?:\s*RETURNING\b[^;]*)?\s*;?\s*$/i.exec(sql)
+  if (!columns || columns[1].toLowerCase() !== table) return false
+  const keys = columns[2].split(",").map(key => key.trim().toLowerCase().replace(/^"(\w+)"$/, "$1"))
+  const placeholders = columns[3].split(",").map(value => value.trim())
+  const at = keys.indexOf("owner")
+  const raw = write.arguments.slice(1)
+  const values = raw.length === 1 && raw[0].type === "ArrayExpression" ? raw[0].elements : raw
+  const match = values[placeholders.slice(0, at).filter(value => value === "?").length]
+  const complete = at >= 0 && new Set(keys).size === keys.length && keys.length === placeholders.length &&
+    placeholders.every(value => value === "?" || !value.includes("?")) && placeholders[at] === "?" &&
+    values.length === placeholders.filter(value => value === "?").length && values.every(value => value && value.type !== "SpreadElement")
+  return ownerInsert(true, complete, match?.type === "Identifier" && match.name === "userId")
+}
+
 /** @throws {never} */
-export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[], whole = false) {
+export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[], whole = false, ownerTable?: string) {
   const nodes = syntaxNodes(program)
   if (removal) {
     const issue = scopedWrite(nodes, removal)
@@ -294,17 +309,20 @@ export function serviceIssue(program: Program, conflict: boolean, removal?: read
   const results = new Set<string>()
   const run = (node: AnyNode | null | undefined) => node?.type === "AwaitExpression" && node.argument.type === "CallExpression" &&
     node.argument.callee.type === "Identifier" && node.argument.callee.name === "run"
-  const rowFields = new Set(["rows", "results", "insertId", "lastID", "lastInsertRowid", "last_row_id", "meta"])
+  const rowFields = new Set(["rows", "results", "insertId", "lastID", "lastInsertRowid", "last_row_id", "meta", "success", "length"])
+  const inserts: boolean[] = []
   let random = false, blind = false, invalid = false
   for (const node of nodes) {
     if (node.type === "VariableDeclarator" && run(node.init)) {
       if (node.id.type === "Identifier") results.add(node.id.name)
+      if (node.id.type === "ArrayPattern") invalid = true
       if (node.id.type === "ObjectPattern" && node.id.properties.some(item =>
         item.type === "Property" && item.key.type === "Identifier" && rowFields.has(item.key.name))) invalid = true
     }
-    if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier" &&
-        rowFields.has(node.property.name) && (run(node.object) || (node.object.type === "Identifier" && results.has(node.object.name)))) {
-      invalid = true
+    if (node.type === "MemberExpression" && (run(node.object) || (node.object.type === "Identifier" && results.has(node.object.name)))) {
+      const key = node.computed && node.property.type === "Literal" ? String(node.property.value)
+        : !node.computed && node.property.type === "Identifier" ? node.property.name : undefined
+      if (key && (rowFields.has(key) || /^\d+$/.test(key))) invalid = true
     }
     if (node.type !== "CallExpression") continue
     const call = node.callee
@@ -320,12 +338,19 @@ export function serviceIssue(program: Program, conflict: boolean, removal?: read
         call.property.type === "Identifier" && call.property.name === "random") random = true
     if (call.type === "Identifier" && ["one", "all", "run"].includes(call.name)) {
       const sql = literalSql(node.arguments[0])
+      if (ownerTable && sql && /^\s*INSERT\b/i.test(sql)) {
+        const table = /^\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+"?(\w+)/i.exec(sql)?.[1]
+        if (table?.toLowerCase() === ownerTable) inserts.push(bindsOwner(node, sql, ownerTable))
+      }
       if (sql && requireInsertResult(call.name === "one", /^\s*INSERT\b/i.test(sql), /\bRETURNING\b/i.test(sql))) {
         return "one() needs INSERT ... RETURNING with every field used on the resulting row. Use run() to read only id and changes."
       }
       if (sql && /^\s*UPDATE\b/i.test(sql) && (!/\bWHERE\b/i.test(sql) ||
           /\bWHERE\s+(?:\w+\.)?\w+\s*=\s*\?\d*\s*(?:RETURNING\b.*)?;?\s*$/is.test(sql))) blind = true
     }
+  }
+  if (ownerTable && (!inserts.length || inserts.includes(false))) {
+    return "Use INSERT INTO " + ownerTable + " (..., owner) VALUES (..., ?) and bind userId at the owner position. Bind each value directly. Do not read ownership from body."
   }
   if (!rejectServiceAssumption(invalid, conflict, random, blind)) return
   return invalid ? "run() returns { id, changes }. Use result.id directly for a new numeric ID or one() with RETURNING for a row."

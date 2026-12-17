@@ -1089,6 +1089,32 @@ plan must fit the same limits and pass the same checks for sharing,
 story coverage and refused changes as a one-reply plan. Never write
 files or ask for approval between sections.
 
+Treat sign-off, a contributor’s submission and a score calculated from
+completed work as separate product actions. Do not offer the standard
+public board as the whole language for a brief that also asks for staged
+approval, a ranked calculation or bounded numeric fields. Offer
+membership with custom operations when the brief explicitly gives the
+visitors read access and requires people to join to make changes. A
+request that also gives guests write access needs the ordinary planner.
+
+When the product asks someone to take a record, submit work on it and
+have the original author approve it, keep each permission visible on
+the relevant story. Only a second member can take an open record.
+Only the winner can submit work. Only the author can approve it.
+Give every change a different action. A conflicting or repeated change
+must not advance the record. Include checks for a signed-out person,
+the wrong member, a missing item and a conflict. When a step takes a
+note, check invalid input too. A clearly required submission note in
+the story needs a blank-note check even if the agent omitted the
+invalid-input marker. Do not infer a required note from an optional
+one. Show the behavior to the designer without planner option names.
+Summarize completed contributions on
+their own public read. A vote or public comment cannot serve as an
+approval or as work that only the assigned person can submit. Send a
+missing role, a missing independent calculation or a shared action back
+to the planner before asking for approval. Keep different applications
+free to describe their own steps, permissions and additional errors.
+
 In a new shared app with read-only visitors where a person explicitly
 joins by unique display name and can sign out, use the existing member
 service alongside custom operations. Keep the ordinary path for returning
@@ -1132,7 +1158,12 @@ When whole-number input is required, reject a proposed handler that
 parses a prefix of a decimal as a valid integer. Keep parameter parsing
 separate from field validation. Require a returned row when
 reading the result of an insert with one. Match a single literal array
-of bound arguments in the same order as individual arguments. Keep
+of bound arguments in the same order as individual arguments. A run
+returns one object with an ID and a change count, never an array. Refuse
+destructuring it as a list or indexing it as one. An automatic owner
+removal also constrains creation. Bind the owner column of its matching
+insert to the signed-in member, never to a supplied field. Check the
+actual position in the values list. Keep
 the agent responsible for its
 own data, interface and checks. Never overwrite an existing sign-in flow.
 
@@ -1892,6 +1923,56 @@ pure def memberServiceCoversSession(combined: bool, join: bool, resume: bool, le
 pure def lawMembershipKeepsSignOut(combined: bool, join: bool, resume: bool, leave: bool): bool =
   ((combined and memberServiceCoversSession(combined, join, resume, leave)) implies (join and resume and leave)) and
   memberServiceCoversSession(true, true, true, true) and not(memberServiceCoversSession(true, true, true, false))
+
+pure def needsProductActions(staged: bool, calculated: bool, bounded: bool): bool =
+  staged or calculated or bounded
+
+pure def lawKeepSpecializedActions(staged: bool, calculated: bool, bounded: bool): bool =
+  (needsProductActions(staged, calculated, bounded) iff (staged or calculated or bounded)) and
+  needsProductActions(true, false, false) and needsProductActions(false, true, false) and
+  not(needsProductActions(false, false, false))
+
+pure def memberReaders(onlyRead: bool, publicRead: bool, restrictedWrite: bool, guestWrite: bool): bool =
+  not(guestWrite) and (onlyRead or (publicRead and restrictedWrite))
+
+pure def lawHonorTheVisitorRole(onlyRead: bool, publicRead: bool, restrictedWrite: bool, guestWrite: bool): bool =
+  (memberReaders(onlyRead, publicRead, restrictedWrite, guestWrite) implies
+    (not(guestWrite) and (onlyRead or (publicRead and restrictedWrite)))) and
+  memberReaders(false, true, true, false) and not(memberReaders(true, true, true, true))
+
+pure def requiresStepInput(flag: bool, assignee: bool, note: bool, optional: bool): bool =
+  flag or (assignee and note and not(optional))
+
+pure def lawKeepTheRequiredSubmission(flag: bool, assignee: bool, note: bool, optional: bool): bool =
+  (requiresStepInput(flag, assignee, note, optional) iff (flag or (assignee and note and not(optional)))) and
+  requiresStepInput(false, true, true, false) and not(requiresStepInput(false, true, true, true)) and
+  not(requiresStepInput(false, false, true, false))
+
+pure def changeRefusal(role: str, status: int): bool =
+  (role == "claim" or role == "assigned" or role == "author") and
+    (status == 401 or status == 403 or status == 404 or status == 409)
+
+pure def lawCheckEveryRoleBeforeChanging(role: str, status: int): bool =
+  (changeRefusal(role, status) implies
+    (status == 401 or status == 403 or status == 404 or status == 409)) and
+  changeRefusal("claim", 409) and changeRefusal("assigned", 403) and changeRefusal("author", 404) and
+  not(changeRefusal("member", 409)) and not(changeRefusal("claim", 400))
+
+pure def contributionPlan(active: bool, roles: int, distinct: int, ranked: bool, report: bool): bool =
+  not(active) or (roles == 3 and distinct == 3 and (not(ranked) or report))
+
+pure def lawVerifyTheContributorPlan(active: bool, roles: int, distinct: int, ranked: bool, report: bool): bool =
+  (active and contributionPlan(active, roles, distinct, ranked, report) implies
+    (roles == 3 and distinct == 3 and (ranked implies report))) and
+  contributionPlan(true, 3, 3, true, true) and not(contributionPlan(true, 3, 2, true, true)) and
+  not(contributionPlan(true, 3, 3, true, false))
+
+pure def ownerInsert(protectedRow: bool, complete: bool, atOwner: bool): bool =
+  not(protectedRow) or (complete and atOwner)
+
+pure def lawBindTheCreatorOnInsert(protectedRow: bool, complete: bool, atOwner: bool): bool =
+  (ownerInsert(protectedRow, complete, atOwner) iff (not(protectedRow) or (complete and atOwner))) and
+  ownerInsert(true, true, true) and not(ownerInsert(true, true, false)) and not(ownerInsert(true, false, true))
 
 pure def namedMembership(fresh: bool, uniqueName: bool, join: bool, leave: bool, readers: bool, custom: bool): bool =
   fresh and uniqueName and join and leave and readers and not(custom)

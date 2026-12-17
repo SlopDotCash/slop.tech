@@ -32,6 +32,8 @@ export interface SessionRoute {
   readonly metric?: "sum" | "count"
   readonly labels?: readonly string[]
   readonly roles?: readonly string[]
+  readonly step?: "claim" | "assigned" | "author"
+  readonly credit?: boolean
   readonly removal?: readonly string[]
   readonly owned?: { readonly table: string; readonly fields: readonly string[]; readonly owner: string; readonly body: string }
 }
@@ -83,7 +85,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
     const owned = details?.automatic ? newRemoval(membership, name, removal, outcomes) : undefined
     return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned,
       automatic: !!owned, whole: details?.whole, limits: details?.limits,
-      metric: details?.metric, labels: details?.labels, roles: details?.roles }
+      metric: details?.metric, labels: details?.labels, roles: details?.roles, step: details?.step, credit: details?.credit }
   })
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
@@ -184,7 +186,7 @@ function parseHandler(code: string) {
   }
 }
 
-function handlerSource(route: SessionRoute, input: unknown) {
+function handlerSource(route: SessionRoute, input: unknown, ownerTable?: string) {
   const handler = route.owned && Option.isSome(Schema.decodeUnknownOption(Remove)(input, strict))
     ? { access: "member", javascriptBody: route.owned.body }
     : Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
@@ -200,7 +202,7 @@ function handlerSource(route: SessionRoute, input: unknown) {
     code = repaired
   }
   if (parsed.response !== "reply") return { issue: route.name + " — Return a response on every path. Check missing branches and bare returns." }
-  const issue = serviceIssue(parsed.program, route.conflict, route.removal, route.whole)
+  const issue = serviceIssue(parsed.program, route.conflict, route.removal, route.whole, ownerTable)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
@@ -261,9 +263,11 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const conflict = fileConflict(selected, batch.personal)
   if (conflict) return "Choose privateFile: true for every method at " + conflict +
     " or use ordinary handlers for every method. Match any previously staged methods for this path."
+  const owners = new Map(routes.flatMap(route => route.owned && route.automatic &&
+    Option.isSome(Schema.decodeUnknownOption(Remove)(data.handlers[route.name], strict)) ? [["POST /api/" + route.owned.table, route.owned.table]] as const : []))
   const handlers = routes.map(route => {
     const file = batch.personal?.get(route.name)
-    return file && selected.includes(route.name) ? personalHandler(route.name, file) : handlerSource(route, data.handlers[route.name])
+    return file && selected.includes(route.name) ? personalHandler(route.name, file) : handlerSource(route, data.handlers[route.name], owners.get(route.name))
   })
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   const submitted = Object.keys(data.handlers).length
