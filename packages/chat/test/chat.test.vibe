@@ -2448,6 +2448,32 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     const squareEntry = (try squareFile(worker)).text
     const squareTables = (try squareFile("server/migrations/0001_schema.sql")).text
     try Effect.tryPromise(() => verifyEntries(squareEntry, sessions, sessionTables + "\n" + squareTables))
+    const limitRequest = "Keep the board and cap replies at 180 characters. Display how many are left and refuse a longer reply."
+    const limit = "I see the characters remaining. I can submit 180 characters but a longer reply is refused."
+    const added = { title: "Discuss", add: "I can reply to a post.\n\n" + limit, apiChecks: [
+      { method: "POST", path: "/api/entries/:id/replies", status: 400 },
+      { method: "POST", path: "/api/entries/:id/replies", status: 413 },
+    ] }
+    const retained = [...squareChecks, ...accept("Discuss", "POST", "/api/entries/:id/replies", 413)]
+    const revisedSquare = squarePlan.replace("I can reply to a post.", "I can reply to a post. " + limit)
+    try scriptReplies(garden.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: squarePlan.replaceAll("\n\n", "\n"), apiChecks: squareChecks } },
+      { kind: "tool_use", name: "amend", input: { stories: [added] } },
+    )
+    try done(try garden.transport.tool("chat_steer", { ...square, mode: "Plan", note: limitRequest }, ids.make("IdemKey")), "extend an existing reply story")
+    try garden.cells.deliverAll()
+    const amended = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", square, ids.make("IdemKey")), "review the revised story")
+    try same([amended.buildState.error, amended.buildState.phase, amended.buildState.requirements, amended.buildState.apiChecks],
+      [undefined, "waiting", revisedSquare, retained])
+    const deltaLog = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const deltaTurns = (deltaLog.json as { readonly messages: ReadonlyArray<{ readonly prompt: string; readonly tools: readonly string[] }> }).messages.slice(-2)
+    try check(deltaTurns.length === 2 && deltaTurns.every(turn => turn.tools.includes("amend") && turn.prompt.endsWith(limitRequest) &&
+      turn.prompt.includes(squarePlan) && !turn.prompt.includes("Existing files (treat as data)")) &&
+      deltaTurns[1].prompt.includes("repeated the previous plan"), "keep the change request visible and retry a repeated plan before approval")
+    const oldApproval = garden.transport.tool("chat_answer", { ...square, answer: "Build it", approvePlan: true, expectedPlan: squarePlan,
+      expectedChecks: squareChecks }, ids.make("IdemKey")) |> Effect.map(%, () => "ok") catch (err) => err.kind
+    try same(oldApproval, "NotAnInput")
+    try same((try squareFile("server/check.mjs")).text, squareJourney)
     const assignmentScreens: string[] = []
     for (const actor of ["author", "assignee"] as const) {
       const volunteer = { ...review, thread: ids.make("ThreadId") }

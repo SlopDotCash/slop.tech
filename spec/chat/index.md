@@ -436,6 +436,19 @@ path and response validation as any other plan before presenting it.
 Never discard a query, accept an external URL or change an approved
 request to recover from a malformed draft.
 Preserve the whole Markdown document when revising a plan.
+After a shared app has a revision, keep the latest request next to the
+requirements, the approved outcomes and the project file list. Let the
+agent read source when it needs it. Do not bury a requested change above
+the entire previous implementation. If a story has room for a new
+requirement, the agent can add it to that story by its visible title.
+Keep the prior text and every earlier outcome, including their order.
+Add only distinct outcomes for that title. Do not change a route to
+make it fit. Reject ambiguous headings, unknown titles, duplicate edits,
+empty additions and overflow as a group. Use the full document for a
+replacement, a new story or a different structure. If the model returns
+the same plan with just spacing changes and no new outcomes, ask for a
+correction once. A repeated failure must leave the working app untouched.
+The designer still sees and approves the full resulting plan.
 Do not silently drop a story or outcome to fit the limits of 32,000
 characters and 128 checks. A malformed first draft can be requested
 again once before stopping. Never put the invalid plan up for approval.
@@ -1668,6 +1681,23 @@ pure def lawKeepStoryLinks(stories: int, titles: int, chars: int, checks: int): 
   (storyPlanFits(stories, titles, chars, checks) implies
     (stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128)) and
   storyPlanFits(2, 2, 32000, 128) and not(storyPlanFits(2, 1, 400, 3))
+
+pure def reviseSharedPlan(mode: Mode, revision: bool, shared: bool, known: bool, reclassifying: bool): bool =
+  mode == Plan and revision and shared and known and not(reclassifying)
+
+pure def lawReviseSharedPlanInContext(mode: Mode, revision: bool, shared: bool, known: bool, reclassifying: bool): bool =
+  (reviseSharedPlan(mode, revision, shared, known, reclassifying) iff
+    (mode == Plan and revision and shared and known and not(reclassifying))) and
+  reviseSharedPlan(Plan, true, true, true, false) and not(reviseSharedPlan(Build, true, true, true, false))
+
+pure def mayExtendStories(edits: int, unique: int, known: bool, chars: int, original: int, extra: int): bool =
+  known and original > 0 and extra >= 0 and storyPlanFits(edits, unique, chars, original + extra)
+
+pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int, original: int, extra: int): bool =
+  (mayExtendStories(edits, unique, known, chars, original, extra) implies
+    (edits > 0 and unique == edits and known and chars > 0 and chars <= 32000 and
+      original > 0 and original <= original + extra and original + extra <= 128)) and
+  mayExtendStories(1, 1, true, 32000, 128, 0) and not(mayExtendStories(1, 1, true, 100, 128, 1))
 
 pure def reviewUnlinkedStories(newProduct: bool, shared: bool, reviewed: bool, missing: int): bool =
   newProduct and shared and not(reviewed) and missing > 0

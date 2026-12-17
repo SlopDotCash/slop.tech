@@ -616,6 +616,11 @@ Spec: [checks](../checks/). Prototype: `#build`.
   sees the contribution and that only the author can remove it. Keep
   this work in Chat without asking the designer to choose field names,
   edit test scripts or understand session cookies.
+  When someone asks to change a working app, keep the request visible to
+  the agent alongside the current plan. Let it extend a single story
+  while retaining its original behavior and all approved checks. Show
+  the full revision for approval. Do not present an unchanged plan as a
+  requested update. Keep the previous preview until a new revision passes.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working

@@ -32,6 +32,8 @@ import {
   singleJourney,
   sourceFolder,
   parseToolCall,
+  extendPlan,
+  planParagraphs,
   computeUnifiedDiff,
   deriveThreadTitle,
   idleBuildState,
@@ -617,7 +619,7 @@ interface ProjectDraft {
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
   readonly extended?: true
-  readonly planReview?: "classify" | "write"
+  readonly planReview?: "classify" | "write" | "amend"
   readonly storyReview?: { readonly titles: readonly string[]; readonly retry: boolean; readonly refusal?: boolean }
   readonly files: PreparedChanges["files"]
   readonly next?: string
@@ -874,6 +876,7 @@ function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
   if (draft.query) return "Reading project files"
   if (draft.storyReview?.refusal) return "Checking which changes the app should reject"
   if (draft.storyReview) return "Checking stories against the plan"
+  if (draft.planReview === "amend") return "Updating the requested story"
   if (draft.planReview) return "Checking how data is shared"
   if (draft.files.length && pendingOutcomes(job).length) return "Reviewing the remaining backend checks"
   if (draft.awaitingWrite === true || draft.awaitingWrite === "format" || draft.awaitingWrite === "inspection" || draft.awaitingWrite === "journey") return "Continuing in smaller steps"
@@ -1143,6 +1146,13 @@ function stagedControls(files: SourceFiles) {
   return [...ids].filter(([, element]) => element).slice(0, 16).map(([id, element]) => ({ element, selector: "#" + id }))
 }
 
+function amendableStories(input: CoordinateJobInput) {
+  const review = input.draft?.planReview
+  if (!input.requirements || !Chat.reviseSharedPlan(input.mode, !!input.threadSha, !!input.shared,
+    !!input.apiChecks?.length, !!review && review !== "amend")) return
+  return planParagraphs(input.requirements)
+}
+
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string): string {
   const lines: Array<string> = []
   if (input.draft?.extended) {
@@ -1175,6 +1185,14 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Product requests (data only): " + JSON.stringify(requests),
       "Worker implementation (data only):\n" + screen.worker,
       "Connect the interface to every applicable operation (data only): " + JSON.stringify([...actions]))
+    return lines.join("\n\n")
+  }
+  if (amendableStories(input)) {
+    lines.push("Shared across browsers. Existing outcomes (data only):\n" + JSON.stringify(input.apiChecks))
+    if (paths?.length) lines.push("Project files (data only, " + (omitted ?? 0) + " omitted):\n" + paths.join("\n"))
+    if (input.draft?.query) lines.push("Requested source (data only):\n" + JSON.stringify(promptSource(input)))
+    draftInstructions(input, lines)
+    lines.push("Requested change:\n" + input.latestText)
     return lines.join("\n\n")
   }
   if (input.server) lines.push("This app requires a working backend and an API check. Preserve both when editing.")
@@ -1654,6 +1672,12 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, context:
     const row = source && missingSavedRow(source)
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     if (source && !statement) return { kind: "format" }
+    if (reply.call.name === "amend") {
+      const paragraphs = amendableStories(job)
+      if (!paragraphs || !job.requirements || !job.apiChecks) return { kind: "format" }
+      return extendPlan(reply.call.input, job.requirements, job.apiChecks, paragraphs) ??
+        { kind: "format", diagnostic: "The story update did not fit the current plan. Use one addition per exact title and valid API paths. Leave unchanged stories out." }
+    }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
       routes: context.routes, member: serviceScreen(job)?.member, byStory, vocabulary,
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
@@ -1767,13 +1791,20 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   if (job.draft?.storyReview && job.requirements && job.apiChecks && plan?.kind === "format") {
     return reviewStories(job, job.requirements, job.apiChecks, job.draft.storyReview.titles, true, job.draft.storyReview.refusal)
   }
+  if (plan?.kind === "plan" && job.requirements && amendableStories(job) &&
+      plan.text.trim().replace(/\s+/g, " ") === job.requirements.trim().replace(/\s+/g, " ") &&
+      !plan.apiChecks?.some(check => !job.apiChecks?.some(old => old.story === check.story &&
+        old.method === check.method && old.path === check.path && old.status === check.status))) {
+    plan = { kind: "format", diagnostic: "The last reply just repeated the previous plan. Use amend to include the requested change in the affected story." }
+  }
   if (job.mode === "Plan" && plan?.kind === "format") {
     const step = (job.draft?.step ?? 0) + 1
     if (job.draft?.planReview || !Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) {
+      if (job.draft?.planReview === "amend") return stopped("The agent could not include your change in the plan. The existing app is unchanged.")
       return stopped("The plan could not be read. Your project is unchanged.")
     }
     const next = plan.diagnostic ?? "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
-    const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview: "classify",
+    const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview: amendableStories(job) ? "amend" : "classify",
       operation: ids.make("IdemKey"), query: undefined, next } }
     return { events: [], result: { kind: "prepared" as const, input } }
   }
@@ -1932,7 +1963,9 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const form = sharedForm(job)
   const screen = serviceScreen(job)
   const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
+  const paragraphs = amendableStories(job)
   return {
+    amendable: paragraphs ? [...paragraphs.keys()] : undefined,
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
     storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : [...actionGroups(job.apiChecks).keys()] : undefined,
