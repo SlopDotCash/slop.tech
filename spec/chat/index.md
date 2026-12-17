@@ -526,8 +526,11 @@ submitting the form by keyboard saves an oversized value. The server
 enforces the same boundary on direct writes. Count Unicode code points
 before trimming. Check that the limit itself works and one more character
 is refused in the actual page and API. Keep the other tests running.
-Do not silently drop a story or outcome to fit the limits of 32,000
-characters and 128 checks. A malformed first draft can be requested
+Keep one approved product plan across its modules, including large
+imports and amendments. Preserve the ordering of the checks across the
+whole plan. A failure in a later module refers to its position there.
+Do not silently drop a story or outcome to fit the limits of 128,000
+characters and 1,024 checks. A malformed first draft can be requested
 again once before stopping. A well-formed service plan with missing
 operations is different. Identify the missing actions. After the first
 correction, continue only while each new list of gaps is a proper
@@ -1570,7 +1573,9 @@ The next read must add context instead of repeating the same request.
 Only Build can stage source
 changes. Each follow-up uses the same reviewed base and a distinct request
 receipt. Allow 24 follow-ups, then up to one more per distinct file staged
-in Build, with an absolute limit of 64. If work stalls or the source moves,
+in Build, with an absolute limit of 192 so the builder can finish and
+review all the handler groups in a large service. The allowance only
+grows with new files. If work stalls or the source moves,
 report the interruption without publishing a partial revision.
 
 If the provider reaches its output limit during an approved build or
@@ -1592,6 +1597,14 @@ Reading files or changing the description of the next step cannot reset
 this limit. Planning, an unapproved build and an unresolved charge never
 trigger this recovery.
 
+Do not let a large saved plan crowd out the code needed to revise it.
+If the project record exceeds the small inline allowance, read it in
+bounded, ordered parts from the same isolated editor as the selected Git
+revision. Check authorization before and after each read. Verify each part
+and the whole record before decoding the project. A missing, reordered,
+damaged or malformed record must never turn into an empty plan. The
+serialized project record is limited to one MiB.
+
 Keep a large draft in private, numbered parts bound to the current turn.
 Transfer larger edits to the editor in bounded parts, without repository
 credentials. Verify every part before committing. A missing or damaged
@@ -1601,7 +1614,7 @@ chat's view of large changes bounded and preserve the full result in Git.
 
 ```quint
 pure def draftLimit(mode: Mode, staged: int): int =
-  if (mode != Build or staged < 1) 24 else if (staged < 40) 24 + staged else 64
+  if (mode != Build or staged < 1) 24 else if (staged < 168) 24 + staged else 192
 
 pure def mayContinueDraft(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   sameBase and (not(writing) or mode == Build) and stepNumber > 0 and stepNumber <= draftLimit(mode, staged)
@@ -1643,8 +1656,17 @@ pure def lawRepairNeedsChangedSource(changedSource: bool): bool =
 
 pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
-    (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
+    (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 192 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def planPartsReady(pieces: int, verified: int, intact: bool, bytes: int): bool =
+  0 < pieces and pieces <= 32 and verified == pieces and intact and 0 < bytes and bytes <= 1048576
+
+pure def lawReadCompletePlanOnly(pieces: int, verified: int, intact: bool, bytes: int): bool =
+  (planPartsReady(pieces, verified, intact, bytes) implies
+    (pieces > 0 and pieces <= 32 and pieces == verified and intact and 0 < bytes and bytes <= 1048576)) and
+  planPartsReady(22, 22, true, 1048576) and not(planPartsReady(22, 21, true, 1000000)) and
+  not(planPartsReady(22, 22, false, 1000000)) and not(planPartsReady(22, 22, true, 1048577))
 
 pure def draftByStory(mode: Mode, committed: bool, hasPlan: bool): bool =
   mode == Plan and not(committed or hasPlan)
@@ -1808,12 +1830,14 @@ pure def lawKeepStandardServicePairs(offered: bool, shared: bool, named: int, wr
   not(standardServicesFit(false, true, 3, true, true, false))
 
 pure def storyPlanFits(stories: int, titles: int, chars: int, checks: int): bool =
-  stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128
+  stories > 0 and stories == titles and chars > 0 and chars <= 128000 and checks >= 0 and checks <= 1024
 
 pure def lawKeepStoryLinks(stories: int, titles: int, chars: int, checks: int): bool =
   (storyPlanFits(stories, titles, chars, checks) implies
-    (stories > 0 and stories == titles and chars > 0 and chars <= 32000 and checks >= 0 and checks <= 128)) and
-  storyPlanFits(2, 2, 32000, 128) and not(storyPlanFits(2, 1, 400, 3))
+    (stories > 0 and stories == titles and chars > 0 and chars <= 128000 and checks >= 0 and checks <= 1024)) and
+  storyPlanFits(2, 2, 32000, 128) and not(storyPlanFits(2, 1, 400, 3)) and
+  storyPlanFits(552, 552, 128000, 1024) and not(storyPlanFits(552, 552, 128001, 1024)) and
+  not(storyPlanFits(552, 552, 128000, 1025))
 
 pure def reviseSharedPlan(mode: Mode, revision: bool, shared: bool, known: bool, reclassifying: bool): bool =
   mode == Plan and revision and shared and known and not(reclassifying)
@@ -1828,9 +1852,10 @@ pure def mayExtendStories(edits: int, unique: int, known: bool, chars: int, orig
 
 pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int, original: int, extra: int): bool =
   (mayExtendStories(edits, unique, known, chars, original, extra) implies
-    (edits > 0 and unique == edits and known and chars > 0 and chars <= 32000 and
-      original > 0 and original <= original + extra and original + extra <= 128)) and
-  mayExtendStories(1, 1, true, 32000, 128, 0) and not(mayExtendStories(1, 1, true, 100, 128, 1))
+    (edits > 0 and unique == edits and known and chars > 0 and chars <= 128000 and
+      original > 0 and original <= original + extra and original + extra <= 1024)) and
+  mayExtendStories(1, 1, true, 32000, 128, 0) and mayExtendStories(1, 1, true, 128000, 1023, 1) and
+  not(mayExtendStories(1, 1, true, 100, 1024, 1))
 
 pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
   approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500
@@ -1871,12 +1896,13 @@ pure def lawReuseOnlyOriginalChecks(targets: int, sources: int, resolved: int, d
   not(acceptCheckLinks(1, 1, 1, true, true))
 
 pure def storyReviewComplete(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
-  stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128
+  stories > 0 and stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 1024
 
 pure def lawAccountForEveryStory(stories: int, answered: int, sameStories: bool, distinct: bool, original: int, extra: int): bool =
   (storyReviewComplete(stories, answered, sameStories, distinct, original, extra) implies
-    (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 128)) and
-  storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2))
+    (stories == answered and sameStories and distinct and original > 0 and extra >= 0 and original + extra <= 1024)) and
+  storyReviewComplete(2, 2, true, true, 3, 2) and not(storyReviewComplete(2, 1, true, true, 3, 2)) and
+  storyReviewComplete(2, 2, true, true, 1023, 1) and not(storyReviewComplete(2, 2, true, true, 1024, 1))
 
 pure def reviewMissingRefusal(fresh: bool, shared: bool, reviewed: bool, readOk: bool, changed: bool, refused: bool): bool =
   fresh and shared and not(reviewed) and readOk and changed and not(refused)
@@ -1887,12 +1913,13 @@ pure def lawReviewOnlyMissingRefusal(fresh: bool, shared: bool, reviewed: bool, 
   reviewMissingRefusal(true, true, false, true, true, false) and not(reviewMissingRefusal(true, true, false, true, true, true))
 
 pure def acceptRefusals(original: int, extra: int, matched: bool, distinct: bool): bool =
-  original > 0 and extra > 0 and original + extra <= 128 and matched and distinct
+  original > 0 and extra > 0 and original + extra <= 1024 and matched and distinct
 
 pure def lawRefusalsKeepWrites(original: int, extra: int, matched: bool, distinct: bool): bool =
   (acceptRefusals(original, extra, matched, distinct) implies
-    (original > 0 and extra > 0 and original + extra <= 128 and matched and distinct)) and
-  acceptRefusals(127, 1, true, true) and not(acceptRefusals(128, 1, true, true)) and not(acceptRefusals(2, 1, false, true))
+    (original > 0 and extra > 0 and original + extra <= 1024 and matched and distinct)) and
+  acceptRefusals(127, 1, true, true) and acceptRefusals(1023, 1, true, true) and
+  not(acceptRefusals(1024, 1, true, true)) and not(acceptRefusals(2, 1, false, true))
 
 pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
   saved or correcting or shared

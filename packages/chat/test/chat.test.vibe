@@ -3122,6 +3122,63 @@ export default function App() {
   }
 })
 
+effect function checkLargeImport() {
+  const { endpoints, cells, org, project, repo, transport } = try editorSession()
+  try cells.freezeClock(cells.clockNow())
+  const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() =>
+    sendHttp("GET", repo, { headers: repoHeaders }))).json)
+  const access = try Effect.tryPromise(() => sendHttp("POST", repo.slice(0, repo.lastIndexOf("/repos/")) + "/tokens", {
+    headers: repoHeaders, body: { repo: repository.result.name, scope: "write", ttl: 300 },
+  }))
+  const minted = try Schema.decodeUnknownEffect(ArtifactsTokenReply)(access.json)
+  const seed = `set -eu
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    cd "$work"
+    git init -q -b main
+    mkdir -p src server
+    printf '%s' '{"name":"catalog","private":true}' > package.json
+    printf '%s' 'export const heading = "Topics"' > src/title.ts
+    node - <<'NODE'
+const apiChecks = Array.from({ length: 1024 }, (_, i) => ({
+  story: "Read topic " + (i % 552), method: "GET", path: "/api/topics/" + i, status: 200,
+}))
+const row = "Read the posts and replies in this section. Keep their original order and show the contributors. "
+const requirements = apiChecks.slice(0, 552).map(item => "### " + item.story + "\\n" + row.repeat(2)).join("\\n\\n")
+require("node:fs").writeFileSync("slop.project.json", JSON.stringify({ format: "slop.tech/1", server: true, requirements, apiChecks }))
+NODE
+    git add .
+    git -c user.name=Builder -c user.email=builder@example.org commit -qm Import
+    git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $TOKEN" push -q "$REMOTE" main
+    git rev-parse HEAD`
+  const base = (try Effect.tryPromise(() => compare(seed, { REMOTE: repository.result.remote, TOKEN: minted.result.plaintext }))).trim()
+  const address = { org, project, thread: ids.make("ThreadId") }
+  const path = "src/title.ts"
+  const heading = 'export const heading = "Discussion topics"'
+  try scriptReplies(endpoints.llm,
+    { kind: "tool_use", name: "build", input: { summary: "Clarified the heading.", files: [{ path, content: heading }] } },
+  )
+  try done(try transport.tool("chat_startThread", { ...address, prompt: "Clarify the topics heading.", mode: "Build" },
+    ids.make("IdemKey")), "review the entire imported plan while editing its screen")
+  try cells.deliverAll()
+  const state = (try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")),
+    "check that every imported expectation survived")).buildState
+  try same([state.error, state.phase], [undefined, "checking"])
+  try check((state.requirements?.length ?? 0) > 110000 && state.requirements?.includes("### Read topic 551") === true,
+    "include the last story from the stored plan")
+  try same(state.apiChecks?.length, 1024)
+  try same(state.apiChecks?.at(-1), { story: "Read topic 471", method: "GET", path: "/api/topics/1023", status: 200 })
+  const branch = "thread/" + address.thread
+  try same((try tip(repo, branch))?.parents, [base])
+  const stored = try Effect.tryPromise(() => sendHttp("GET", repo + "/file?ref=" + branch + "&path=slop.project.json", { headers: repoHeaders }))
+  const saved = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+    requirements: Schema.String, apiChecks: Schema.Array(Schema.Unknown),
+  })))(stored.text)
+  try same([saved.requirements, saved.apiChecks], [state.requirements, state.apiChecks])
+  try same((try Effect.tryPromise(() => sendHttp("GET", repo + "/file?ref=" + branch + "&path=" + path, { headers: repoHeaders }))).text, heading)
+  try same(try head(repo, "main"), base)
+}
+
 it.live(`Edit an imported application across packages without replacing the frontend (${storyChat}; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport } = try editorSession()
@@ -3767,6 +3824,7 @@ it.live(`Edit an imported application across packages without replacing the fron
         "  assert.equal((await send(value)).status, 409)", "  {", "    const other = await site.open()", "    " + visit, "  }", "}",
       ].join("\n"))
     }
+    try checkLargeImport()
   }
 }, 180_000)
 

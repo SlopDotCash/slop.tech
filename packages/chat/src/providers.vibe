@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
-import { ApiChecks, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
+import { ApiChecks, planCharacters, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, RepairFocus, SourceRecovery } from "@vc/kit"
-import { mayWriteSource } from "../gen/chat.effect.vibe"
+import { mayWriteSource, planPartsReady } from "../gen/chat.effect.vibe"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import { chatSystemPrompt, coordinatorTools, journeyPath, migrationPath, primaryPath, readablePath, referencePath, screenPath, serverModule, sourceFolder, sourcePath, workerPath, type CoordinatorContext, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
@@ -40,9 +40,9 @@ const StudioContext = Schema.Struct({
   server: Schema.optional(Schema.Boolean),
   shared: Schema.optional(Schema.Literal(true)),
   apiChecks: Schema.optional(ApiChecks),
-  requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
+  requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(planCharacters))),
   listing: Schema.optional(ListingSchema),
-})
+}).check(Schema.makeFilter(project => new TextEncoder().encode(JSON.stringify(project)).length <= 1048576))
 type WorkspaceRead = Workspace & EditorOperation & {
   readonly query?: Extract<ParsedCodePlan, { kind: "inspect" }>["query"]
   readonly focus?: typeof RepairFocus.Type
@@ -51,6 +51,12 @@ type WorkspaceRead = Workspace & EditorOperation & {
   readonly threadSha?: string
   readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
 }
+const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+const ProjectParts = Schema.Struct({
+  digest, parts: Schema.Array(digest).check(Schema.isBetweenLength(1, 32)),
+})
+const ProjectPiece = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String.check(Schema.isBetweenLength(1, 32768))]))
+const ProjectRecord = Schema.fromJsonString(StudioContext)
 const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   files: Schema.Record(Schema.String.check(Schema.isPattern(readablePath)), Schema.String),
   target: Schema.optionalKey(Schema.String.check(Schema.isPattern(sourcePath))),
@@ -58,6 +64,7 @@ const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   paths: Schema.Array(Schema.String.check(Schema.isPattern(readablePath))),
   omitted: Schema.Int,
   project: Schema.optionalKey(StudioContext),
+  projectParts: Schema.optionalKey(ProjectParts),
 }))
 type WorkspaceSeed =
   | { readonly kind: "empty" }
@@ -253,7 +260,8 @@ function finishedCommand(raw: unknown) {
   return { stdout, stderr, success, exitCode }
 }
 
-effect function decodeSnapshot(command: unknown, sha: string): WorkspaceSeed!ProviderFailure {
+effect function decodeSnapshot(command: unknown, sha: string, endpoint: string, headers: Readonly<Record<string, string>>,
+    authorized: boolean!!): WorkspaceSeed!ProviderFailure!HttpClient.HttpClient {
   const result = finishedCommand(command)
   if (result?.stderr?.includes("SLOP_CAPACITY")) return { kind: "blocked" as const, message: projectCapacity }
   const unsupported = { kind: "blocked" as const, message: unsupportedProject }
@@ -261,7 +269,26 @@ effect function decodeSnapshot(command: unknown, sha: string): WorkspaceSeed!Pro
   if (!result?.success || result.exitCode !== 0) throw retryable
   const snapshot = Schema.decodeUnknownOption(EditorSnapshot)(result.stdout)
   if (Option.isNone(snapshot)) return unsupported
-  return { kind: "ready" as const, sha, ...snapshot.value }
+  const { projectParts, ...view } = snapshot.value
+  if (!projectParts) return { kind: "ready" as const, sha, ...view }
+  if (view.project) return unsupported
+  const pieces: string[] = []
+  for (const id of projectParts.parts) {
+    if (!(try authorized)) throw terminal
+    const reply = try editorRequest(postJson(endpoint, headers, { command: "cat .slop-plan-" + id, timeoutSeconds: 10 }))
+    if (!(try authorized)) throw terminal
+    const part = finishedCommand(reply)
+    if (!part?.success || part.exitCode !== 0) throw retryable
+    const item = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectPiece)(part.stdout))
+    if (!item || item[0] !== sha || fingerprint(item) !== id) return unsupported
+    pieces.push(item[1])
+  }
+  const record = pieces.join("")
+  if (!planPartsReady(projectParts.parts.length, pieces.length, fingerprint([sha, record]) === projectParts.digest,
+    new TextEncoder().encode(record).length)) return unsupported
+  const project = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectRecord)(record))
+  if (!project) return unsupported
+  return { kind: "ready" as const, sha, ...view, project }
 }
 
 const editorPath = 'export PATH="$PWD/.slop-editor/bin:$PATH"'
@@ -381,11 +408,26 @@ const snapshot = () => {
     hits.has(name) ? 2 : name === lastMigration || primary.test(name) || name === "package.json" || name === "spec/index.md" || name === "spec/product/prd.md" ? 3 :
     name.endsWith("/package.json") || ${sourceFolder}.test(name) || ${serverModule}.test(name) ? 4 : 5;
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));
-  const project = tracked.has(projectPath) ? ordinary(projectPath) ? JSON.parse(git("show", ":" + projectPath)) : reject() : undefined;
+  const saved = tracked.has(projectPath) ? ordinary(projectPath) ? JSON.parse(git("show", ":" + projectPath)) : reject() : undefined;
   const files = {};
   const paths = [];
-  let bytes = Buffer.byteLength(JSON.stringify({ project }));
-  if (bytes > 136 * 1024) throw new Error("SLOP_CAPACITY");
+  const record = JSON.stringify(saved);
+  const large = record && Buffer.byteLength(record) > 24 * 1024;
+  const project = large ? undefined : saved;
+  let projectParts;
+  if (large) {
+    if (Buffer.byteLength(record) > 1048576) throw new Error("SLOP_CAPACITY");
+    const sha = process.env.SLOP_SHA;
+    const parts = [];
+    for (let start = 0; start < record.length; start += 32768) {
+      const data = JSON.stringify([sha, record.slice(start, start + 32768)]);
+      const digest = createHash("sha256").update(data).digest("hex");
+      if (!parts.includes(digest)) fs.writeFileSync(path.join(process.env.SLOP_INPUT, ".slop-plan-" + digest), data, { mode: 384, flag: "wx" });
+      parts.push(digest);
+    }
+    projectParts = { parts, digest: createHash("sha256").update(JSON.stringify([sha, record])).digest("hex") };
+  }
+  let bytes = Buffer.byteLength(JSON.stringify({ project, projectParts }));
   let indexBytes = 0;
   for (const name of names) {
     if (indexBytes + name.length + 3 > 20000) break;
@@ -437,7 +479,7 @@ const snapshot = () => {
     files[name] = text;
     bytes += size;
   }
-  return JSON.stringify({ files, project, paths, omitted: names.length - paths.length, target: target && (testExcerpt || Object.hasOwn(files, target)) ? target : undefined, testExcerpt });
+  return JSON.stringify({ files, project, projectParts, paths, omitted: names.length - paths.length, target: target && (testExcerpt || Object.hasOwn(files, target)) ? target : undefined, testExcerpt });
 };`
 
 const readSnapshotScript = [
@@ -767,7 +809,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
           },
         }), { duration: "130 seconds", orElse: () => Effect.fail(retryable) })
         if (!(try authorized)) throw terminal
-        return try decodeSnapshot(command, sha)
+        return try decodeSnapshot(command, sha, endpoint, boatHeaders, authorized)
       },
       (editor) => Effect.ignore(activeBuilds ? activeBuilds.remove(editor.sandbox.id) : editorRequest(deleteSandbox(editor.sandbox.id))),
     )

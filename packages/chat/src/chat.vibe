@@ -1945,7 +1945,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
       if (job.draft?.planReview === "amend") return stopped("The agent could not include your change in the plan. The existing app is unchanged.")
       return stopped("The plan could not be read. Your project is unchanged.")
     }
-    const next = plan.diagnostic ?? "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
+    const next = plan.diagnostic ?? "The draft was invalid. Use the plan schema with distinct, short story titles. Keep the whole plan within 128000 characters. Include at most 1024 responses on /api paths without queries. Use :id for path parameters."
     const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted,
       missingActions: missing, planReview: amendableStories(job) ? "amend" : "classify",
       operation: ids.make("IdemKey"), query: undefined, next } }

@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
-import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
+import { ApiChecks, maxExpectations, planCharacters, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
@@ -178,23 +178,23 @@ const JourneyEntry = Schema.Struct({
     description: "Complete test file. Use page.getByLabel('Title') or a selector like '#title' without nested quotes. Exercise each planned HTTP result including rejections. Use a distinct multi-word value for each save with site.page. Assert any required list order before and after reload. For shared changes also verify it on the Page returned by await site.open().",
   }),
 })
-const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
+const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(planCharacters))
 const Proposal = Schema.Struct({ requirements: Requirements, server: Schema.optional(Schema.Boolean), apiChecks: Schema.optional(ApiChecks) })
 const DataFlow = Schema.Literals(["static", "thisBrowser", "serverRead", "sharedChanges"])
 const ProposedPlan = Schema.Struct({ dataFlow: Schema.optional(DataFlow), requirements: Requirements, apiChecks: Schema.optional(ApiChecks), server: Schema.optional(Schema.Boolean) })
 export const RefusalReview = Schema.Struct({
   refusals: Schema.Array(Schema.Struct({
-    action: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 })).annotate({ description: "Number of the successful write from the supplied list." }),
+    action: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxExpectations })).annotate({ description: "Number of the successful write from the supplied list." }),
     status: Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 499 })),
-  })).check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  })).check(Schema.isMinLength(1), Schema.isMaxLength(maxExpectations)),
 })
 function storyCoverage<S extends Schema.Top>(action: S) {
   return Schema.Struct({
-    links: Schema.Array(Schema.Struct({ story: ApiChecks.value.fields.story, action })).check(Schema.isMaxLength(128)).annotate({
+    links: Schema.Array(Schema.Struct({ story: ApiChecks.value.fields.story, action })).check(Schema.isMaxLength(maxExpectations)).annotate({
       description: "An unlinked story and the main existing action whose checks also cover it.",
     }),
     covered: Schema.Array(Schema.NonEmptyString).annotate({ description: "Unlinked titles for interface-only behavior." }),
-    apiChecks: Schema.Array(ApiChecks.value).check(Schema.isMaxLength(128)).annotate({
+    apiChecks: Schema.Array(ApiChecks.value).check(Schema.isMaxLength(maxExpectations)).annotate({
       description: "Only new API outcomes for the listed stories. Copy the exact story title. Include successes and refusals.",
     }),
   })
@@ -307,13 +307,13 @@ const storyChecks = Schema.Array(Schema.Struct({
   method: ApiChecks.value.fields.method,
   path: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
   status: ApiChecks.value.fields.status,
-})).check(Schema.isMaxLength(128))
+})).check(Schema.isMaxLength(maxExpectations))
 const additions = Schema.Array(Schema.Struct({
   method: ApiChecks.value.fields.method, path: ApiChecks.value.fields.path, status: ApiChecks.value.fields.status,
-})).check(Schema.isMaxLength(128))
+})).check(Schema.isMaxLength(maxExpectations))
 function amendments<S extends Schema.Top>(title: S) {
   return Schema.Struct({
-    stories: Schema.Array(Schema.Struct({ title, add: Requirements, apiChecks: additions })).check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+    stories: Schema.Array(Schema.Struct({ title, add: Requirements, apiChecks: additions })).check(Schema.isMinLength(1), Schema.isMaxLength(maxExpectations)),
   })
 }
 
@@ -594,7 +594,7 @@ const GeneratedApp = Schema.fromJsonString(Schema.toCodecJson(Schema.Struct({
   apiChecks: Schema.optional(ApiChecks),
   summary: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),
-  requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
+  requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(planCharacters))),
   listing: Schema.optional(ListingSchema),
   files: Schema.optional(Schema.Array(AppFile)),
 })))

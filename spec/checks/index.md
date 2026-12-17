@@ -238,7 +238,10 @@ a different method, or an unobserved request. After a completed journey,
 identify every missing result by its number in the approved plan, in
 plan order. Report the expected method
 and status of the first one and how many more are missing. Keep the
-report bounded to the 128 approved outcomes. Do not infer any remaining
+report bounded to the 1,024 approved outcomes. Keep all positions even
+across module boundaries. For plans above 128 outcomes allow up to
+4,096 observed requests, including session setup and readbacks. Smaller
+plans keep the 1,000 request limit. Do not infer any remaining
 failures when the journey itself stopped early. If an assertion interrupts
 the journey after some responses were seen, send the positions of the
 remaining unobserved results to the agent for review. Exclude a result
