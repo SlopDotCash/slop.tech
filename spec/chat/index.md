@@ -944,6 +944,9 @@ When the browser could not forward a request, inspect the submitted
 journey first. Keep its network assertions and timing constraints. Let
 a delayed request finish before removing its handler. Never suggest
 repeating a write on the customer’s behalf or ignoring the failure.
+If the only one-use route simply waits on a promise and forwards the
+request unchanged, offer one exact edit to keep it registered. Accept
+only that change in this repair. Leave other handlers to inspection.
 For a failing check script, look at the reported line and column in
 the submitted journey first. This file runs as a standalone module. It
 has no test framework globals. If an undefined test runner is the
@@ -2983,6 +2986,16 @@ pure def lawLoaderKeepsCalls(code: str, screen: bool, sameCall: bool, isolated: 
   (offerSharedLoader(code, screen, sameCall, isolated, parses) implies
     ((code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses)) and
   offerSharedLoader("TS2552", true, true, true, true) and not(offerSharedLoader("TS2304", true, false, true, true))
+
+pure def keepDelayedRoute(limited: int, waits: bool, forwards: bool, unique: bool): bool =
+  limited == 1 and waits and forwards and unique
+
+pure def lawKeepDelayedRouteChecks(limited: int, waits: bool, forwards: bool, unique: bool): bool =
+  (keepDelayedRoute(limited, waits, forwards, unique) iff
+    (limited == 1 and waits and forwards and unique)) and
+  keepDelayedRoute(1, true, true, true) and not(keepDelayedRoute(2, true, true, true)) and
+  not(keepDelayedRoute(1, false, true, true)) and not(keepDelayedRoute(1, true, false, true)) and
+  not(keepDelayedRoute(1, true, true, false))
 
 pure def offerDirectCases(errorKind: str, matches: bool, calls: int, references: int): bool =
   errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references
