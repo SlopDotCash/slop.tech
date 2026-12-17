@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "4d4982c97029",
-        "b255ed115104",
+        "55c3d67f9c78",
+        "8003bbc613e4",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "7ca754d00b04",
+        "dcc6c7dbc2ce",
         "31e211cb2e0e",
         "74a1d395d6ee"
       ],
