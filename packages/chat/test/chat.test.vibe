@@ -3008,6 +3008,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       try same([requestCheck.includes("await resumeClaim.promise"), requestCheck.includes("assert.equal((await result).status(), 409)")],
         [owner, owner])
       try same([requestScreen.includes("Updates paused."), requestCheck.includes("await waiting.inputValue()")], [owner, owner])
+      try check(!requestCheck.includes("}, { times: 1 })"), "keep the delayed claim available until the browser forwards it")
       try check(requestScreen.includes("Volunteer") && requestScreen.includes("Mark done") && requestScreen.includes("Remove vote"),
         "keep the assignment and vote controls with each post")
       const requestApi = (try requestFile(worker)).text

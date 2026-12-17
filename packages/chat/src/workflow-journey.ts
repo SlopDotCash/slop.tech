@@ -87,7 +87,7 @@ const holdClaim = (steps: boolean) => `          const pattern = step.path.split
           await delayed.route(claim, async route => {
             await resumeClaim.promise
             await route.fallback()
-          }, { times: 1 })
+          })
 ${steps ? '          if (step.note) await row(delayed).locator("[data-note]").fill("Too late")\n' : ""}          await Promise.all([
             delayed.waitForRequest(request => request.method() === step.method && claim(new URL(request.url())), { timeout: 10000 }),
             control(delayed).click(),
