@@ -5,6 +5,7 @@ import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, 
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { verifyEntries, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { storageFiles } from "../src/personal-files.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
 import { repairOptions, sourcePath } from "../src/scaffold.ts"
@@ -2105,6 +2106,7 @@ return signIn(result.rows[0].id, result.rows[0])` }
     try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
     const storage = (try largeFile("server/personal.mjs")).text
     try same((try largeFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session", buckets: ["UPLOADS"] }))
+    try same(storage, storageFiles(true).find(file => file.path === "server/personal.mjs")?.content)
     try check(storage.includes("bucket.put"), "write each drawing to its member's private storage")
     try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup], storage))
     const unsafe = { ...review, thread: ids.make("ThreadId") }
@@ -2521,7 +2523,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
       "inspect the mixed plan")).buildState
     const mixedChecks = [
       ...squareChecks.slice(0, 21), ...accept("Take", "POST", "/api/entries/:id/claim", 200, 401, 403, 404, 409),
-      ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409), ...saves("Upload"),
+      ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409), ...accept("Upload", "PUT", "/api/file", 204, 400, 401, 413),
       ...accept("Fetch", "GET", "/api/file", 200, 401, 404), ...accept("Discard", "DELETE", "/api/file", 204, 401, 404),
     ]
     try same(mixedPlan.apiChecks, mixedChecks)
@@ -2539,7 +2541,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     const combinedSchema = (try combinedFile("server/migrations/0001_schema.sql")).text
     const combinedStorage = (try combinedFile("server/personal.mjs")).text
     const combinedPage = (try combinedFile("src/App.tsx")).text
-    try same(combinedStorage, storage)
+    try same(combinedStorage, storageFiles(true).find(file => file.path === "server/personal.mjs")?.content)
     try same(combinedPage.split("Access lasts up to seven days").length, 2)
     try Effect.tryPromise(() => verifyEntries(combinedEntry, sessions, sessionTables + "\n" + combinedSchema, "author", undefined, false, combinedStorage))
     const assignmentScreens: string[] = []
