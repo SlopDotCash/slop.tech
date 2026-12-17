@@ -1503,6 +1503,10 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
   }
   if (input.mode === "Build" && focus === "forward" && !input.draft?.files.length) {
     lines.push("The test browser could not forward a request. In server/check.mjs look for page.route handlers that delay an action. Keep the handler registered through route.fallback() and the resulting response. A handler with times: 1 can expire before the request reaches the verifier. Keep the timing, the real request and every assertion. Do not retry a write or supply a response yourself.")
+    if (options.length) {
+      lines.push("Use build with edits: [1] to keep the delayed route registered. Change nothing else.")
+      return lines.join("\n\n")
+    }
   }
   if (input.mode === "Build" && focus === "selector" && !input.draft?.files.length) {
     lines.push("In server/check.mjs use a different, descriptive value for every independent write through the API or the UI. Match the same saved value on reload and in the other browser. Use getByText(value, { exact: true }) or a locator scoped to the right item. Do not pick the first of multiple matches. Keep every assertion. Use const other = await site.open() and other.getByText directly.",
@@ -1964,7 +1968,8 @@ function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoo
   const focus = job.focus && typeof job.focus !== "string" && "reason" in job.focus ? job.focus : undefined
   const interrupted = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && pendingOutcomes(job).length ? job.focus : undefined
   if (!job.repairs) return true
-  const cases = !job.testFailure && job.focus && typeof job.focus !== "string" && "script" in job.focus && job.focus.script === "name"
+  const cases = !job.testFailure && job.focus && (job.focus === "forward" ||
+    typeof job.focus !== "string" && "script" in job.focus && job.focus.script === "name")
     ? repairOptions(job.previousFiles, job.focus)[0] : undefined
   const ordered = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && job.focus.order
   if (!job.testFailure && !focus && job.focus !== "database" && job.focus !== "console" && !interrupted && !ordered && !cases) return true

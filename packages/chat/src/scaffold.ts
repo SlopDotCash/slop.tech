@@ -13,7 +13,7 @@ import { connect, connectGuide, memberFiles, type MemberContract } from "./membe
 import starter from "./starter.json" with { type: "json" }
 import { checkRefusalRoute, serviceSectionsReady, outlineFits, sectionFits, completeOutline, entryStoryReady, closingAnchor, offerClaimRecovery, offerImportExtension, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, mayExtendStories, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { literalField } from "./literal-field.ts"
-import { submittedField, protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
+import { submittedField, protectDraft, keepFormVisible, checksOtherPage, claimListEdit, claimRecovery, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases, delayedRoute } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -1057,6 +1057,11 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
     }
     return closingRepair(files, matched, focus)
   }
+  if (focus === "forward") {
+    const path = singleJourney(files)
+    const edit = path && delayedRoute(path, files[path])
+    return edit ? [[edit]] : []
+  }
   if (typeof focus !== "string" && "script" in focus) {
     const target = singleJourney(files)
     const edits = target && standaloneCases(target, files[target], focus.script, focus.line, focus.column)
@@ -1232,6 +1237,7 @@ export function chatSystemPrompt({ compact, parts, mode, phase, committed, part,
       : repair === "console" ? "The browser logged an error. Trace the actual cause. Handle expected 4xx responses in the page with visible feedback and a recovery action before reaching the exception handler. Never override console methods or hide a failed action. Keep all tests."
       : repair === "reload" ? "Keep the first action visible even when the list is empty. Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
       : repair === "control" ? "Trace the stalled browser step to the actual form and its events. Use the same controls as a person. Preserve the checks and the validation."
+      : repair === "forward" ? "Keep the delayed route registered until the request reaches the server. Preserve the browser actions, delays, real responses and assertions."
       : repair === "selector" ? "Fix the ambiguous browser step in server/check.mjs. Give each independent write a distinct value. Match the expected result exactly in its own region. Preserve every assertion."
       : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."
       : repair === "compiler" ? "Use the compiler location. Inspect the declaration if needed. Correct the underlying type or syntax."

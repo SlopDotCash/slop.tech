@@ -1864,6 +1864,42 @@ export default function App() {
       "a failed standalone check cannot be repaired by dropping a named case")
     try check(offer.includes("server/check.mjs at line 3, column 3") && !offer.includes("const handleLoad"),
       "start with the failed standalone check and keep unrelated code available through inspect")
+    const delayed = repaired.text.replace(click, [
+      "    const resume = Promise.withResolvers()",
+      '    await site.page.route("**/api/plants*", async route => {',
+      "      await resume.promise",
+      "      await route.fallback()",
+      "    }, { times: 1 })",
+      '    const requested = site.page.waitForRequest("**/api/plants*")',
+      click,
+      "    await requested",
+      "    resume.resolve()",
+    ].join("\n"))
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Wait for the browser request before releasing the response.", files: [{ path: checkPath, content: delayed }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Check loading with a delayed response." },
+      ids.make("IdemKey")), "Delay the catalog request")
+    try fresh.cells.deliverAll()
+    const held = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Read the delayed check")
+    const heldKey = held.buildState.runKey as InstanceKey
+    const blocked = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: heldKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "forward",
+    }, 45)
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "write", input: { files: [{ path: checkPath, content: repaired.text }] } },
+      { kind: "tool_use", name: "build", input: { summary: "Keep the delayed request registered.", edits: [1] } },
+    )
+    try runtime.command({ kind: "signal", signal: { ...blocked, cause: { cell: from, area: "checks", key: heldKey, seq: 45 } } })
+    try fresh.cells.deliverAll()
+    const forwarded = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(forwarded.text, delayed.replace(", { times: 1 }", ""))
+    const messages = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+    const feedback = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(messages.json)
+    const correction = feedback.messages.at(-1)?.prompt ?? ""
+    try check(correction.includes("That whole batch was discarded") && correction.includes("keep the delayed route registered") &&
+      correction.includes("resume.promise") && !correction.includes("const handleLoad"),
+      "keep both cases, the delay and its real response when repairing a failed browser request")
   }
 })
 
