@@ -302,6 +302,49 @@ export async function verifyWorkflow(entry: string, sessions: string, migration:
   }
 }
 
+export async function verifyAssignments(entry: string, sessions: string, migration: string) {
+  const worker = sessionWorker(entry, sessions)
+  try {
+    const db = await worker.getD1Database("DB")
+    for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
+    const client = workflowClient(worker)
+    const join = async (name: string) => {
+      const reply = await client("POST", "members", "", { name })
+      assert.equal(reply.status, 201)
+      return { name, token: reply.headers.get("set-cookie")?.split(";")[0] ?? "" }
+    }
+    const author = await join("Fern")
+    const users = [await join("Mei"), await join("Zoe")]
+    const send = (person: typeof author, action: string, body = {}) => client("POST", "jobs/1/" + action, person.token, body)
+    const scores = async () => (await client("GET", "scores")).json()
+    const jobs = async () => (await client("GET", "jobs")).json()
+    assert.equal((await client("POST", "jobs", author.token, { title: "Reproduce an issue", points: 17 })).status, 201)
+    assert.equal((await send(author, "approve")).status, 409)
+    assert.equal((await send(author, "take")).status, 403)
+    const attempts = await Promise.all(users.map(person => send(person, "take")))
+    assert.deepEqual(attempts.map(attempt => attempt.status).sort(), [200, 409])
+    const winner = users[attempts.findIndex(result => result.status === 200)]
+    const other = users[attempts.findIndex(result => result.status === 409)]
+    assert.equal((await send(author, "approve")).status, 409)
+    assert.equal((await send(other, "submit", { note: "Wrong person" })).status, 403)
+    assert.equal((await send(winner, "submit", { note: "  " })).status, 400)
+    assert.deepEqual(await scores(), [])
+    assert.equal((await send(winner, "submit", { note: " Steps recorded " })).status, 200)
+    assert.equal((await send(winner, "submit", { note: "Changed" })).status, 409)
+    assert.equal((await send(winner, "approve")).status, 403)
+    assert.equal((await send(other, "approve")).status, 403)
+    assert.deepEqual(await scores(), [])
+    const approvals = await Promise.all([send(author, "approve"), send(author, "approve")])
+    assert.deepEqual(approvals.map(attempt => attempt.status).sort(), [200, 409])
+    assert.equal((await send(author, "approve")).status, 409)
+    assert.deepEqual(await scores(), [{ name: winner.name, total: 17 }])
+    assert.deepEqual(await jobs(), [{ id: 1, owner: author.name, title: "Reproduce an issue", points: 17,
+      assignee: winner.name, status: "Accepted", notes: { "1": "Steps recorded" } }])
+  } finally {
+    await worker.dispose()
+  }
+}
+
 export async function verifyRecordModel(entry: string, sessions: string, migration: string) {
   const worker = sessionWorker(entry, sessions)
   try {

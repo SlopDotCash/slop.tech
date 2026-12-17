@@ -4,7 +4,7 @@ import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, a
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifyEntries, verifyMemberChanges, verifyRecordModel, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyAssignments, verifyEntries, verifyMemberChanges, verifyRecordModel, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { storageFiles } from "../src/personal-files.ts"
 import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
@@ -2237,6 +2237,45 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       try same(rankedChecks.filter(row => row.path === "/api/jobs/:id/" + stage).map(row => row.status),
         stage === "submit" ? [200, 400, 401, 403, 404, 409] : [200, 401, 403, 404, 409])
     }
+    try check(!!rankedRoutes && canDescribeWorkflow(rankedRoutes), "offer the approved changes together")
+    const jobForm = {
+      title: "Volunteer jobs", lists: {
+        "GET /api/jobs": { title: "Jobs", initial: "Open", submit: "Post", empty: "No jobs yet.", fields: [
+          { key: "title", label: "Job", kind: "text" }, { key: "points", label: "Points", kind: "integer", minimum: 1, maximum: 50 },
+        ] },
+      },
+      changes: {
+        "POST /api/jobs/:id/take": { button: "Take", state: "Taken" },
+        "POST /api/jobs/:id/submit": { button: "Submit", state: "Submitted", note: "Work done" },
+        "POST /api/jobs/:id/approve": { button: "Accept", state: "Accepted" },
+      },
+      summaries: {
+        "GET /api/scores": { title: "Leaderboard", label: "Points", source: "GET /api/jobs", operation: "sum", field: "points" },
+      },
+    }
+    for (const step of [{ button: "Send", state: "Submitted" }, { button: "Send", state: "Open", note: "Proof" }]) {
+      const broken = rankedRoutes && workflowFiles(rankedRoutes, { ...jobForm, changes: { ...jobForm.changes, "POST /api/jobs/:id/submit": step } })
+      try check(typeof broken === "string" && broken.includes("state"), "reject a missing input or ambiguous state")
+    }
+    const blindChanges = Object.fromEntries(rankedRoutes?.routes.filter(route => !route.supplied).map(row => [row.name, {
+      access: row.member ? "member" : "public", javascriptBody: row.step ?
+        'const result = await run("UPDATE jobs SET status = ? WHERE id = ?", "Taken", params.id); return empty(result.changes ? 200 : 409)' : "return json([])",
+    }]) ?? [])
+    const unguarded = rankedRoutes && routeFiles(rankedRoutes, { handlers: blindChanges })
+    try check(typeof unguarded === "string" && unguarded.includes("previous status"), "check the current role and state in the update")
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "workflow", input: jobForm }, submitReview)
+    try done(try garden.transport.tool("chat_answer", { ...earned, approvePlan: true, answer: "Build it",
+      expectedPlan: rankedPlan, expectedChecks: rankedChecks }, ids.make("IdemKey")), "build the approved submission and acceptance flow")
+    try garden.cells.deliverAll()
+    const rankResult = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", earned, ids.make("IdemKey")), "read contributor workflow")
+    try same([rankResult.buildState.error, rankResult.buildState.phase], [undefined, "checking"])
+    const assignedFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + earned.thread + "&path=" + path, { headers: repoHeaders }))
+    const rankedView = (try assignedFile("src/App.tsx")).text
+    const rankedBackend = (try assignedFile(worker)).text
+    const rankedSessions = (try assignedFile("server/session.mjs")).text
+    const rankedStorage = (try assignedFile("server/migrations/0000_session.sql")).text + (try assignedFile("server/migrations/0001_schema.sql")).text
+    try Effect.tryPromise(() => verifyAssignments(rankedBackend, rankedSessions, rankedStorage))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
@@ -2530,6 +2569,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const accountScreens = [
       { app: view },
       { app: seedView },
+      { app: rankedView },
       { app: (try lockerFile("src/App.tsx")).text, file: (try lockerFile("src/PersonalFile.tsx")).text },
     ]
     try Effect.tryPromise(() => verifyScreens(accountScreens))

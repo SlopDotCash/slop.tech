@@ -1657,6 +1657,32 @@ both range limits, the persisted order, a member's last removal, and
 the updated result in the browser and through the service. Verify every
 approved response even if several stories use the same operation.
 
+For a member list with several changes in sequence, let the agent name
+a starting state and describe the next state and button for each change.
+Take permissions and input requirements from the approved actions.
+Bind each change to the list under its own record path. Use every step
+once. An assignment comes first, and only one member can win it. No
+later step can give the same item to someone else. Keep state names
+distinct and reachable. For an approval after a submission, the
+submitter is the member assigned and the reviewer is the creator.
+
+Save a required short note, the new state and the identity of the person
+who took the work on the same record. Keep the earlier note on approval.
+An empty note, another member’s request or an unexpected prior state
+changes nothing. Check the role, the record and its current state in the
+write itself. Resolve a race as a conflict, including after another
+browser has already completed the same step. If the agent supplies
+custom code for a state change, return an unconditional update for
+correction. A read before that write cannot prevent a race.
+
+When a summary credits finished assignments, sum or count the matching
+list for its assignees in the final approved state only. Do not credit
+the author. A retry cannot add to the score twice. Check all earlier
+states, both members, a simultaneous claim, the note and its refusals,
+a repeated acceptance, a public reload and the final ordering. Verify the
+visible buttons for each person in a real browser. Leave changed or
+unsupported processes to custom handlers.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
@@ -2635,6 +2661,32 @@ pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool
   measureRecords(false, true, true, true) and not(measureRecords(false, true, false, true)) and
   measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
   not(measureRecords(false, true, true, false))
+
+pure def recordSequence(count: int, firstClaim: bool, claims: int, finalAuthor: bool, credited: bool): bool =
+  if (count == 0) not(credited) else
+    count <= 12 and firstClaim and claims == 1 and (not(credited) or (count >= 2 and finalAuthor))
+
+pure def lawReportOnlyAcceptedAssignments(count: int, firstClaim: bool, claims: int, finalAuthor: bool, credited: bool): bool =
+  (credited and recordSequence(count, firstClaim, claims, finalAuthor, credited) implies
+    (firstClaim and claims == 1 and count >= 2 and finalAuthor)) and
+  recordSequence(3, true, 1, true, true) and not(recordSequence(3, true, 2, true, true)) and
+  not(recordSequence(3, true, 1, false, true)) and not(recordSequence(0, false, 0, false, true))
+
+pure def bindSequence(steps: int, controls: int, states: int, needsNotes: int, notes: int): bool =
+  steps == controls and states == steps + 1 and needsNotes == notes
+
+pure def lawBindActionToDistinctState(steps: int, controls: int, states: int, needsNotes: int, notes: int): bool =
+  (bindSequence(steps, controls, states, needsNotes, notes) implies
+    (steps == controls and states == steps + 1 and needsNotes == notes)) and
+  bindSequence(3, 3, 4, 1, 1) and not(bindSequence(3, 3, 3, 1, 1)) and not(bindSequence(3, 3, 4, 1, 0))
+
+pure def changeWrite(managed: bool, guarded: bool, linked: bool, observes: bool): bool =
+  not(managed) or (guarded and linked and observes)
+
+pure def lawKeepTheStateGuardInTheWrite(managed: bool, guarded: bool, linked: bool, observes: bool): bool =
+  (changeWrite(managed, guarded, linked, observes) iff (not(managed) or (guarded and linked and observes))) and
+  changeWrite(true, true, true, true) and not(changeWrite(true, false, true, true)) and
+  not(changeWrite(true, true, false, true)) and not(changeWrite(true, true, true, false))
 
 pure def stageWorkflow(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
   planned == mapped and mapped == distinct and matches and actions > 0 and reached == actions

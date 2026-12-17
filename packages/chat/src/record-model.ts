@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { fieldRange, measureRecords, modelMemberData, useMemberLabel } from "../gen/chat.ts"
+import { bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, useMemberLabel } from "../gen/chat.ts"
 import type { SessionBatch } from "./session-routes.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -18,8 +18,12 @@ const Summary = Schema.Struct({
   operation: Schema.Literals(["sum", "count"]),
   field: Schema.NullOr(key).annotate({ description: "For sum use the exact integer key in the source list. For count use null." }),
 })
+const Progress = Schema.Struct({ ...List.fields, initial: label })
+const Control = Schema.Struct({ button: label, state: label })
+const WithNote = Schema.Struct({ ...Control.fields, note: label })
 const Model = Schema.Struct({
-  title: label, lists: Schema.Record(Schema.String, List), summaries: Schema.Record(Schema.String, Summary),
+  title: label, lists: Schema.Record(Schema.String, Schema.Union([Progress, List])), summaries: Schema.Record(Schema.String, Summary),
+  changes: Schema.optional(Schema.Record(Schema.String, Schema.Union([WithNote, Control]))),
 })
 
 /** @throws {never} */
@@ -33,20 +37,32 @@ export function recordBindings(group: SessionBatch) {
     const seen = new Set(statuses.get(name)?.map(row => row.status))
     return codes.length === seen.size && codes.every(code => seen.has(code))
   }
-  const lists = custom.filter(row => row.name.startsWith("POST /api/")).map(row => {
+  const lists = custom.filter(row => row.name.startsWith("POST /api/") && !row.name.includes(":")).map(row => {
     const path = row.name.slice(5)
     const list = "GET " + path
     const remove = "DELETE " + path + "/:id"
-    return { list, create: row.name, whole: row.whole, limits: row.limits, visible: routes.get(list)?.labels, entered: row.labels,
+    const actions = custom.flatMap(action => {
+      const endpoint = action.name.split(" ")[1]
+      if (!action.step || !endpoint.startsWith(path + "/:") || !/^\/:[a-zA-Z]\w*\/[^/:]+$/.test(endpoint.slice(path.length))) return []
+      const note = statuses.get(action.name)?.some(test => test.status === 400) ?? false
+      const denied = [...(note ? [400] : []), 401, 403, 404, 409]
+      const valid = fits(action.name, [200, ...denied]) || fits(action.name, [204, ...denied])
+      const actor = action.step === "author" ? "owner" : action.step === "assigned" ? "assignee" : "claim"
+      return [{ route: action.name, actor, note, valid } as const]
+    })
+    return { list, create: row.name, whole: row.whole, limits: row.limits, visible: routes.get(list)?.labels, entered: row.labels, actions,
       remove: routes.get(remove)?.automatic ? remove : null }
   })
   const summaries = custom.filter(row => row.name.startsWith("GET /api/") && !lists.some(list => list.list === row.name))
-  const complete = lists.every(row => !row.list.includes(":") && fits(row.list, [200]) && fits(row.create, [201, 400, 401])) &&
+  const complete = lists.every(row => row.actions.every(action => action.valid) &&
+    recordSequence(row.actions.length, row.actions[0]?.actor === "claim", row.actions.filter(action => action.actor === "claim").length,
+      row.actions.at(-1)?.actor === "owner", false) && fits(row.list, [200]) && fits(row.create, [201, 400, 401])) &&
     summaries.every(row => row.metric && !row.name.includes(":") && fits(row.name, [200]))
   const removals = lists.filter(row => row.remove).length
-  const changes = removals + summaries.length + lists.filter(row => row.whole).length
-  if (modelMemberData(!!group.membership, complete, lists.length, changes, lists.length * 2 + removals + summaries.length, custom.length)) {
-    return { lists, summaries }
+  const actions = lists.flatMap(row => row.actions)
+  const changes = removals + summaries.length + actions.length
+  if (modelMemberData(!!group.membership, complete, lists.length, changes + lists.filter(row => row.whole).length, lists.length * 2 + changes, custom.length)) {
+    return { lists, summaries, actions }
   }
 }
 
@@ -55,11 +71,19 @@ type Bindings = NonNullable<ReturnType<typeof recordBindings>>
 export const recordGuide = "Use workflow to implement the full model together. It creates the member service, public lists sorted newest first, required forms, permitted removals and public totals per member ranked highest first. Copy the lists and summaries keys exactly. Set title to the product name. The signed-in name and member ranking are automatic. Never ask who is signed in. Each field needs a short key and a clear visible label. Lead with text. Whole numbers require kind integer with both limits. Totals have operation sum and field equal to an integer key. Use count with field null to count records. Only use routes if the app needs a different storage model or custom behavior."
 
 /** @throws {never} */
-export function recordTool({ lists, summaries }: Bindings) {
+export function sequenceGuide(model: Bindings) {
+  if (!model.actions.length) return recordGuide
+  return recordGuide + " Set initial on each list with changes. Use changes to name each button and the new state it produces, in this exact order. A note is a short visible input label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
+    "\n" + JSON.stringify(model.actions.map(item => ({ action: item.route, by: item.actor, noteRequired: item.note })))
+}
+
+/** @throws {never} */
+export function recordTool({ lists, summaries, actions }: Bindings) {
   const source = Schema.Literals(lists.map(item => item.list))
   const input = Schema.Struct({
     title: label,
-    lists: Schema.Struct(Object.fromEntries(lists.map(row => [row.list, List]))),
+    lists: Schema.Struct(Object.fromEntries(lists.map(row => [row.list, row.actions.length ? Progress : List]))),
+    ...(actions.length ? { changes: Schema.Struct(Object.fromEntries(actions.map(step => [step.route, step.note ? WithNote : Control]))) } : {}),
     summaries: Schema.Struct(Object.fromEntries(summaries.map(row => [row.name, Schema.Struct({ ...Summary.fields, source })]))),
   })
   return {
@@ -69,10 +93,14 @@ export function recordTool({ lists, summaries }: Bindings) {
 }
 
 /** @throws {never} */
-export function recordForm({ lists, summaries }: Bindings, input: unknown) {
+export function recordForm({ lists, summaries, actions }: Bindings, input: unknown) {
   const model = Option.getOrUndefined(Schema.decodeUnknownOption(Model)(input, strict))
   if (!model || Object.keys(model.lists).length !== lists.length || Object.keys(model.summaries).length !== summaries.length) {
     return "Provide a title, every list and every summary under the exact method and path keys."
+  }
+  const changes = model.changes ?? {}
+  if (Object.keys(changes).length !== actions.length || actions.some(action => !Object.hasOwn(changes, action.route))) {
+    return "Give every action a button and the resulting state under changes, using the exact operation keys."
   }
   const collections = []
   for (const spec of lists) {
@@ -95,7 +123,24 @@ export function recordForm({ lists, summaries }: Bindings, input: unknown) {
     const fields = controls.map(field => field.kind === "integer"
       ? { key: field.key, label: field.label, range: [field.minimum, field.maximum] }
       : { key: field.key, label: field.label })
-    collections.push({ ...list, fields, list: spec.list, create: spec.create, removal: spec.remove, initial: "Saved", transitions: [] })
+    if (!!spec.actions.length !== ("initial" in list)) {
+      return "Give only lists with state changes an initial state."
+    }
+    const initial = "initial" in list ? list.initial : "Saved"
+    const states = [initial]
+    const transitions = spec.actions.map(({ route, actor, note }) => {
+      const item = changes[route]
+      const from = states[states.length - 1]
+      states.push(item.state)
+      const input = "note" in item ? item.note : undefined
+      return { route, actor, button: item.button, from, to: item.state, note: input, fits: !!input === note }
+    })
+    if (!transitions.every(step => step.fits) || !bindSequence(spec.actions.length, transitions.length, new Set(states.map(state => state.toLowerCase())).size,
+      spec.actions.filter(step => step.note).length, transitions.filter(step => step.note).length)) {
+      return "Use a different state after every change. Include a note label only for actions that require it."
+    }
+    collections.push({ ...list, fields, list: spec.list, create: spec.create, removal: spec.remove, initial,
+      transitions: transitions.map(({ route, actor, button, from, to, note }) => ({ route, actor, button, from, to, note })) })
   }
   const reports = []
   for (const spec of summaries) {
@@ -106,7 +151,10 @@ export function recordForm({ lists, summaries }: Bindings, input: unknown) {
       (summary.operation === "count" && summary.field !== null)) {
       return "Bind " + spec.name + " to its source list. A sum must use one of that list's integer keys. A count must use null."
     }
-    reports.push({ ...summary, read: spec.name })
+    const steps = source?.transitions ?? []
+    if (!recordSequence(steps.length, steps[0]?.actor === "claim", steps.filter(step => step.actor === "claim").length,
+      steps.at(-1)?.actor === "owner", !!spec.credit)) return "Credit completed work from a list with an assignment and final author approval."
+    reports.push({ ...summary, read: spec.name, accepted: spec.credit ? steps.at(-1)?.to : undefined })
   }
   return {
     title: model.title, join: "POST /api/members", session: "GET /api/session", leave: "DELETE /api/session",
@@ -133,13 +181,17 @@ export const removeRecord = `  if (collection.removal) register(collection.remov
   })
 `
 
-export const summarizeRecords = `
+/** @throws {never} */
+export const summarizeRecords = (steps: boolean) => `
 for (const report of plan.reports) {
   register(report.read, false, async ({ all, json }) => {
     const count = report.operation === "count"
     const measure = count ? "COUNT(*)" : "SUM(json_extract(r.fields, ?))"
     const values = count ? [report.source] : ["$." + report.field, report.source]
-    return json(await all("SELECT m.name, " + measure + " AS total FROM records r JOIN members m ON m.id = r.owner WHERE r.collection = ? GROUP BY m.id ORDER BY total DESC, m.name ASC", ...values))
+${steps ? `    const member = report.accepted ? "r.assignee" : "r.owner"
+    const when = report.accepted ? " AND r.status = ?" : ""
+    if (report.accepted) values.push(report.accepted)
+` : ""}    return json(await all("SELECT m.name, " + measure + " AS total FROM records r JOIN members m ON m.id = ${steps ? '" + member + "' : "r.owner"} WHERE r.collection = ?${steps ? '" + when + "' : ""} GROUP BY m.id ORDER BY total DESC, m.name ASC", ...values))
   })
 }
 `

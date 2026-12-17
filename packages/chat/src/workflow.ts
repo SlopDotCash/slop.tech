@@ -8,7 +8,7 @@ import { filePanel, fileRegistration } from "./file-panel.ts"
 import { responseChanges } from "./conversation-removal.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
-import { label, key, numericInput, recordBindings, recordForm, recordGuide, recordTool, removeRecord, summarizeRecords } from "./record-model.ts"
+import { label, key, numericInput, recordBindings, recordForm, sequenceGuide, recordTool, removeRecord, summarizeRecords } from "./record-model.ts"
 import { memberTable as members } from "./member-actions.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -143,7 +143,8 @@ function fileForm(batch: SessionBatch, input: unknown) {
 
 /** @throws {never} */
 export function specializedGuide(batch: SessionBatch) {
-  if (recordBindings(batch)) return recordGuide
+  const model = recordBindings(batch)
+  if (model) return sequenceGuide(model)
   const links = linkedActions(batch)
   if (links) return "Use workflow for the approved public text entries and member actions. " +
     (links.personal ? "It also supplies the private file for each member. Choose a short fileTitle making its privacy clear. " : "") +
@@ -285,7 +286,7 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
     const list = bind(collection.list, ["GET"], [200], [])
     const create = bind(collection.create, ["POST"], [200, 201], [400, 401])
     const transitions = collection.transitions.map(edge => ({
-      ...edge, ...bind(edge.route, ["POST", "PUT", "PATCH"], [200, 204], [401, 403, 404, 409], true),
+      ...edge, ...bind(edge.route, ["POST", "PUT", "PATCH"], [200, 204], "note" in edge && edge.note ? [400, 401, 403, 404, 409] : [401, 403, 404, 409], true),
     }))
     const paths = pathsFor(collection)
     if (!paths) release = true
@@ -328,6 +329,10 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
   const plan = compile(batch, form)
   if (typeof plan === "string") return plan
+  const mode = model?.actions.length ? "steps" : !!model
+  if (mode === "steps" && plan.collections.some(list => list.fields.some(field => field.key === "notes"))) {
+    return "Reserve notes for changes to the record. Choose another field key."
+  }
   const { file, ...core } = plan
   const config = JSON.stringify(file ? plan : core, null, 2)
   const repeats: Record<string, number> = {}
@@ -340,11 +345,11 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     if (extra) repeats[key] = extra
   }
   return [
-    ...sessionFiles(service(config, !!file, entries, !!model), [], !!file),
-    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(!!model) : "") + entryStorage(entries) },
+    ...sessionFiles(service(config, !!file, entries, mode), [], !!file),
+    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(mode) : "") + entryStorage(entries) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, !!model) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, !!model) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, mode) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, mode) },
   ]
 }
 
@@ -352,13 +357,17 @@ const observedRoute = Schema.Struct({ method: Schema.String, path: Schema.String
 const maximum = Schema.optional(Schema.Int)
 const observedForm = Schema.Struct({
   collections: Schema.Array(Schema.Struct({
-    create: observedRoute, fields: Schema.Array(Schema.Struct({ key, label, maximum })),
+    create: observedRoute, transitions: Schema.optional(Schema.Array(Schema.Unknown)), fields: Schema.Array(Schema.Struct({ key, label, maximum })),
   })),
   links: Schema.optional(Schema.Struct({
     replyLabel: Schema.optional(label), reply: Schema.NullOr(Schema.Struct({ ...observedRoute.fields, maximum })),
   })),
   file: Schema.optional(Schema.Unknown),
 })
+function recordMode(plan: typeof observedForm.Type): boolean | "steps" {
+  if (!Object.hasOwn(plan, "reports")) return false
+  return plan.collections.some(list => list.transitions?.length) ? "steps" : true
+}
 const metadata = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
 const repeated = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Int))
 
@@ -368,7 +377,7 @@ export function matchesService(prefix: string, checks: NonNullable<SessionBatch[
   if (!config) return false
   const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
   if (!plan || !Schema.is(observedForm)(plan)) return false
-  return service(config, !!plan.file, entryBindings(true, checks), Object.hasOwn(plan, "reports")) === prefix + "export default service({ ...handlers, ...changes })\n"
+  return service(config, !!plan.file, entryBindings(true, checks), recordMode(plan)) === prefix + "export default service({ ...handlers, ...changes })\n"
 }
 
 /** @throws {never} */
@@ -402,7 +411,7 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
   if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return []
   const entries = entryBindings(true, checks)
-  const modeled = Object.hasOwn(plan, "reports")
+  const modeled = recordMode(plan)
   const same = files[source[0]] === service(config, !!plan.file, entries, modeled) &&
     files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled) &&
     files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled)
@@ -435,11 +444,12 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   return choices.length <= 6 ? choices : []
 }
 
-const records = (modeled: boolean) => `CREATE TABLE records (id INTEGER PRIMARY KEY${modeled ? " AUTOINCREMENT" : ""}, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
+const records = (modeled: boolean | "steps") => `CREATE TABLE records (id INTEGER PRIMARY KEY${modeled ? " AUTOINCREMENT" : ""}, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL,${modeled === "steps" ? " notes TEXT NOT NULL DEFAULT '{}'," : ""} CHECK (assignee IS NULL OR assignee <> owner));
 CREATE INDEX records_by_collection ON records(collection, id DESC);
 `
 
-function service(config: string, personal: boolean, entries?: EntryActions, modeled = false) {
+function service(config: string, personal: boolean, entries?: EntryActions, modeled: boolean | "steps" = false) {
+  const steps = modeled === "steps"
   const linked = entryProjection(entries)
   return `import { service } from "./session.mjs"
 ${personal ? 'import { personal } from "./personal.mjs"\n' : ""}
@@ -472,8 +482,8 @@ register(plan.session, true, async ({ userId, expires, one, json }) => {
 })
 if (plan.leave) register(plan.leave, true, async ({ signOut }) => signOut())
 ${personal ? fileRegistration : ""}
-const projection = "SELECT r.id, r.status, r.fields, m.name AS owner, a.name AS assignee${linked.columns} FROM records r JOIN members m ON m.id = r.owner LEFT JOIN members a ON a.id = r.assignee WHERE r.collection = ?"
-const item = row => ({ ...JSON.parse(row.fields), id: row.id, owner: row.owner, assignee: row.assignee, status: row.status${linked.values} })
+const projection = "SELECT r.id, r.status, r.fields,${steps ? " r.notes," : ""} m.name AS owner, a.name AS assignee${linked.columns} FROM records r JOIN members m ON m.id = r.owner LEFT JOIN members a ON a.id = r.assignee WHERE r.collection = ?"
+const item = row => ({ ...JSON.parse(row.fields), id: row.id, owner: row.owner, assignee: row.assignee, status: row.status${steps ? ", notes: JSON.parse(row.notes)" : ""}${linked.values} })
 
 for (const collection of plan.collections) {
   const key = collection.list.path
@@ -492,23 +502,24 @@ ${modeled ? numericInput : ""}      const value = text(body, field.key, 500, fie
       key, userId, collection.initial, JSON.stringify(values))
     return json(item(await one(projection + " AND r.id = ?", ${entries?.mark ? "userId, " : ""}key, saved.id)), collection.create.status)
   })
-${modeled ? removeRecord : entryHandlers(entries)}  for (const step of collection.transitions) {
+${modeled ? removeRecord : entryHandlers(entries)}  for (const ${steps ? "[index, step]" : "step"} of collection.transitions${steps ? ".entries()" : ""}) {
     const param = step.path.split("/").find(part => part.startsWith(":")).slice(1)
     const guard = step.actor === "owner" ? "owner = ?" : step.actor === "claim" ? "owner <> ? AND assignee IS NULL" : "assignee = ?"
-    changes[step.method + " " + step.path] = { member: true, async handle({ params, userId, one, json, empty }) {
+    changes[step.method + " " + step.path] = { member: true, async handle({ params, ${steps ? "body, " : ""}userId, one, json, empty }) {
       const id = params[param]
       if (!/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id))) return empty(404)
-      const saved = await one("UPDATE records SET status = ?, assignee = CASE WHEN ? = 'claim' THEN ? ELSE assignee END WHERE id = ? AND collection = ? AND status = ? AND " + guard + " RETURNING id, status",
-        step.to, step.actor, userId, id, key, step.from, userId)
+${steps ? '      const note = step.note && text(body, "note", 500)\n' : ""}      const saved = ${steps ? "(!step.note || note) && " : ""}await one("UPDATE records SET status = ?, assignee = CASE WHEN ? = 'claim' THEN ? ELSE assignee END${steps ? ", notes = CASE WHEN ? IS NULL THEN notes ELSE json_set(notes, ?, ?) END" : ""} WHERE id = ? AND collection = ? AND status = ? AND " + guard + " RETURNING id, status",
+        step.to, step.actor, userId, ${steps ? 'note ?? null, "$." + index, note ?? null, ' : ""}id, key, step.from, userId)
       if (saved) return step.status === 204 ? empty() : json(saved, step.status)
-      const row = await one("SELECT owner, assignee FROM records WHERE id = ? AND collection = ?", id, key)
+      const row = await one("SELECT owner, assignee${steps ? ", status" : ""} FROM records WHERE id = ? AND collection = ?", id, key)
       if (!row) return empty(404)
       const permitted = step.actor === "owner" ? row.owner === userId : step.actor === "claim" ? row.owner !== userId : row.assignee === userId
-      return permitted ? json({ error: "This has changed. See the latest status." }, 409) : empty(403)
+${steps ? `      if (permitted && step.note && !note && row.status === step.from) return json({ error: "Check " + step.note + "." }, 400)
+` : ""}      return permitted ? json({ error: "This has changed. See the latest status." }, 409) : empty(403)
     } }
   }
 }
-${modeled ? summarizeRecords : ""}
+${modeled ? summarizeRecords(steps) : ""}
 export default service({ ...handlers, ...changes })
 `
 }

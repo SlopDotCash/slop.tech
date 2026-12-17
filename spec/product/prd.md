@@ -635,6 +635,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   original author approves it, I should see all three steps in Plan.
   The score needs its own calculation. A comment, vote or list of tasks
   cannot stand in for an approval, a submission or an earned score.
+  The screen shows each person only the actions they can take at this
+  point. Keep the submitted note visible after approval. Two attempts
+  to claim one job have one winner. Count each accepted job once for
+  the contributor, even on retry. Check the result in another browser.
   If I ask for lists with totals, the agent can derive forms, storage,
   totals and tests together. It checks who owns each record, the exact
   limits I gave and how the totals change after a removal. I review the
