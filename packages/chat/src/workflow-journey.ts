@@ -79,6 +79,26 @@ ${modeled ? `    assert.deepEqual((await rows(stream))[1], { ...target, replies:
   }
   assert.deepEqual((await rows(stream))[0], newest)
 `
+const holdClaim = (steps: boolean) => `          const pattern = step.path.split("/")
+          const claim = url => {
+            const parts = url.pathname.split("/")
+            return parts.length === pattern.length && pattern.every((part, i) => part.startsWith(":") || part === parts[i])
+          }
+          await delayed.route(claim, async route => {
+            await resumeClaim.promise
+            await route.fallback()
+          }, { times: 1 })
+${steps ? '          if (step.note) await row(delayed).locator("[data-note]").fill("Too late")\n' : ""}          await Promise.all([
+            delayed.waitForRequest(request => request.method() === step.method && claim(new URL(request.url())), { timeout: 10000 }),
+            control(delayed).click(),
+          ])
+`
+
+const checkConflict = `          const result = delayed.waitForResponse(response => response.request().method() === step.method, { timeout: 10000 })
+          resumeClaim.resolve()
+          assert.equal((await result).status(), 409)
+`
+
 const entryBrowserChecks = (live: boolean) => `      await fitsPhone()
       if (reply) {
 ${live ? `        const draft = row(page).locator("[data-response]")
@@ -584,17 +604,11 @@ ${linked ? entryBrowserChecks(live) : ""}      let assigned = false
         assert.equal(await control(other).count(), 0)
         assert.equal(await control(actor).textContent(), step.button)
 ${linked || steps ? `        const delayed = step.actor === "claim" ? await site.open() : null
-${live ? "        const resumeList = Promise.withResolvers()\n" : ""}        if (delayed) {
+${live ? "        const resumeClaim = Promise.withResolvers()\n" : ""}        if (delayed) {
           await delayed.setViewportSize({ width: 320, height: 720 })
           await join(delayed, "Noor")
           await control(delayed).waitFor()
-${live ? `          const reading = url => url.pathname === collection.list.path
-          await delayed.route(reading, async route => {
-            await resumeList.promise
-            await route.fallback()
-          }, { times: 1 })
-          await delayed.waitForRequest(request => reading(new URL(request.url())), { timeout: 10000 })
-` : ""}        }
+${live ? holdClaim(steps) : ""}        }
 ` : ""}${steps ? `        if (step.note) {
           const field = row(actor).locator("[data-note='" + index + "']")
           assert.equal(await row(other).locator("[data-note]").count(), 0)
@@ -606,8 +620,7 @@ ${live ? `          const reading = url => url.pathname === collection.list.path
         await row(actor).locator("[data-status]").filter({hasText: step.to}).waitFor()
         await control(actor).waitFor({state: "detached"})
 ${linked || steps ? `        if (delayed) {
-${steps ? `          if (step.note) await row(delayed).locator("[data-note]").fill("Too late")\n` : ""}          await control(delayed).click()
-${live ? "          resumeList.resolve()\n" : ""}          const notice = row(delayed).getByRole("alert")
+${live ? checkConflict : (steps ? '          if (step.note) await row(delayed).locator("[data-note]").fill("Too late")\n' : "") + "          await control(delayed).click()\n"}          const notice = row(delayed).getByRole("alert")
           await notice.waitFor()
           assert.equal(await notice.textContent(), "Rue already took this.")
           assert.equal(await row(delayed).locator("[data-assignee]").textContent(), "Rue")
