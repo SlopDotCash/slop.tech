@@ -2113,6 +2113,8 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     try same(plain?.automatic, true)
     const extended = sessionRoutes(true, true, required, undefined, record?.replace("Other records stay unchanged.", "Also archive its notes."))
     try same(extended?.routes.find(route => route.name === removeName)?.automatic, false)
+    const archiveShortcut = extended && routeFiles(extended, { handlers: { ...ownPlants, [removeName]: { removeOwn: true } } })
+    try check(typeof archiveShortcut === "string" && archiveShortcut.includes(removeName), "a simple delete would skip the approved archive step")
     const numeric = sessionRoutes(true, true, required, undefined, record?.replace("nonempty name", "nonempty name and an integer count"))
     const truncated = numeric && routeFiles(numeric, { handlers: { ...ownPlants,
       "POST /api/plants": { access: "member", javascriptBody: "return json({ count: parseInt(body.count) }, 201)" },
@@ -2197,6 +2199,12 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const seedBackend = (try seedFile(worker)).text
     const seedSessions = (try seedFile("server/session.mjs")).text
     const seedStorage = (try seedFile("server/migrations/0000_session.sql")).text + (try seedFile("server/migrations/0001_schema.sql")).text
+    const checkSeedTable = (schema: string) => removalMigrationIssue({
+      [worker]: seedBackend, "server/migrations/0001_schema.sql": schema,
+    }, growers.buildState.apiChecks ?? [])
+    try same(checkSeedTable(seedStorage), undefined)
+    const reusableIds = seedStorage.replace("records (id INTEGER PRIMARY KEY AUTOINCREMENT,", "records (id INTEGER PRIMARY KEY,")
+    try check(!!checkSeedTable(reusableIds)?.includes("records"), "check the shared table even when the API path names a list")
     try Effect.tryPromise(() => verifyRecordModel(seedBackend, seedSessions, seedStorage))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]

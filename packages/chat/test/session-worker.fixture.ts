@@ -341,6 +341,11 @@ export async function verifyRecordModel(entry: string, sessions: string, migrati
     assert.equal((await client("DELETE", "plants/1", first)).status, 204)
     assert.deepEqual(await totals(), [{ name: "Mei", total: 1 }])
     assert.deepEqual(await plots(), [{ name: "Mei", total: 1 }])
+    assert.equal((await plant(2)).status, 201)
+    assert.equal((await client("DELETE", "plants/5", first)).status, 204)
+    assert.equal((await plant(3)).status, 201)
+    assert.equal((await client("DELETE", "plants/5", first)).status, 404)
+    assert.deepEqual(await totals(), [{ name: "Fern", total: 3 }, { name: "Mei", total: 1 }])
   } finally {
     await worker.dispose()
   }

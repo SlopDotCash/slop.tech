@@ -1117,8 +1117,8 @@ offer it for the exact success, signed-out, other-owner and missing
 outcomes. If the agent requests a single owner deletion in the plan,
 explain its scope on the story. When that wording and all four results
 are approved for a new member app, supply the guarded handler. Never
-infer a simple removal for a custom action with extra work. A product
-with an edited story can still use its own implementation. Keep custom
+offer or accept a simple removal for a custom action with extra work.
+An edited story can still use its own implementation. Keep custom
 logic available. Count separately described refusals separately even
 when two of them use the same response status.
 Check every selected removal, including those in separate
@@ -1631,8 +1631,11 @@ even if all the values are identical. Show the most recent row first.
 Compute totals from the remaining rows, highest first, with a stable
 order for ties. Including members who have no records is an error. A
 second browser can see a saved value and its effect on the totals after
-reloading. Only the creator can remove a row. Check a visitor, a different
-member, a missing row, and the record after a rejected change. Exercise
+reloading. Only the creator can remove a row. When several lists share
+the records table, check the table that stores their rows before publishing.
+A repeated deletion must leave a replacement by the same creator intact
+and the totals correct. Check a visitor, a different member, a missing
+row, and the record after a rejected change. Exercise
 both range limits, the persisted order, a member's last removal, and
 the updated result in the browser and through the service. Verify every
 approved response even if several stories use the same operation.
