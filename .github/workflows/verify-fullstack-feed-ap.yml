@@ -1,0 +1,29 @@
+name: Verify public feed import
+on:
+  push:
+    branches: [codex/slop-record-fullstack-feed-ap]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 265
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm gen
+      - name: Fetch public application
+        run: |
+          git init --bare -q "$RUNNER_TEMP/subject.git"
+          git --git-dir="$RUNNER_TEMP/subject.git" -c credential.helper= fetch --depth=1 --no-tags https://github.com/feedforagents/feed.git 7fcb18b688339a5e0e2eeebb70990a3d19cda33a
+          test "$(git --git-dir="$RUNNER_TEMP/subject.git" rev-parse FETCH_HEAD)" = 7fcb18b688339a5e0e2eeebb70990a3d19cda33a
+          df -h /tmp
+      - name: Run the hosted application check
+        run: pnpm cli app-check --directory "$RUNNER_TEMP/subject.git" --case feed --json
