@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { namedMembership, linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { needsProductActions, memberReaders, namedMembership, linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 export const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -133,7 +133,11 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
   const lines = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b|,\s*(?=(?:let|allow|members?|people|visitors?|users?)\b)/i).map(line => line.trim())
   const clauses = lines.map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
   const claim = clauses.some(line => /\b(claim(?:s|ing)?\s+(?:an?|the|one|it|open|work|tasks?|requests?|jobs?|bount(?:y|ies))|volunteer (?:to|for)|take (?:an? )?open)\b/i.test(line))
-  if (offerEntryVocabulary(fresh, /\b(public|anyone|everyone|shared|visitors?)\b/i.test(brief) && /\b(entr(?:y|ies)|posts?|updates?|ideas?|suggestions?|listings?|notes?|feed|board|messages?|requests?|tasks?|jobs?|bount(?:y|ies))\b/i.test(brief),
+  const active = clauses.join("\n")
+  const staged = /\b(?:approve|approves|approval|review and accept|accepts? (?:the |an? |my )?(?:fix|submission|work)|submit(?:s|ted|ting)? (?:an? |the )?(?:fix|submission|work|solution|proof))\b/i.test(active)
+  const calculated = /\b(?:leaderboard|rankings?|standings|points? (?:earned|awarded)|earn(?:s|ed)? (?:\w+ )?points)\b/i.test(active)
+  const bounded = /\b(?:whole[- ]numbers?|integers?|reject decimals?|(?:at least|between|from) -?\d+ (?:and|to|through) -?\d+)\b/i.test(active)
+  if (!needsProductActions(staged, calculated, bounded) && offerEntryVocabulary(fresh, /\b(public|anyone|everyone|shared|visitors?)\b/i.test(brief) && /\b(entr(?:y|ies)|posts?|updates?|ideas?|suggestions?|listings?|notes?|feed|board|messages?|requests?|tasks?|jobs?|bount(?:y|ies))\b/i.test(brief),
     /\b(members?|join|display names?|sign(?:ed)? (?:in|out))\b/i.test(brief),
     claim || /\b(repl(?:y|ies)|comments?|votes?|upvotes?|likes|liked|unlike|stars|favorites|favourites|bookmarks)\b/i.test(brief),
     /\b(passwords?|passkeys?|private (?:chat|messages?|conversation)|direct messages?|oauth|single sign[- ]on)\b/i.test(brief))) {
@@ -154,11 +158,14 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     return { claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
   if (file) return "files"
-  const active = clauses.join("\n")
   const guests = /\b(?:visitors?|guests?) (?:can |may )?(?:only (?:read|view|browse)|(?:are )?read[- ]only)\b/i.test(active)
   const custom = /\b(?:passwords?|passkeys?|wallets?|phone numbers?|e-?mail|magic links?|oauth|sso|single sign[- ]on|credentials?|tokens?|verification|verified|invite[- ]only|admins?|moderators?|roles?|sign (?:back )?in (?:again|with)|recover (?:my |the )?account)\b/i.test(active)
+  const publicRead = /\b(?:visitors?|guests?) (?:may|can) (?:see|read|view|browse)\b/i.test(active)
+  const privateWrite = /\b(?:signed[- ]in (?:members?|users?|people)|(?:anyone|people) signed in|only (?:members|people who join)|members? (?:can|may) (?:add|post|publish|write|log|create|open))\b/i.test(active)
+  const guestWrite = /\b(?:visitors?|guests?) (?:may|can) [^.\n]{0,90}\b(?:post|publish|write|add|edit|change|create|delete|vote|reply|claim|submit)\b/i.test(active)
+  const readers = memberReaders(guests, publicRead, privateWrite, guestWrite)
   if (namedMembership(fresh, /\bunique display names?\b/i.test(active), /\b(?:join|register|sign up)\b/i.test(active),
-    /\b(?:sign|log) ?out\b/i.test(active), guests, custom)) return "members"
+    /\b(?:sign|log) ?out\b/i.test(active), readers, custom)) return "members"
 }
 
 function entryPlan(keys: ReadonlySet<string>) {

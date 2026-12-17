@@ -2445,7 +2445,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       const draftPlan = readCoordinatorReply(job, completed.success, context, options)
       const issue = context.vocabulary === "members" && draftPlan?.kind === "plan" && draftPlan.apiChecks
-        ? memberAccessIssue(job.history, draftPlan.apiChecks) : undefined
+        ? memberAccessIssue(job.history, draftPlan.apiChecks, draftPlan.text) : undefined
       const plan = issue ? { kind: "format" as const, diagnostic: issue } : draftPlan
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []

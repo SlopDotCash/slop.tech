@@ -631,6 +631,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   or someone submitting invalid data. Test sign-out by ending the session.
   When an operation can finish without a response, give the agent that
   operation to correct and recheck the group before saving it.
+  If one member takes a task, submits work and earns points when the
+  original author approves it, I should see all three steps in Plan.
+  The score needs its own calculation. A comment, vote or list of tasks
+  cannot stand in for an approval, a submission or an earned score.
   If I ask for lists with totals, the agent can derive forms, storage,
   totals and tests together. It checks who owns each record, the exact
   limits I gave and how the totals change after a removal. I review the

@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
 import { Schema } from "effect"
-import { accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
+import { changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
 import { serviceChecks } from "./planned-services.ts"
 
 const title = "Join, return and sign out"
@@ -12,37 +12,58 @@ const expected = account.stories[0].apiChecks
 const reserved = new Set<string>(expected.map(row => row.path))
 const ownItem = "Only the creator can remove an item. Other records stay unchanged."
 
+const roleText = {
+  claim: "Only another member can take this item. The first one gets it.",
+  assigned: "Only the member who took this item can advance it.",
+  author: "Only the original author can advance this item.",
+}
+const stepText = "A repeated or out-of-order change leaves the item unchanged."
+const noteText = "The action requires a nonempty note."
+const creditText = "Count only finished items and credit the member who took each one."
+const roles = ["claim", "assigned", "author"] as const
+
 export const MemberOperations = Schema.Array(Schema.Struct({
   method: ApiChecks.value.fields.method,
   path: Schema.NonEmptyString.check(Schema.isMaxLength(180)).annotate({ description: "One /api path without a query. Use :id for a single record." }),
-  access: Schema.Literals(["public", "member", "owner", "ownerWithEffects"]).annotate({
-    description: "public for guest reads, member to create, owner for a person's own record. Use ownerWithEffects when deletion does more than remove that one row.",
+  access: Schema.Literals(["public", "member", "owner", "ownerWithEffects", ...roles]).annotate({
+    description: "public for guest reads, member to create, owner for a person's own record. Use ownerWithEffects when deleting changes other records. For state changes, claim assigns a second member, assigned is their next step, author is the creator’s step.",
   }),
+  completedByAssignee: Schema.optional(Schema.Boolean.annotate({ description: "True only for a public GET that ranks members by their completed assignments." })),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })),
-  invalidInput: Schema.Boolean.annotate({ description: "True only if the app must reject invalid fields with 400. False for reads and removals." }),
+  invalidInput: Schema.Boolean.annotate({ description: "True for a form with required fields, including a required note in an assigned step. False for reads, buttons without fields and removals." }),
   errors: Schema.Array(Schema.Struct({
     status: Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 499 })),
     when: Schema.NonEmptyString.check(Schema.isMaxLength(160)),
-  })).check(Schema.isMaxLength(12)).annotate({ description: "Usually []. Only other explicit product constraints, such as a conflict. Skip access, missing records and invalid input." }),
+  })).check(Schema.isMaxLength(12)).annotate({ description: "Usually []. Only other explicit product constraints. Skip access, missing records, invalid input, and conflicts on a state change." }),
 })).check(Schema.isMaxLength(128))
 
 export const preparedMembership = "\n\nAlready planned and provided by the platform:\n" + heading +
   "\nPOST /api/members, GET /api/session, DELETE /api/session. Do not repeat these responsibilities. Continue with only the other product features. Exclude all signup, join, login, logout and session operations. A public list or summary works for guests. List endpoints return 200 with an empty list if there are no records. Include each operation only once. Describe validation, errors and refresh in the same story as the action."
 
-export const memberGuide = "Use sharedChanges. The platform adds one story for joining with a unique display name, returning in this browser and signing out. Omit membership, sessions and authentication. Describe only the rest of the product. Include every read and change once in its story. Use a separate operation for each method and path. Set access to public for visitor reads, member to create, owner for a change only the creator can make. Use public for ALL reads the brief gives to anyone, including totals. Use a successful status and invalidInput for field validation. The platform adds 401 for member, and 401, 403 and 404 for owner. Use errors: [] unless there is another explicit refusal. Keep implementation details out of requirements."
+export const memberGuide = "Use sharedChanges. The platform adds one story for joining with a unique display name, returning in this browser and signing out. Omit membership, sessions and authentication. Describe only the rest of the product. Include every read and change once in its story. Use a separate operation for each method and path. Set access to public for visitor reads, member to create, owner for a change only the creator can make. Use public for ALL reads the brief gives to anyone, including totals. Use a successful status and invalidInput for field validation. The platform adds 401 for member, and 401, 403 and 404 for owner. Use errors: [] unless there is another explicit refusal. Keep implementation details out of requirements. " +
+  "For an approval process use a separate story and action for each stage, using the same collection path with /:id/ and a short verb. Use access claim for taking, assigned for work by the person who took it, author for approval by the original creator. All three include conflicts, missing items and access checks automatically. Use status 200 and invalidInput false unless a step requires a short note. For a leaderboard of completed work add its own public GET with completedByAssignee true. Omit that field otherwise."
 
 /** @throws {never} */
 export function memberStory({ title, requirements, operations }: { title: string; requirements: string; operations: typeof MemberOperations.Type }) {
   const apiChecks = operations.flatMap(({ method, path, status, access, invalidInput, errors }) => {
     const actor = access === "ownerWithEffects" ? "owner" : access
     const added = errors.map(item => item.status)
-    const inferred = [400, 401, 403, 404].filter(code => !added.includes(code) &&
-      (code === 400 ? invalidInput : accessRefusal(actor, code)))
+    const inferred = [400, 401, 403, 404, 409].filter(code => !added.includes(code) &&
+      (code === 400 ? invalidInput : accessRefusal(actor, code) || changeRefusal(actor, code)))
     return [status, ...added, ...inferred].map(status => ({ method, path, status }))
   })
   const constraints = operations.flatMap(row => row.errors.map(error => error.when.trim()))
   const removals = operations.filter(row => row.method === "DELETE")
   if (removals.length === 1 && removals[0].access === "owner" && removals[0].status === 204) constraints.push(ownItem)
+  const changes = operations.filter(item => item.method !== "GET")
+  if (changes.length === 1) {
+    const change = changes[0]
+    const role = roles.find(value => value === change.access)
+    if (role) constraints.push(roleText[role], ...(change.invalidInput ? [noteText] : []), stepText)
+  }
+  if (operations.length === 1 && operations[0].method === "GET" && operations[0].access === "public" && operations[0].completedByAssignee) {
+    constraints.push(creditText)
+  }
   return { title, requirements: [requirements, ...constraints].join(" "), apiChecks }
 }
 
@@ -84,7 +105,7 @@ export function memberContracts(text: string | undefined, checks: Outcomes) {
   }
   const contracts = new Map<string, {
     statuses: Set<number>; automatic: boolean; whole: boolean; limits: readonly (readonly [number, number])[]; metric?: "count" | "sum"
-    labels: string[]; roles: string[]
+    labels: string[]; roles: string[]; step?: typeof roles[number]; credit: boolean
   }>()
   for (const [key, group] of Map.groupBy(checks, row => row.method + " " + row.path)) {
     const statuses = new Set(group.map(item => item.status))
@@ -100,8 +121,11 @@ export function memberContracts(text: string | undefined, checks: Outcomes) {
       : /\b(?:sum|totals?|leaderboard|rankings?|standings)\b/i.test(terms) ? "sum" : undefined
     const words = terms.toLowerCase()
     const labels = Array.from(words.matchAll(/\b([a-z]+)(?:['’]s)?\s+name\b/g), match => match[1])
-    const roles = Array.from(words.matchAll(/\b(?:per|for each|by each)\s+([a-z]+)\b/g), match => match[1])
-    contracts.set(key, { statuses, automatic, whole, limits, metric, labels, roles })
+    const subjects = Array.from(words.matchAll(/\b(?:per|for each|by each)\s+([a-z]+)\b/g), match => match[1])
+    const step = /^(?:POST|PATCH|PUT) /.test(key) ? roles.find(role => stories.every(story =>
+      story.endsWith(stepText) && story.includes(roleText[role]))) : undefined
+    const credit = key.startsWith("GET ") && stories.every(story => story.endsWith(creditText))
+    contracts.set(key, { statuses, automatic, whole, limits, metric, labels, roles: subjects, step, credit })
   }
   return contracts
 }
@@ -146,8 +170,18 @@ function announcedReads(history: readonly { readonly role: string; readonly text
 }
 
 /** @throws {never} */
-export function memberAccessIssue(history: readonly { readonly role: string; readonly text: string }[], checks: Outcomes) {
+export function memberAccessIssue(history: readonly { readonly role: string; readonly text: string }[], checks: Outcomes, text: string) {
   const terms = announcedReads(history)
+  const intent = history.filter(row => row.role === "user").map(row => row.text).join("\n")
+  const stages = /\b(?:claim|take|takes|claimed|taken)\b/i.test(intent) && /\bsubmit(?:s|ted|ting)?\b/i.test(intent) &&
+    /\b(?:approve|approved|accept|accepted|approval)\b/i.test(intent) && /\b(?:original|opener|owner|author|creator|who (?:opened|created|posted))\b/i.test(intent)
+  const ranking = /\b(?:leaderboard|rankings?|standings)\b/i.test(intent) && /\b(?:contributors?|assignees?|winners?|claimants?|earned)\b/i.test(intent)
+  const actions = [...(memberContracts(text, checks)?.values() ?? [])]
+  const steps = actions.flatMap(action => action.step ? [action.step] : [])
+  if (!contributionPlan(stages, new Set(steps).size, Math.min(3, steps.length), ranking, actions.some(action => action.credit))) {
+    return "Keep separate stories and changes for taking one item (access claim), submitting work (assigned), and accepting it (author). Use a different /:id/ action for each. " +
+      (ranking ? "Add a separate public GET for the ranking with completedByAssignee true. " : "") + "Preserve all other actions and input rules."
+  }
   for (const [key, rows] of Map.groupBy(checks.slice(expected.length), row => row.method + " " + row.path)) {
     const success = rows.filter(item => item.status < 300).length
     const privateCount = rows.filter(item => item.status === 401).length
