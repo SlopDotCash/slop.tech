@@ -1731,6 +1731,14 @@ browser has already completed the same step. If the agent supplies
 custom code for a state change, return an unconditional update for
 correction. A read before that write cannot prevent a race.
 
+On the first plan for a member app, keep a numeric field’s requested
+range on that field. When the model also copies that range to a text
+label as a character count, omit that assumption if the brief did not
+give a text limit. Leave attachments, explicit length requirements
+and previously approved wording alone. Explain who may act and what
+happens. Keep generated routing hints and model property names out of
+the prose. Preserve every operation and response in the linked checks.
+
 When members can reply to work on a public list, include the missing
 parent refusal as well as signed-out and empty input refusals. Associate
 the reply with its exact parent and the signed-in author. Show replies
@@ -2759,6 +2767,15 @@ pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool
   measureRecords(false, true, true, true) and not(measureRecords(false, true, false, true)) and
   measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
   not(measureRecords(false, true, true, false))
+
+pure def omitCopiedTextRange(first: bool, attached: bool, requested: bool, numeric: bool): bool =
+  first and not(attached) and not(requested) and numeric
+
+pure def lawKeepLimitsInTheirUnits(first: bool, attached: bool, requested: bool, numeric: bool): bool =
+  (omitCopiedTextRange(first, attached, requested, numeric) iff
+    (first and not(attached) and not(requested) and numeric)) and
+  omitCopiedTextRange(true, false, false, true) and not(omitCopiedTextRange(true, true, false, true)) and
+  not(omitCopiedTextRange(true, false, true, true)) and not(omitCopiedTextRange(false, false, false, true))
 
 pure def memberResponse(nested: bool, signedIn: bool, creates: bool, discussed: bool): bool =
   nested and signedIn and creates and discussed

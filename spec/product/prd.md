@@ -717,6 +717,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Apply a later request for automatic or manual refresh to the approved
   read story and the existing app. Keep its people, data and actions.
   Preserve public access when only the reading experience changes.
+  Use the units the designer asked for. A number of points does not
+  imply a character limit on a title.
   On shared tasks keep public replies with the right item and separate
   from the assignee’s submission. The discussion, assignment status and
   credit for accepted work should update together when requested.
