@@ -4,9 +4,9 @@ import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, a
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifyEntries, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyEntries, verifyMemberChanges, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { storageFiles } from "../src/personal-files.ts"
-import { sessionRoutes } from "../src/session-routes.ts"
+import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
 import { repairOptions, sourcePath } from "../src/scaffold.ts"
 import {
@@ -2064,6 +2064,49 @@ export default async function check(request, site) {
     try check(tables.endsWith(initialSql), "keep the complete schema")
     try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
     try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
+    const named = { ...review, thread: ids.make("ThreadId") }
+    const actions = [
+      { title: "Public catalog", requirements: "Anyone can see the latest plants.",
+        operations: [{ method: "GET", path: "/api/plants", access: "public", status: 200, invalidInput: false, errors: [] }] },
+      { title: "Save a plant", requirements: "I can save a plant with a nonempty name.",
+        operations: [{ method: "POST", path: "/api/plants", access: "member", status: 201, invalidInput: true, errors: [] }] },
+      { title: "Remove my plant", requirements: "I can remove my own plant and nobody else's.",
+        operations: [{ method: "DELETE", path: "/api/plants/{id}", access: "owner", status: 204, invalidInput: false, errors: [] }] },
+    ]
+    const planPlants = (stories: typeof actions) => ({
+      kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories }] },
+    })
+    try scriptReplies(garden.endpoints.llm, planPlants(actions.slice(0, 1)), planPlants(actions))
+    const namedBrief = "Join the catalog with a unique display name. Return and sign out. Add plants and remove my own. Visitors can only read."
+    try done(try garden.transport.tool("chat_startThread", { ...named, prompt: namedBrief, mode: "Plan" }, ids.make("IdemKey")), "plan member-owned changes")
+    try garden.cells.deliverAll()
+    const membership = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", named, ids.make("IdemKey")), "review the custom member service")
+    const record = membership.buildState.requirements
+    const required = membership.buildState.apiChecks ?? []
+    try check(!!record?.includes("Signing out ends access") && record.includes("## Plants"), "show how temporary access works alongside the product")
+    try same(required.map(row => row.method + " " + row.path + " " + row.status), [
+      "POST /api/members 201", "POST /api/members 400", "POST /api/members 409",
+      "GET /api/session 200", "GET /api/session 401", "DELETE /api/session 204", "DELETE /api/session 401",
+      "GET /api/plants 200", "POST /api/plants 201", "POST /api/plants 400", "POST /api/plants 401",
+      "DELETE /api/plants/:id 204", "DELETE /api/plants/:id 401", "DELETE /api/plants/:id 403", "DELETE /api/plants/:id 404",
+    ])
+    const planned = sessionRoutes(true, true, required, undefined, record)
+    try same(planned?.routes.filter(route => route.supplied).map(route => route.name), ["POST /api/members", "GET /api/session", "DELETE /api/session"])
+    try same(sessionRoutes(true, true, required, undefined, record?.replace("seven days", "a year"))?.membership, false)
+    try same(sessionRoutes(true, true, required.filter(row => row.status !== 409), undefined, record)?.membership, false)
+    const ownPlants = {
+      "GET /api/plants": handlers["GET /api/plants"], "POST /api/plants": handlers["POST /api/plants"],
+      "DELETE /api/plants/:id": { access: "member", javascriptBody: `const result = await run("DELETE FROM plants WHERE id = ? AND owner = ?", params.id, userId)
+if (result.changes) return empty(204)
+return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 404)` },
+    }
+    const duplicateJoin = planned && routeFiles(planned, { handlers: { ...ownPlants, "POST /api/members": handlers["POST /api/join"] } })
+    try check(typeof duplicateJoin === "string" && duplicateJoin.includes("unchanged"), "keep the approved membership implementation")
+    const assembled = planned && routeFiles(planned, { handlers: ownPlants })
+    const sources = new Map((assembled && typeof assembled === "object" && !("files" in assembled) ? assembled : []).map(file => [file.path, file.content] as const))
+    const plantSchema = initialSql.slice(initialSql.indexOf("CREATE TABLE plants"))
+    try Effect.tryPromise(() => verifyMemberChanges(sources.get(worker) ?? "", sources.get("server/session.mjs") ?? "",
+      (sources.get("server/migrations/0000_session.sql") ?? "") + plantSchema))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))

@@ -302,6 +302,50 @@ export async function verifyWorkflow(entry: string, sessions: string, migration:
   }
 }
 
+export async function verifyMemberChanges(entry: string, sessions: string, migration: string) {
+  const worker = sessionWorker(entry, sessions)
+  try {
+    const db = await worker.getD1Database("DB")
+    for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
+    const send = async (method: string, path: string, status: number, cookie = "", body?: object) => {
+      const reply = await worker.dispatchFetch("https://catalog.invalid/api/" + path, {
+        method, headers: { cookie, "content-type": "application/json" }, body: body && JSON.stringify(body),
+      })
+      assert.equal(reply.status, status, method + " " + path)
+      return reply
+    }
+    const join = async (name: string) => {
+      const response = await send("POST", "members", 201, "", { name })
+      const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? ""
+      assert.match(cookie, /^__Host-app-session=[a-f0-9]{64}$/)
+      const person = await response.json()
+      assert.deepEqual(await (await send("GET", "session", 200, cookie)).json(), person)
+      return cookie
+    }
+    await send("GET", "session", 401)
+    await send("POST", "members", 400, "", { name: " " })
+    const first = await join("Fern")
+    const other = await join("Mei")
+    await send("POST", "members", 409, "", { name: " Fern " })
+    await send("POST", "plants", 401, "", { name: "Rose" })
+    await send("POST", "plants", 400, first, { name: " " })
+    await send("POST", "plants", 201, first, { name: "Rose", owner: 2 })
+    await send("DELETE", "plants/1", 401)
+    await send("DELETE", "plants/1", 403, other)
+    assert.deepEqual(await (await send("GET", "plants", 200)).json(), [{ id: 1, name: "Rose" }])
+    await send("DELETE", "plants/1", 204, first)
+    await send("DELETE", "plants/1", 404, first)
+    assert.deepEqual(await (await send("GET", "plants", 200, other)).json(), [])
+    await send("DELETE", "session", 204, first)
+    await send("GET", "session", 401, first)
+    await send("DELETE", "session", 401, first)
+    await send("POST", "members", 409, "", { name: "Fern" })
+    await send("GET", "session", 200, other)
+  } finally {
+    await worker.dispose()
+  }
+}
+
 export async function verifySessionWorker(entry: string, sessions: string, migration: string, groups: readonly string[] = [], personal?: string) {
   const worker = sessionWorker(entry, sessions, groups, personal)
   try {
