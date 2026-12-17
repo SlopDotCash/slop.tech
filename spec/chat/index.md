@@ -1110,7 +1110,16 @@ the complete matching check list. Reuse the same session store and member
 table for the agent's own handlers. In a new table the agent can select
 the same guarded removal for one owner and a numeric primary key. Only
 offer it for the exact success, signed-out, other-owner and missing
-outcomes. Keep custom logic available. Require a returned row when
+outcomes. If the agent requests a single owner deletion in the plan,
+explain its scope on the story. When that wording and all four results
+are approved for a new member app, supply the guarded handler. Never
+infer a simple removal for a custom action with extra work. A product
+with an edited story can still use its own implementation. Keep custom
+logic available. Count separately described refusals separately even
+when two of them use the same response status.
+When whole-number input is required, reject a proposed handler that
+parses a prefix of a decimal as a valid integer. Keep parameter parsing
+separate from field validation. Require a returned row when
 reading the result of an insert with one. Match a single literal array
 of bound arguments in the same order as individual arguments. Keep
 the agent responsible for its
@@ -1874,6 +1883,21 @@ pure def newOwnerRemoval(managed: bool, exact: bool, single: bool, plain: bool):
 pure def lawRemoveOnlySimpleOwnedRows(managed: bool, exact: bool, single: bool, plain: bool): bool =
   (newOwnerRemoval(managed, exact, single, plain) implies (managed and exact and single and plain)) and
   newOwnerRemoval(true, true, true, true) and not(newOwnerRemoval(true, false, true, true))
+
+pure def supplyOwnedAction(managed: bool, single: bool, stated: bool, ordinary: bool): bool =
+  managed and single and stated and ordinary
+
+pure def lawSupplyOnlyNamedOwnedChanges(managed: bool, single: bool, stated: bool, ordinary: bool): bool =
+  (supplyOwnedAction(managed, single, stated, ordinary) implies (managed and single and stated and ordinary)) and
+  supplyOwnedAction(true, true, true, true) and not(supplyOwnedAction(true, true, false, true)) and
+  not(supplyOwnedAction(true, true, true, false))
+
+pure def losesDecimal(wholeRequired: bool, truncate: bool, parameter: bool): bool =
+  wholeRequired and truncate and not(parameter)
+
+pure def lawDoNotTruncateSubmittedNumbers(wholeRequired: bool, truncate: bool, parameter: bool): bool =
+  (losesDecimal(wholeRequired, truncate, parameter) iff (wholeRequired and truncate and not(parameter))) and
+  losesDecimal(true, true, false) and not(losesDecimal(true, true, true))
 
 pure def requireInsertResult(row: bool, insert: bool, returning: bool): bool =
   row and insert and not(returning)

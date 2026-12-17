@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -285,7 +285,7 @@ function scopedWrite(nodes: AnyNode[], params: readonly string[]) {
 }
 
 /** @throws {never} */
-export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[]) {
+export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[], whole = false) {
   const nodes = syntaxNodes(program)
   if (removal) {
     const issue = scopedWrite(nodes, removal)
@@ -308,6 +308,14 @@ export function serviceIssue(program: Program, conflict: boolean, removal?: read
     }
     if (node.type !== "CallExpression") continue
     const call = node.callee
+    const truncates = call.type === "Identifier" && call.name === "parseInt" || call.type === "MemberExpression" &&
+      !call.computed && call.object.type === "Identifier" && call.property.type === "Identifier" &&
+      (call.object.name === "Math" && ["floor", "ceil", "trunc", "round"].includes(call.property.name) ||
+        call.object.name === "Number" && call.property.name === "parseInt")
+    const value = node.arguments[0]
+    if (losesDecimal(whole, truncates, value?.type === "MemberExpression" && value.object.type === "Identifier" && value.object.name === "params")) {
+      return "Reject fractions before saving. Use Number.isSafeInteger on the JSON number. Do not use parseInt or round the input."
+    }
     if (call.type === "MemberExpression" && call.object.type === "Identifier" && call.object.name === "Math" &&
         call.property.type === "Identifier" && call.property.name === "random") random = true
     if (call.type === "Identifier" && ["one", "all", "run"].includes(call.name)) {

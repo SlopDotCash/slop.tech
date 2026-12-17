@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
 import { Schema } from "effect"
-import { accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess } from "../gen/chat.ts"
+import { accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
 import { serviceChecks } from "./planned-services.ts"
 
 const title = "Join, return and sign out"
@@ -10,12 +10,13 @@ const account = { heading: "Membership", stories: [{ title, requirements, apiChe
 const heading = "## " + account.heading + "\n\n### " + title + "\n\n" + requirements
 const expected = account.stories[0].apiChecks
 const reserved = new Set<string>(expected.map(row => row.path))
+const ownItem = "Only the creator can remove an item. Other records stay unchanged."
 
 export const MemberOperations = Schema.Array(Schema.Struct({
   method: ApiChecks.value.fields.method,
   path: Schema.NonEmptyString.check(Schema.isMaxLength(180)).annotate({ description: "One /api path without a query. Use :id for a single record." }),
-  access: Schema.Literals(["public", "member", "owner"]).annotate({
-    description: "public for guest reads, member for signed-in people, owner for a person's own record.",
+  access: Schema.Literals(["public", "member", "owner", "ownerWithEffects"]).annotate({
+    description: "public for guest reads, member to create, owner for a person's own record. Use ownerWithEffects when deletion does more than remove that one row.",
   }),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })),
   invalidInput: Schema.Boolean.annotate({ description: "True only if the app must reject invalid fields with 400. False for reads and removals." }),
@@ -32,10 +33,16 @@ export const memberGuide = "Use sharedChanges. The platform adds one story for j
 
 /** @throws {never} */
 export function memberStory({ title, requirements, operations }: { title: string; requirements: string; operations: typeof MemberOperations.Type }) {
-  const apiChecks = operations.flatMap(({ method, path, status, access, invalidInput, errors }) =>
-    [...new Set([status, ...(invalidInput ? [400] : []), ...errors.map(error => error.status), ...[401, 403, 404].filter(code => accessRefusal(access, code))])]
-      .map(status => ({ method, path, status })))
+  const apiChecks = operations.flatMap(({ method, path, status, access, invalidInput, errors }) => {
+    const actor = access === "ownerWithEffects" ? "owner" : access
+    const added = errors.map(item => item.status)
+    const inferred = [400, 401, 403, 404].filter(code => !added.includes(code) &&
+      (code === 400 ? invalidInput : accessRefusal(actor, code)))
+    return [status, ...added, ...inferred].map(status => ({ method, path, status }))
+  })
   const constraints = operations.flatMap(row => row.errors.map(error => error.when.trim()))
+  const removals = operations.filter(row => row.method === "DELETE")
+  if (removals.length === 1 && removals[0].access === "owner" && removals[0].status === 204) constraints.push(ownItem)
   return { title, requirements: [requirements, ...constraints].join(" "), apiChecks }
 }
 
@@ -62,6 +69,29 @@ export function usesMembership(text: string | undefined, checks: Outcomes) {
   })
   const custom = checks.slice(expected.length)
   return composeMemberService(approved, complete, !custom.some(row => row.story === title || reserved.has(row.path)), custom.length)
+}
+
+/** @throws {never} */
+export function memberContracts(text: string | undefined, checks: Outcomes) {
+  const managed = usesMembership(text, checks)
+  if (!managed) return
+  const sections = new Map<string, string>()
+  for (const section of text?.split(/\n(?=## )/) ?? []) {
+    for (const story of section.split("\n### ").slice(1)) {
+      const [title, ...content] = story.split("\n")
+      sections.set(title.trim(), content.join("\n").trim())
+    }
+  }
+  const contracts = new Map<string, { statuses: Set<number>; automatic: boolean; whole: boolean }>()
+  for (const [key, group] of Map.groupBy(checks, row => row.method + " " + row.path)) {
+    const statuses = new Set(group.map(item => item.status))
+    const stories = [...new Set(group.map(item => item.story))].map(story => sections.get(story) ?? "")
+    const whole = statuses.has(400) && stories.some(story => /\b(?:whole numbers?|integers?|no decimals?|reject decimals?)\b/i.test(story))
+    const automatic = supplyOwnedAction(managed, key.startsWith("DELETE ") && key.endsWith("/:id"),
+      stories.every(story => story.endsWith(ownItem)), statuses.size === 4 && statuses.has(204))
+    contracts.set(key, { statuses, automatic, whole })
+  }
+  return contracts
 }
 
 /** @throws {never} */
