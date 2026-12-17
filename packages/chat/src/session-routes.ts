@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import type { ApiChecks } from "@vc/kit"
+import { fingerprint, type ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { groupedRoutesReady, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -48,20 +48,22 @@ interface Pending {
 /** @throws {never} */
 export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = [], pending?: Pending): SessionBatch | undefined {
   if (!firstWorker) return
-  const names = [...new Set(checks.map(check => check.method + " " + check.path))]
+  const keys = checks.map(check => check.method + " " + check.path)
+  const names = [...new Set(keys)]
+  const conflicts = new Set(keys.filter((_, i) => checks[i].status === 409))
   const patterns = names.map(name => {
     const parts = name.split("/")
     return { parts, params: parts.filter(part => part.startsWith(":")) }
   })
   const distinct = patterns.every(({ parts, params }, i) =>
-    new Set(params).size === params.length && !patterns.some((other, j) =>
+    !params.length || new Set(params).size === params.length && !patterns.some((other, j) =>
       j < i && other.parts.length === parts.length && other.params.length === params.length &&
       parts.every((part, k) => part === other.parts[k] || part.startsWith(":") || other.parts[k].startsWith(":"))))
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
-    name, conflict: checks.some(check => check.method + " " + check.path === name && check.status === 409),
+    name, conflict: conflicts.has(name),
   }))
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
@@ -72,9 +74,14 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   }
   const modules = groups.map((_, i) => "server/routes/group-" + (i + 1) + ".mjs")
   const imports = modules.map((path, i) => "import group" + (i + 1) + " from " + JSON.stringify(path.replace("server/", "./")))
-  const assignments = groups.flatMap((group, i) => group.map(({ name }) =>
-    "  " + JSON.stringify(name) + ": group" + (i + 1) + "[" + JSON.stringify(name) + "]"))
-  const entry = 'import { service } from "./session.mjs"\n' + imports.join("\n") + "\n\nexport default service({\n" + assignments.join(",\n") + "\n})\n"
+  const contract = "routes_" + fingerprint(checks.map((check, i) => JSON.stringify([keys[i], check.story, check.status])))
+  const links = groups.map((_, i) => "  ...group" + (i + 1))
+  const entry = 'import { service } from "./session.mjs"\n' + imports.join("\n") +
+    "\n\nconst " + contract + " = {\n" + links.join(",\n") + "\n}\n" +
+    "if (Object.keys(" + contract + ").length !== " + routes.length + ') throw new Error("Incomplete service routes")\n' +
+    "export default service(" + contract + ")\n"
+  const exported = new Set(groups.flatMap(group => group.map(route => route.name)))
+  if (!groupedRoutesReady(links.length, modules.length, names.length, exported.size, entry.length)) return
   const index = pending ? modules.length - pending.paths.length : 0
   const stored = !!pending && privateStore(pending.files)
   if (pending) {

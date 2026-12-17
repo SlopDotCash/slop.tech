@@ -1542,6 +1542,17 @@ second deletion. Use fresh members for repeated joins and sign-outs.
 Start a fresh record for each required repeat of a state change,
 following its prerequisites again. Leave the interactive check in place.
 
+For a grouped service, bind the entry module to the entire ordered
+plan, including the expected responses. Link each group once. Keep
+the routing file inside the review window even for the longest valid
+paths. On resume check the same plan and remaining modules. Refuse to
+load a Worker if even one handler is lost or overwritten. Every group
+must supply exactly its requested handlers.
+While writing a group, show its own outcomes and the stories they
+check. Keep any shared requirements and the original brief. Preserve
+all outcomes for schema, UI, tests and final review. If a workflow can
+generate every group in one operation, give it the whole plan.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
@@ -2277,6 +2288,26 @@ pure def lawHandlerGroupsFit(left: int): bool =
   (left >= 2 implies (2 <= sessionBatchWidth(left) and sessionBatchWidth(left) <= 12 and
     (left == sessionBatchWidth(left) or left - sessionBatchWidth(left) >= 2))) and
   sessionBatchWidth(12) == 12 and sessionBatchWidth(13) == 8 and sessionBatchWidth(5) == 5
+
+pure def focusHandlerGroup(groups: int, whole: bool, position: int): bool =
+  groups > 1 and not(whole) and 0 <= position and position < groups
+
+pure def lawGuideOnlyPendingGroup(groups: int, whole: bool, position: int): bool =
+  (focusHandlerGroup(groups, whole, position) implies
+    (groups > 1 and not(whole) and 0 <= position and position < groups)) and
+  focusHandlerGroup(128, false, 127) and not(focusHandlerGroup(2, true, 0)) and
+  not(focusHandlerGroup(1, false, 0)) and not(focusHandlerGroup(2, false, 2))
+
+pure def groupedRoutesReady(groups: int, files: int, routes: int, exported: int, characters: int): bool =
+  2 <= groups and groups == files and routes > 0 and routes == exported and 0 < characters and characters <= 32000
+
+pure def lawLinkAllHandlerGroups(groups: int, files: int, routes: int, exported: int, characters: int): bool =
+  (groupedRoutesReady(groups, files, routes, exported, characters) implies
+    (groups == files and routes == exported and 0 < characters and characters <= 32000)) and
+  groupedRoutesReady(128, 128, 1024, 1024, 18000) and
+  not(groupedRoutesReady(128, 127, 1024, 1024, 18000)) and
+  not(groupedRoutesReady(128, 128, 1024, 1023, 18000)) and
+  not(groupedRoutesReady(128, 128, 1024, 1024, 32001))
 
 pure def resumeHandlerGroup(fresh: bool, sameEntry: bool, samePlan: bool, done: int, groups: int): bool =
   fresh and sameEntry and samePlan and 0 < done and done < groups

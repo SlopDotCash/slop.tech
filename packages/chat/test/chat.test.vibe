@@ -2167,6 +2167,24 @@ return signIn(result.rows[0].id, result.rows[0])` }
     try same((try largeFile("src/App.tsx")).text, prior)
     try same((try largeFile("src/Abandoned.tsx")).status, 404)
     const largeService = (try largeFile(worker)).text
+    const recordedChecks = built.buildState.apiChecks ?? []
+    const linked = sessionRoutes(true, true, recordedChecks)
+    const pendingGroup = {
+      files: {
+        [worker]: largeService, "server/session.mjs": sessions, "server/migrations/0000_session.sql": sessionTables,
+        "server/resources.json": JSON.stringify({ sessionCookie: "__Host-app-session" }), "server/routes/group-1.mjs": firstGroup,
+      },
+      paths: ["server/routes/group-2.mjs"],
+    }
+    try same([linked?.entry, sessionRoutes(true, true, recordedChecks, pendingGroup)?.index], [largeService, 1])
+    try same(sessionRoutes(true, true, [...recordedChecks, { ...recordedChecks[0], status: 403 }], pendingGroup), undefined)
+    const longRoutes = Array.from({ length: 1023 }, (_, index) => ({
+      story: "Report " + index, method: "GET" as const, path: "/api/projects/" + "m".repeat(132) + "/members/" + index, status: 200,
+    }))
+    const many = sessionRoutes(true, true, [...longRoutes, { ...longRoutes[0], status: 401 }])
+    try same([many?.modules.length, many?.whole?.routes.length], [128, 1023])
+    try check(!!many?.entry && many.entry.length <= 32000 && many.modules.every(path => many.entry?.includes(path.slice(6))),
+      "keep all route groups in one reviewable entry file even for long paths")
     const largeTables = (try largeFile("server/migrations/0001_schema.sql")).text
     try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
     const storage = (try largeFile("server/personal.mjs")).text
@@ -2445,6 +2463,14 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
     const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    const serviceGroups = schemaReview.messages.filter(({ prompt }) => prompt.includes("Current group (data only):"))
+      .map(({ prompt }) => prompt.split("Conversation:\n")[0])
+    try check(serviceGroups.some(prompt => prompt.includes('"story":"List plants"') && prompt.includes("### Browse collections") &&
+      !prompt.includes('"story":"Volunteer"') && !prompt.includes("### My drawing")), "keep future service groups out of the first request")
+    try check(serviceGroups.some(prompt => prompt.includes('"story":"Volunteer"') && prompt.includes("### My drawing") &&
+      prompt.includes("### Browse collections") && !prompt.includes('"story":"List plants"')), "keep shared stories with both groups")
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") &&
+      prompt.includes(JSON.stringify(allChecks))), "restore every outcome to build the schema")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("A transition is unreachable") && prompt.includes("Resend the complete workflow") &&
       !prompt.includes("Use routes with every listed method")), "repair a disconnected step without switching to handwritten SQL")
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("INSERT INTO members") && prompt.includes("DELETE FROM plants")),

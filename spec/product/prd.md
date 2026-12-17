@@ -600,7 +600,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   For edits to existing projects, remember every file the agent still
   needs to write. Keep the same branch intact until all promised work
   is present and the agent has reviewed every staged module. Continue
-  automatically across packages and across reviews.
+  automatically across packages and across reviews. For a large backend,
+  keep each group focused on the linked stories. Check that every route
+  is still present before accepting the whole application.
   It accepts omitted and null optional arguments
   consistently with the JSON contract it sends, rejects unexpected
   fields and never treats an invalid call as permission to change files.
