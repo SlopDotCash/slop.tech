@@ -17,9 +17,13 @@ or a Developer,
 [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else));
 a Billing member only reads; a Reviewer reaches only the share link
 ([Review](../review/)).
+The saved document and its live updates use the same seated membership
+check as reading the project source. Reading the plan never grants
+access to a thread, preview or an editing action.
 
 Only an active project or one still being provisioned accepts changes to
-its PRD and stories. Deleting a project preserves its plan unchanged
+its PRD and stories. Drop a merge sent before removal even when it
+arrives after restoration. Deleting a project preserves its plan unchanged
 through the restore window. Restoring it allows edits again. A purged
 project cannot receive new sections or stories.
 
@@ -33,6 +37,14 @@ wording at the version the agent read.
 
 Each story has its own update action and thread. Choosing a story shows
 its rules and the wording it implements, without actions for other stories.
+When a person writes a story, keep its title and text together with its
+version. Trim both and require a nonempty single-line title of at most 160 characters
+and text of at most 12,000 characters. A saved story is a requirement.
+Writing it never starts a build or invents rule results. Agents that only
+register a numbered link may omit wording. A link without wording shows
+its number and can be filled in later. Once a story has wording, an edit
+must supply the complete replacement. Check both the section and story
+versions before replacing it. Keep a stale draft with its editor.
 If a story changes first, the builder reviews the section against it, then
 saves revised wording or explicitly confirms that the existing wording
 still describes the story. Save the wording and the new agreement together,
@@ -47,6 +59,17 @@ It checks that the builder still has access and the trial or subscription
 still includes generation when the request runs. If access has expired,
 the saved section and story stay available for review without another
 model request.
+An update request names the story and includes its current wording.
+If the story changes before the agent returns, the old request cannot
+reconcile that edit. An intervening section edit still permits the
+original request to reconcile the older version it read.
+For a story with saved wording, use only the body under its matching
+third-level heading in the merged requirements. Ignore headings inside
+code. If no single matching story with usable wording exists, keep the
+original story out of date and allow another request. Numbered links
+without wording can still reconcile by their request and version.
+While a story is out of date, a builder can open its thread or replace the
+request. Only the most recent request can change the story.
 
 On screen, a section whose text is ahead of a story says "Story out of date"
 ("2 stories out of date", with the count, for several), and "Send to an agent" starts the work
@@ -101,7 +124,7 @@ pure def editPrd(s: Section): Section = { ...s, prdVersion: s.prdVersion + 1 }
 
 pure def canEditSpec(s: Section, id: int): bool = s.stories.contains(id)
 pure def editSpec(s: Section, id: int): Section =
-  { ...s, versions: s.versions.put(id, { ...storyOf(id, s), specVersion: storyOf(id, s).specVersion + 1 }) }
+  { ...s, versions: s.versions.put(id, { ...storyOf(id, s), specVersion: storyOf(id, s).specVersion + 1, readAt: 0 }) }
 
 pure def specGrew(before: Section, after: Section, id: int): bool = storyOf(id, after).specVersion > storyOf(id, before).specVersion
 
@@ -157,6 +180,8 @@ pure def canSendToAgent(s: Section, id: int): bool = linked(s, id) and prdMoved(
 pure def sendToAgent(s: Section, id: int): Section = { ...s, versions: s.versions.put(id, { ...storyOf(id, s), readAt: s.prdVersion }) }
 
 pure def canCatchUpStory(s: Section, id: int): bool = linked(s, id) and storyOf(id, s).readAt > storyOf(id, s).prdAt
+pure def lawStoryEditRetiresRequest(s: Section, id: int): bool =
+  (canEditSpec(s, id) and storyOf(id, s).prdAt >= 0) implies not(canCatchUpStory(editSpec(s, id), id))
 pure def catchUpStory(s: Section, id: int): Section =
   val rewritten = storyOf(id, s).specVersion + 1
   { ...s, versions: s.versions.put(id, { ...storyOf(id, s), specVersion: rewritten, prdAt: storyOf(id, s).readAt, specAt: rewritten }) }
@@ -273,7 +298,12 @@ keep those checks visible with their original name in the full PRD.
 Label these “Expected backend checks” until the current review has a
 successful result for the same submitted revision, requirements and
 ordered checks. Check the latest thread branch in both views. A new
-push, pending run or missing report hides the previous success. Then show “Backend checks passed” and link the count from
+push, pending run or missing report hides the previous success. A waiting
+repair also needs the latest failed run for that exact branch revision.
+After a merge, use the latest completed check on main for the merged
+revision. The receipt must cover that revision, the displayed requirements
+and the same ordered checks. A passing thread cannot supply this receipt.
+Then show “Backend checks passed” and link the count from
 Build. A new draft, an older submission or a report without those results
 shows expectations again. This status says which API calls were observed.
 It does not prove the whole story.
@@ -308,10 +338,22 @@ A section says it has no story when it links to none. While a section is
 written every story of it is linked. Any story not yet written can be written
 from its section, at its first version, which links the two. On screen the
 section says "No story yet" and offers "Write the story".
+The editor assigns a new number after all numbers used in this section,
+including removed stories. A numbered link cannot reuse a saved number,
+even after removal. This keeps old drafts from targeting a new story.
+The same section can have several stories.
+Saving a new story checks the version of the section the writer read.
 
 ```quint
 pure def hasNoStory(s: Section): bool = s.written and s.toStories.size() == 0
-pure def canWriteStory(s: Section, id: int): bool = s.written and not(s.stories.contains(id))
+pure def nextStoryNumber(used: List[int]): int =
+  used.foldl(1, (candidate, id) => if (candidate <= id) id + 1 else candidate)
+pure def lawNextStoryNumberFollowsPriorNumbers(used: List[int], id: int): bool =
+  nextStoryNumber(used.append(id)) > id and nextStoryNumber(used.append(id)) >= nextStoryNumber(used)
+pure def canWriteStory(s: Section, id: int): bool =
+  s.written and not(s.stories.contains(id)) and storyOf(id, s).specVersion == 0
+pure def lawSavedNumberStaysReserved(s: Section, id: int): bool =
+  storyOf(id, s).specVersion > 0 implies not(canWriteStory(s, id))
 pure def writeStory(s: Section, id: int): Section =
   { ...s, stories: s.stories.union(Set(id)), toStories: s.toStories.union(Set(id)), toSection: s.toSection.union(Set(id)),
     versions: s.versions.put(id, { specVersion: 1, prdAt: s.prdVersion, specAt: 1, readAt: 0 }) }
@@ -350,6 +392,9 @@ pure def stepRemovedStoryTakesOnlyItsLink(before: Section, after: Section): bool
 Each keeps its versions: removing a section reconciles nothing. The model
 calls such a story one with no reason; the PRD lists these stories together
 under "Stories with no PRD section".
+Keep each story's title and text with it. “Write the section” saves the
+new section only at the removed version the writer saw. It restores all
+the links in one operation. A second writer cannot replace that work.
 
 ```quint
 pure def hasNoReason(s: Section, id: int): bool = s.stories.contains(id) and not(s.toSection.contains(id))
@@ -542,7 +587,7 @@ pure val acceptChatMergePrd: W::Wire = {
 
 pure val toolReadPrd: T::Tool = {
   name: "readPrd", fullName: "prd_readPrd", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+  needs: "Clone", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolEditPrd: T::Tool = {
   name: "editPrd", fullName: "prd_editPrd", does: T::Sends("editPrd"), as: Set(),

@@ -242,7 +242,9 @@ Build to follow the copy and its checks. Do not start a model turn.
 With a request, open Chat and show the first message while the copy runs.
 Keep the request on that thread. Do not put it in the project metadata
 or replace the repository's requirements. Wait for setup before using the
-copied files to draft the plan. Keep the import check separate from the
+copied files to draft the plan. Use the verified default branch and commit
+for that plan and its first change even if the copy includes a different
+develop or main branch. Keep the import check separate from the
 first change. A passed import cannot verify that change, or the reverse.
 Show an import problem and the next retry in both Chat and Build.
 Treat a repository mentioned in an ordinary brief as a reference unless
@@ -617,6 +619,11 @@ or an unfinished copy in an active project. Check for a pending or claimed OAuth
 request, a selected connection or a setup reservation on the server. A client
 claim is not evidence. With neither a mirror nor pending setup, refuse the
 disconnect. Cancellation alone sends no mirror change.
+Bind a disconnect request to the builder, project, current connection and
+open authorization requests before changing the project. If the response
+is lost, retrying the same request finishes only that cleanup and returns
+the original success. It must leave any later authorization or replacement
+connection alone. A new request checks the current state again.
 API and emulator origins come only from trusted provider
 configuration. Repository renames, deletion and recreation cannot substitute a
 repository under an existing binding.

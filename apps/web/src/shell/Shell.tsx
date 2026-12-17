@@ -136,7 +136,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
           {blocked ? <p role="status" className="px-4 pt-5 text-center text-sm text-muted-foreground">{blocked}</p> : null}
           <ProjectDrafts key={route.params.project}>
-            <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
+            <main key={studio ? route.place + (route.place === "prd" ? "" : route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
               className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
                 route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
               {!broken && missing ? (

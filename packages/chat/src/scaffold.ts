@@ -424,7 +424,7 @@ function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined
       const gaps = shared && choices.length && !custom.length ? serviceGaps(vocabulary, choices) : []
       return {
         kind: "format", gaps, diagnostic: (gaps.length ? "Keep the other operations and add the missing actions " + gaps.join(", ") + ". " : "") +
-          "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
+          "Use sharedChanges with membership, listEntries, createEntry and only the requested actions. removeMark requires setMark." +
           (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
           (vocabulary.personal ? " Also include separate saveMyFile and readMyFile actions" +
             (vocabulary.personal === "delete" ? " and deleteMyFile." : ".") + " A private upload never counts as a public interaction." : "") +
@@ -1365,6 +1365,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return batch && (batch.files.length || batch.edits?.length) && validFiles(batch.files, sourcePath) ? { kind: "write", batch } : undefined
   }
   if (call.name === plan.name) {
+    if (byStory && typeof vocabulary === "object") return readStoryPlan(call.input, vocabulary)
     const proposal = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(ProposedPlan))(call.input, strict))
     if (!proposal) return byStory ? readStoryPlan(call.input, vocabulary) : undefined
     if (byStory && typeof vocabulary === "object" && vocabulary.personal &&

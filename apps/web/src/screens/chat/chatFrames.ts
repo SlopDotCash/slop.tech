@@ -191,16 +191,22 @@ export function workerTask(thread: Thread) {
   }
 }
 
-function backendVerified(thread: Thread | undefined) {
-  if (!thread?.checksPassed || thread.checksFailed || !followsBranch(thread)) return false
+function backendVerified(thread: Thread | undefined, head: ChecksCellFrame | undefined, revision: ChecksCellFrame | undefined) {
+  if (!thread || thread.checksFailed || head?.result !== "Passed" || head.external) return false
   const build = thread.buildState
+  if (!build?.requirements || !build.apiChecks?.length || !Schema.is(SourceRevisionSchema.fields.sha)(build.sha) || /^0+$/.test(build.sha)) return false
+  const expected = checkedApiKey(build.sha, build.requirements, build.apiChecks)
+  if (thread.merged) {
+    return thread.state === "done" && build.phase === "done" && !build.runKey &&
+      head.thread === "main" && head.checkedApi === expected && revision?.result === "Passed" && !revision.external &&
+      revision.thread === "main" && revision.runKey === head.runKey && revision.checkedApi === expected
+  }
   const branch = `thread/${thread.id}`
-  if (!build?.requirements || !build.apiChecks?.length || (build.phase !== "previewing" && build.phase !== "ready") ||
-      !Schema.is(SourceRevisionSchema.fields.sha)(build.sha) || /^0+$/.test(build.sha) ||
+  if (!thread.checksPassed || !followsBranch(thread) || (build.phase !== "previewing" && build.phase !== "ready") ||
       build.threadSha !== build.sha || build.branch !== branch ||
       build.runKey !== checksRunKey(`refs/heads/${branch}`, build.sha)) return false
   const step = build.steps.find(item => item.id === "checks")
-  return step?.status === "done" && step.checkedApi === checkedApiKey(build.sha, build.requirements, build.apiChecks)
+  return step?.status === "done" && step.checkedApi === expected
 }
 
 function failedOutcomes(thread: Thread | undefined) {
@@ -219,13 +225,15 @@ function failedOutcomes(thread: Thread | undefined) {
   return rows.filter((_, index) => positions.has(index + 1))
 }
 
-export function backendStatus(thread: Thread | undefined, chat: Frame<ChatFrame>, head: Frame<ChecksCellFrame>) {
-  const fresh = chat.kind === "value" && !chat.refreshing
-  const result = fresh && head.kind === "value" && !head.refreshing
-    ? currentChecks(thread, head.value, undefined)?.result : undefined
-  const showFailure = fresh && (!followsBranch(thread) || result === "Failed")
+export function backendStatus(thread: Thread | undefined, chat: Frame<ChatFrame>, head: Frame<ChecksCellFrame>, revision: Frame<ChecksCellFrame>) {
+  const source = thread?.merged ? revisionSource(thread, thread.id, undefined) : undefined
+  const current = chat.kind === "value" && !chat.refreshing && head.kind === "value" && !head.refreshing
+    ? currentChecks(thread, head.value, source) : undefined
+  const latest = source && revision.kind === "value" && !revision.refreshing
+    ? currentChecks(thread, revision.value, source) : undefined
+  const showFailure = current?.result === "Failed"
   return {
-    verified: result === "Passed" && backendVerified(thread),
+    verified: backendVerified(thread, current, latest),
     failed: showFailure ? failedOutcomes(thread) : [],
     showFailure,
   }
@@ -271,6 +279,13 @@ export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCe
 
 export const followsBranch = (active: Thread | undefined) =>
   active?.state === "review" && !active.merged && active.workerGoal === undefined && !active.applyingCheckpoint && !active.setAside
+
+export function backendWatch(org: OrgId, project: ProjectId, thread: ThreadId, active: Thread | undefined) {
+  if (!active || active.id !== thread || !active.buildState?.apiChecks?.length) return undefined
+  if (active.merged) return revisionChecks(org, project, revisionSource(active, thread, undefined), "branch")
+  if (!(followsBranch(active) && (active.checksPassed || active.checksFailed)) && !failedOutcomes(active).length) return undefined
+  return checksOf(org, project, thread, active, true)
+}
 
 export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread, followBranch: boolean): Watch<ChecksCellFrame> | undefined => {
   const build = active.buildState

@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { cellsOf, ids, type CellKind, type CellRef, type CourierShape, type IdemKey, type InstanceKey } from "@vc/kit"
 import { chat } from "@vc/chat"
+import { prd } from "@vc/prd"
 import { projects } from "@vc/projects"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -229,6 +230,74 @@ it.live(`A request in flight during deletion closes, while an instruction after 
       const restored = [try stage(late), try stage(renewed), try stage(revised)]
       try Effect.try(() => assert.deepStrictEqual([during, ...restored], ["Done", "Done", "Working", "Working"]))
     }, Effect.ensuring(cells.close(), Effect.sync(close)))
+  }
+})
+
+it.live(`PRD merges queued before deletion cannot rewrite the plan while deleted or after restore (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting")`, () => effect {
+  provide startTwins(["clock", "artifacts", "r2"]) {
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
+    const ref = { kind: "project" as const, org, project }
+    const group = productionAreas([projects, prd], undefined, { deliver: () => Effect.fail({ kind: "Unreachable" as const }) })
+    const cells = try inCells(group, {
+      schedule: "manual",
+      secrets: { CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud" },
+    })
+    try ensuring(effect {
+      const session = cells.transport(acting)
+      try session.tool("projects_create", { org, project, origin: "Named", name: "Appointments" }, ids.make("IdemKey"))
+      const source = try cells.at(ref)
+      const section = "booking" as InstanceKey
+      const base = { org, project, section }
+      const title = "Book an appointment"
+      const original = "Choose a day."
+      try session.tool("prd_writeStory", { ...base, title, body: original, expectedVersion: 1 }, ids.make("IdemKey"))
+      try session.tool("prd_editPrd", { ...base, body: "Choose an hour too.", expectedVersion: 1 }, ids.make("IdemKey"))
+      const request = () => effect {
+        const thread = ids.make("ThreadId")
+        try session.tool("prd_sendToAgent", { ...base, id: 1, thread, expectedVersion: 2, expectedSpecVersion: 1 }, ids.make("IdemKey"))
+        return { thread, at: try cells.clock.now }
+      }
+      const prior = try request()
+      const merge = ({ thread, at }: typeof prior, seq: number) => {
+        const from = { ...ref, kind: "thread" as const, thread }
+        return source.command({ kind: "signal", signal: {
+          id: `merged:${thread}:${seq}`, from, to: ref, key: section,
+          cause: { cell: from, area: "chat", key: thread as unknown as InstanceKey, seq, at },
+          body: { kind: "wire", wire: "chatMergePrd", msg: { section, version: 2, id: 1, requirements: `### ${title}\nChoose a day and time.` } },
+        } })
+      }
+      const story = () => effect {
+        const frame = try firstFrame(source.watch("prd", section, acting))
+        const row = Schema.Struct({ stories: Schema.Array(Schema.Struct({ body: Schema.String, specVersion: Schema.Int, drift: Schema.String })) })
+        return (try Schema.decodeUnknownEffect(row)(frame?.rows?.[0])).stories[0]
+      }
+      const unchanged = { body: original, specVersion: 1, drift: "prd" }
+      try cells.advance(1)
+      const remove = { kind: "tool" as const, tool: "projects_remove", acting, idem: ids.make("IdemKey"), input: { org, project } }
+      const challenge = try source.command(remove)
+      const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+        ? ids.parse("AskId", /\/approve\/(ask_[0-9A-Z]{26})\?/.exec(challenge.why.url)?.[1]) : undefined
+      if (!ask) return try Effect.die("Expected a project deletion challenge")
+      const approved = releaseOwner(org, person, { ask, at: try cells.clock.now })
+      const removed = try source.command({ ...remove, acting: approved })
+      try Effect.try(() => assert.strictEqual(removed.kind, "done"))
+      try merge(prior, 1)
+      const deleted = try story()
+      try Effect.try(() => assert.deepStrictEqual(deleted, unchanged))
+      try cells.advance(1)
+      try session.tool("projects_restore", { org, project }, ids.make("IdemKey"))
+      try merge(prior, 2)
+      const restored = try story()
+      try Effect.try(() => assert.deepStrictEqual(restored, unchanged))
+      try cells.advance(1)
+      const fresh = try request()
+      try merge(fresh, 3)
+      const current = try story()
+      try Effect.try(() => assert.deepStrictEqual(current, { body: "Choose a day and time.", specVersion: 2, drift: "ok" }))
+    }, cells.close())
   }
 })
 

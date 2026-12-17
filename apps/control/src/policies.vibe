@@ -2,6 +2,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made"
 import type { ProjectAdmission } from "@vc/chat"
+import { SourceRevisionSchema, pushId } from "@vc/kit"
 import { BuilderGrants } from "@vc/billing"
 import { Clock, ids, type ProviderInputsShape, type UsageSink, type SurplusJournal, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
 import { parsePersonId } from "./lists.vibe"
@@ -163,6 +164,10 @@ export function removedSince({ removedAt, restoredAt }: Omit<typeof ProjectHisto
     restoredAt === undefined || queuedAt < restoredAt)
 }
 
+const ImportSource = Schema.Struct({
+  kind: Schema.Literal("project_meta"), importRepo: Schema.optional(Schema.String), importRevision: Schema.optional(SourceRevisionSchema),
+})
+
 export function projectAdmission(cells: WorkCells): ProjectAdmission {
   return ({ org, project, queuedAt }, operation, person, owner, localMerge) => effect {
     const result = try Effect.exit(effect {
@@ -177,8 +182,15 @@ export function projectAdmission(cells: WorkCells): ProjectAdmission {
       }
       if (state.phase === "Provisioning") return "provisioning" as const
       if (state.phase !== "Active") return "inactive" as const
-      if (localMerge === "merge" && state.mirrored) return "mirrored" as const
-      return try queuedWork(cells, org, project, operation, person, owner)
+      if (localMerge && state.mirrored) return "mirrored" as const
+      const status = try queuedWork(cells, org, project, operation, person, owner)
+      if (status !== "ready" || localMerge !== "initial") return status
+      const meta = frame?.rows?.find(Schema.is(ImportSource))
+      if (!meta) return "unavailable" as const
+      const revision = meta.importRevision
+      if (!revision && !meta.importRepo) return status
+      return revision?.org === org && revision.project === project && revision.id === pushId({ org, project }, revision.ref, revision.sha)
+        ? revision : "unavailable" as const
     })
     return Exit.isSuccess(result) ? result.value : "unavailable" as const
   }

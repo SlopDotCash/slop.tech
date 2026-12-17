@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "c37641eb00ff",
-        "dd00fe58dc7d",
+        "d1a88d9dc954",
+        "805f6177f283",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "e1fa36fb7eac",
+        "7ca754d00b04",
         "31e211cb2e0e",
         "74a1d395d6ee"
       ],
@@ -1677,7 +1677,7 @@
         "05362f5f4e73"
       ],
       "Story: Check every change / The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread": [
-        "18118acadc9c",
+        "314e86087ea3",
         "a0b45a25607a",
         "b3f0fa7df579"
       ],
@@ -2921,7 +2921,7 @@
         "b5f60a17fc9b"
       ],
       "## Story: Edit the PRD and keep the specs in step": [
-        "803f25abaed7"
+        "644ff559d410"
       ],
       "Story: Edit the PRD and keep the specs in step / A section links to each story that implements it, and each link remembers the versions at which its two ends last agreed": [
         "0e0148187008",
@@ -2934,7 +2934,7 @@
       ],
       "Story: Edit the PRD and keep the specs in step / Editing a section or a story makes a new version of it, and versions only grow": [
         "e3b0c44298fc",
-        "45eb2c290a34",
+        "edd60b09cd91",
         "a010599f9db7"
       ],
       "Story: Edit the PRD and keep the specs in step / The PRD's version starts at 1 and is never less": [
@@ -2945,17 +2945,17 @@
       "Story: Edit the PRD and keep the specs in step / Editing the PRD marks every link in step PRD ahead, and a spec change marks its link spec ahead": [
         "e3b0c44298fc",
         "b28ca56e93a2",
-        "8b7079bac79d"
+        "95a6e63f0907"
       ],
       "Story: Edit the PRD and keep the specs in step / A mark is cleared by bringing the other side up to date": [
         "4185580dedfd",
-        "34ec678b2251",
-        "381f04d3de5d"
+        "39978deab6ab",
+        "95a6e63f0907"
       ],
       "Story: Edit the PRD and keep the specs in step / A mark is never dismissed: it goes only when a side that was behind is rewritten": [
         "1b5dec4cb896",
         "9483c65a5d68",
-        "8b7079bac79d"
+        "95a6e63f0907"
       ],
       "Story: Edit the PRD and keep the specs in step / Both ends are reconciled together, at versions they have reached": [
         "ae0e7ac5883c",
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "72a24b578660"
+        "fbe0b712bd79"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
@@ -2986,8 +2986,8 @@
         "a010599f9db7"
       ],
       "Story: Follow a link both ways / A section with no story says so and offers to write one": [
-        "ac28b7a3106c",
-        "73c429cd9e5c",
+        "382737a5ee87",
+        "b12c24db00a4",
         "a010599f9db7"
       ],
       "Story: Follow a link both ways / A story written from its section starts linked and in step": [
@@ -3001,7 +3001,7 @@
         "a010599f9db7"
       ],
       "Story: Follow a link both ways / Removing a section leaves its stories, each marked as having no PRD section": [
-        "4b87659c4db1",
+        "c8205fb5f8cc",
         "ba38e84f498a",
         "a010599f9db7"
       ],
@@ -3013,7 +3013,7 @@
       "Story: Follow a link both ways / A story can outlive its section, a section can lose its story, and one story can go while another stays": [
         "e3b0c44298fc",
         "928ba36c98fc",
-        "949af2394a34"
+        "c7d164527ccf"
       ],
       "## Story: See whether each rule holds": [
         "597eb3668029"
@@ -3042,7 +3042,7 @@
       ],
       "Story: Wire and tool bindings for PRD and specs / PRD declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "84858ebfe6e8",
+        "13da47977b18",
         "678a048cc563"
       ]
     },
@@ -3064,7 +3064,7 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked": [
-        "de6242e9d4cc",
+        "27f107c08ac8",
         "b98dab6700d9",
         "9baa2856be02"
       ],
@@ -3142,7 +3142,7 @@
         "452c418496e2"
       ],
       "Story: Keep my work mine / A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there": [
-        "3eb8796bb27f",
+        "cbf833c344f0",
         "291a16cdaed3",
         "d47c90958230"
       ],

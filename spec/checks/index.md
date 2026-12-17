@@ -277,6 +277,11 @@ into the chat. Require a successful write followed by a separate read
 against the same disposable storage. Verify an actual row change in the
 application database or a stored object during the journey. Migrations
 and responses from memory alone do not count as application writes.
+Record the SQLite baseline after setup and test rows. If the connection's
+change counter does not advance, compare the saved rows against that
+baseline. A new connection may have lost the counter. Empty tables and
+unchanged fixtures are insufficient evidence. Discard the fingerprints
+with the test database.
 An explicitly read-only API must
 demonstrate two successful reads and refuse writes in the runtime.
 Run probes with the same restricted headers and response visibility as
@@ -906,6 +911,12 @@ pure def lawARuleNotReachedKeepsItsLastState(r: Run, named: bool, hasProof: bool
 ```
 
 ### The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread
+
+Keep the digest of a verified backend journey with the run that passed
+it. A merged plan can only reuse results from its own completed main
+run with a matching digest. A later attempt, another head or different
+requirements invalidate the displayed success. No API result is a
+proof of a specification rule.
 
 What a run on a thread's branch finds shows in Build for that thread,
 beside the stories and rules the thread has not merged. It

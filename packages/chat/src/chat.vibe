@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, cleanStoryTitle, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, cleanStoryTitle, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, rootThreadId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -575,6 +575,7 @@ interface ThreadDetail extends ThreadLink {
   readonly tier?: SurplusTier
   readonly queuedAt?: number
   readonly prdPrompt?: string
+  readonly mergedRequirements?: string
   readonly reviewPrompt?: string
   readonly org?: string
   readonly project?: string
@@ -1632,7 +1633,8 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
 export type ProjectReadiness = "ready" | "provisioning" | "paused" | "inactive" | "removed" | "unavailable" | "subscription" | "seat" | "membership" | "mirrored"
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
 type ProjectOperation = "generation" | "infrastructure" | "deliverReply"
-export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project"> & { readonly queuedAt?: number }, operation: ProjectOperation, person?: string, owner?: BuildOwner, localMerge?: "merge") => ProjectReadiness!!
+type ProjectDecision = ProjectReadiness | SourceRevision
+export type ProjectAdmission = (cell: Pick<ThreadCell, "org" | "project"> & { readonly queuedAt?: number }, operation: ProjectOperation, person?: string, owner?: BuildOwner, localMerge?: "merge" | "initial") => ProjectDecision!!
 export type AttachmentReader = (cell: ThreadCell, file: PromptAttachment & { readonly sha256: string }) => (string | undefined)!!
 
 const blockedWork = {
@@ -1770,15 +1772,16 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
-function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null, options = offeredRepairs(job)): ParsedCodePlan | { kind: "inspection" } | undefined {
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, context: CoordinatorContext, options = offeredRepairs(job)): ParsedCodePlan | { kind: "inspection" } | undefined {
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview, job.apiChecks)
     return apiChecks && job.requirements
       ? { kind: "plan", dataFlow: "sharedChanges", text: job.requirements, server: true, apiChecks }
       : { kind: "format" }
   }
+  const { committed, byStory, vocabulary } = context
   const staged = job.draft?.files
-  const hasApp = Boolean(base || job.previousFiles["src/App.tsx"] || staged?.some(file => file.path === "src/App.tsx"))
+  const hasApp = Boolean(committed || job.previousFiles["src/App.tsx"] || staged?.some(file => file.path === "src/App.tsx"))
   if (job.draft?.extended) {
     const parsed = reply.call && parseToolCall(reply.call, hasApp, true, { confirm: true })
     return parsed ?? { kind: "format" }
@@ -1788,7 +1791,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     !(correction === "visitor" && reply.call?.name === "observe")) return { kind: "format" }
   if (reply.call) {
     const part = applicationPart(job)
-    const targeted = Chat.repairSubmittedCode(base !== null, !!job.repairs)
+    const targeted = Chat.repairSubmittedCode(committed, !!job.repairs)
     const module = revisionModule(job)
     if (module && reply.call.name !== "inspect" && reply.call.name !== (module === "service" ? "routes" : "write")) return { kind: "format" }
     if (module && module !== "service" && reply.call.name === "write") {
@@ -1808,7 +1811,6 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const row = source && missingSavedRow(source)
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     if (source && !statement) return { kind: "format" }
-    const byStory = Chat.draftByStory(job.mode, base !== null, !!job.requirements || job.planBase !== undefined)
     if (reply.call.name === "amend") {
       const paragraphs = amendableStories(job)
       if (!paragraphs || !job.requirements || !job.apiChecks) return { kind: "format" }
@@ -1816,7 +1818,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
         { kind: "format", diagnostic: "The story update did not fit the current plan. Use one addition per exact title and valid API paths. Leave unchanged stories out." }
     }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
-      routes: plannedRoutes(job), member: serviceScreen(job)?.member, byStory, vocabulary: serviceVocabulary(byStory, job.history),
+      routes: context.routes, member: serviceScreen(job)?.member, byStory, vocabulary,
       entry: applicationEntry(job, part), part, repairSource, options, control, insertion: formInsertion(job), statement, extension: missingVisit(job),
       visitor: correction === "visitor" ? visitSource(job) : undefined, form: sharedForm(job),
     })
@@ -1837,6 +1839,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     return parsed
   }
   if (revisionModule(job)) return { kind: "format" }
+  if (typeof vocabulary === "object") return { kind: "format" }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
   return parseGeneratedApp(reply.text, hasApp, Boolean(staged?.length))
 }
@@ -1987,9 +1990,9 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   if (plan?.kind === "inspect" || plan?.kind === "write") return continueDraft(job, plan, base, paths, omitted)
   if (job.mode === "Plan" && plan?.kind === "changes") return stopped("Plan mode cannot write project files.")
   if (plan?.kind === "plan") {
-    const apiChecks = plan.apiChecks ?? job.apiChecks
-    const outcomes = apiChecks ?? []
     const shared = Chat.requiresOtherSession(Boolean(job.shared), job.draft?.planReview === "write", plan.dataFlow === "sharedChanges")
+    const apiChecks = plan.apiChecks ?? (job.mode === "Plan" && shared ? undefined : job.apiChecks)
+    const outcomes = apiChecks ?? []
     const server = Boolean(shared || job.server || plan.server || apiChecks || plan.dataFlow === "serverRead")
     const hasMutation = outcomes.some(item => item.method !== "GET")
     const fresh = base === null && job.planBase === undefined && !job.draft?.files.length
@@ -2160,7 +2163,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (!thread || !currentTurn(thread, jobInput)) return "superseded" as const
       if (operation !== "deliverReply" && !Chat.mayStartWork(thread)) return "paused" as const
       if (!Chat.hasAStarter(thread)) return "inactive" as const
-      return ready
+      return typeof ready === "string" ? ready : "unavailable" as const
     }
     const admission = check(jobInput.rebaseSha === undefined && !jobInput.retryChecks && !jobInput.recovery && !jobInput.prepared?.checkpoint ? "generation" : "infrastructure")
     const canPublish = admission |> Effect.map(%, (status) => status === "ready")
@@ -2247,9 +2250,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
       : `Build thread ${jobInput.thread}`)
     if (!jobInput.prepared && effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
-    const local = admit && jobInput.threadSha === undefined && !accepted.mirrored
-      ? try admit({ ...cell, queuedAt: jobInput.queuedAt }, "infrastructure", jobInput.person, jobInput.owner, "merge")
+    const initial = !jobInput.reviewSource && cell.thread === rootThreadId(cell.project)
+    const decision = admit && jobInput.threadSha === undefined && !accepted.mirrored
+      ? try admit({ ...cell, queuedAt: jobInput.queuedAt }, "infrastructure", jobInput.person, jobInput.owner, initial ? "initial" : "merge")
       : "ready"
+    const importRevision = typeof decision === "string" ? undefined : decision
+    const local = typeof decision === "string" ? decision : "ready"
     if (local === "removed") return []
     if (local !== "ready" && local !== "mirrored") return try blocked(local)
     const preferDevelop = !accepted.mirrored && local === "ready"
@@ -2258,7 +2264,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const seed = jobInput.prepared || (draft && (!draft.query || draft.base === null))
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
-          ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, query: draft?.query,
+          ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, importRevision, query: draft?.query,
           cache: applyingPlan ? undefined : { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
         }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
@@ -2322,7 +2328,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
-      const plan = readCoordinatorReply(job, completed.success, base, options)
+      const plan = readCoordinatorReply(job, completed.success, context, options)
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
@@ -2363,6 +2369,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       batched: generated.batched,
       baseSha: base,
       preferDevelop,
+      importRevision,
       expectedSha: jobInput.expectedSha,
       createOnly: jobInput.threadSha === undefined,
       context: jobInput.prepared?.checkpoint ? undefined : context,
@@ -2838,7 +2845,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
         const ready = admit ? try admit({ ...cell, queuedAt: job.queuedAt ?? 0 }, "infrastructure", job.person, job.owner, "merge") : "ready" as const
         const thread = Chat.parseState(try currentState)
         if (!thread || !eligible(thread)) return "superseded" as const
-        return Chat.mayStartWork(thread) ? ready : "paused" as const
+        return Chat.mayStartWork(thread) && typeof ready === "string" ? ready : "paused" as const
       }
       const ready = try admission
       if (ready === "superseded" || (develop && ready === "mirrored")) return { events: [], result: null }
@@ -2871,6 +2878,7 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
       try recordMerge(key, current, outcome)
       const detail: ThreadDetail = {
         source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link,
+        mergedRequirements: source && job.link?.prdVersion !== undefined ? current.requirements : undefined,
         worker: try readWorker(key),
       }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
@@ -3539,11 +3547,12 @@ const chatEmits = [
     (_after, _before, detail, key) => detail?.source?.ref === "refs/heads/main" ? undefined : { thread: threadNumberOf(key as string) },
     (_msg, from) => ({ cell: projectOf(from), key: "" as InstanceKey }),
   ),
-  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number; readonly version?: number }>(
+  emit<Thread, ThreadDetail | undefined, { readonly section: string; readonly id: number; readonly version?: number; readonly requirements?: string }>(
     Chat.emitChatMergePrd.instance,
     (_after, _before, detail) => (
       detail?.section !== undefined && detail?.storyId !== undefined
-        ? { section: detail.section, id: detail.storyId, ...(detail.prdVersion === undefined ? {} : { version: detail.prdVersion }) }
+        ? { section: detail.section, id: detail.storyId, ...(detail.prdVersion === undefined ? {} : { version: detail.prdVersion }),
+          ...(detail.mergedRequirements ? { requirements: detail.mergedRequirements } : {}) }
         : undefined
     ),
     (msg, from) => ({ cell: projectOf(from), key: msg.section as InstanceKey }),
@@ -3742,6 +3751,7 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
       const link = try readRowJson<ThreadLink>("link", key)
       return [{ event: { type: "mergeThread" as const }, detail: {
         source, reviewedSha: expected, ...link, worker: try readWorker(key),
+        mergedRequirements: link?.prdVersion !== undefined ? current.requirements : undefined,
       } satisfies ThreadDetail }]
     },
     sender: () => Effect.succeed("Person" as Actor),

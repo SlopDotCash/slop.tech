@@ -739,7 +739,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       { story: "Complete a task", method: "PATCH", path: "/api/tasks/:id", status: 204 },
       { story: "List deadlines", method: "GET", path: "/api/deadlines", status: 200 },
     ],
-  }
+  } as const
   act(() => {
     checked(next, { sha })
     hosting("Live", previewFor(next), next)
@@ -905,7 +905,8 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter(c => c.tool === "checks_retryRevision").map(c => c.input), [{
     org: srv.orgId, project: projectId, expectedRun: mainRun,
   }]))
-  act(() => checked(merged, { runKey: `${mainRun}:${ids.make("ContainerId")}` }, true))
+  const mainAttempt = `${mainRun}:${ids.make("ContainerId")}`
+  act(() => checked(merged, { runKey: mainAttempt }, true))
   await page.shows("Ready for release review")
   await waitForUi(() => assert.isFalse(publishTab().hasAttribute("aria-disabled")))
   assert.strictEqual(publishTab().title, "")
@@ -916,8 +917,38 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await page.shows("List deadlines")
   await page.shows("Mark a task complete.")
   assert.strictEqual(window.location.pathname + window.location.search, `/${srv.orgId}/${projectId}/prd?thread=${threadId}`)
+  await page.shows("Expected backend checks")
+  const mainReceipt = checkedApiKey(merged, plan.requirements, plan.apiChecks)
+  const checkedHead = (fields: Record<string, unknown> = {}) => act(() =>
+    srv.publish(mainHead, { trigger: "Merge", position: 10, result: "Passed" }, [{
+      kind: "checks_detail", thread: "main", sha: merged, runKey: mainAttempt, checkedApi: mainReceipt, stages: completedStages(), ...fields,
+    }]))
+  checkedHead()
+  await page.shows("Expected backend checks")
+  act(() => checked(merged, { runKey: mainAttempt, checkedApi: mainReceipt }, true))
+  await page.shows("Backend checks passed")
+  for (const invalid of [
+    { runKey: mainRun },
+    { sha: newer, runKey: `refs/heads/main:${newer}` },
+    { checkedApi: checkedApiKey(next, plan.requirements, plan.apiChecks) },
+    { stages: completedStages().slice(0, -1) },
+  ]) {
+    checkedHead(invalid)
+    await page.shows("Expected backend checks")
+    checkedHead()
+    await page.shows("Backend checks passed")
+  }
+  act(() => checked(merged, { runKey: mainAttempt }, true))
+  await page.shows("Expected backend checks")
+  act(() => checked(merged, { runKey: mainAttempt, checkedApi: mainReceipt }, true))
+  await page.shows("Backend checks passed")
   visit("Build")
   await page.shows("Ready for release review")
+  await page.shows("2 passed backend checks in Plan")
+  act(() => srv.publish(mainHead, failedMain, failedDetails))
+  await page.shows("2 backend checks in Plan")
+  checkedHead()
+  await page.shows("2 passed backend checks in Plan")
   await reviewUndo("main", merged)
   const bell = document.querySelector<HTMLButtonElement>('header button[aria-label*="waiting on you" i]') ?? assert.fail("No project notifications")
   act(() => bell.click())
@@ -1261,8 +1292,20 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
       requirements, apiChecks, failedExpectation: alsoMissing ? 1 : 3, alsoMissing,
     } }]))
   const failedLink = () => [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "Review failed check in Plan")
+  const otherSha = "a".repeat(40)
+  const reportAt = (revision: string, result: "Passed" | "Running" | "Failed" = "Passed", stages = result === "Passed" ? completedStages() : []) => act(() =>
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${threadId}`,
+      { trigger: "Push", result, position: result === "Passed" ? 10 : 2 },
+      [{ kind: "checks_detail", thread: threadId, runKey: runKey.replace(sha, revision), sha: revision, stages }]))
+  reportAt(sha, "Failed")
   failedPlan(revised)
   visit("Build")
+  await page.shows("Review failed check in Plan")
+  reportAt(otherSha, "Failed")
+  await page.shows("6 backend checks in Plan")
+  assert.isUndefined(failedLink())
+  assert.notInclude(document.querySelector("main")?.textContent ?? "", "I couldn’t get past this check")
+  reportAt(sha, "Failed")
   await page.shows("Review failed check in Plan")
   const openStory = failedLink() ?? assert.fail("Missing failed story")
   act(() => openStory.click())
@@ -1311,13 +1354,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => failedLink()?.click())
   await page.shows("Needs attention")
   assert.include(markedChecks()[0]?.textContent ?? "", "Share a task")
-  const otherSha = "a".repeat(40)
   failedPlan(repeated, exhausted, { runKey: runKey.replace(sha, otherSha), threadSha: sha })
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
-  const reportAt = (revision: string, result: "Passed" | "Running" | "Failed" = "Passed", stages = result === "Passed" ? completedStages() : []) => act(() =>
-    srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${threadId}`,
-      { trigger: "Push", result, position: result === "Passed" ? 10 : 2 },
-      [{ kind: "checks_detail", thread: threadId, runKey: runKey.replace(sha, revision), sha: revision, stages }]))
   reportAt(sha, "Failed")
   failedPlan(repeated, awaitingWorker)
   await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
@@ -1344,8 +1382,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   reportAt(otherSha)
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
+  reportAt(sha, "Failed")
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  reportAt(otherSha, "Failed")
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  reportAt(sha, "Failed")
   await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
   reportAt(sha)
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   const receipt = checkedApiKey(sha, revised, apiChecks)
   const passedPlan = (checkedApi?: string, threadSha = sha) => act(() => srv.publish(chatSub,
     { ...waitingPlan, stage: "Review", mode: "Build", need: "NoNeed", checksPassed: true },
