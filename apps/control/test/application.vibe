@@ -284,6 +284,14 @@ export effect function replayApplication(directory: string, seed: string, data: 
     ])
     try approvePlan(session, requirements, apiChecks)
     const submission = try fetchApplication(session, directory)
+    const { endpoints } = try Twins
+    const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({
+      messages: Schema.Array(Schema.Struct({ prompt: Schema.String })),
+    }))(log.json)
+    const review = messages.at(-1)?.prompt
+    if (!review?.includes(JSON.stringify(check)) || !review.includes("server/check.mjs"))
+      throw "The final review did not include the staged application checks."
     return { ...submission, expectations: apiChecks.length }
   }
 }
