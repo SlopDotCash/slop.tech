@@ -349,6 +349,14 @@ const numericControls = `        if (field.range) {
         }
 `
 
+const liveCredit = `        for (const [j, report] of plan.reports.entries()) {
+          if (report.source !== collection.list.path || report.accepted !== step.to) continue
+          const credit = other.locator("[data-report='" + j + "'] li").filter({ has: other.getByText("Rue", { exact: true }) })
+          const points = report.operation === "count" ? 1 : payload[report.field]
+          assert.equal(await credit.locator("[data-total]").textContent({ timeout: 10000 }), String(points))
+        }
+`
+
 const recordBrowserChecks = (steps: boolean) => `      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")
       assert.equal(await row(visitor).locator("[data-remove]").count(), 0)
       const reportRows = async (browser, removed) => {
@@ -610,13 +618,7 @@ ${live ? "          resumeList.resolve()\n" : ""}          const notice = row(de
           await delayed.close()
         }
 ` : ""}${live ? `        await row(other).locator("[data-status]").filter({ hasText: step.to }).waitFor({ timeout: 10000 })
-${steps ? `        for (const [j, report] of plan.reports.entries()) {
-          if (report.source !== collection.list.path || report.accepted !== step.to) continue
-          const credit = other.locator("[data-report='" + j + "'] li").filter({ has: other.getByText("Rue", { exact: true }) })
-          const points = report.operation === "count" ? 1 : payload[report.field]
-          assert.equal(await credit.locator("[data-total]").textContent({ timeout: 10000 }), String(points))
-        }
-` : ""}` : ""}        await other.reload()
+${steps ? liveCredit : ""}` : ""}        await other.reload()
         await row(other).waitFor()
         assert.equal(await row(other).locator("[data-status]").textContent(), step.to)
         assert.equal(await row(other).locator("[data-owner]").textContent(), "Ari")

@@ -2302,6 +2302,43 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const rankedSessions = (try assignedFile("server/session.mjs")).text
     const rankedStorage = (try assignedFile("server/migrations/0000_session.sql")).text + (try assignedFile("server/migrations/0001_schema.sql")).text
     try Effect.tryPromise(() => verifyAssignments(rankedBackend, rankedSessions, rankedStorage))
+    const teamJobs = { ...review, thread: ids.make("ThreadId") }
+    const comment = { title: "Discuss a job", requirements: "Any member can reply to the job.", operations: [
+      { ...actions[1].operations[0], path: "/api/jobs/:id/replies", invalidInput: false },
+    ] }
+    try scriptReplies(garden.endpoints.llm, planPlants([...queue, comment, ranking]),
+      { kind: "tool_use", name: "workflow", input: jobForm }, submitReview)
+    try done(try garden.transport.tool("chat_startThread", { ...teamJobs, mode: "Plan",
+      prompt: contribution + " Members can reply to a job. Show new jobs, replies and status updates automatically without refreshing." },
+      ids.make("IdemKey")), "link replies to the public record")
+    try garden.cells.deliverAll()
+    const sharedWork = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", teamJobs, ids.make("IdemKey")), "review live jobs")
+    const sharedPlan = sharedWork.buildState.requirements
+    const sharedChecks = sharedWork.buildState.apiChecks ?? []
+    const replyPath = "/api/jobs/:id/replies"
+    try same(sharedChecks.filter(row => row.path === replyPath).map(row => row.status), [201, 400, 401, 404])
+    try check(!!sharedPlan?.includes("The open list and its totals update automatically"), "review automatic reading before the build")
+    for (const changed of [
+      sharedChecks.filter(row => row.path !== replyPath || row.status !== 404),
+      sharedChecks.map(row => row.path === replyPath ? { ...row, path: "/api/other/:id/replies" } : row),
+    ]) {
+      const mismatch = sessionRoutes(true, true, changed, undefined, sharedPlan)
+      try check(!mismatch || !canDescribeWorkflow(mismatch), "custom handling for another parent or different reply outcomes")
+    }
+    try done(try garden.transport.tool("chat_answer", { ...teamJobs, approvePlan: true, answer: "Build it",
+      expectedPlan: sharedPlan, expectedChecks: sharedChecks }, ids.make("IdemKey")), "build the job discussion")
+    try garden.cells.deliverAll()
+    const sharedResult = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", teamJobs, ids.make("IdemKey")), "read job discussion")
+    try same([sharedResult.buildState.error, sharedResult.buildState.phase], [undefined, "checking"])
+    const sharedFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + teamJobs.thread + "&path=" + path, { headers: repoHeaders }))
+    const sharedScreen = (try sharedFile("src/App.tsx")).text
+    const sharedService = (try sharedFile(worker)).text
+    const sharedCode = (try sharedFile("server/check.mjs")).text
+    const sharedTables = (try sharedFile("server/migrations/0000_session.sql")).text + (try sharedFile("server/migrations/0001_schema.sql")).text
+    try check(sharedScreen.includes("summary(report.read, tag, signal)") && sharedCode.includes("await credit.locator") &&
+      sharedCode.includes("await draft.inputValue()"), "the second browser checks discussion, drafts and final credit before reloading")
+    try Effect.tryPromise(() => verifyAssignments(sharedService, rankedSessions, sharedTables, true))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
@@ -2595,7 +2632,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     const accountScreens = [
       { app: view },
       { app: seedView },
-      { app: rankedView },
+      { app: rankedView }, { app: sharedScreen },
       { app: (try lockerFile("src/App.tsx")).text, file: (try lockerFile("src/PersonalFile.tsx")).text },
     ]
     try Effect.tryPromise(() => verifyScreens(accountScreens))
