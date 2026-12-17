@@ -627,7 +627,7 @@ export interface CoordinatorContext {
   readonly allShown?: boolean
   readonly observations?: boolean
   readonly correction?: "row" | "conflict" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
-  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "console" | "control" | "assertion" | "compiler" | "test" | "form" | "script"
+  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "forward" | "reload" | "console" | "control" | "assertion" | "compiler" | "test" | "form" | "script"
 }
 
 /** @throws {never} */
