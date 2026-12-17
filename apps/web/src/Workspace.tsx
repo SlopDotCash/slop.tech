@@ -39,7 +39,7 @@ const orgFor = (route: Route, viewer: Viewer): OrgId | undefined =>
 
 function ScreenOf({ where }: { readonly where: Where }) {
   const place = where.route.place
-  if (where.orgFrame?.role === "Billing" && (place === "projects" || where.route.shell === "project")) {
+  if (where.orgFrame?.role === "Billing" && place !== "prd" && (place === "projects" || where.route.shell === "project")) {
     const id = shipWeb(where.route)?.project
     return <>
       <div className="mx-auto mb-4 w-full max-w-6xl">

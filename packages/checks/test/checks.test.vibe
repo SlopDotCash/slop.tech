@@ -393,12 +393,14 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.result, "Cancelled")
         const checking = try callReadChecks(cells, org, project, thread)
         try same([checking.run.trigger, checking.run.position, checking.run.result], ["Push", 0, "Running"])
-        const pass = (source: typeof first, seq: number, fromBox = boxRef, key = checksRunKey(source.ref, source.sha)) => runtime.command({
+        const pass = (source: typeof first, seq: number, fromBox = boxRef, key = checksRunKey(source.ref, source.sha), checkedApi?: string) => runtime.command({
           kind: "signal",
           signal: {
             id: `checked-${seq}`, from: fromBox, to: ref, key,
             body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
-              source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "thread-app", etag: "checked" } },
+              source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: {
+                scriptName: "thread-app", etag: "checked", ...(checkedApi && { storage: "database", checkedApi }),
+              } },
             } },
             cause: { cell: fromBox, area: "containers", key: "" as InstanceKey, seq },
           },
@@ -458,14 +460,25 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try rejected(expectedRun)
         try rejected(attempt)
         try same((try checkContainer(cells, org, project, attempt as InstanceKey)).container, container)
-        try pass(merged, 12, boxRef, attempt as InstanceKey)
+        const apiReceipt = (key: InstanceKey) => effect {
+          const [snapshot] = try (watch(key) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          const detail = snapshot?.rows?.[0] as ChecksDetailRow | undefined
+          return [detail?.runKey, detail?.checkedApi]
+        }
+        const branch = merged.ref as InstanceKey
+        const mainReceipt = "a".repeat(64)
+        try pass(merged, 12, boxRef, attempt as InstanceKey, "b".repeat(64))
         try pass(merged, 13)
         try push(merged)
         try cells.settle()
         const view = revisionChecksKey(merged.ref, merged.sha)
         try same((try callReadChecks(cells, org, project, view)).run.result, "Running")
-        try pass(merged, 14, { ...boxRef, container }, attempt as InstanceKey)
+        try same(try apiReceipt(branch), [attempt, undefined])
+        try pass(merged, 14, { ...boxRef, container }, attempt as InstanceKey, mainReceipt)
         try cells.settle()
+        try same(try apiReceipt(view), [attempt, mainReceipt])
+        try same(try apiReceipt(branch), [attempt, mainReceipt])
+        try same(try apiReceipt(expectedRun), [expectedRun, undefined])
         const retriedMain = try callReadChecks(cells, org, project, view)
         try same([retriedMain.run.result, retriedMain.run.billed], ["Passed", 20])
         try same(retriedMain.revision, { runKey: attempt, ref: merged.ref, sha: merged.sha })
@@ -491,6 +504,8 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try pass(published, 3, try assigned(published))
         try cells.settle()
         const passedMain = try frame(published)
+        try same(try apiReceipt(branch), [checksRunKey(published.ref, published.sha), undefined])
+        try same(try apiReceipt(view), [attempt, mainReceipt])
         try same((try callReadChecks(cells, org, project, "main")).run.result, "Passed")
         try review(merged, 8)
         try review(published, 9)

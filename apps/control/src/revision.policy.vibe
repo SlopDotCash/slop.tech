@@ -613,10 +613,11 @@ export function threadPolicyHosts(hosts: AreaModule<string>["hosts"], lists: Lis
   return hosts.map((host) => host.module === "chat" ? { ...host, jobs: [register, ...host.jobs] } : host)
 }
 
-type CheckReceiver = AreaModule<string>["accepts"][number]
+type ProjectReceiver = AreaModule<string>["accepts"][number]
 
-function currentCheck(rule: CheckReceiver): CheckReceiver {
-  if (rule.wire.does !== "arrive") return rule
+// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"
+function currentProjectUpdate(rule: ProjectReceiver): ProjectReceiver {
+  if (rule.wire.does !== "arrive" && rule.wire.name !== "chatMergePrd") return rule
   return {
     ...rule,
     event: (msg, cause, key, target) => effect {
@@ -653,6 +654,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
         },
       }),
     }
+    if (area.name === "prd") return { ...area, accepts: area.accepts.map(currentProjectUpdate) }
     if (!db) return area
     if (area.name === "swarm") return {
       ...area,
@@ -704,7 +706,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
     }
     if (area.name === "checks") return {
       ...area,
-      accepts: area.accepts.map((rule) => rule.wire.name !== "billingPauseChecks" ? currentCheck(rule) : {
+      accepts: area.accepts.map((rule) => rule.wire.name !== "billingPauseChecks" ? currentProjectUpdate(rule) : {
         ...rule, decode: Delivery,
         event: (msg: Delivery, cause, key, target) => effect {
           if (!validSource(cause, target) || key !== "") return []

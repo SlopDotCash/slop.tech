@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { bindEntryActions, entryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { bindEntryActions, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 export const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -73,7 +73,7 @@ export function entryRequirements(selected: typeof EntryServices.Type, all: read
   const replies = all.includes("addReply")
   const marks = all.includes("setMark")
   const preserved = replies && marks ? " Earlier replies and choices stay attached." :
-    replies ? " The replies stay attached." : " The count and my choice stay visible."
+    replies ? " The replies stay attached." : marks ? " The count and my choice stay visible." : ""
   const wording: Record<typeof EntryServices.Type[number], string> = {
     membership: "I choose an unused display name. I stay signed in on this browser for up to seven days, including after a refresh. Signing out ends access. My public contributions keep my name. A name alone cannot restore access.",
     listEntries: "Anyone can read the latest updates first, even on a phone. Each " + entry + " shows its author" +
@@ -97,7 +97,7 @@ export function entriesGuide(board: Board) {
   const work = !board.claim ? "" : " Use claimEntry to take an open entry by another author. Simultaneous claims have one winner." +
     (board.completion === "none" ? "" : " Finish a taken entry with " + boardActions(board).filter(name => name.startsWith("complete")).join(" or ") + " according to the requested permission.") +
     " Keep each change separate. createEntry and listEntries never take or finish work. For different permissions or extra state changes use explicit custom apiChecks."
-  return "Use services for member-created public text entries with replies or one mark per person. membership lets me join with a unique display name, stay signed in after a reload in the same browser for up to seven days, and sign out. These are one story. listEntries shows newest first, with authors, replies, counts and my own mark. createEntry adds an entry. addReply adds text under one entry. setMark marks an entry once for this member including safe retries. removeMark removes only my mark. These services handle blank, duplicate, signed-out and missing cases. For each requested action write a title and services. The platform writes the exact requirements. For custom actions or visual requirements write a title, requirements and apiChecks instead. Cover each requested behavior once. Include a separate story for mobile use when requested. Keep titles and prose short and free from internal names. End with a singular noun for an entry such as post and a singular noun for a mark such as like or vote. Use choice if there are no marks." + work + required
+  return "Use services for member-created public text entries with replies, one mark per person or assignment. Only include the requested actions. membership lets me join with a unique display name, stay signed in after a reload in the same browser for up to seven days, and sign out. These are one story. listEntries shows newest first, with authors, replies, counts and my own mark. createEntry adds an entry. addReply adds text under one entry. setMark marks an entry once for this member including safe retries. removeMark removes only my mark. These services handle blank, duplicate, signed-out and missing cases. For each requested action write a title and services. The platform writes the exact requirements. For custom actions or visual requirements write a title, requirements and apiChecks instead. Cover each requested behavior once. Include a separate story for mobile use when requested. Keep titles and prose short and free from internal names. End with a singular noun for an entry such as post and a singular noun for a mark such as like or vote. Use choice if there are no marks." + work + required
 }
 export const servicesGuide = "Use services for common actions. For a membership based on a unique display name, use joinMember to join, resumeSession on reload and signOut to leave. listMembers is a public alphabetical directory. For one private original file per member, use saveMyFile to upload and replace (up to 8 MiB), readMyFile to retrieve and deleteMyFile to remove. These service actions automatically cover all successful requests and all invalid, empty, oversized, missing, duplicate and signed-out outcomes. Use each applicable action. Put refusal behavior in the action’s own story. Never create an extra story for a refusal. Use an empty array for apiChecks for every standard action. Use method/path/status entries only for custom actions. Do not invent extra features. Write each requirement as one short sentence about the person using the app. Put all internal names only in services. State these exact effects for the actions you select. Only use listMembers for an explicitly requested public directory. When selected, everyone can see all registered names alphabetically. I can join once with a unique display name. I can return in the same browser for up to seven days. Signing out ends access. My name stays registered and the file is not deleted. Knowing my name does not restore access. I can upload or replace my private file (1 byte to 8 MiB), download its exact contents or see that it is missing. I can delete only my own file. Use custom actions when a verified identity or returning login is required."
 
@@ -107,12 +107,13 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
   if (offerFileVocabulary(fresh, /\b(private|personal|my own|per (?:member|user|person)|each (?:member|user|person))\b/i.test(brief),
     /\b(files?|documents?|pdfs?|photos?|images?|drawings?|sketch(?:es)?|attachments?|recordings?|videos?)\b/i.test(brief),
     /\b(uploads?|uploading|downloads?|downloading|attach|store|save|replace)\b/i.test(brief))) return "files"
+  const lines = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b|,\s*(?=(?:let|allow|members?|people|visitors?|users?)\b)/i).map(line => line.trim())
+  const clauses = lines.map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
+  const claim = clauses.some(line => /\b(claim(?:s|ing)?\s+(?:an?|the|one|it|open|work|tasks?|requests?|jobs?|bount(?:y|ies))|volunteer (?:to|for)|take (?:an? )?open)\b/i.test(line))
   if (offerEntryVocabulary(fresh, /\b(public|anyone|everyone|shared|visitors?)\b/i.test(brief) && /\b(entr(?:y|ies)|posts?|updates?|ideas?|suggestions?|listings?|notes?|feed|board|messages?|requests?|tasks?|jobs?|bount(?:y|ies))\b/i.test(brief),
     /\b(members?|join|display names?|sign(?:ed)? (?:in|out))\b/i.test(brief),
-    /\b(repl(?:y|ies)|comments?|votes?|upvotes?|likes|liked|unlike|stars|favorites|favourites|bookmarks)\b/i.test(brief),
+    claim || /\b(repl(?:y|ies)|comments?|votes?|upvotes?|likes|liked|unlike|stars|favorites|favourites|bookmarks)\b/i.test(brief),
     /\b(passwords?|passkeys?|private (?:chat|messages?|conversation)|direct messages?|oauth|single sign[- ]on)\b/i.test(brief))) {
-    const lines = brief.split(/[.!?;\n]+|\b(?:but|except|however)\b|,\s*(?=(?:let|allow|members?|people|visitors?|users?)\b)/i).map(line => line.trim())
-    const clauses = lines.map(line => line.replace(/\b(?:no|without|never|don.t|cannot|can.t|must not|do not)\s+.*/i, ""))
     const excluded: Interaction[] = []
     const omitted = lines.flatMap(line => /^(?:please )?(?:do not|don.t|never) (?:let members|allow members to|allow|include) (.+)$/i.exec(line)?.[1].split(/,| or | and /i) ?? [])
     if (omitted.some(item => /^\s*(?:repl(?:y|ies)|comments?)\b/i.test(item))) excluded.push("addReply")
@@ -123,7 +124,6 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     const undo = clauses.some(line => /\b(?:(?:undo|remove|withdraw|retract)\b.{0,22}\b(?:upvotes?|votes?|likes?|stars?|favou?rites?|bookmarks?)|unvote|unlike|unstar|unfavou?rite|unbookmark|(?:upvote|vote|like|star|favou?rite|bookmark)\b.{0,18}\bundo)\b/i.test(line))
     if (undo || clauses.some(line => /\b(?:upvote|vote)(?! (?:count|total|history))\b/i.test(line))) required.push("setMark")
     if (undo) required.push("removeMark")
-    const claim = clauses.some(line => /\b(claim(?:s|ing)?\s+(?:an?|the|one|it|open|work|tasks?|requests?|jobs?|bount(?:y|ies))|volunteer (?:to|for)|take (?:an? )?open)\b/i.test(line))
     const finish = claim && clauses.find(line => /\b(?:(?:finish(?:es|ing)?|complet(?:e|es|ing|ion))\b(?! (?:app|application|site|project|website|board)\b)|mark\b.{0,55}\bdone)\b/i.test(line))
     const author = finish && /\b(?:author|owner|creator|poster|requester|who (?:created|posted))\b/i.test(finish)
     const assigned = finish && /\b(?:assignee|claimant|winner|who (?:took|claimed|volunteered))\b/i.test(finish)
@@ -132,8 +132,8 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
 }
 
 function entryPlan(keys: ReadonlySet<string>) {
-  return entryActionsFit(keys.size > 0, keys.has("joinMember"), keys.has("resumeSession"), keys.has("listEntries"), keys.has("createEntry"),
-    keys.has("addReply"), keys.has("setMark"), keys.has("removeMark")) &&
+  return linkedEntryActionsFit(keys.size > 0, keys.has("joinMember"), keys.has("resumeSession"), keys.has("listEntries"), keys.has("createEntry"),
+    keys.has("addReply"), keys.has("setMark"), keys.has("removeMark"), keys.has("claimEntry")) &&
     entryChangesFit(keys.has("claimEntry"), keys.has("completeByAuthor"), keys.has("completeByAssignee"))
 }
 
@@ -153,7 +153,12 @@ export function servicePlanFits(vocabulary: ServiceVocabulary | undefined, share
     const writes = new Set(custom.filter(row => row.status >= 200 && row.status < 300 && row.method !== "GET")
       .map(row => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\/(?:\{\w+\}|:\w+)(?=\/|$)/g, "/:id")))
     const covered = new Set<string>(named)
-    for (const [key, [method, path]] of Object.entries(entries)) if (writes.delete(method + " " + path)) covered.add(key)
+    for (const [key, [method, path]] of Object.entries(entries)) {
+      if (!writes.delete(method + " " + path)) continue
+      if (key !== "joinMember" && !offered.has(key)) return false
+      covered.add(key)
+    }
+    if (!entryChangesFit(covered.has("claimEntry"), covered.has("completeByAuthor"), covered.has("completeByAssignee"))) return false
     if (!entryPlan(named) || !coverEntryWrites(board.claim, board.completion !== "none", covered.has("claimEntry"),
       covered.has("completeByAuthor") || covered.has("completeByAssignee"), board.required.length,
       board.required.filter(key => covered.has(key)).length, writes.size)) return false

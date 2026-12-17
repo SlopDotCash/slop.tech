@@ -48,7 +48,7 @@ import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
-import { checkApiFailures, checkBrowserControls, checkBrowserFailures, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { checkApiFailures, checkBrowserControls, checkBrowserDownloads, checkBrowserFailures, checkBrowserSharing, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -917,6 +917,14 @@ it.live(`spec/checks/index.md, "Story: Check every change" — identify ambiguou
 
 it.live(`spec/checks/index.md, "Story: Check every change" — distinguish missing browser actions, readback and sharing`, () => effect {
   try Effect.try(() => checkBrowserFailures(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — verify readback and sharing from independent browser sessions`, () => effect {
+  try Effect.try(() => checkBrowserSharing(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — require complete matching downloads for the current visitor`, () => effect {
+  try Effect.try(() => checkBrowserDownloads(prepareWorkspace, packCommand))
 })
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
@@ -3290,8 +3298,12 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(try statement(), before)
       const draft = (section: string) => effect {
         const target = address()
-        const input = { org, project, section, body: `Offer rentals on ${section}.`, id: 1, thread: target.thread }
-        for (const tool of ["prd_writeStory", "prd_editPrd", "prd_sendToAgent"]) {
+        const base = { org, project, section }
+        for (const [tool, input] of [
+          ["prd_writeStory", { ...base, id: 1, title: "Offer a rental", body: "Show available dates.", expectedVersion: 1 }],
+          ["prd_editPrd", { ...base, body: `Offer rentals on ${section}.`, expectedVersion: 1 }],
+          ["prd_sendToAgent", { ...base, id: 1, thread: target.thread, expectedVersion: 2, expectedSpecVersion: 1 }],
+        ] as const) {
           const reply = try projectCell.command({ kind: "tool", tool, acting, idem: ids.make("IdemKey"), input })
           try same(reply.kind, "done")
         }
@@ -3629,6 +3641,19 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       try expectStatus(synced, 200, "j4 readPrd synced")
       const confirmed = try Schema.decodeUnknownEffect(Schema.Struct({ body: Schema.String, standings: Schema.Array(Schema.Struct({ standing: Schema.String })) }))(synced.json.value)
       try check(confirmed.body === body && confirmed.standings[0]?.standing === "InStep", "confirmation keeps the reviewed wording and updates the story reference")
+      const billing = ids.make("PersonId")
+      try env.seatMember(org, billing, "Billing")
+      const reader = `session:${billing}`
+      const planRef = { kind: "project" as const, org, project }
+      const checkout = { org, project, section: "checkout" }
+      const change = { ...checkout, title: "See arrival", body: "Confirm delivery before paying.", expectedVersion: reviewed.state.prdVersion + 1 }
+      try expectStatus(try env.apiTool("prd_writeStory", `session:${owner}`, change), 200, "j4 author an additional story")
+      try expectStatus(try env.apiTool("prd_readPrd", reader, checkout), 200, "Billing may read the project plan")
+      const readOnly = try env.watchRows(planRef, "prd", reader)
+      try same(readOnly, try env.watchRows(planRef, "prd", `session:${owner}`))
+      try expectStatus(try env.apiTool("prd_writeStory", reader, change), 403, "Billing cannot add stories")
+      try expectStatus(try env.apiTool("prd_editSpec", reader, { ...change, id: 2, expectedSpecVersion: 1 }), 403, "Billing cannot edit stories")
+      try expectStatus(try env.watchCell({ kind: "thread", org, project, thread }, "chat", reader, thread), 403, "Billing cannot watch private Chat")
       try env.apiPasskeyTool("projects_remove", owner, { org, project })
       try env.stack.advanceClock(30 * dayMs)
       const projectRef: CellRef = { kind: "project", org, project }
@@ -5596,6 +5621,136 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
   },
 )
 
+module importedBranches {
+  import { execFile } from "node:child_process"
+  import { sign } from "node:crypto"
+  import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+  import { tmpdir } from "node:os"
+  import { join } from "node:path"
+  import { promisify } from "node:util"
+
+  export function installationProof(key: string, now: number) {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+    const issued = Math.floor(now / 1000)
+    const claims = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iss: 1555, iat: issued - 30, exp: issued + 300 })
+    return "Bearer " + claims + "." + sign("RSA-SHA256", Buffer.from(claims), key).toString("base64url")
+  }
+
+  export async function pushBranches(remote: string, token: string) {
+    const cwd = await mkdtemp(join(tmpdir(), "slop-import-"))
+    const git = async (...args: string[]) => (await promisify(execFile)("git", args, {
+      cwd, env: { PATH: process.env.PATH, GIT_TERMINAL_PROMPT: "0" },
+    })).stdout.trim()
+    try {
+      await git("init", "-q", "-b", "main")
+      await mkdir(join(cwd, "src"))
+      await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "harbor", private: true, scripts: { build: "vite build" }, devDependencies: { vite: "^7" } }))
+      await writeFile(join(cwd, "index.html"), '<main></main><script type="module" src="/src/main.ts"></script>')
+      const commit = async (branch: string, heading: string) => {
+        if (branch !== "main") await git("switch", "-qc", branch, "main")
+        await writeFile(join(cwd, "src/main.ts"), `document.querySelector("main")!.textContent = "${heading}"`)
+        await git("add", ".")
+        await git("-c", "user.name=Builder", "-c", "user.email=builder@example.invalid", "commit", "-qm", heading)
+        return await git("rev-parse", "HEAD")
+      }
+      const main = await commit("main", "Marina main")
+      const release = await commit("release/v2", "Marina release")
+      const develop = await commit("develop", "Marina development")
+      await git("-c", "http.extraHeader=Authorization: Bearer " + token, "push", "--all", remote)
+      return { main, release, develop }
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  }
+}
+import { installationProof, pushBranches } from importedBranches
+
+it.live(`Start a project from a prompt: plan and edit the checked GitHub import before starting a separate thread on develop (${j1Cite}; spec/chat/index.md, "Story: Talk to one chat per project")`, () => effect {
+  provide fullTwinLayer(["clock", "github", "artifacts", "boat", "llm", "harness"]) {
+    const { endpoints } = try Twins
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
+    const secrets = {
+      CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "default",
+      BOAT_API_KEY: "boat_twin_key", LLM_API_KEY: "sk-ant-twin",
+    }
+    const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+      return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+    }
+    const chat = chatWithAdmission(projectAdmission({ read }))
+    const cells = try inCells([projects, leasedChecks, identity, billing, chat], {
+      policy: policiesFor("20"), secrets, schedule: "manual", webhooks: false,
+    })
+    try ensuring(effect {
+      const wallet = try cells.at({ kind: "org", org })
+      try wallet.command({ kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
+      try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "new", body: { hadTrial: false } })
+      const root = endpoints.github.replace(/\/github$/, "") + "/__control/github/"
+      const keys = try Effect.try(githubApp)
+      try expectStatus(try Effect.tryPromise(() => sendHttp("POST", root + "app", {
+        body: { id: 1555, public_key: keys.publicKey, installations: [{ id: 7666, account: "tidewater", permissions: { contents: "write" } }] },
+      })), 201, "import source installation")
+      try expectStatus(try Effect.tryPromise(() => sendHttp("POST", root + "repo", {
+        body: { owner: "tidewater", name: "marina", private: false, default_branch: "release/v2" },
+      })), 201, "public GitHub source")
+      const auth = try Effect.tryPromise(() => sendHttp("POST", endpoints.github + "/app/installations/7666/access_tokens", {
+        headers: { authorization: installationProof(keys.privateKey, cells.clockNow()) }, body: {},
+      }))
+      const { token } = try Schema.decodeUnknownEffect(Schema.Struct({ token: Schema.NonEmptyString }))(auth.json)
+      const { main, release, develop } = try Effect.tryPromise(() => pushBranches(endpoints.github + "/git/tidewater/marina.git", token))
+      const requirements = "Show the marina opening hours."
+      const plan = { kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements } }
+      const change = { kind: "text", text: JSON.stringify({
+        summary: "Added opening hours.", files: [{ path: "src/main.ts", content: 'document.querySelector("main")!.textContent = "Marina release: 9 to 5"' }],
+      }) }
+      try expectStatus(try Effect.tryPromise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
+        body: { replies: [plan, plan, change] },
+      })), 200, "plan and edit")
+      const session = cells.transport(acting)
+      const cell = { kind: "project" as const, org, project }
+      const initial = { org, project, thread: `thr_${project.slice(4)}` }
+      const later = { org, project, thread: ids.make("ThreadId") }
+      const begin = (target: typeof initial) => session.tool("chat_startThread", { ...target, mode: "plan", prompt: requirements }, ids.make("IdemKey"))
+      const threadState = (target: typeof initial) => effect {
+        const reply = try session.tool("chat_readThread", target, ids.make("IdemKey"))
+        if (reply.kind !== "done") return try Effect.die("Could not read the import thread")
+        return (try Schema.decodeUnknownEffect(Schema.Struct({
+          buildState: Schema.Struct({ planBase: Schema.optional(Schema.NullOr(Schema.String)), sha: Schema.optional(Schema.String) }),
+        }))(reply.value)).buildState
+      }
+      try session.tool("projects_create", { org, project, origin: "Imported", name: "Marina", importRepo: "tidewater/marina" }, ids.make("IdemKey"))
+      try begin(initial)
+      for (let part = 0; part < 4; part += 1) try cells.settle()
+      try cells.advance(2000)
+      const ref = "refs/heads/release/v2"
+      const checked = try firstFrame(session.watch(cell, "checks", checksRunKey(ref, release)))
+      try same(try Schema.decodeUnknownEffect(Schema.Struct({ trigger: Schema.String }))(checked?.state), { trigger: "Push" })
+      const repo = `${endpoints.artifacts}/client/v4/accounts/${secrets.CF_ACCOUNT_ID}/artifacts/namespaces/default/repos/${artifactsRepoName(cell)}`
+      const headers = { authorization: `Bearer ${secrets.ARTIFACTS_TOKEN}` }
+      const tip = (branch: string) => effect {
+        const log = try Effect.tryPromise(() => sendHttp("GET", `${repo}/log?ref=${encodeURIComponent(branch)}&limit=1`, { headers }))
+        return (try Schema.decodeUnknownEffect(Schema.Struct({
+          result: Schema.Array(Schema.Struct({ sha: Schema.String, parents: Schema.Array(Schema.String) })),
+        }))(log.json)).result[0]
+      }
+      try same([(try tip("main"))?.sha, (try tip("develop"))?.sha, (try tip("release/v2"))?.sha], [main, develop, release])
+      try same((try threadState(initial)).planBase, release)
+      try begin(later)
+      try same((try threadState(later)).planBase, develop)
+      const log = try Effect.tryPromise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+      const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
+      try same(calls.messages.map(({ prompt }) => ["Marina main", "Marina release", "Marina development"].filter(text => prompt.includes(text))), [["Marina release"], ["Marina development"]])
+      try session.tool("chat_answer", { ...initial, approvePlan: true, expectedPlan: requirements }, ids.make("IdemKey"))
+      try cells.settle()
+      const edit = try tip("thread/" + initial.thread)
+      try same(edit?.parents, [release])
+      try same(edit?.sha, (try threadState(initial)).sha)
+    }, cells.close())
+  }
+}, 120_000)
+
 it.live(`Self-service GitHub source through Control and SQLite preserves real Git refs and fences old writers (spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there"; spec/identity/index.md, "Story: Sign in and stay signed in")`, () => effect {
   const org = ids.make("OrgId")
   const project = ids.make("ProjectId")
@@ -5606,7 +5761,8 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
   const boundary = try Effect.try(() => stubBoatRevision(workspace.head, {
     accountId: "00000000000000000000000000000001", name: artifactsRepoName({ org, project }), workspace, publicKey: signing.publicKey,
   }))
-  const registry = try Effect.try(() => memoryD1())
+  let interruptDisconnect = false
+  const registry = try Effect.try(() => memoryD1(({ sql }) => interruptDisconnect && sql.startsWith("UPDATE github_disconnects")))
   const stores = new Map<string, ReturnType<typeof openDatabase>>()
   const runtimes = new Map<string, CellRuntime>()
   const areas = [identity, projects]
@@ -5652,6 +5808,7 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     const request = (path: string, body?: unknown, auth: Record<string, string> = headers, method = body === undefined ? "GET" : "POST") => Effect.tryPromise(() => sendTo(handler, "https://slop.tech" + path, { method, headers: auth, body: body === undefined ? undefined : JSON.stringify(body) }))
     const decode = <A>(schema: Schema.Codec<A, unknown>, response: { readonly text: string }) => Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(response.text)
     const tool = (name: string, input = {}) => request("/api/v1/tools/" + name, { org, project, ...input })
+    const disconnect = (key: string) => request("/api/v1/tools/projects_stopMirror", { org, project }, { ...headers, "idempotency-key": key })
     const oldToken = try request("/api/v1/git/repo-token", { org, project })
     try same(oldToken.status, 200)
     const old = try decode(Schema.Struct({ token: Schema.String, remote: Schema.String }), oldToken)
@@ -5677,13 +5834,25 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     boundary.observations.githubAdmin = true
     try same((try tool("projects_stopMirror", { pending: true })).status, 409)
     const canceled = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
-    try same((try tool("projects_stopMirror")).status, 200)
+    const cancelKey = ids.make("IdemKey")
+    const canceledReply = try disconnect(cancelKey)
+    try same(canceledReply.status, 200)
+    const replay = try disconnect(cancelKey)
+    try same([replay.status, replay.text], [200, canceledReply.text])
     try same((try tool("projects_stopMirror")).status, 409)
     try same((try request("/api/v1/github/callback?code=canceled&state=" + new URL(canceled.href).searchParams.get("state"))).status, 409)
     try same(boundary.observations.oauthExchanges, 1)
+    const interrupted = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", mirror))
+    const interruptedKey = ids.make("IdemKey")
+    interruptDisconnect = true
+    try same((try disconnect(interruptedKey)).status, 409)
+    interruptDisconnect = false
     const pending = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
     const staleCallback = "/api/v1/github/callback?code=stale&state=" + new URL(pending.href).searchParams.get("state")
     const again = try decode(Schema.Struct({ href: Schema.String }), try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" }))
+    try same((try disconnect(interruptedKey)).status, 200)
+    try same((try request("/api/v1/github/callback?code=interrupted&state=" + new URL(interrupted.href).searchParams.get("state"))).status, 409)
+    try same((try disconnect(cancelKey)).status, 200)
     const acceptedCallback = "/api/v1/github/callback?code=next&state=" + new URL(again.href).searchParams.get("state")
     const accepted = try request(acceptedCallback)
     try check(accepted.status === 303, accepted.text)
@@ -5719,7 +5888,8 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try same(try Effect.try(workspace.currentMain), merge.merged)
     try same(try deliver(), { acked: 1, retried: 0 })
     try Effect.try(workspace.addMirrorRefs)
-    try same((try tool("projects_stopMirror")).status, 200)
+    const disconnectKey = ids.make("IdemKey")
+    try same((try disconnect(disconnectKey)).status, 200)
     try same(try Effect.try(workspace.sourceRefs), try Effect.try(workspace.mirrorRefs))
     try same(try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch), undefined)
     try check(Result.isFailure(try Effect.result(Effect.provideService(api.token(ref, connection.epoch, "sync"), FetchHttpClient.Fetch, localFetch))), "Disconnect invalidates token issuance")
@@ -5736,6 +5906,7 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try check(created.status === 303, created.text)
     try same([boundary.observations.githubCreates, boundary.observations.githubDefaultBranch], [1, "main"])
     try same(try Effect.try(workspace.sourceRefs), try Effect.try(workspace.mirrorRefs))
+    try same((try disconnect(disconnectKey)).status, 200)
     const replacement = try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch)
     try check(replacement?.repository === 43 && replacement.epoch !== connection.epoch, "Explicit reconnect binds the new immutable repository and epoch")
     const revoked = { action: "removed", installation: { id: 1 }, repositories_removed: [{ id: 43 }] }
