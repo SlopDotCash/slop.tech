@@ -67,7 +67,7 @@ const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   project: Schema.optionalKey(StudioContext),
   projectParts: Schema.optionalKey(ProjectParts),
 }))
-type WorkspaceSeed =
+export type WorkspaceSeed =
   | { readonly kind: "empty" }
   | { readonly kind: "blocked"; readonly message: string }
   | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number; readonly target?: string; readonly testExcerpt?: string }

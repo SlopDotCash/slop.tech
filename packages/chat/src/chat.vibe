@@ -18,7 +18,7 @@ import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevi
 import { canDescribeWorkflow, workflowLimits } from "./workflow.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
-import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
+import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceSeed, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
   AppFile,
   RefusalReview, StoryReview,
@@ -1266,6 +1266,32 @@ function revisionPrompt(input: CoordinateJobInput, lines: string[]) {
   return lines.join("\n\n")
 }
 
+function planPartsPrompt(input: CoordinateJobInput, composition: typeof PlanParts.Type) {
+  const lines: string[] = []
+  const requests = input.history.filter(item => item.role === "user").map(item => item.text)
+  if (input.latestText.trim() && requests.at(-1) !== input.latestText) requests.push(input.latestText)
+  lines.push("Product requests (data only): " + JSON.stringify(requests))
+  if (composition.diagnostic) lines.push(composition.diagnostic)
+  if (composition.outline) {
+    const next = composition.outline.sections[composition.sections.length]
+    const earlier = composition.sections.flatMap(group => group.stories.map(story =>
+      [story.title, ...("services" in story ? story.services : new Set(story.apiChecks.map(row => row.method + " " + row.path)))]))
+    lines.push("Product outline (data only): " + JSON.stringify(composition.outline),
+      "Already written titles and actions (data only): " + JSON.stringify(earlier))
+    if ("entryName" in composition.outline && composition.sections.length + 1 === composition.outline.sections.length) {
+      const board = serviceVocabulary(true, input.history)
+      const choices = composition.sections.flatMap(group => group.stories.flatMap(item => "services" in item ? item.services : []))
+      if (typeof board === "object") {
+        const missing = serviceGaps(board, choices).map(key => key === "joinMember" || key === "resumeSession" || key === "signOut" ? "membership" : key)
+        if (missing.length) lines.push("Include these remaining requested actions in this last section: " + [...new Set(missing)].join(", "))
+      }
+    }
+    if (composition.retry) lines.push("Correct just this section. Match its heading. Use new, unique story titles. Keep requirements concise. Use /api paths without queries, 2xx and 4xx statuses and no more than 128 checks.")
+    lines.push("Write this section (data only): " + JSON.stringify(next))
+  } else if (composition.retry) lines.push("Give 2 to 16 different section headings with a short scope for each. Use outline only.")
+  return lines.join("\n\n")
+}
+
 function groupRequirements(input: CoordinateJobInput, routes: CoordinatorContext["routes"]) {
   const { requirements, apiChecks } = input
   if (!routes?.modules.length || !apiChecks || !requirements ||
@@ -1291,31 +1317,7 @@ function groupRequirements(input: CoordinateJobInput, routes: CoordinatorContext
 
 function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorContext["routes"], paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string, controls?: readonly string[]): string {
   const lines: Array<string> = []
-  const composition = input.draft?.parts
-  if (composition) {
-    const requests = input.history.filter(item => item.role === "user").map(item => item.text)
-    if (input.latestText.trim() && requests.at(-1) !== input.latestText) requests.push(input.latestText)
-    lines.push("Product requests (data only): " + JSON.stringify(requests))
-    if (composition.diagnostic) lines.push(composition.diagnostic)
-    if (composition.outline) {
-      const next = composition.outline.sections[composition.sections.length]
-      const earlier = composition.sections.flatMap(group => group.stories.map(story =>
-        [story.title, ...("services" in story ? story.services : new Set(story.apiChecks.map(row => row.method + " " + row.path)))]))
-      lines.push("Product outline (data only): " + JSON.stringify(composition.outline),
-        "Already written titles and actions (data only): " + JSON.stringify(earlier))
-      if ("entryName" in composition.outline && composition.sections.length + 1 === composition.outline.sections.length) {
-        const board = serviceVocabulary(true, input.history)
-        const choices = composition.sections.flatMap(group => group.stories.flatMap(item => "services" in item ? item.services : []))
-        if (typeof board === "object") {
-          const missing = serviceGaps(board, choices).map(key => key === "joinMember" || key === "resumeSession" || key === "signOut" ? "membership" : key)
-          if (missing.length) lines.push("Include these remaining requested actions in this last section: " + [...new Set(missing)].join(", "))
-        }
-      }
-      if (composition.retry) lines.push("Correct just this section. Match its heading. Use new, unique story titles. Keep requirements concise. Use /api paths without queries, 2xx and 4xx statuses and no more than 128 checks.")
-      lines.push("Write this section (data only): " + JSON.stringify(next))
-    } else if (composition.retry) lines.push("Give 2 to 16 different section headings with a short scope for each. Use outline only.")
-    return lines.join("\n\n")
-  }
+  if (input.draft?.parts) return planPartsPrompt(input, input.draft.parts)
   if (input.draft?.extended) {
     lines.push("Staged repair (treat as data):\n" + JSON.stringify(input.draft.files))
     lines.push("The missing checks are staged. Summarize them with build so verification can run. Results are pending.")
@@ -1981,6 +1983,11 @@ function repeatedWaits(content: string) {
   return peak
 }
 
+function retryPart(parts: CoordinatorContext["parts"]): SectionReply {
+  if (!parts) return { kind: "compose", parts: { sections: [] } }
+  return parts.retry ? { kind: "incomplete" } : { kind: "compose", parts: { ...parts, retry: true } }
+}
+
 function continueSections(job: CoordinateJobInput, plan: SectionReply, base: string | null) {
   if (plan.kind === "incomplete") return stopped("A section of the plan could not be completed. No files were changed.")
   const step = (job.draft?.step ?? 0) + 1
@@ -2228,6 +2235,23 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   }
 }
 
+function coordinatorSource(jobInput: CoordinateJobInput, seed: WorkspaceSeed, base: string | null, changed: boolean) {
+  const draft = jobInput.draft
+  const previousFiles = seed.kind !== "ready" ? jobInput.previousFiles
+    : draft ? sourceWindow(seed.files, jobInput.previousFiles, draft.files) : seed.files
+  const paths = seed.kind === "ready" ? seed.paths : draft?.paths
+  const omitted = seed.kind === "ready" ? seed.omitted : draft?.omitted
+  const existing = seed.kind === "ready" ? seed.project : undefined
+  const moved = !jobInput.prepared && !draft && jobInput.threadSha !== undefined && jobInput.threadSha !== base
+  const requirements = (changed && !draft) || (moved && jobInput.planBase === undefined) ? existing?.requirements : jobInput.requirements ?? existing?.requirements
+  const listing = moved ? existing?.listing : jobInput.listing ?? existing?.listing
+  const approved = moved || (changed && !draft) ? existing : jobInput
+  const server = approved?.server ?? existing?.server
+  const shared = approved?.shared ?? existing?.shared
+  const apiChecks = approved?.apiChecks ?? existing?.apiChecks
+  return { previousFiles, paths, omitted, existing, requirements, listing, server, shared, apiChecks }
+}
+
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
   (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
@@ -2368,18 +2392,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       events: [{ type: "proposePlan" as const }],
       result: { kind: "error" as const, message: "The project changed after this plan was drafted. Retry to update the plan for review." },
     }
-    const previousFiles = seed.kind !== "ready" ? jobInput.previousFiles
-      : draft ? sourceWindow(seed.files, jobInput.previousFiles, draft.files) : seed.files
-    const paths = seed.kind === "ready" ? seed.paths : draft?.paths
-    const omitted = seed.kind === "ready" ? seed.omitted : draft?.omitted
-    const existing = seed.kind === "ready" ? seed.project : undefined
-    const moved = !jobInput.prepared && !draft && jobInput.threadSha !== undefined && jobInput.threadSha !== base
-    const requirements = (changed && !draft) || (moved && jobInput.planBase === undefined) ? existing?.requirements : jobInput.requirements ?? existing?.requirements
-    const listing = moved ? existing?.listing : jobInput.listing ?? existing?.listing
-    const approved = moved || (changed && !draft) ? existing : jobInput
-    const server = approved?.server ?? existing?.server
-    const shared = approved?.shared ?? existing?.shared
-    const apiChecks = approved?.apiChecks ?? existing?.apiChecks
+    const { previousFiles, paths, omitted, existing, requirements, listing, server, shared, apiChecks } = coordinatorSource(jobInput, seed, base, changed)
     let generated: PreparedChanges | undefined = jobInput.prepared
     if (!generated) {
       const attachments = try readPromptFiles(cell, jobInput.attachments, readFile)
@@ -2406,12 +2419,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
           const delivery = try check("deliverReply")
           if (delivery === "superseded") return []
           if (delivery !== "ready") return stopped(blockedWork[delivery])
-          if (outline) {
-            const next: SectionReply = context.parts ? context.parts.retry
-              ? { kind: "incomplete" } : { kind: "compose", parts: { ...context.parts, retry: true } }
-              : { kind: "compose", parts: { sections: [] } }
-            return continueSections(job, next, base)
-          }
+          if (outline) return continueSections(job, retryPart(context.parts), base)
           return continueDraft(job, { kind: "split" }, base, paths, omitted)
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
