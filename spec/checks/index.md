@@ -341,6 +341,12 @@ that limit is exceeded. Record support for this exact build only after
 at least one verified download. Keep the result with the checked API for
 this revision. Never infer download support from a declaration in the source,
 a different visitor's request or a server-only probe.
+When the test browser cannot forward a request, record the failed
+journey with the other stage results. This includes a handler expiring
+while it passes an action to the application. Keep the request inside
+the preview. Do not retry the write, pass the check, reveal the request
+or lose the result to an unhandled rejection. Only a started preview
+with that finding can direct Chat to repair the browser request.
 Tell the agent when the browser never read the saved change. Distinguish
 waiting too long from a single browser action matching several elements.
 If a timed-out browser action found a disabled control, say which
@@ -882,6 +888,14 @@ pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
 
 pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
   useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
+pure def repairRequestForwarding(s: Stage, started: bool, stopped: bool): bool =
+  s == Preview and started and stopped
+
+pure def lawForwardOnlyFailedBrowserRequests(s: Stage, started: bool, stopped: bool): bool =
+  (repairRequestForwarding(s, started, stopped) iff (s == Preview and started and stopped)) and
+  repairRequestForwarding(Preview, true, true) and not(repairRequestForwarding(Preview, false, true)) and
+  not(repairRequestForwarding(Tests, true, true)) and not(repairRequestForwarding(Preview, true, false))
 
 pure def useJourneyStep(s: Stage, failed: bool, located: bool): bool =
   s == Preview and failed and located

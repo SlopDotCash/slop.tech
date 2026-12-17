@@ -722,6 +722,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   On shared tasks keep public replies with the right item and separate
   from the assignee’s submission. The discussion, assignment status and
   credit for accepted work should update together when requested.
+  When a browser check cannot send an action, explain the failed step
+  and route it back to Chat for repair. Preserve the current preview.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash

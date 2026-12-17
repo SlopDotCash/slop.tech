@@ -940,6 +940,10 @@ missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
+When the browser could not forward a request, inspect the submitted
+journey first. Keep its network assertions and timing constraints. Let
+a delayed request finish before removing its handler. Never suggest
+repeating a write on the customer’s behalf or ignoring the failure.
 For a failing check script, look at the reported line and column in
 the submitted journey first. This file runs as a standalone module. It
 has no test framework globals. If an undefined test runner is the
