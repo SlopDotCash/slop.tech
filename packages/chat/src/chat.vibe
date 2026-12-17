@@ -1273,6 +1273,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     const requests = input.history.filter(item => item.role === "user").map(item => item.text)
     if (input.latestText.trim() && requests.at(-1) !== input.latestText) requests.push(input.latestText)
     lines.push("Product requests (data only): " + JSON.stringify(requests))
+    if (composition.diagnostic) lines.push(composition.diagnostic)
     if (composition.outline) {
       const next = composition.outline.sections[composition.sections.length]
       const earlier = composition.sections.flatMap(group => group.stories.map(story =>
@@ -1806,7 +1807,7 @@ function reviewStories(job: CoordinateJobInput, requirements: string, apiChecks:
 }
 
 function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, context: CoordinatorContext, options = offeredRepairs(job)): ParsedCodePlan | SectionReply | { kind: "inspection" } | undefined {
-  if (context.parts) return composePlan(context.parts, reply.call, context.vocabulary)
+  if (context.parts && !(context.compact && reply.call?.name === "plan")) return composePlan(context.parts, reply.call, context.vocabulary)
   if (context.byStory && !context.vocabulary && reply.call?.name === "outline") return composePlan({ sections: [] }, reply.call, undefined)
   if (job.draft?.storyReview) {
     const apiChecks = job.apiChecks && storyChecks(reply, job.draft.storyReview, job.apiChecks)
@@ -2182,7 +2183,9 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
   const screen = serviceScreen(job)
   const byStory = Chat.draftByStory(job.mode, committed, !!job.requirements || job.planBase !== undefined)
   const paragraphs = amendableStories(job)
+  const vocabulary = serviceVocabulary(byStory, job.history)
   return {
+    compact: Chat.compactBoardPlan(byStory, typeof vocabulary === "object", !!job.draft),
     parts: job.draft?.parts ?? (Chat.beginOutline(byStory, job.latestText.length, false) ? { sections: [] } : undefined),
     revision: focusedEdit(job)?.part,
     unfinished: committed && job.planBase !== undefined && !!job.draft?.remaining,
@@ -2191,7 +2194,7 @@ function coordinatorContext(job: CoordinateJobInput, committed: boolean, choices
     serviceScreen: screen ? screen.member ? "member" : "custom" : undefined,
     mode: job.mode, phase, committed, part, entry: applicationEntry(job, part), repair, choices,
     storyReview: job.draft?.storyReview ? job.draft.storyReview.refusal ? "refusal" : [...actionGroups(job.apiChecks).keys()] : undefined,
-    routes: plannedRoutes(job), byStory, vocabulary: serviceVocabulary(byStory, job.history),
+    routes: plannedRoutes(job), byStory, vocabulary,
     schema: schemaStep(job), form: form ? form.conflict ? "claim" : form.single ? "single" : "multiple" : undefined, observations: Boolean(source && visitChoices(source)),
     allShown: allSourceShown(job, committed, paths, omitted), correction: reviewCorrection(job),
   }

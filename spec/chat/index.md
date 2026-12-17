@@ -1208,6 +1208,15 @@ Only offer a standard action when requested and unambiguous. Do not
 invent a permission from a story title or turn an edited plan back
 into a new proposal. A custom action keeps its own wording and tests.
 
+A long description can still describe one small board. When the
+requested services fit, offer the same concise story plan on the first
+turn. After an outline or a cutoff, finish in order. A refusal attached
+only to a shorter route such as posting to all replies needs review
+when the named operation creates a reply under one specific request.
+Return the conflicting path for correction before approval. Do not
+rewrite a path chosen by the designer. Never collapse a separate
+operation with its own success into another action.
+
 On a board split into sections, keep the same words for the entry
 and the choice throughout. Offer the same member actions in each
 section as in a short plan. Write the behavior against the complete
@@ -1865,6 +1874,22 @@ pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWr
   coverEntryWrites(true, true, false, false, 3, 1, 4) and
   not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
   not(coverEntryWrites(false, false, false, false, 3, 1, 1))
+
+pure def compactBoardPlan(fresh: bool, board: bool, started: bool): bool =
+  fresh and board and not(started)
+
+pure def lawKeepSectionOrderWhenCompact(fresh: bool, board: bool, started: bool): bool =
+  (compactBoardPlan(fresh, board, started) implies (fresh and board and not(started))) and
+  compactBoardPlan(true, true, false) and not(compactBoardPlan(true, true, true)) and
+  not(compactBoardPlan(false, true, false))
+
+pure def checkRefusalRoute(refused: bool, linked: bool, ownSuccess: bool, nested: bool): bool =
+  refused and not(linked or ownSuccess) and nested
+
+pure def lawKeepRefusalsOnTheirOperation(refused: bool, linked: bool, ownSuccess: bool, nested: bool): bool =
+  (checkRefusalRoute(refused, linked, ownSuccess, nested) iff (refused and not(linked) and not(ownSuccess) and nested)) and
+  checkRefusalRoute(true, false, false, true) and not(checkRefusalRoute(true, true, false, true)) and
+  not(checkRefusalRoute(true, false, true, true))
 
 pure def linkedWrite(success: bool, account: bool, reply: bool, mark: bool, revoke: bool,
     claim: bool, complete: bool): str =

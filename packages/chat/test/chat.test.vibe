@@ -2957,7 +2957,10 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
         { heading: publicPart.heading, scope: "Membership, public reading and posting." },
         { heading: helpPart.heading, scope: "Replying, voting, taking work and confirming completion." },
       ],
-    } }, { kind: "tool_use", name: "section", input: publicPart },
+    } }, { kind: "tool_use", name: "section", input: { ...publicPart, stories: [
+      ...publicPart.stories, { title: "Reply", services: ["addReply"] },
+      { title: "Blank reply", requirements: "I see a reason.", apiChecks: [{ method: "POST", path: "/api/replies", status: 400 }] },
+    ] } }, { kind: "tool_use", name: "section", input: publicPart },
       { kind: "tool_use", name: "section", input: { ...helpPart, stories: helpPart.stories.slice(0, 3) } },
       { kind: "tool_use", name: "section", input: helpPart })
     try done(try garden.transport.tool("chat_startThread", { ...partBoard, mode: "Plan", prompt: askBoard },
@@ -2967,6 +2970,20 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     try same([linkedBoard.error, linkedBoard.phase, linkedBoard.apiChecks], [undefined, "waiting", authorChecks])
     try check(linkedBoard.requirements?.split("## Feedback and work")[0].includes("I see its status and who took it.") === true,
       "an early list reflects the later assignment decision")
+    const briefBoard = { ...review, thread: ids.make("ThreadId") }
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "plan", input: {
+      entryName: "request", markName: "vote", dataFlow: "sharedChanges", sections: [publicPart, helpPart],
+    } })
+    try done(try garden.transport.tool("chat_startThread", { ...briefBoard, mode: "Plan", prompt: askBoard },
+      ids.make("IdemKey")), "allow the same result from a concise response")
+    try garden.cells.deliverAll()
+    const concise = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", briefBoard, ids.make("IdemKey")), "review the single response")).buildState
+    try same([concise.error, concise.phase, concise.apiChecks, concise.requirements], [undefined, "waiting", authorChecks, linkedBoard.requirements])
+    const boardLog = try Effect.tryPromise(() => sendHttp("GET", garden.endpoints.llm + "/__twin/messages"))
+    const partsLog = (boardLog.json as { readonly messages: ReadonlyArray<{ readonly prompt: string; readonly tools: readonly string[] }> }).messages.slice(-6)
+    try same(partsLog.map(item => item.tools), [["plan", "outline"], ["section"], ["section"], ["section"], ["section"], ["plan", "outline"]])
+    try check(partsLog[2].prompt.includes("Keep the refusal for POST /api/replies with /api/entries/:id/replies"),
+      "name the unlinked refusal when retrying the current section")
     const changedText = authorText.replace("Only the author can mark a taken request done.", "Only the member who took a request can mark it done.")
     try check(changedText !== authorText, "the initial review names the author")
     const assigneeChecks = [...taking, ...accept("Finish", "POST", "/api/entries/:id/finish", 200, 401, 403, 404, 409)]

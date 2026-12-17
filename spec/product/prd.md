@@ -584,6 +584,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Before presenting a new shared app’s plan, Chat
   looks for stories missing from the server checks. It accounts for each
   one and adds missing actions and permissions in the same proposal.
+  Use a single proposal when a long description fits the usual board
+  actions. Check that successful actions and their errors belong to
+  the same operation before offering the plan.
   Keep public actions and permissions consistent across sections.
   An unrelated successful change cannot stand in for a missing action,
   such as withdrawing a vote.
