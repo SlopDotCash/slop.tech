@@ -294,6 +294,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   const stream = secureUrl(metadata.streamUrl)
   const web = secureUrl(live.value.browserUrl)
   const recording = state.keptRecordings > 0 ? secureUrl(metadata.lastRecordingUrl) : undefined
+  const latest = state.device === "Ended" && metadata.recordingForLatest === true && !!recording
   const idleMinutes = Math.floor(state.idle / minuteSeconds)
   const ready = state.device === "NoDevice" || state.device === "Ended" || state.device === "Unavailable"
   return (
@@ -325,7 +326,13 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
       </div>
       {web ? <a href={web.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Open in this browser</a> : null}
       {stream && session && state.device === "Live" ? <a href={stream.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Open device preview</a> : null}
-      {recording ? <a href={recording.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">Watch latest recording</a> : null}
+      {state.device === "Ended" && !latest ? <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span>No recording confirmed for this session.</span>
+        <Button size="sm" variant="outline" onClick={retry}>Check for recording</Button>
+      </div> : null}
+      {recording ? <a href={recording.href} target="_blank" rel="noopener noreferrer" className="text-sm underline">
+        {latest ? "Watch latest recording" : "Watch saved recording"}
+      </a> : null}
     </section>
     </>
   )

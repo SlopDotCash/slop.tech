@@ -486,9 +486,13 @@ a successful ownership read. The generated service must still pass
 the approved checks with real requests.
 
 When a member deletes their own record, the agent may select a
-conditional removal derived from one table. Require a numeric primary
-key, one reference to the member, an exact resource name, the parent
-reference for a nested URL and all four outcomes (204, 401, 403, 404).
+conditional removal derived from one table. Require a stable identifier
+declared as `id INTEGER PRIMARY KEY AUTOINCREMENT`. A plain integer primary
+key can reuse the highest deleted identifier, so decline the shortcut
+even if the new row belongs to the same author and parent. Keep the
+ordinary handler editor available. Require one reference to the member,
+an exact resource name, the parent reference for a nested URL and all
+four outcomes (204, 401, 403, 404).
 Read the migration files that belong to this Worker. Decline this
 shortcut for ambiguous names, later schema changes or a custom policy.
 Do not use the request body as the caller. Refuse a noncanonical or
@@ -1134,15 +1138,22 @@ read stays public. Do not treat a session operation as an app change.
 Bind the standard handler group only for the unchanged member story and
 the complete matching check list. Reuse the same session store and member
 table for the agent's own handlers. In a new table the agent can select
-the same guarded removal for one owner and a numeric primary key. Only
+the same guarded removal for one owner and a stable primary key. Only
 offer it for the exact success, signed-out, other-owner and missing
 outcomes. If the agent requests a single owner deletion in the plan,
 explain its scope on the story. When that wording and all four results
 are approved for a new member app, supply the guarded handler. Never
-infer a simple removal for a custom action with extra work. A product
-with an edited story can still use its own implementation. Keep custom
+offer or accept a simple removal for a custom action with extra work.
+An edited story can still use its own implementation. Keep custom
 logic available. Count separately described refusals separately even
 when two of them use the same response status.
+Check every selected removal, including those in separate
+route modules, against the same migration rules used for existing tables.
+Require an automatically assigned, non-reusable id and the owner reference
+to members. Return a mismatched migration for one correction, keeping
+the other staged files. Recheck the final draft before publishing.
+After the author creates a replacement, a stale delete must return 404
+and leave the replacement intact.
 When whole-number input is required, reject a proposed handler that
 parses a prefix of a decimal as a valid integer. Keep parameter parsing
 separate from field validation. Require a returned row when
@@ -1651,8 +1662,11 @@ even if all the values are identical. Show the most recent row first.
 Compute totals from the remaining rows, highest first, with a stable
 order for ties. Including members who have no records is an error. A
 second browser can see a saved value and its effect on the totals after
-reloading. Only the creator can remove a row. Check a visitor, a different
-member, a missing row, and the record after a rejected change. Exercise
+reloading. Only the creator can remove a row. When several lists share
+the records table, check the table that stores their rows before publishing.
+A repeated deletion must leave a replacement by the same creator intact
+and the totals correct. Check a visitor, a different member, a missing
+row, and the record after a rejected change. Exercise
 both range limits, the persisted order, a member's last removal, and
 the updated result in the browser and through the service. Verify every
 approved response even if several stories use the same operation.
@@ -2501,9 +2515,9 @@ pure def lawKeepCustomResponseEdits(selected: bool, update: bool, actions: int, 
   not(connectOwnedRemoval(true, true, 1, true, false, true)) and
   not(connectOwnedRemoval(true, true, 1, true, true, false))
 
-pure def offerRowRemoval(statuses: bool, tables: int, primaryId: bool, owners: int, parents: int,
+pure def offerRowRemoval(statuses: bool, tables: int, stableId: bool, owners: int, parents: int,
     parameters: int, unmodified: bool): bool =
-  statuses and tables == 1 and primaryId and owners == 1 and unmodified and
+  statuses and tables == 1 and stableId and owners == 1 and unmodified and
   ((parameters == 1 and parents == 0) or (parameters == 2 and parents == 1))
 
 pure def lawInferOneOwnedRow(tables: int, owners: int, parents: int, parameters: int, unmodified: bool): bool =

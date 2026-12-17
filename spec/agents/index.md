@@ -393,15 +393,16 @@ pure def stepOnlyTheHarnessMovesTheReset(before: Work, via: str, after: Work): b
 
 An account is never used for a teammate's work, nor once I stop building in
 the organization, and VibeCloud starts no turn of its own. My own work can
-fill a window to its limit. One turn
-runs at a time; it ends on its own, as VibeCloud records, or I stop it.
+fill a window to its limit. Each subscription turn reports 1 to 100 whole
+percentage points. The total stops at 100. One turn runs at a time.
+It ends on its own, as VibeCloud records, or I stop it.
 
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 pure def onSubscription(w: Work): bool = w.way == OnMyMachine or w.way == InMyCloudBox
 pure def atLimit(w: Work): bool = usedOf(w.account, w) >= windowFull
 pure def canStartTurn(w: Work, by: Actor, percent: int): bool =
-  by == Me and w.builds and onSubscription(w) and not(w.turn) and percent > 0 and not(atLimit(w))
+  by == Me and w.builds and onSubscription(w) and not(w.turn) and percent > 0 and percent <= windowFull and not(atLimit(w))
 pure def startTurn(w: Work, by: Actor, percent: int): Work =
   val total = atMost(usedOf(w.account, w) + percent, windowFull)
   if (w.account == FirstA) { ...w, turn: true, usedFirst: total }
@@ -653,6 +654,16 @@ pure val eval_witness_sometimesOnMySecondAccount = (
 ### Agents declares its cross-area wires and external tools
 
 The local harness exercises these vendor sessions and usage windows.
+Only `agents.turn` starts a turn. It carries the owner's reported usage in
+whole percentage points for a subscription or positive whole cents for a
+key. Only `agents.platform` reports offers, ends a turn, routes work,
+requests second-account approval or updates account windows and logins.
+An offer names its vendor and whether it is available, except that rotation
+applies across vendors. A reset or cleared login identifies its account.
+Reset estimates specify whole minutes, including zero when unknown.
+An approval request identifies the organization to ask. A message on the
+wrong channel or missing required data leaves usage and logins unchanged.
+
 Hosted Slop exposes only real authorizations and computer pairing. It
 does not offer the model's vendor sessions or dispatch their events.
 A signed-in builder needs a trial or paid seat and available workspace

@@ -267,7 +267,7 @@ const keysTools = bindTools(
     issuePercent: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
-        const label = input.label ?? `${input.percent}% off`
+        const label = input.label?.trim() || `${input.percent}% off`
         const code = formatDealCode(input.word ?? "SAVE", input.suffix ?? randomKey())
         return try issue(acting, input, send, code, { type: "issuePercent", percent: input.percent, uses: input.uses, days: input.days, label })
       },
@@ -275,7 +275,8 @@ const keysTools = bindTools(
     issueUnlimited: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
-        const label = input.label ?? `$${Math.floor(input.allowance / 100)} free usage`
+        const cents = input.allowance % 100
+        const label = input.label?.trim() || `$${Math.floor(input.allowance / 100)}${cents ? "." + String(cents).padStart(2, "0") : ""} free usage`
         const code = formatDealCode(input.word ?? "FREE", input.suffix ?? randomKey())
         return try issue(acting, input, send, code, { type: "issueUnlimited", allowance: input.allowance, uses: input.uses, days: input.days, label })
       },

@@ -8,6 +8,8 @@ import {
   artifactRetentionDays,
   builtOn,
   confirmedSeconds,
+  latestRecording,
+  recordingRetained,
   decodeEvent as genDecodeEvent,
   decodeState as genDecodeState,
   idleLimit,
@@ -49,7 +51,7 @@ const [
 import { BuildsProviders, buildsProvidersLayer, devicePlatformOf, runnerTargetOf, type NativeServices } from "./providers.ts"
 import { buildsVault, configureBuildsWebhookSecrets, KeyKind, validCredential, sealSigningKey, leaseSigningKey, type OrgSigningKey, type SigningVault, type TargetMetadata } from "./vault.ts"
 import { GitHubNativeBinding, GitHubNativeOperation } from "@repo/native"
-import { NativeJob, NativeReceipt, NativeSession, NativeArtifact, NativeTrack, nativeArtifact } from "./native.ts"
+import { NativeJob, NativeReceipt, NativeSession, NativeArtifact, NativeTrack, nativeArtifact, validRunnerUrl } from "./native.ts"
 import { buildsWebhooks } from "./webhooks.ts"
 
 const staffActor: Actor!! = Effect.succeed("Staff")
@@ -217,11 +219,15 @@ function defaultKeyKind(platform: Platform): OrgSigningKey["kind"] {
   return "asc_p8"
 }
 
-function decodeState(raw: unknown) {
-  const state = typeof raw === "object" && raw !== null
-    ? { engine: "InternalNative", trackedSigned: false, track: "AppStore", sending: false, requestedTrack: "AppStore", publishing: false, requestedListed: false, ...raw }
+function compatibleState(raw: unknown) {
+  return typeof raw === "object" && raw !== null
+    ? { engine: "InternalNative", trackedSigned: false, track: "AppStore", sending: false, requestedTrack: "AppStore",
+      publishing: false, requestedListed: false, recordingDay: 0, recordingDays: [], ...raw }
     : raw
-  return genDecodeState(state)
+}
+
+function decodeState(raw: unknown) {
+  return genDecodeState(compatibleState(raw))
 }
 
 effect function readBuildsState(key: InstanceKey): StoreTarget!! {
@@ -250,22 +256,28 @@ effect function rememberState(org: string, project: string, key: string, after: 
 
 function clockStep(state: StoreTarget, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
+  if (state.keptRecordings > 0 || state.unreleasedKept) {
+    const legacy = state.keptRecordings - state.recordingDays.length
+    const daysLeft = Math.min(
+      legacy > 0 ? artifactRetentionDays - state.recordingAgeDays : Infinity,
+      state.unreleasedKept && state.unreleasedAgeDays < artifactRetentionDays ? artifactRetentionDays - state.unreleasedAgeDays : Infinity,
+    )
+    const days = ticks("artifacts", msPerDay, { wakeAfter: Number.isFinite(daysLeft) ? daysLeft : false })
+    if (days > 0 && (state.keptRecordings > 0 || Number.isFinite(daysLeft))) events.push({ type: "ageArtifacts", days })
+    if (state.recordingAgeDays + days >= artifactRetentionDays) {
+      for (let i = 0; i < legacy; i += 1) events.push({ type: "expireRecording" })
+    }
+    for (let number = state.recordings - state.recordingDays.length + 1; number <= state.recordings; number += 1) {
+      if (ticks("recording/" + number, artifactRetentionDays * msPerDay) > 0) events.push({ type: "expireRecording" })
+    }
+    if (state.unreleasedKept && state.unreleasedAgeDays + days >= artifactRetentionDays && !state.publishing && !state.sending && state.tracked > state.released && state.tracked > state.download && state.submission !== "Submitted" && state.submission !== "InReview") {
+      events.push({ type: "expireUnreleasedBuild" })
+    }
+  }
   if (state.device === "Live") {
     const remaining = idleLimit - state.idle
     const seconds = ticks("device", 1000, { restart: event?.type === "useDevice", wakeAfter: remaining, endsAfter: remaining })
     if (seconds > 0) events.push({ type: "elapse", seconds })
-  }
-  if (state.keptRecordings > 0 || state.unreleasedKept) {
-    const daysLeft = Math.min(
-      state.keptRecordings > 0 ? artifactRetentionDays - state.recordingAgeDays : Infinity,
-      state.unreleasedKept && state.unreleasedAgeDays < artifactRetentionDays ? artifactRetentionDays - state.unreleasedAgeDays : Infinity,
-    )
-    const days = ticks("artifacts", msPerDay, { wakeAfter: Number.isFinite(daysLeft) ? daysLeft : false })
-    if (days > 0 && Number.isFinite(daysLeft)) events.push({ type: "ageArtifacts", days })
-    if (state.keptRecordings > 0 && state.recordingAgeDays + days >= artifactRetentionDays) events.push({ type: "expireRecording" })
-    if (state.unreleasedKept && state.unreleasedAgeDays + days >= artifactRetentionDays && !state.publishing && !state.sending && state.tracked > state.released && state.tracked > state.download && state.submission !== "Submitted" && state.submission !== "InReview") {
-      events.push({ type: "expireUnreleasedBuild" })
-    }
   }
   return { events }
 }
@@ -622,7 +634,7 @@ const detailOf = Schema.decodeUnknownOption(ReleaseDetail)
 export function releaseActivity(event: unknown, accepted: unknown, detail: unknown, occurredAt: Instant) {
   const step = parseEvent(event)
   if (!step || !recordedHere(step.type)) return undefined
-  const state = parseState(accepted)
+  const state = parseState(compatibleState(accepted))
   if (!state) return undefined
   const info = Option.getOrUndefined(detailOf(detail))
   const entry = { occurredAt, eventKind: "builds_" + step.type, order: state.recorded, platform: state.platform }
@@ -828,9 +840,15 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
       const request = try orDie(Schema.decodeUnknownEffect(DeviceRequest)(input))
       const cell = parseCellName(request.source)
       const live = Option.getOrUndefined(Schema.decodeUnknownOption(NativeSession)(result))
-      if (cell?.kind !== "project" || !live || (try readBuildsState(key)).device !== "Starting") return { kind: "stale" as const }
+      const current = try readBuildsState(key)
+      if (cell?.kind !== "project" || !live || current.device !== "Starting") return { kind: "stale" as const }
       const store = try CellStore
       const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+      if (current.keptRecordings === 0) forgetRecording(meta)
+      meta.lastClosedDeviceSessionId = undefined
+      meta.closingReceipt = undefined
+      meta.recordingDeadline = undefined
+      meta.pendingRecording = undefined
       meta.activeDeviceSessionId = live.id
       meta.streamUrl = live.streamUrl
       meta.lastDeviceSeconds = undefined
@@ -841,13 +859,18 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
     name: "closeDevice",
     when: (accepted, event) => event.type === "endRun" || (event.type === "elapse" && accepted.device === "Closing") ||
       (event.type === "deviceReady" && accepted.device === "Unavailable"),
-    prepare: ({ cell, key, detail, event }) => effect {
+    prepare: ({ cell, key, detail, event, now }) => effect {
       if (cell.kind !== "project") return { kind: "skip" as const }
-      const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
+      const store = try CellStore
+      const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
       const id = meta.activeDeviceSessionId ?? ""
       if (event.type === "deviceReady" && !id) return { kind: "skip" as const }
       const intervals = event.type === "deviceReady" ? [] : try deviceIntervals(key, event)
-      const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(FinishedDevice)(detail))
+      const arrived = event.type === "elapse" && meta.closingReceipt?.id === id ? meta.closingReceipt : detail
+      const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(FinishedDevice)(arrived))
+      meta.closingReceipt = undefined
+      if (event.type !== "deviceReady") meta.recordingDeadline = now + artifactRetentionDays * msPerDay
+      buildsVault.persistTarget(store, meta)
       return { kind: "run" as const, input: { source: cellName(cell), id, intervals, receipt } }
     },
     perform: (_key, accepted, _idem, { input, lastAttempt }) => effect {
@@ -866,7 +889,7 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
       const events = accepted.device !== "Closing" ? [] : [{ type: "deviceClosed" as const, confirmed: receipt !== undefined, seconds }]
       return { events, result: { confirmed: receipt !== undefined, seconds, periods, recordingUrl: receipt?.recordingUrl ?? undefined } }
     },
-    complete: (key, input, result) => effect {
+    complete: (key, input, result, now) => effect {
       const close = try orDie(Schema.decodeUnknownEffect(DeviceClose)(input))
       const settled = try orDie(Schema.decodeUnknownEffect(DeviceSettlement)(result))
       const cell = parseCellName(close.source)
@@ -877,19 +900,32 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
       meta.activeDeviceSessionId = undefined
       meta.streamUrl = undefined
       meta.lastDeviceSeconds = settled.confirmed ? settled.seconds : undefined
-      if (settled.recordingUrl) meta.lastRecordingUrl = settled.recordingUrl
+      const pending = meta.pendingRecording
+      meta.pendingRecording = undefined
+      const state = try readBuildsState(key)
+      if (settled.confirmed && close.id && state.device === "Closing" &&
+          recordingRetained(state.keptRecordings, meta.recordingDeadline ?? 0, now)) {
+        meta.lastClosedDeviceSessionId = close.id
+        if (!saveRecording(meta, state.recordings, close.id, settled.recordingUrl) && pending?.session === close.id) {
+          saveRecording(meta, state.recordings, close.id, pending.url)
+        }
+      }
       buildsVault.persistTarget(store, meta)
       return { kind: "accepted" as const, detail: settled }
     },
   },
   {
     name: "purgeExpired",
-    when: (_accepted, event) => event.type === "expireUnreleasedBuild",
-    prepare: ({ cell, key, accepted }) => effect {
+    when: (_accepted, event) => event.type === "expireUnreleasedBuild" || event.type === "expireRecording",
+    prepare: ({ cell, key, accepted, event }) => effect {
       if (cell.kind === "project") {
         const store = try CellStore
         const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
-        if (meta.candidate?.build === accepted.tracked) {
+        if (event.type === "expireRecording") {
+          if (accepted.keptRecordings === 0) forgetRecording(meta)
+          else if ((meta.lastRecordingNumber ?? 0) <= accepted.recordings - accepted.keptRecordings) forgetSavedLink(meta)
+          buildsVault.persistTarget(store, meta)
+        } else if (meta.candidate?.build === accepted.tracked) {
           const id = meta.candidate.id
           meta.candidate = undefined
           buildsVault.persistTarget(store, meta)
@@ -951,6 +987,29 @@ const nativeToolInputs = {
   removeTester: TesterInput,
 }
 
+function forgetSavedLink(meta: TargetMetadata) {
+  meta.lastRecordingDeadline = undefined
+  meta.lastRecordingUrl = undefined
+  meta.lastRecordingSessionId = undefined
+  meta.lastRecordingNumber = undefined
+}
+
+function forgetRecording(meta: TargetMetadata) {
+  forgetSavedLink(meta)
+  meta.recordingDeadline = undefined
+  meta.pendingRecording = undefined
+  meta.lastClosedDeviceSessionId = undefined
+}
+
+function saveRecording(meta: TargetMetadata, number: number, session: string, url?: string | null) {
+  if (!url || !validRunnerUrl(url)) return false
+  meta.lastRecordingDeadline = meta.recordingDeadline
+  meta.lastRecordingNumber = number
+  meta.lastRecordingSessionId = session
+  meta.lastRecordingUrl = url
+  return true
+}
+
 function buildTools(config?: NativeBuildConfig) {
   const vault = config?.vault
   const deviceConfigured = (target: Platform) => config?.deviceConfigured?.(target) === true
@@ -960,7 +1019,7 @@ function buildTools(config?: NativeBuildConfig) {
     {
       readTarget: {
         at: cellOf,
-        run: (_acting, input) => effect {
+        run: (_acting, input, _send, _read, now) => effect {
           const k = keyOf(input.key)
           const state = try readBuildsState(k)
           const store = try Effect.serviceOption(CellStore)
@@ -969,6 +1028,11 @@ function buildTools(config?: NativeBuildConfig) {
           const signing = try Effect.result(externalSigning(config, meta.org, meta.project))
           const runner = Result.isFailure(signing) ? "UnconfiguredGitHub" : signing.success ? "GitHubNative" : "InternalNative"
           const metadata = buildsVault.view(input.org as OrgId, input.project as ProjectId, k)
+          const lastRecordingUrl = recordingRetained(state.keptRecordings, meta.lastRecordingDeadline ?? 0, now) &&
+            metadata.lastRecordingUrl && validRunnerUrl(metadata.lastRecordingUrl)
+            ? metadata.lastRecordingUrl : undefined
+          const recordingForLatest = latestRecording(state.device, state.keptRecordings, meta.lastClosedDeviceSessionId ?? "",
+            meta.lastRecordingSessionId ?? "", !!lastRecordingUrl)
           const device = try deviceSource(state, meta, platform)
           const configured = deviceConfigured(platform)
           const candidate = retained(state) && meta.candidate?.build === state.tracked ? meta.candidate : undefined
@@ -996,7 +1060,7 @@ function buildTools(config?: NativeBuildConfig) {
             checklistTotal: itemsFor(platform),
             orgItems: orgItemsFor(platform),
             hasOrgKey: state.added ? Boolean(meta.sealed) : buildsVault.hasOrgKey(input.org as OrgId, platform),
-            metadata: state.keptRecordings > 0 ? metadata : { ...metadata, lastRecordingUrl: undefined },
+            metadata: { ...metadata, lastRecordingUrl, recordingForLatest },
           }
         },
       },
@@ -1257,13 +1321,29 @@ export function buildsWithSource(config?: NativeBuildConfig): AreaModule<"builds
       {
         type: "builds.devices.session",
         decode: DeviceSessionOutside,
-        event: (o) => effect {
+        event: (o, _key, now) => effect {
           const cell = parseCellName(o.source)
           if (cell?.kind !== "project") return []
           const key = keyOf(o.key)
-          const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
-          if (meta.activeDeviceSessionId !== o.receipt.id || (try readBuildsState(key)).device !== "Live") return []
-          return [{ key, event: { type: "endRun" as const } satisfies Event, detail: o.receipt }]
+          const store = try CellStore
+          const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
+          const state = try readBuildsState(key)
+          if (state.device === "Live" && meta.activeDeviceSessionId === o.receipt.id) {
+            meta.closingReceipt = o.receipt
+            buildsVault.persistTarget(store, meta)
+            return [{ key, event: { type: "endRun" as const } satisfies Event, detail: o.receipt }]
+          }
+          if (!recordingRetained(state.keptRecordings, meta.recordingDeadline ?? 0, now)) return []
+          if (state.device === "Closing" && meta.activeDeviceSessionId === o.receipt.id &&
+              !meta.pendingRecording && o.receipt.recordingUrl && validRunnerUrl(o.receipt.recordingUrl)) {
+            meta.pendingRecording = { session: o.receipt.id, url: o.receipt.recordingUrl }
+            buildsVault.persistTarget(store, meta)
+          }
+          if (latestRecording(state.device, state.keptRecordings, meta.lastClosedDeviceSessionId ?? "", o.receipt.id, !!o.receipt.recordingUrl) &&
+              meta.lastRecordingSessionId !== o.receipt.id && saveRecording(meta, state.recordings, o.receipt.id, o.receipt.recordingUrl)) {
+            buildsVault.persistTarget(store, meta)
+          }
+          return []
         },
         sender: () => staffActor,
       },
