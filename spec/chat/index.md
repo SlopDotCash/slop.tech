@@ -519,6 +519,15 @@ simultaneous requests produce only one success, and that the original
 entry, votes, status and remaining responses are unchanged.
 Keep the current preview while the replacement is being checked.
 
+A designer can add automatic updates to an existing discussion by
+changing its read story. If the approved routes and outcomes still
+match and the source exactly matches the generated application, offer
+the agent a single coordinated change to the screen, service and
+journey. Keep the database and every existing action. On a request
+for manual refresh, stop background reads and retain explicit refresh.
+Never infer a change from an unrelated paragraph or overwrite a
+customized screen. Recheck the existing outcomes on the new revision.
+
 For a shorter text limit on an existing shared form, let the agent
 select the affected input by its action, label and story. Only offer
 limits from the changed paragraph, on actions that already check success
@@ -2295,6 +2304,16 @@ pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int
       original > 0 and original <= original + extra and original + extra <= 1024)) and
   mayExtendStories(1, 1, true, 32000, 128, 0) and mayExtendStories(1, 1, true, 128000, 1023, 1) and
   not(mayExtendStories(1, 1, true, 100, 1024, 1))
+
+pure def offerDiscussionRevision(intact: bool, readsEntries: bool, requested: bool, wasLive: bool, wantsLive: bool): bool =
+  intact and readsEntries and requested and wasLive != wantsLive
+
+pure def lawKeepTheReviewedDiscussion(intact: bool, readsEntries: bool, requested: bool, wasLive: bool, wantsLive: bool): bool =
+  (offerDiscussionRevision(intact, readsEntries, requested, wasLive, wantsLive) implies
+    (intact and readsEntries and requested and wasLive != wantsLive)) and
+  offerDiscussionRevision(true, true, true, false, true) and offerDiscussionRevision(true, true, true, true, false) and
+  not(offerDiscussionRevision(false, true, true, false, true)) and not(offerDiscussionRevision(true, false, true, false, true)) and
+  not(offerDiscussionRevision(true, true, false, true, false)) and not(offerDiscussionRevision(true, true, true, true, true))
 
 pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
   approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500

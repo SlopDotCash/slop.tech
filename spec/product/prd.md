@@ -714,6 +714,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   in another open browser without reloading. Keep unfinished messages
   under their author’s control. Show a short notice if updates pause
   and recover automatically. Test this with two independent readers.
+  Apply a later request for automatic or manual refresh to the approved
+  read story and the existing app. Keep its people, data and actions.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash
