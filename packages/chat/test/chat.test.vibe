@@ -2396,6 +2396,41 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
       sharedCode.includes("await draft.inputValue()"), "the second browser checks discussion, drafts and final credit before reloading")
     const sharedSession = (try sharedFile("server/session.mjs")).text
     try Effect.tryPromise(() => verifyAssignments(sharedService, sharedSession, sharedTables, true))
+    const sharedSource = { [worker]: sharedService, "src/App.tsx": sharedScreen, "server/check.mjs": sharedCode }
+    const reloadOnly = "Use manual refresh only. Stop automatic updates to the jobs."
+    try same(workflowRevisions(sharedSource, sharedChecks, "Leaderboard", reloadOnly), [])
+    try same(workflowRevisions(sharedSource, sharedChecks, "Discuss a job", reloadOnly), [])
+    try same(workflowRevisions(sharedSource, [...sharedChecks, { story: "Browse jobs", method: "GET", path: "/api/jobs", status: 401 }],
+      "Browse jobs", reloadOnly), [])
+    try same(workflowRevisions({ ...sharedSource, [worker]: sharedService + "\n" }, sharedChecks, "Browse jobs", reloadOnly), [])
+    let priorBoard = sharedResult
+    for (const add of [reloadOnly, "Show new jobs, replies and totals automatically without refreshing. Keep my draft."]) {
+      const follow = add !== reloadOnly
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "amend", input: { stories: [{ title: "Browse jobs", add }] } },
+        { kind: "tool_use", name: "build", input: { summary: "Change how the jobs refresh.", edits: [1] } })
+      try done(try garden.transport.tool("chat_steer", { ...teamJobs, mode: "Plan", note: add }, ids.make("IdemKey")), "change how the job board refreshes")
+      try garden.cells.deliverAll()
+      const updated = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", teamJobs, ids.make("IdemKey")), "review the job list change")
+      const wording = updated.buildState.requirements
+      try same([updated.buildState.phase, wording?.includes(add), updated.buildState.apiChecks], ["waiting", true, sharedChecks])
+      try same((try sharedFile("src/App.tsx")).text.includes("Updates paused."), !follow)
+      try done(try garden.transport.tool("chat_answer", { ...teamJobs, approvePlan: true, answer: "Build it",
+        expectedPlan: wording, expectedChecks: sharedChecks }, ids.make("IdemKey")), "approve the new job board behavior")
+      try garden.cells.deliverAll()
+      const result = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", teamJobs, ids.make("IdemKey")), "read the changed job board")
+      try same([result.buildState.error, result.buildState.phase, result.buildState.apiChecks], [undefined, "checking", sharedChecks])
+      try same((try tip(garden.repo, "thread/" + teamJobs.thread))?.parents, [priorBoard.buildState.sha])
+      try same((try sharedFile("server/session.mjs")).text, sharedSession)
+      try same((try sharedFile("server/migrations/0000_session.sql")).text + (try sharedFile("server/migrations/0001_schema.sql")).text, sharedTables)
+      const page = (try sharedFile("src/App.tsx")).text
+      const service = (try sharedFile(worker)).text
+      const journey = (try sharedFile("server/check.mjs")).text
+      try same([page.includes("Updates paused."), service.includes('"live": true'), journey.includes("await draft.inputValue()")], [follow, follow, follow])
+      if (follow) try same([page, service, journey], [sharedScreen, sharedService, sharedCode])
+      else try Effect.tryPromise(() => verifyAssignments(service, sharedSession, sharedTables, true))
+      priorBoard = result
+    }
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
