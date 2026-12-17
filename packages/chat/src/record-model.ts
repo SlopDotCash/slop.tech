@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, useMemberLabel } from "../gen/chat.ts"
+import { actionNames, bindSequence, recordSequence, fieldRange, measureRecords, modelMemberData, showNoteLabel, useMemberLabel } from "../gen/chat.ts"
 import type { SessionBatch } from "./session-routes.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -21,7 +21,7 @@ const Summary = Schema.Struct({
 const status = label.annotate({ description: "Short status, one to four words. No instructions." })
 const Progress = Schema.Struct({ ...List.fields, initial: status })
 const Control = Schema.Struct({ button: label, state: status })
-const WithNote = Schema.Struct({ ...Control.fields, note: label })
+const WithNote = Schema.Struct({ ...Control.fields, note: label.annotate({ description: "Short field name for the form and saved entry, such as Fix note. Exclude limits." }) })
 const Model = Schema.Struct({
   title: label, lists: Schema.Record(Schema.String, Schema.Union([Progress, List])), summaries: Schema.Record(Schema.String, Summary),
   changes: Schema.optional(Schema.Record(Schema.String, Schema.Union([WithNote, Control]))),
@@ -74,7 +74,7 @@ export const recordGuide = "Use workflow to implement the full model together. I
 /** @throws {never} */
 export function sequenceGuide(model: Bindings) {
   if (!model.actions.length) return recordGuide
-  return recordGuide + " For each list with changes, submit is the button to create a record (Open issue), initial is the starting status (Open). Each status is one to four words. Give every action its own distinct button label, including create. Use changes to name each button and the new state it produces, in this exact order. A note is a short visible input label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
+  return recordGuide + " For each list with changes, submit is the button to create a record (Open issue), initial is the starting status (Open). Each status is one to four words. Give every action its own distinct button label, including create. Use changes to name each button and the new state it produces, in this exact order. Use a short noun phrase for note. Omit instructions and lengths. Name lists for every status they show. Use the units of a total as its label. Do not add fields for status, submission details or assignment to the initial form. The service handles assignment, authorization, conflicts and scoring." +
     "\n" + JSON.stringify(model.actions.map(item => ({ action: item.route, by: item.actor, noteRequired: item.note })))
 }
 
@@ -134,7 +134,8 @@ export function recordForm({ lists, summaries, actions }: Bindings, input: unkno
       const from = states[states.length - 1]
       states.push(item.state)
       const input = "note" in item ? item.note : undefined
-      return { route, actor, button: item.button, from, to: item.state, note: input, fits: !!input === note }
+      const limit = input !== undefined && /\d[\d,]*[\s-]*(?:char(?:acter)?s?|words?|bytes?)\b|\b(?:max(?:imum)?|limit|up to)\D{0,6}\d/i.test(input)
+      return { route, actor, button: item.button, from, to: item.state, note: input, fits: showNoteLabel(note, !!input, limit) }
     })
     const normalized = (name: string) => name.toLowerCase().replace(/\s+/g, " ")
     const names = new Set([list.submit, ...transitions.map(step => step.button)].map(normalized))
@@ -143,7 +144,7 @@ export function recordForm({ lists, summaries, actions }: Bindings, input: unkno
     }
     if (!transitions.every(step => step.fits) || !bindSequence(spec.actions.length, transitions.length, new Set(states.map(normalized)).size,
       spec.actions.filter(step => step.note).length, transitions.filter(step => step.note).length)) {
-      return "Use a different state after every change. Include a note label only for actions that require it."
+      return "Use a different state after every change. Include a note label only for actions that require it. Use a field name alone, without instructions or character limits."
     }
     collections.push({ ...list, fields, list: spec.list, create: spec.create, removal: spec.remove, initial,
       transitions: transitions.map(({ route, actor, button, from, to, note }) => ({ route, actor, button, from, to, note })) })

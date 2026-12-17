@@ -637,7 +637,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   cannot stand in for an approval, a submission or an earned score.
   The screen shows each person only the actions they can take at this
   point. Show a short status and clearly distinguish opening a task
-  from submitting work. Keep the note visible after approval. Two attempts
+  from submitting work. Read the submission before the approval button
+  on a phone. Keep the note visible after approval. Two attempts
   to claim one job have one winner. Count each accepted job once for
   the contributor, even on retry. Check the result in another browser.
   If I ask for lists with totals, the agent can derive forms, storage,

@@ -110,7 +110,7 @@ const stepControl = `function NextStep({ step, index, disabled, submit }: {
   step: Change, index: number, disabled: boolean, submit: (body?: Form) => void
 }) {
   const [note, setNote] = useState("")
-  if (!step.note) return <button data-step={index} className={button} disabled={disabled} onClick={() => submit()}>{step.button}</button>
+  if (!step.note) return <button data-step={index} className={button + " min-h-11 max-w-full"} disabled={disabled} onClick={() => submit()}>{step.button}</button>
   return <form className="grid w-full min-w-0 gap-3 sm:flex sm:items-end" onSubmit={event => {
     event.preventDefault()
     if (!disabled && note.trim()) submit({ note: note.trim() })
@@ -356,7 +356,7 @@ ${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access
         const rows = items[i] ?? []
         return <section data-list={i} key={collection.list.path} className="mt-10">
           {collection.title !== plan.title && <h2 className="mb-4 text-xl font-semibold tracking-tight">{collection.title}</h2>}
-          {member && <form className={collection.fields.length === 1 ? "mb-5 flex flex-wrap items-end gap-3" : "mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white p-5"} onSubmit={event => {
+          {member && <form className={collection.fields.length === 1 ? "mb-5 flex flex-wrap items-end gap-3" : "mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white ${steps ? "items-start p-4 min-[420px]:grid-cols-2 sm:p-5" : "p-5"}"} onSubmit={event => {
             event.preventDefault()
             if (ready) void save(collection.create, Object.fromEntries(collection.fields.map(({ key }) => [key, draft[key].trim()])), i)
           }}>
@@ -372,12 +372,12 @@ ${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access
 ${modeled ? `              {range && <span id={"hint-" + i + "-" + j} className="text-xs font-normal text-stone-600">Whole numbers from {range[0]} to {range[1]}</span>}
 ` : ""}              <Counter remaining={left(draft[key] ?? "", maximum)} />
             </label>)}
-            <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
+            <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end${steps ? " col-span-full" : ""}"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
 ${modeled ? rankings : ""}          {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
           <ul className="divide-y divide-stone-300 border-t border-stone-300">
-            {rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-4 py-5">
-              <div className="grid min-w-0 flex-1 basis-56 gap-2">
+            {rows.map(row => <li key={row.id} className="flex ${steps ? "flex-col items-start" : "flex-wrap items-center justify-between"} gap-4 py-5">
+              <div className="grid min-w-0 ${steps ? "w-full" : "flex-1 basis-56"} gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
 ${modeled === true || linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
                   {row.assignee && <span>Assigned to <span data-assignee="">{row.assignee}</span></span>}

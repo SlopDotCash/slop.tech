@@ -1670,6 +1670,11 @@ label or instructions in place of a status for correction before
 building. For an approval after a submission, the
 submitter is the member assigned and the reviewer is the creator.
 
+Use a short field name for the submission and for the saved note.
+Keep character counts out of that name. A generated label cannot
+invent a limit. Present the saved note before its review action, even
+on a narrow screen. Keep the waiting work easy to find on a phone.
+
 Save a required short note, the new state and the identity of the person
 who took the work on the same record. Keep the earlier note on approval.
 An empty note, another member’s request or an unexpected prior state
@@ -2690,6 +2695,13 @@ pure def actionNames(steps: int, labels: int, longestState: int): bool =
 pure def lawDistinguishCreateAndChange(steps: int, labels: int, longestState: int): bool =
   (actionNames(steps, labels, longestState) implies (labels > steps and longestState <= 4)) and
   actionNames(3, 4, 1) and actionNames(0, 1, 1) and not(actionNames(3, 3, 1)) and not(actionNames(2, 3, 7))
+
+pure def showNoteLabel(required: bool, provided: bool, mentionsLimit: bool): bool =
+  required == provided and not(mentionsLimit)
+
+pure def lawUseANoteNameWithoutInventingLimits(required: bool, provided: bool, mentionsLimit: bool): bool =
+  (showNoteLabel(required, provided, mentionsLimit) implies (required == provided and not(mentionsLimit))) and
+  showNoteLabel(true, true, false) and not(showNoteLabel(true, true, true)) and not(showNoteLabel(true, false, false))
 
 pure def changeWrite(managed: bool, guarded: bool, linked: bool, observes: bool): bool =
   not(managed) or (guarded and linked and observes)

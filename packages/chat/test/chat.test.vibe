@@ -2253,7 +2253,10 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
         "GET /api/scores": { title: "Leaderboard", label: "Points", source: "GET /api/jobs", operation: "sum", field: "points" },
       },
     }
-    for (const step of [{ button: "Send", state: "Submitted" }, { button: "Send", state: "Open", note: "Proof" }]) {
+    for (const step of [
+      { button: "Send", state: "Submitted" }, { button: "Send", state: "Open", note: "Proof" },
+      { button: "Send", state: "Submitted", note: "Fix note (max 200 characters)" },
+    ]) {
       const broken = rankedRoutes && workflowFiles(rankedRoutes, { ...jobForm, changes: { ...jobForm.changes, "POST /api/jobs/:id/submit": step } })
       try check(typeof broken === "string" && broken.includes("state"), "reject a missing input or ambiguous state")
     }
