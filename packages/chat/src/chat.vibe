@@ -12,6 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
+import { preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
@@ -2413,7 +2414,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const options = controls.length ? controls.map(option => option.edits) : offeredRepairs(job, paths, omitted)
       const context = coordinatorContext(job, base !== null, options.length > 0, paths, omitted)
       const prompt = buildConversationPrompt(job, context.routes, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options,
-        seed.kind === "ready" ? seed.testExcerpt : undefined, controls.map(option => option.description))
+        seed.kind === "ready" ? seed.testExcerpt : undefined, controls.map(option => option.description)) +
+        (context.vocabulary === "members" ? preparedMembership : "")
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, context))
