@@ -2,6 +2,7 @@
 import { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
+import { ownedRemoval } from "./member-actions.ts"
 import { matchesService, responseRevision } from "./workflow.ts"
 import { checkMemberDeletion, extendService, offerRowRemoval } from "../gen/chat.ts"
 import { extensionPoint, type SessionBatch } from "./session-routes.ts"
@@ -86,17 +87,7 @@ function ownedRow(action: string, params: readonly string[], outcomes: readonly 
     primary, owners.length, parents.length, params.length, stable)) return
   const owner = owners[0].field
   const fields = [...parents.map(ref => ref.field), "id"]
-  const where = fields.map(field => field + " = ?").join(" AND ")
-  const values = params.map(key => "params." + key).join(", ")
-  const body = [
-    "if (![" + values + "].every(value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)))) return empty(404)",
-    'const row = await one("SELECT ' + owner + ' FROM ' + table + ' WHERE ' + where + '", ' + values + ')',
-    "if (!row) return empty(404)",
-    "if (row." + owner + " !== userId) return empty(403)",
-    'const result = await run("DELETE FROM ' + table + ' WHERE ' + where + ' AND ' + owner + ' = ?", ' + values + ', userId)',
-    "return result.changes === 1 ? empty(204) : empty(404)",
-  ].join("\n")
-  return { table, fields, owner, body }
+  return ownedRemoval(table, fields, owner, params)
 }
 
 /** @throws {never} */

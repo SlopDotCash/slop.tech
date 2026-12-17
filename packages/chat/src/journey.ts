@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -253,11 +253,14 @@ function scopedWrite(nodes: AnyNode[], params: readonly string[]) {
   const where = sql.match(/\bWHERE\b(.+?)(?:\bRETURNING\b|;|$)/is)?.[1]
   if (!where || /(?:\bOR\b|--|\/\*|\?\d)/i.test(where)) return diagnostic
   const binds = where.match(/\?/g)?.length ?? 0
-  const values = write.arguments.slice(1)
+  const raw = write.arguments.slice(1)
+  const values = raw.length === 1 && raw[0].type === "ArrayExpression" ? raw[0].elements : raw
+  if (values.some(value => !value || value.type === "SpreadElement")) return diagnostic
   if ((sql.match(/\?/g)?.length ?? 0) !== values.length || !binds) return diagnostic
   const keys = new Set<string>()
   let caller = false
   for (const arg of values.slice(-binds)) {
+    if (!arg) return diagnostic
     const value = arg.type === "CallExpression" && arg.callee.type === "Identifier" &&
       ["Number", "String"].includes(arg.callee.name) && arg.arguments.length === 1 ? arg.arguments[0] : arg
     if (value.type === "Identifier" && value.name === "userId") caller = true
@@ -309,6 +312,9 @@ export function serviceIssue(program: Program, conflict: boolean, removal?: read
         call.property.type === "Identifier" && call.property.name === "random") random = true
     if (call.type === "Identifier" && ["one", "all", "run"].includes(call.name)) {
       const sql = literalSql(node.arguments[0])
+      if (sql && requireInsertResult(call.name === "one", /^\s*INSERT\b/i.test(sql), /\bRETURNING\b/i.test(sql))) {
+        return "one() needs INSERT ... RETURNING with every field used on the resulting row. Use run() to read only id and changes."
+      }
       if (sql && /^\s*UPDATE\b/i.test(sql) && (!/\bWHERE\b/i.test(sql) ||
           /\bWHERE\s+(?:\w+\.)?\w+\s*=\s*\?\d*\s*(?:RETURNING\b.*)?;?\s*$/is.test(sql))) blind = true
     }

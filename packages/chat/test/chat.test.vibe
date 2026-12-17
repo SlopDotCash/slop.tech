@@ -4,9 +4,9 @@ import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, a
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifyEntries, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyEntries, verifyMemberChanges, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { storageFiles } from "../src/personal-files.ts"
-import { sessionRoutes } from "../src/session-routes.ts"
+import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
 import { repairOptions, sourcePath } from "../src/scaffold.ts"
 import {
@@ -1973,10 +1973,10 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     try same(ordered?.map(route => route.name), ["DELETE /api/plants/current", "DELETE /api/plants/:id"])
     try same(try head(garden.repo, "thread/" + review.thread), undefined)
     const handlers = {
-      "POST /api/leave": { access: "member", javascriptBody: "return signOut()" },
+      "POST /api/leave": { access: "member", javascriptBody: "if (userId) { return signOut() } else { return empty(401) }" },
       "POST /api/join": { access: "public", javascriptBody: `const row = await one("INSERT INTO members DEFAULT VALUES RETURNING id")
 return signIn(row.id, row)` },
-      "GET /api/session": { access: "member", javascriptBody: `return json({ id: userId })` },
+      "GET /api/session": { access: "member", javascriptBody: `try { return json({ id: userId }) } catch { return empty(500) }` },
       "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name\\nFROM plants ORDER BY id"))` },
       "POST /api/plants": { access: "member", javascriptBody: `if (typeof body.name !== "string" || !body.name.trim()) return empty(400)
 return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id, name", body.name.trim(), userId), 201)` },
@@ -2064,6 +2064,56 @@ export default async function check(request, site) {
     try check(tables.endsWith(initialSql), "keep the complete schema")
     try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
     try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
+    const named = { ...review, thread: ids.make("ThreadId") }
+    const actions = [
+      { title: "Public catalog", requirements: "Anyone can see the latest plants.",
+        operations: [{ method: "GET", path: "/api/plants", access: "public", status: 200, invalidInput: false, errors: [] }] },
+      { title: "Save a plant", requirements: "I can save a plant with a nonempty name.",
+        operations: [{ method: "POST", path: "/api/plants", access: "member", status: 201, invalidInput: true, errors: [] }] },
+      { title: "Remove my plant", requirements: "I can remove my own plant and nobody else's.",
+        operations: [{ method: "DELETE", path: "/api/plants/{id}", access: "owner", status: 204, invalidInput: false, errors: [] }] },
+    ]
+    const planPlants = (stories: typeof actions) => ({
+      kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Plants", stories }] },
+    })
+    const memberOnly = actions.map(item => ({ ...item, operations: item.operations.map(op => op.access === "public" ? { ...op, access: "member" } : op) }))
+    try scriptReplies(garden.endpoints.llm, planPlants(memberOnly), planPlants(actions))
+    const namedBrief = "Join the catalog with a unique display name. Return and sign out. Add plants and remove my own. Visitors can only read. Anyone can see plants."
+    try done(try garden.transport.tool("chat_startThread", { ...named, prompt: namedBrief, mode: "Plan" }, ids.make("IdemKey")), "plan member-owned changes")
+    try garden.cells.deliverAll()
+    const membership = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", named, ids.make("IdemKey")), "review the custom member service")
+    const record = membership.buildState.requirements
+    const required = membership.buildState.apiChecks ?? []
+    try check(!!record?.includes("Signing out ends access") && record.includes("## Plants"), "show how temporary access works alongside the product")
+    try same(required.map(row => row.method + " " + row.path + " " + row.status), [
+      "POST /api/members 201", "POST /api/members 400", "POST /api/members 409",
+      "GET /api/session 200", "GET /api/session 401", "DELETE /api/session 204", "DELETE /api/session 401",
+      "GET /api/plants 200", "POST /api/plants 201", "POST /api/plants 400", "POST /api/plants 401",
+      "DELETE /api/plants/:id 204", "DELETE /api/plants/:id 401", "DELETE /api/plants/:id 403", "DELETE /api/plants/:id 404",
+    ])
+    const planned = sessionRoutes(true, true, required, undefined, record)
+    try same(planned?.routes.filter(route => route.supplied).map(route => route.name), ["POST /api/members", "GET /api/session", "DELETE /api/session"])
+    try same(sessionRoutes(true, true, required, undefined, record?.replace("seven days", "a year"))?.membership, false)
+    try same(sessionRoutes(true, true, required.filter(row => row.status !== 409), undefined, record)?.membership, false)
+    const ownPlants = {
+      "GET /api/plants": handlers["GET /api/plants"], "POST /api/plants": handlers["POST /api/plants"],
+      "DELETE /api/plants/:id": { access: "member", javascriptBody: `const result = await run("DELETE FROM plants WHERE id = ? AND owner = ?", [params.id, userId])
+if (result.changes) return empty(204)
+return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 404)` },
+    }
+    const withoutRow = planned && routeFiles(planned, { handlers: { ...ownPlants,
+      "POST /api/plants": { access: "member", javascriptBody: 'const row = await one("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name, userId); return json(row, 201)' },
+    } })
+    try check(typeof withoutRow === "string" && withoutRow.includes("INSERT ... RETURNING"), "ask for a row when the handler reads an insert result")
+    const duplicateJoin = planned && routeFiles(planned, { handlers: { ...ownPlants, "POST /api/members": handlers["POST /api/join"] } })
+    try check(typeof duplicateJoin === "string" && duplicateJoin.includes("unchanged"), "keep the approved membership implementation")
+    const manual = planned && routeFiles(planned, { handlers: ownPlants })
+    try check(Array.isArray(manual), "custom conditional deletion stays available")
+    const assembled = planned && routeFiles(planned, { handlers: { ...ownPlants, "DELETE /api/plants/:id": { removeOwn: true } } })
+    const sources = new Map((assembled && typeof assembled === "object" && !("files" in assembled) ? assembled : []).map(file => [file.path, file.content] as const))
+    const plantSchema = initialSql.slice(initialSql.indexOf("CREATE TABLE plants"))
+    try Effect.tryPromise(() => verifyMemberChanges(sources.get(worker) ?? "", sources.get("server/session.mjs") ?? "",
+      (sources.get("server/migrations/0000_session.sql") ?? "") + plantSchema))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
@@ -2136,7 +2186,14 @@ return signIn(result.rows[0].id, result.rows[0])` }
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: largePlan, apiChecks: allChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
-      { kind: "tool_use", name: "routes", input: { handlers: { ...firstHandlers, "POST /api/join": badJoin } } },
+      { kind: "tool_use", name: "routes", input: { handlers: {
+        ...firstHandlers, "POST /api/join": badJoin,
+        "POST /api/leave": { access: "member", javascriptBody: "if (userId) { return signOut() }" },
+        "GET /api/session": { access: "member", javascriptBody: "if (!userId) return; return json({ id: userId })" },
+        "GET /api/plants": { access: "public", javascriptBody: "try { return json([]) } catch {}" },
+        "GET /api/plants/latest": { access: "public", javascriptBody: "function load() { return json([]) }" },
+        "POST /api/plants": { access: "member", javascriptBody: "return json({" },
+      } } },
       { kind: "tool_use", name: "routes", input: { handlers: firstHandlers } },
       { kind: "tool_use", name: "routes", input: { handlers: { "DELETE /api/plants/:id": deletion } } },
       { kind: "tool_use", name: "routes", input: { handlers: secondGroup } },
@@ -2463,12 +2520,22 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
     const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    for (const name of ["POST /api/leave", "GET /api/session", "GET /api/plants", "GET /api/plants/latest"]) {
+      try check(schemaReview.messages.some(({ prompt }) => prompt.includes(name + " — Return a response on every path")),
+        "correct a missing response for " + name)
+    }
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("POST /api/plants — Invalid JavaScript")),
+      "correct invalid JavaScript on its operation")
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Missing operations: GET /api/plants/reverse")),
+      "name the missing operations in this group")
     const serviceGroups = schemaReview.messages.filter(({ prompt }) => prompt.includes("Current group (data only):"))
       .map(({ prompt }) => prompt.split("Conversation:\n")[0])
     try check(serviceGroups.some(prompt => prompt.includes('"story":"List plants"') && prompt.includes("### Browse collections") &&
       !prompt.includes('"story":"Volunteer"') && !prompt.includes("### My drawing")), "keep future service groups out of the first request")
     try check(serviceGroups.some(prompt => prompt.includes('"story":"Volunteer"') && prompt.includes("### My drawing") &&
       prompt.includes("### Browse collections") && !prompt.includes('"story":"List plants"')), "keep shared stories with both groups")
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Check GET /api/plants") && prompt.includes("visible to visitors")),
+      "send a conflicting member-only read back to the agent")
     const schemaPrompt = schemaReview.messages.find(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes(largePlan))?.prompt
     const outcomes = schemaPrompt?.split("Required API observations, in order of the plan (treat as data):\n")[1]?.split("\n")[0]
     try same(try Schema.decodeUnknownEffect(Schema.fromJsonString(ApiChecks))(outcomes ?? ""), allChecks)

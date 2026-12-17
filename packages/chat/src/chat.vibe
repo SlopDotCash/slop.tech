@@ -12,6 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
+import { memberAccessIssue, preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
@@ -873,7 +874,7 @@ function plannedRoutes(job: CoordinateJobInput) {
   const pending = remaining && remaining.paths.length > 1 && remaining.paths.at(-1) === initialMigration
     ? { paths: remaining.paths.slice(0, -1), files: stagedSource(draft?.files) } : undefined
   const fresh = !draft?.files.length && applicationEntry(job) === "server/index.mjs"
-  return sessionRoutes(fresh || !!pending, !!job.shared, job.apiChecks, pending)
+  return sessionRoutes(fresh || !!pending, !!job.shared, job.apiChecks, pending, job.requirements)
 }
 
 function serviceScreen(job: CoordinateJobInput) {
@@ -1554,6 +1555,15 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
 
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean, routes: CoordinatorContext["routes"]) {
   const part = applicationPart(input)
+  if (routes?.membership) {
+    for (const { owned, name } of routes.routes) {
+      if (owned) lines.push("Use " + JSON.stringify({ [name]: { removeOwn: true } }) + " for a simple removal. Its table " + owned.table +
+        " must have id INTEGER PRIMARY KEY AUTOINCREMENT and owner INTEGER NOT NULL REFERENCES members(id). When inserting set owner from userId. Use JOIN members m ON m.id = owner to read the owner's name. Derive summaries from current data.")
+    }
+    lines.push("Use routes for these operations only: " + JSON.stringify(routes.routes.filter(route => !route.supplied).map(route => route.name)),
+      "Join, resume and sign out are already implemented. Use the existing members(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) table. userId is the signed-in member's integer id. Never accept it in the request. Only custom tables need a schema later.")
+    return lines.join("\n\n")
+  }
   if (routes?.modules.length && canDescribeWorkflow(routes)) {
     lines.push("Use workflow to implement all of the approved groups together. If using routes instead, start with only these operations: " +
       JSON.stringify(routes.routes.map(route => route.name)))
@@ -1566,6 +1576,7 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
   }
   if (input.draft?.remaining) {
     if (schemaStep(input) && files["server/migrations/0000_session.sql"]) {
+      if (files["server/migrations/0000_session.sql"].includes("CREATE TABLE members ")) lines.push("The members table already exists. Do not define it again. Only create the other tables.")
       lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs and any imported route modules. Create each app table, its primary key, constraints and all columns. SQLite assigns IDs to INTEGER PRIMARY KEY. Session storage already exists. Leave it out of this migration.")
     } else if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
       ". Match every column and constraint to the approved behavior and staged SQL. Leave the Worker in place.")
@@ -2407,7 +2418,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const options = controls.length ? controls.map(option => option.edits) : offeredRepairs(job, paths, omitted)
       const context = coordinatorContext(job, base !== null, options.length > 0, paths, omitted)
       const prompt = buildConversationPrompt(job, context.routes, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options,
-        seed.kind === "ready" ? seed.testExcerpt : undefined, controls.map(option => option.description))
+        seed.kind === "ready" ? seed.testExcerpt : undefined, controls.map(option => option.description)) +
+        (context.vocabulary === "members" ? preparedMembership : "")
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, context))
@@ -2424,7 +2436,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
-      const plan = readCoordinatorReply(job, completed.success, context, options)
+      const draftPlan = readCoordinatorReply(job, completed.success, context, options)
+      const issue = context.vocabulary === "members" && draftPlan?.kind === "plan" && draftPlan.apiChecks
+        ? memberAccessIssue(job.history, draftPlan.apiChecks) : undefined
+      const plan = issue ? { kind: "format" as const, diagnostic: issue } : draftPlan
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])

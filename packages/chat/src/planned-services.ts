@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { namedMembership, linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 export const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -41,7 +41,7 @@ type Board = {
   readonly claim: boolean
   readonly completion: "none" | "author" | "assignee" | "either"
 }
-export type ServiceVocabulary = "files" | Board
+export type ServiceVocabulary = "files" | "members" | Board
 
 const description = "Use only the relevant standard service actions. The platform supplies their checks."
 export const FileServices = Schema.Array(Schema.Literals(fileNames)).check(Schema.isMaxLength(fileNames.length)).annotate({ description })
@@ -154,6 +154,11 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     return { claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
   if (file) return "files"
+  const active = clauses.join("\n")
+  const guests = /\b(?:visitors?|guests?) (?:can |may )?(?:only (?:read|view|browse)|(?:are )?read[- ]only)\b/i.test(active)
+  const custom = /\b(?:passwords?|passkeys?|wallets?|phone numbers?|e-?mail|magic links?|oauth|sso|single sign[- ]on|credentials?|tokens?|verification|verified|invite[- ]only|admins?|moderators?|roles?|sign (?:back )?in (?:again|with)|recover (?:my |the )?account)\b/i.test(active)
+  if (namedMembership(fresh, /\bunique display names?\b/i.test(active), /\b(?:join|register|sign up)\b/i.test(active),
+    /\b(?:sign|log) ?out\b/i.test(active), guests, custom)) return "members"
 }
 
 function entryPlan(keys: ReadonlySet<string>) {

@@ -1,10 +1,11 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { fingerprint, type ApiChecks } from "@vc/kit"
-import { parse } from "acorn"
+import { parse, type Statement } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { groupedRoutesReady, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { memberRoutes, memberTable, newRemoval, usesMembership } from "./member-actions.ts"
+import { groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -24,6 +25,7 @@ export interface SessionRoute {
   readonly name: string
   readonly conflict: boolean
   readonly member?: boolean
+  readonly supplied?: boolean
   readonly removal?: readonly string[]
   readonly owned?: { readonly table: string; readonly fields: readonly string[]; readonly owner: string; readonly body: string }
 }
@@ -38,6 +40,7 @@ export interface SessionBatch {
   readonly checks?: typeof ApiChecks.Type
   readonly personal?: ReadonlyMap<string, PersonalFile>
   readonly stored?: boolean
+  readonly membership?: boolean
 }
 
 interface Pending {
@@ -46,7 +49,7 @@ interface Pending {
 }
 
 /** @throws {never} */
-export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = [], pending?: Pending): SessionBatch | undefined {
+export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typeof ApiChecks.Type = [], pending?: Pending, requirements?: string): SessionBatch | undefined {
   if (!firstWorker) return
   const keys = checks.map(check => check.method + " " + check.path)
   const names = [...new Set(keys)]
@@ -62,10 +65,22 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
-  const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => ({
-    name, conflict: conflicts.has(name),
-  }))
-  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, personal: personalPaths(checks, names, [], []) }
+  const membership = usesMembership(requirements, checks)
+  const statuses = new Map<string, Set<number>>()
+  if (membership) for (const [i, key] of keys.entries()) {
+    const group = statuses.get(key) ?? new Set<number>()
+    group.add(checks[i].status)
+    statuses.set(key, group)
+  }
+  const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => {
+    const route = { name, conflict: conflicts.has(name) }
+    if (!membership) return route
+    const outcomes = statuses.get(name)
+    const removal = name.startsWith("DELETE ") && name.includes(":") && outcomes?.has(403)
+      ? name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1)) : undefined
+    return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned: newRemoval(membership, name, removal, outcomes) }
+  })
+  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
   for (let i = 0; i < routes.length;) {
     const count = sessionBatchWidth(routes.length - i)
@@ -88,7 +103,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
     if (!stored && (Object.hasOwn(pending.files, "server/personal.mjs") ||
       pending.files["server/resources.json"] !== storageFiles(false)[0].content)) return
     const same = pending.files["server/index.mjs"] === entry && pending.files["server/session.mjs"] === sessionWorker &&
-      pending.files["server/migrations/0000_session.sql"] === schema
+      pending.files["server/migrations/0000_session.sql"] === sessionSchema(membership)
     const matches = modules.every((path, i) => i < index ? Object.hasOwn(pending.files, path)
       : !Object.hasOwn(pending.files, path) && pending.paths[i - index] === path)
     if (!resumeHandlerGroup(firstWorker, same, matches, index, modules.length)) return
@@ -96,7 +111,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const earlier = groups.slice(0, index).flat().map(route => route.name)
   const sources = modules.slice(0, index).map(path => pending?.files[path] ?? "")
   const personal = personalPaths(checks, groups[index].map(route => route.name), earlier, sources)
-  return { routes: groups[index], index, modules, entry, personal, stored, whole: pending ? undefined : { routes, checks } }
+  return { routes: groups[index], index, modules, entry, personal, stored, membership, whole: pending ? undefined : { routes, checks } }
 }
 
 export const routesGuide = [
@@ -107,9 +122,10 @@ export const routesGuide = [
 ].join(" ")
 
 /** @throws {never} */
-export function routesTool({ routes, personal, append }: SessionBatch) {
-  const handlers = Schema.Struct(Object.fromEntries(routes.map(({ name, member, owned }) => {
-    if (append && member) {
+export function routesTool({ routes, personal, append, membership }: SessionBatch) {
+  const handlers = Schema.Struct(Object.fromEntries(routes.filter(route => !route.supplied).map(({ name, member, owned }) => {
+    if (membership && !member) return [name, Schema.Struct({ ...Handler.fields, access: Schema.Literal("public") })]
+    if ((append || membership) && member) {
       const custom = Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })
       return [name, !owned ? custom : Schema.Union([Remove.annotate({
         description: "Remove exactly one record in " + owned.table + " by " + owned.fields.join(" and ") +
@@ -131,11 +147,33 @@ export function routesTool({ routes, personal, append }: SessionBatch) {
   }
 }
 
+function responsePath(node?: Statement | null): string {
+  if (!node) return "next"
+  if (node.type === "ReturnStatement") {
+    const value = node.argument
+    return !value || value.type === "Identifier" && value.name === "undefined" ||
+      value.type === "Literal" && value.value === null || value.type === "UnaryExpression" && value.operator === "void" ? "empty" : "reply"
+  }
+  if (node.type === "BlockStatement") {
+    for (const statement of node.body) {
+      const result = responsePath(statement)
+      if (result !== "next") return result
+    }
+  }
+  if (node.type === "IfStatement") return handlerPaths(true, responsePath(node.consequent), responsePath(node.alternate))
+  if (node.type === "TryStatement") {
+    const result = responsePath(node.block)
+    const handled = node.handler ? handlerPaths(true, result, responsePath(node.handler.body)) : result
+    return handlerPaths(false, responsePath(node.finalizer), handled)
+  }
+  return "next"
+}
+
 function parseHandler(code: string) {
   try {
     const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
     const [fn] = program.body
-    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement") ? program : undefined
+    if (program.body.length === 1 && fn.type === "FunctionDeclaration") return { program, response: responsePath(fn.body) }
   } catch {
     return undefined
   }
@@ -145,18 +183,19 @@ function handlerSource(route: SessionRoute, input: unknown) {
   const handler = route.owned && Option.isSome(Schema.decodeUnknownOption(Remove)(input, strict))
     ? { access: "member", javascriptBody: route.owned.body }
     : Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
-  if (!handler || !addedAccess(!!route.member, handler.access === "member")) return
+  if (!handler) return { issue: route.name + " — Supply access and a JavaScript body for this operation." }
+  if (!addedAccess(!!route.member, handler.access === "member")) return { issue: route.name + " — Use member access for the planned signed-out refusal." }
   let code = handler.javascriptBody.trim()
-  let program = parseHandler(code)
-  if (!program) {
+  let parsed = parseHandler(code)
+  if (!parsed) {
     const repaired = code.replace(/\b(?:one|all|run)\s*\(\s*(["'])(?:SELECT|UPDATE|DELETE|INSERT)\b[^"'\\]*\1(?=\s*[,)])/gi,
       sql => sql.replace(/\r?\n/g, "\\n"))
-    if (repaired === code) return
-    program = parseHandler(repaired)
-    if (!program) return
+    if (repaired !== code) parsed = parseHandler(repaired)
+    if (!parsed) return { issue: route.name + " — Invalid JavaScript. Supply statements for the body of an async function." }
     code = repaired
   }
-  const issue = serviceIssue(program, route.conflict, route.removal)
+  if (parsed.response !== "reply") return { issue: route.name + " — Return a response on every path. Check missing branches and bare returns." }
+  const issue = serviceIssue(parsed.program, route.conflict, route.removal)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
@@ -199,9 +238,18 @@ export function extensionPoint(source: string, companion: string | undefined, pr
 /** @throws {never} */
 export function routeFiles(batch: SessionBatch, input: unknown) {
   const { routes, modules, index } = batch
-  const data = batch.append ? Option.getOrUndefined(Schema.decodeUnknownOption(Added)(input, strict))
+  const proposal = batch.append ? Option.getOrUndefined(Schema.decodeUnknownOption(Added)(input, strict))
     : Option.getOrUndefined(Schema.decodeUnknownOption(Submission)(input, strict))
-  if (!data) return
+  if (!proposal) return
+  const data = { ...proposal, handlers: { ...proposal.handlers } }
+  if (batch.membership) {
+    for (const route of routes) {
+      if (route.supplied) {
+        if (Object.hasOwn(data.handlers, route.name)) return "Leave the built-in membership operations unchanged. Only supply the custom operations."
+        data.handlers[route.name] = memberRoutes.get(route.name)
+      }
+    }
+  }
   const selected = routes.filter(route => batch.personal?.has(route.name) &&
     Option.isSome(Schema.decodeUnknownOption(Personal)(data.handlers[route.name], strict))).map(route => route.name)
   const conflict = fileConflict(selected, batch.personal)
@@ -214,7 +262,12 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   const submitted = Object.keys(data.handlers).length
   if (batch.append ? !completeAddedActions(routes.length, submitted, matches && handlers.every(Boolean))
-    : !sessionHandlersComplete(routes.length, submitted, matches, handlers.every(Boolean))) return
+    : !sessionHandlersComplete(routes.length, submitted, matches, handlers.every(Boolean))) {
+    const missing = routes.filter(route => !Object.hasOwn(data.handlers, route.name)).map(route => route.name)
+    if (missing.length) return "Resend the whole group. Missing operations: " + missing.join(", ")
+    if (submitted > routes.length) return "Remove extra operations. Supply only the listed method and path pairs."
+    return
+  }
   const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
   if (problems.length) return problems.join("\n")
   if (!handlers.every(handler => typeof handler === "string")) return
@@ -236,17 +289,21 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const group = modules.length ? [{ path: modules[index], content: include + "export default " + table + "\n" }] : []
   if (index) return install ? [...group, ...storageFiles(true)] : group
   const entry = batch.entry ?? include + 'import { service } from "./session.mjs"\n\nexport default service(' + table + ')\n'
-  return sessionFiles(entry, group, install)
+  return sessionFiles(entry, group, install, batch.membership)
+}
+
+function sessionSchema(membership: boolean) {
+  return schema + (membership ? memberTable : "")
 }
 
 /** @throws {never} */
-export function sessionFiles(entry: string, group: readonly { path: string; content: string }[] = [], personal = false) {
+export function sessionFiles(entry: string, group: readonly { path: string; content: string }[] = [], personal = false, membership = false) {
   return [
     { path: "server/index.mjs", content: entry },
     ...group,
     { path: "server/session.mjs", content: sessionWorker },
     ...storageFiles(personal),
-    { path: "server/migrations/0000_session.sql", content: schema },
+    { path: "server/migrations/0000_session.sql", content: sessionSchema(membership) },
   ]
 }
 
