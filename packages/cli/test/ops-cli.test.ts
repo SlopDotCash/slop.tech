@@ -1517,6 +1517,91 @@ it('Export a signed, project-bound snapshot and restore its rows and files (spec
   }
 }, 30_000);
 
+function verifySimulationGroups(project: string, workflow: string) {
+  const git = (...args: string[]) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8" }).trim();
+  const run = (input: string, env: NodeJS.ProcessEnv) => execFileSync(process.execPath, ["--input-type=module"], {
+    cwd: project,
+    env: { ...process.env, ...env },
+    input,
+    stdio: "pipe",
+    encoding: "utf8",
+  }).trim();
+  const start = workflow.indexOf("node <<'SLOP_SCOPE'");
+  const scope = workflow.slice(workflow.indexOf("\n", start), workflow.indexOf("\n          SLOP_SCOPE", start));
+  const output = path.join(project, "groups");
+  const groups = (revision: string) => {
+    fs.writeFileSync(output, "");
+    run(scope, { SLOP_SHA: revision, GITHUB_OUTPUT: output });
+    return fs.readFileSync(output, "utf8").trim();
+  };
+  const commit = () => {
+    git("add", "spec", "vibestack");
+    git("-c", "user.name=Test", "-c", "user.email=test@slop.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Application");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  const version = path.join(project, "vibestack", "VERSION");
+  fs.mkdirSync(path.dirname(version));
+  fs.writeFileSync(version, "0.3.8\n");
+  fs.mkdirSync(path.join(project, "spec"));
+  for (let i = 1; i <= 159; i++) fs.writeFileSync(path.join(project, "spec", i + ".md"), "# Stories");
+  const small = commit();
+  fs.writeFileSync(path.join(project, "spec", "index.md"), "# Application");
+  expect(groups(small)).toBe("groups=0");
+  const sha = commit();
+  expect(() => groups(small)).toThrow(/Wrong revision/);
+  fs.writeFileSync(version, "other\n");
+  expect(groups(sha)).toBe("groups=8");
+  expect(groups(commit())).toBe("groups=0");
+
+  const folder = path.join(project, "entries");
+  fs.mkdirSync(folder);
+  const file = path.join(folder, "simulate-1234567890abcdef12345678.json.gz");
+  fs.writeFileSync(file, gzipSync("{}"));
+  const imports = workflow.slice(workflow.indexOf("import fs from 'node:fs'"), workflow.indexOf("const output = temp"));
+  const digest = workflow.slice(workflow.indexOf("function simulationProof("), workflow.indexOf("function precompute("));
+  const receipt = (fn: "simulationProof" | "matchesGroup", env: NodeJS.ProcessEnv) => run(imports + digest +
+    "\nconsole.log(" + fn + "(process.cwd(), Number(process.env.SLOP_PART)))", {
+    SLOP_REQUEST: "request",
+    SLOP_SHA: sha,
+    SLOP_BRANCH: "main",
+    SLOP_PART: "1",
+    GITHUB_RUN_ID: "101",
+    GITHUB_RUN_ATTEMPT: "1",
+    ...env,
+  });
+  const proof = (env: NodeJS.ProcessEnv = {}) => receipt("simulationProof", env);
+  const matches = (env: NodeJS.ProcessEnv = {}) => receipt("matchesGroup", env) === "true";
+  const expected = proof();
+  const seal = path.join(project, "digest");
+  fs.writeFileSync(seal, expected);
+  expect(matches()).toBe(true);
+  expect(matches({ GITHUB_RUN_ID: "102" })).toBe(false);
+  expect(matches({ SLOP_REQUEST: "another" })).toBe(false);
+  expect(matches({ SLOP_BRANCH: "another" })).toBe(false);
+  const saved = path.join(project, "saved");
+  fs.renameSync(seal, saved);
+  fs.symlinkSync(saved, seal);
+  expect(matches()).toBe(false);
+  fs.unlinkSync(seal);
+  fs.renameSync(saved, seal);
+  expect(expected).toMatch(/^[a-f0-9]{64}$/);
+  expect(proof()).toBe(expected);
+  expect(proof({ SLOP_SHA: small })).not.toBe(expected);
+  expect(proof({ GITHUB_RUN_ATTEMPT: "2" })).not.toBe(expected);
+  expect(proof({ SLOP_PART: "2" })).not.toBe(expected);
+  expect(() => proof({ SLOP_PART: "9" })).toThrow(/Unknown simulation group/);
+  fs.writeFileSync(file, gzipSync("[]"));
+  expect(proof()).not.toBe(expected);
+  expect(matches()).toBe(false);
+  const link = path.join(folder, "action-1234567890abcdef12345678.json.gz");
+  fs.symlinkSync(file, link);
+  expect(() => proof()).toThrow(/Unexpected simulation file/);
+  fs.unlinkSync(link);
+  fs.renameSync(file, path.join(folder, "another-result"));
+  expect(() => proof()).toThrow(/Unexpected simulation receipt/);
+}
+
 it('Install GitHub checks, verify the file and protect local edits (spec/checks/index.md, "GitHub Actions checks the selected commit without spending Slop credits")', async () => {
   const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "slop-workflow-")));
   const cli = (...flags: string[]) => execCli(["github-actions", "--directory", project, "--json", ...flags]);
@@ -1532,6 +1617,7 @@ it('Install GitHub checks, verify the file and protect local edits (spec/checks/
     expect((await cli("--native")).json).toMatchObject({ data: [{ created: false }, { created: true, path: native }] });
     expect((await cli("--native", "--check")).code).toBe(0);
     const previous = fs.readFileSync(file);
+    verifySimulationGroups(project, previous.toString("utf8"));
     fs.appendFileSync(file, "\n");
     expect((await cli()).code).not.toBe(0);
     expect(fs.readFileSync(file)).toEqual(Buffer.concat([previous, Buffer.from("\n")]));

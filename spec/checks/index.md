@@ -435,7 +435,11 @@ preview step without printing URLs, response bodies, keys or cookies.
 With `--case feed` or `--case cash` start at the recorded source commit
 for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
 reviewed plan, approval, source inspections and edits through Chat
-using scripted model replies. Build the commit fetched from the thread.
+using scripted model replies. Include the final review of the staged
+browser and service journey. The reply that first supplies that file
+cannot also stand for reading it back. If the thread never reaches a
+commit, report that the import stopped before verification. Build the
+commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
 In The Feed, post from one account. Check delivery on an open stream
 and read the saved conversation in a separately signed-in browser.
@@ -665,6 +669,21 @@ request, runner configuration, workflow, main SHA and source revision.
 The artifact must match the digest reported by GitHub. Revocation, an
 invalid report or an unavailable runner never causes a paid fallback.
 GitHub runs neither restore nor populate Slop's stage cache.
+
+A large application with at least 160 specification documents and a
+reviewed vendored 0.3.8 runner may divide simulation work into eight
+groups on GitHub. Determine the size from committed paths on the
+requested revision. Only the verified tool may produce and restore its
+own simulation receipts. Keep them inside one workflow attempt and
+bind each group to the same revision. Ignore an incomplete group, a
+different attempt, a changed file or an unexpected kind of receipt.
+If an optional simulation job or an artifact download fails, the
+final verifier recomputes the missing work. Only the final verifier
+can emit a success or failure report. Its failure fails the run.
+The final job still runs the full frozen verification, browser checks
+and package step. A group alone can never approve a build, replace a
+failed check or produce the result artifact. Smaller revisions run
+the same verification without group work. Keep the existing deadline.
 If the installed workflow differs, stop before dispatch. Show where to
 get the current file and how to commit it on main. Verify the contents
 again on the next run. Never replace a customized workflow.
@@ -673,6 +692,21 @@ dispatch and before accepting a result. Deleting and restoring a project
 cannot revive the old request or make its artifact eligible to ship.
 
 ```quint
+pure def simulationGroups(docs: int, compatible: bool): int =
+  if (compatible and docs >= 160) 8 else 0
+
+pure def lawOnlySplitLargeCompatibleRevisions(docs: int, compatible: bool): bool =
+  (simulationGroups(docs, compatible) == 8 iff (compatible and docs >= 160)) and
+  simulationGroups(159, true) == 0 and simulationGroups(160, true) == 8 and simulationGroups(320, false) == 0
+
+pure def simulationGroupMatches(sameAttempt: bool, sameRevision: bool, matchesPart: bool, validBytes: bool): bool =
+  sameAttempt and sameRevision and matchesPart and validBytes
+
+pure def lawRejectOtherSimulationGroups(sameAttempt: bool, sameRevision: bool, matchesPart: bool, validBytes: bool): bool =
+  (simulationGroupMatches(sameAttempt, sameRevision, matchesPart, validBytes) implies (sameAttempt and sameRevision and matchesPart and validBytes)) and
+  simulationGroupMatches(true, true, true, true) and not(simulationGroupMatches(true, false, true, true)) and
+  not(simulationGroupMatches(false, true, true, true)) and not(simulationGroupMatches(true, true, true, false))
+
 pure def alwaysExternalRunsAreFree(r: Run): bool =
   r.external implies (r.billed == 0 and r.reused == 0 and not(r.pausedGrace))
 

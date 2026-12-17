@@ -716,7 +716,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   require a private preview on the isolated dispatcher after checking
   the imported code. Verify its frontend and protected API on the same
   revision. Show which real services still need authorization. Confirm that
-  a post arrives live in The Feed before reloading the preview.
+  a post arrives live in The Feed before reloading the preview. For
+  slop.cash, verify that a preview visitor can read the project and
+  people directories but still has to sign in to open private settings.
+  Link the checked actions back to their source requirements.
   For a failed test, explain what went wrong in plain language. The
   browser distinguishes logged errors from a screen with no actions.
   Expected rejections need clear feedback and recovery. The
@@ -1777,6 +1780,10 @@ The Slop CLI writes the same files with
 main branch and use `--check` to verify a checkout. Under Settings → Code, an Owner or Admin selects
 GitHub Actions and verifies the active workflow against the connected
 repository. A missing or revoked workflow never falls back to a paid runner.
+On a large compatible project the workflow can run simulations in
+parallel without a setup step for the designer. The final build fills
+in any missing results and verifies the entire revision. A partial
+result cannot publish an app.
 
 For a local website check, run `pnpm install` and `pnpm start` in a trusted
 [vibestack-emulators](https://github.com/SlopDotCash/vibestack-emulators)

@@ -56,7 +56,8 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         { timeout: 8000 },
       )
       for (const tab of ["#chat", "#plan", "#build"]) await visit(tab)
-      const run = host.querySelector<HTMLAnchorElement>('a[href*="/slop.tech/actions/runs/"]')
+      const run = host.querySelector<HTMLAnchorElement>(project === "cash"
+        ? 'a[href$="/guest/cash-build.json"]' : 'a[href*="/slop.tech/actions/runs/"]')
       const download = host.querySelector<HTMLAnchorElement>('a[download="' + project + '-verification.json"]')
       assert.ok(download)
       const record = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
@@ -71,17 +72,25 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         assert.include(host.textContent ?? "", "887 of 887")
         assert.include(host.textContent ?? "", "111 of 111 matched")
         assert.include(host.textContent ?? "", "Two points tests timed out.")
+        assert.include(host.textContent ?? "", "The separate GitHub run timed out.")
+        assert.ok(host.querySelector('a[href$="/slop.tech/actions/runs/49893418500"]'))
+        assert.equal(run?.textContent?.trim(), "View receipt")
         assert.ok(host.querySelector('a[href$="/49224599571/job/151568394578"]'))
       }
-      if (project === "feed") {
+      if (project === "feed" || project === "cash") {
         const checked = record.applicationCheck
         assert.ok(checked && run)
         assert.equal(run.href, checked.run)
         assert.equal(checked.source, record.sha)
         assert.equal(checked.model, "scripted")
-        assert.equal(checked.tree, "8561cd201aabb0608fcede1f1b0864d54bfd05a7")
-        assert.equal(checked.apiChecks.length, 17)
-        assert.deepEqual(checked.preview, { sha: checked.sha, private: true, api: "post" })
+        const feed = project === "feed"
+        assert.equal(checked.tree, feed ? "8561cd201aabb0608fcede1f1b0864d54bfd05a7" : "85b22ddf8a33a597b0506ec9bb4f3150a3c66106")
+        assert.equal(checked.apiChecks.length, feed ? 17 : 15)
+        assert.deepEqual(checked.preview, { sha: checked.sha, private: true, api: feed ? "post" : "directory" })
+        if (!feed) {
+          assert.include(host.textContent ?? "", "Wallet settings still required sign-in")
+          assert.notInclude(host.textContent ?? "", "received the live update")
+        }
         assert.include(host.textContent ?? "", "simulated providers")
         const inspect = async (key = "") => {
           const hash = "#build/checks" + key
@@ -96,20 +105,36 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         }
         await inspect()
         const detail = host.querySelector("article")?.textContent ?? ""
-        assert.include(detail, "17 checks passed")
-        assert.include(detail, "Sign-in required to post")
-        assert.include(detail, "Read the saved conversation")
         assert.notInclude(detail, "Request accepted")
-        assert.include(detail, "POST /api/posts · 201")
         assert.include(detail, "×2")
-        assert.equal(host.querySelectorAll('article a[href^="#plan/stories/"]').length, 4)
-        await visit("#plan/stories/spec%2Fsocial%2Fposts.md/165", "article ")
-        await inspect("/publish-and-reply")
-        const story = host.querySelector("article")?.textContent ?? ""
-        assert.include(story, "Publish and reply")
-        assert.include(story, "Access denied")
-        assert.include(story, "DELETE /api/posts/:id · 403")
-        assert.notInclude(story, "/api/markets")
+        assert.equal(host.querySelectorAll('article a[href^="#plan/stories/"]').length, feed ? 4 : 5)
+        if (feed) {
+          assert.include(detail, "17 checks passed")
+          assert.include(detail, "Sign-in required to post")
+          assert.include(detail, "Read the saved conversation")
+          assert.include(detail, "POST /api/posts · 201")
+          await visit("#plan/stories/spec%2Fsocial%2Fposts.md/165", "article ")
+          await inspect("/publish-and-reply")
+          const story = host.querySelector("article")?.textContent ?? ""
+          assert.include(story, "Publish and reply")
+          assert.include(story, "Access denied")
+          assert.include(story, "DELETE /api/posts/:id · 403")
+          assert.notInclude(story, "/api/markets")
+        } else {
+          assert.include(detail, "15 checks passed")
+          assert.include(detail, "Browse public projects")
+          assert.include(detail, "Reject a reused sign-in")
+          assert.include(detail, "GET /api/v1/notifications/email · 403")
+          assert.notInclude(detail, "/api/posts")
+          await visit("#plan/stories/spec%2Fbackend%2Faccounts.md/43", "article ")
+          assert.ok(host.querySelector('article a[href="#build/checks/sign-in-once"]'))
+          await inspect("/sign-out")
+          const story = host.querySelector("article")?.textContent ?? ""
+          assert.include(story, "Sign out")
+          assert.include(story, "Sign-in required to read wallet settings")
+          assert.include(story, "POST /api/v1/points/signout · 200")
+          assert.notInclude(story, "/api/v1/projects")
+        }
         await inspect()
         await visit("#build", "article ")
       } else {

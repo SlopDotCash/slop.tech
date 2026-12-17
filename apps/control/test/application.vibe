@@ -247,12 +247,14 @@ effect function fetchApplication(session: Session, directory: string) {
   const address = { org, project, thread }
   const read = try tools.tool("chat_readThread", address, ids.make("IdemKey"))
   const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
-    buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha, repairs: Schema.optional(Schema.Int) }),
+    buildState: Schema.Struct({ sha: Schema.optional(SourceRevisionSchema.fields.sha), repairs: Schema.optional(Schema.Int) }),
   }))(read.kind === "done" ? read.value : null)
+  const sha = snapshot.buildState.sha
+  if (!sha) throw "Chat did not commit the reviewed project. Verification has not started."
   const branch = `thread/${thread}`
   const token = try access("read")
   try Effect.tryPromise(() => transfer(directory, remote, token, "fetch", "refs/heads/" + branch))
-  return { ...snapshot.buildState, branch }
+  return { ...snapshot.buildState, sha, branch }
 }
 
 const Scenario = Schema.Struct({
@@ -282,6 +284,14 @@ export effect function replayApplication(directory: string, seed: string, data: 
     ])
     try approvePlan(session, requirements, apiChecks)
     const submission = try fetchApplication(session, directory)
+    const { endpoints } = try Twins
+    const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({
+      messages: Schema.Array(Schema.Struct({ prompt: Schema.String })),
+    }))(log.json)
+    const review = messages.at(-1)?.prompt
+    if (!review?.includes(JSON.stringify(check)) || !review.includes("server/check.mjs"))
+      throw "The final review did not include the staged application checks."
     return { ...submission, expectations: apiChecks.length }
   }
 }
