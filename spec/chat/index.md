@@ -442,6 +442,8 @@ agent read source when it needs it. Do not bury a requested change above
 the entire previous implementation. If a story has room for a new
 requirement, the agent can add it to that story by its visible title.
 Keep the prior text and every earlier outcome, including their order.
+Let the agent omit outcomes when only the experience changes. Reading
+an existing public list again does not add a sign-in requirement.
 Add only distinct outcomes for that title. Do not change a route to
 make it fit. Reject ambiguous headings, unknown titles, duplicate edits,
 empty additions and overflow as a group. Use the full document for a

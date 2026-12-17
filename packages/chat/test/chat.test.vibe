@@ -3194,7 +3194,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     for (const add of [refreshRequest, "Switch to manual refresh only. Stop automatic updates."]) {
       const follow = add === refreshRequest
       try scriptReplies(garden.endpoints.llm,
-        { kind: "tool_use", name: "amend", input: { stories: [{ title: "Read ideas", add, apiChecks: [] }] } },
+        { kind: "tool_use", name: "amend", input: { stories: [follow ? { title: "Read ideas", add } : { title: "Read ideas", add, apiChecks: [] }] } },
         { kind: "tool_use", name: "build", input: { summary: "Apply the approved update to reading ideas.", edits: [1] } },
       )
       try done(try garden.transport.tool("chat_steer", { ...polls, mode: "Plan", note: add }, ids.make("IdemKey")), "change how to follow an open list")
