@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
 import { Schema } from "effect"
-import { memberResponse, offerListUpdates, requiresStepInput, changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
+import { memberResponse, offerListUpdates, omitCopiedTextRange, requiresStepInput, changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
 import { discussionPreference, serviceChecks } from "./planned-services.ts"
 
 const title = "Join, return and sign out"
@@ -47,9 +47,12 @@ export const memberGuide = "Use sharedChanges. The platform adds one story for j
 
 /** @throws {never} */
 export function memberStory({ title, requirements, operations }: { title: string; requirements: string; operations: typeof MemberOperations.Type }) {
-  const description = requirements.replace(/(?:^|\s)(?:use )?(?:(?:public )?GET with )?completedByAssignee\s*(?:=|:|is)?\s*true(?: for (?:ranking|public GET))?\.?(?=\s|$)/gi, " ")
+  const description = requirements
+    .replace(/(?:^|\s)(?:use |set )?(?:(?:public )?GET with )?completedByAssignee\s*(?:=|:|is|set to)?\s*true(?: for (?:ranking|(?:this |public )?GET))?\.?(?=\s|$)/gi, " ")
+    .replace(/(?:^|\s)use (?:POST|PUT|PATCH) \/(?:api\/[\w-]+\/)?:id\/[\w-]+(?: \((?:claim|assigned|author|member) access\))?(?: for replies| to claim (?:an?|the) \w+)?\.(?=\s|$)/gi, " ")
+    .replace(/\s+via (?:POST|PUT|PATCH) \/(?:api\/[\w-]+\/)?:id\/[\w-]+(?: \((?:claim|assigned|author|member) access\))?(?=\.|$)/gi, "")
     .replace(/(?:^|\s)use access (?:claim|assigned|author)(?: for \w+(?: \([^()]*\))?)?\.(?=\s|$)/gi, " ")
-    .replace(/(?:^|\s)use sharedChanges for data flow\.?(?=\s|$)/gi, " ").trim()
+    .replace(/(?:^|\s)use sharedChanges for data flow\.?(?=\s|$)/gi, " ").replace(/ {2,}/g, " ").trim()
   const reply = operations.length === 1 && memberResponse(
     /^\/?api\/[^/:]+\/:id\/(?:replies|comments)$/.test(operations[0].path), operations[0].access === "member",
     operations[0].method === "POST" && operations[0].status === 201, /\b(?:repl(?:y|ies)|comments?)\b/i.test(title + " " + description))
@@ -126,13 +129,19 @@ export function memberLists(checks: Outcomes) {
 }
 
 /** @throws {never} */
-export function memberReading(history: readonly { readonly role: string; readonly text: string }[], checks: Outcomes, text: string) {
+export function memberDraft(history: readonly { readonly role: string; readonly text: string }[], checks: Outcomes,
+    proposed: string, first: boolean, attached: boolean) {
+  const brief = history.filter(row => row.role === "user").map(row => row.text).join("\n")
+  const requested = /\b(?:chars?|characters?|letters?|words?|bytes?|length|limit the title|shorter than)\b/i.test(brief)
+  const ranges = [...brief.matchAll(/\b(\d+)\s*(?:[-–…]|to|through|and)\s*(\d+)\s+[\w-]+/gi)]
+  const text = proposed.replace(/[ \t]+\((\d+)\s*(?:[-–…]|to|through|and)\s*(\d+)\s*char(?:acter)?s?\)/gi,
+    (match, low: string, high: string) => omitCopiedTextRange(first, attached, requested,
+      ranges.some(range => low === range[1] && high === range[2])) ? "" : match)
   const lists = memberLists(checks)
   const list = lists[0]
   if (!list) return text
   const body = storyDetails(text).get(list.story)
   if (!body || discussionPreference(body) !== undefined) return text
-  const brief = history.filter(row => row.role === "user").map(row => row.text).join("\n")
   const topic = list.path.split("/").at(-1)?.toLowerCase()
   const publicList = checks.every(item => item.method !== "GET" || item.path !== list.path || item.status === 200)
   const related = brief.split(/[.!?;\n]+/).some(sentence => discussionPreference(sentence) &&

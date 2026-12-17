@@ -12,7 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
-import { memberAccessIssue, memberReading, preparedMembership } from "./member-actions.ts"
+import { memberAccessIssue, memberDraft, preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, removalMigrationIssue, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
@@ -2454,7 +2454,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       const parsed = readCoordinatorReply(job, completed.success, context, options)
       const draftPlan = context.vocabulary === "members" && parsed?.kind === "plan" && parsed.apiChecks
-        ? { ...parsed, text: memberReading(job.history, parsed.apiChecks, parsed.text) } : parsed
+        ? { ...parsed, text: memberDraft(job.history, parsed.apiChecks, parsed.text, !job.requirements, attachments.length > 0) } : parsed
       const issue = context.vocabulary === "members" && draftPlan?.kind === "plan" && draftPlan.apiChecks
         ? memberAccessIssue(job.history, draftPlan.apiChecks, draftPlan.text) : undefined
       const plan = issue ? { kind: "format" as const, diagnostic: issue } : draftPlan
