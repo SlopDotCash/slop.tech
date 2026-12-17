@@ -25,6 +25,12 @@ Plan link and returning to Design opens that screen at the same section,
 even when several screens share one model. A plan opened directly can show
 the first screen for that model.
 
+On a narrow phone, fit the captured app inside Design. In The Feed
+the Markets wallet and Chats controls must remain reachable even at
+320 pixels. I can switch to full size, scroll and fit the view again
+without losing my place or restarting the example. Opening a preview
+separately also fits its initial screen. Keep the captured sources intact.
+
 Switching examples and choosing All projects stays in the same tab without
 reloading it. The return link moves focus to the examples. A brief,
 its selected model and attached files survive the trip even when browser

@@ -4,6 +4,7 @@ import { Layer, ManagedRuntime, Schema } from "effect"
 import { createRoot } from "react-dom/client"
 import { vi } from "vitest"
 import { page } from "vitest/browser"
+import "../src/main.css"
 import Guest from "../src/screens/guest/Guest.tsx"
 
 it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
@@ -125,6 +126,40 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
       }
       await search(term, story)
       await visit(project === "operator" ? "#chat" : "#design", "nav ")
+      if (project === "feed") {
+        const width = window.innerWidth
+        const height = window.innerHeight
+        const picker = page.getByRole("combobox", { name: "Start screen" })
+        try {
+          for (const [scene, minimum] of [["2", 430], ["4", 538]] as const) {
+            await picker.selectOptions(scene)
+            const frame = await vi.waitFor(() => {
+              assert.ok(host.querySelector('nav a[aria-current="page"][href="#design/app/' + scene + '"]'))
+              const loaded = host.querySelector("iframe")
+              assert.ok(loaded?.contentWindow)
+              return loaded
+            }, { timeout: 8000 })
+            for (const pixels of [320, 390]) {
+              await page.viewport(pixels, 830)
+              const fits = () => {
+                assert.isAtLeast(frame.clientWidth, minimum)
+                const box = frame.getBoundingClientRect()
+                assert.isAbove(box.height, 280)
+                assert.isAtMost(box.right, pixels)
+                assert.isAtLeast(box.left, 0)
+              }
+              await vi.waitFor(fits)
+              await page.getByRole("button", { name: "100%", exact: true }).click()
+              await vi.waitFor(() => assert.isAbove(frame.getBoundingClientRect().width, pixels))
+              await page.getByRole("button", { name: "Fit", exact: true }).click()
+              await vi.waitFor(fits)
+              assert.strictEqual(host.querySelector("iframe"), frame)
+            }
+          }
+        } finally {
+          await page.viewport(width, height)
+        }
+      }
       if (project === "cash") {
         await page.getByRole("combobox", { name: "Start screen" }).selectOptions("2")
         await vi.waitFor(() => assert.ok(host.querySelector('nav a[aria-current="page"][href="#design/app/2"]')))
