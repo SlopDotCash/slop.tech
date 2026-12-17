@@ -75,8 +75,14 @@ action in plain language. Name expected denials and
 show the method, route and status. Keep repeat counts. Link each group
 to a related story from the same imported revision. From that story,
 return to just its checks or to the complete result. Do not mark the
-whole story as proved. An example without a matching application run
-has no backend report.
+whole story as proved. If several groups link to one story, name each
+action separately. For slop.cash, distinguish the public directory,
+wallet sign-in challenges, account access and sign-out. Show that a
+private preview link alone cannot read account settings. Keep these
+checks separate from the repository's own deployment result. Link an
+isolated run to its recorded receipt. If a separate hosted attempt ran
+out of time, identify it separately and never count it as a pass. An
+example without a matching application run has no backend report.
 Use the packer revision and verification time of that example. Never
 carry a failure description from another commit into this one. List
 a deployment that timed out separately from successful source checks.

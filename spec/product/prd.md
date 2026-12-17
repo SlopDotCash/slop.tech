@@ -716,7 +716,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   require a private preview on the isolated dispatcher after checking
   the imported code. Verify its frontend and protected API on the same
   revision. Show which real services still need authorization. Confirm that
-  a post arrives live in The Feed before reloading the preview.
+  a post arrives live in The Feed before reloading the preview. For
+  slop.cash, verify that a preview visitor can read the project and
+  people directories but still has to sign in to open private settings.
+  Link the checked actions back to their source requirements.
   For a failed test, explain what went wrong in plain language. The
   browser distinguishes logged errors from a screen with no actions.
   Expected rejections need clear feedback and recovery. The

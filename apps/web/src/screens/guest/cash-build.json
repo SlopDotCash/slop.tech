@@ -1,0 +1,146 @@
+{
+  "repository": "SlopDotCash/slopdotcash",
+  "builder": "e7434e0c325af37c4ce5151dea2ca3ba113f050a",
+  "source": "a18b17bda139e8982c429449cec56b779e018748",
+  "original": "f80d9ce13d4f2b39abad5acae4a7b22d4cd576ab",
+  "sha": "f82ffd1a338b989c918e41e81bd8c8dd86064775",
+  "tree": "85b22ddf8a33a597b0506ec9bb4f3150a3c66106",
+  "workflow": "1ba2ab51246319bd0528f42b06071761cc3db0cc923e0c721a7f3da6cc9e4525",
+  "scenario": "cash",
+  "model": "scripted",
+  "expectations": 15,
+  "apiChecks": [
+    {
+      "story": "Browse as a contributor or maintainer",
+      "method": "GET",
+      "path": "/api/v1/projects",
+      "status": 200
+    },
+    {
+      "story": "Browse as a contributor or maintainer",
+      "method": "GET",
+      "path": "/api/v1/points/people",
+      "status": 200
+    },
+    {
+      "story": "Start a wallet login",
+      "method": "POST",
+      "path": "/api/v1/points/wallet-sign-in/challenge",
+      "status": 200
+    },
+    {
+      "story": "Start a wallet login",
+      "method": "POST",
+      "path": "/api/v1/points/wallet-sign-in/challenge",
+      "status": 200
+    },
+    {
+      "story": "Start a wallet login",
+      "method": "GET",
+      "path": "/api/v1/points/wallet-sign-in/setting",
+      "status": 401
+    },
+    {
+      "story": "Sign in once",
+      "method": "POST",
+      "path": "/api/v1/points/join",
+      "status": 200
+    },
+    {
+      "story": "Sign in once",
+      "method": "POST",
+      "path": "/api/v1/points/join",
+      "status": 401
+    },
+    {
+      "story": "Sign in once",
+      "method": "GET",
+      "path": "/api/v1/points/me",
+      "status": 200
+    },
+    {
+      "story": "Protect account settings",
+      "method": "GET",
+      "path": "/api/v1/notifications/email",
+      "status": 403
+    },
+    {
+      "story": "Protect account settings",
+      "method": "GET",
+      "path": "/api/v1/notifications/email",
+      "status": 200
+    },
+    {
+      "story": "Protect account settings",
+      "method": "POST",
+      "path": "/api/v1/points/wallet-sign-in/setting",
+      "status": 200
+    },
+    {
+      "story": "Protect account settings",
+      "method": "GET",
+      "path": "/api/v1/points/wallet-sign-in/setting",
+      "status": 200
+    },
+    {
+      "story": "Sign out",
+      "method": "POST",
+      "path": "/api/v1/points/signout",
+      "status": 200
+    },
+    {
+      "story": "Sign out",
+      "method": "GET",
+      "path": "/api/v1/points/me",
+      "status": 200
+    },
+    {
+      "story": "Sign out",
+      "method": "GET",
+      "path": "/api/v1/points/wallet-sign-in/setting",
+      "status": 401
+    }
+  ],
+  "scope": "isolated",
+  "kind": "passed",
+  "seconds": [
+    152,
+    513,
+    17,
+    4761,
+    920,
+    844,
+    2397,
+    5872,
+    5873,
+    147
+  ],
+  "artifact": "c54030e55bf6cc0c64557266fce4e69f9816ece92dc93f4fe7e93569af1e57f5",
+  "assets": 111,
+  "worker": "83794cd763aad47cd0ec4383b35b65662f792edbdcf01b19f03355a9c797f954",
+  "database": "SLOP_DB",
+  "buckets": [
+    "BLOG_MEDIA",
+    "PRIVATE_TRACES",
+    "PUBLIC_DATA",
+    "SECURITY_REPORTS",
+    "VETTING_EVIDENCE"
+  ],
+  "schedules": [],
+  "generated": [],
+  "connections": [
+    "SLOPBOT",
+    "SLOPBOT_VALUE_IMPORT",
+    "VETTING_SANDBOX",
+    "SLOP_IDENTITY",
+    "SLOP_NOTIFY",
+    "TRACE_AUTH_SECRET",
+    "SLOP_ENVIRONMENT"
+  ],
+  "preview": {
+    "sha": "f82ffd1a338b989c918e41e81bd8c8dd86064775",
+    "private": true,
+    "providers": "simulated",
+    "api": "directory"
+  }
+}
