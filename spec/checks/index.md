@@ -677,6 +677,9 @@ requested revision. Only the verified tool may produce and restore its
 own simulation receipts. Keep them inside one workflow attempt and
 bind each group to the same revision. Ignore an incomplete group, a
 different attempt, a changed file or an unexpected kind of receipt.
+If an optional simulation job or an artifact download fails, the
+final verifier recomputes the missing work. Only the final verifier
+can emit a success or failure report. Its failure fails the run.
 The final job still runs the full frozen verification, browser checks
 and package step. A group alone can never approve a build, replace a
 failed check or produce the result artifact. Smaller revisions run
