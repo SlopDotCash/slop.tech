@@ -58,8 +58,53 @@ const entryControl = `function Responses({ row, member, locked, save }: {
 
 `
 
+const totals = `type Total = { name: string, total: number }
+
+async function summary(route: Route, tag: string): Promise<Total[]> {
+  const response = await fetch(route.path, { headers: { "If-Match": tag } })
+  if (!response.ok) throw Error("Could not read totals")
+  const rows: unknown = await response.json()
+  if (!Array.isArray(rows) || !rows.every(row => row && typeof row.name === "string" && Number.isSafeInteger(row.total))) {
+    throw Error("Invalid totals")
+  }
+  return rows
+}
+
+function numericField(value: unknown, range: number[]) {
+  if (!Number.isSafeInteger(value) || !within(String(value), range)) throw Error("Invalid number")
+  return String(value)
+}
+
+function within(value: string, range?: number[]) {
+  return !range || (Number.isSafeInteger(Number(value)) && Number(value) >= range[0] && Number(value) <= range[1])
+}
+
+`
+
+const rankings = `          {plan.reports.map((report, j) => report.source === collection.list.path &&
+            <section key={report.read.path} aria-labelledby={"report-" + j} data-report={j} className="mb-6 rounded-xl bg-stone-200/60 px-5 py-4">
+              <h3 id={"report-" + j} className="mb-1 font-semibold tracking-tight">{report.title}</h3>
+              {totals[j]?.length ? <ol className="max-h-64 divide-y divide-stone-300 overflow-y-auto">
+                {totals[j].map(({ name, total }, rank) => (
+                  <li key={name} className="flex items-baseline gap-3 py-2 text-sm">
+                    <span className="tabular-nums text-stone-600">{rank + 1}</span>
+                    <span className="min-w-0 flex-1 font-medium" data-name="">{name}</span>
+                    <span className="min-w-0 text-end"><strong className="tabular-nums" data-total="">{total}</strong> {report.label}</span>
+                  </li>
+                ))}
+              </ol> : !busy && !stale && <p className="text-sm text-stone-600">No results yet.</p>}
+            </section>)}
+`
+
+const removeButton = `              {member === row.owner && collection.removal &&
+                <button type="button" data-remove="" className={link + " min-h-11 px-2 hover:text-red-800"} disabled={busy || stale}
+                  onClick={() => { if (collection.removal) void save({ method: collection.removal.method, path: collection.removal.path.replace(":id", String(row.id)) }) }}>
+                  Remove<span className="sr-only"> {row.values[collection.fields[0].key]}</span>
+                </button>}
+`
+
 /** @throws {never} */
-export function workflowScreen(config: string, personal = false, linked = false, showStatus = false) {
+export function workflowScreen(config: string, personal = false, linked = false, showStatus = false, modeled = false) {
   return `import { useEffect, useState } from "react"
 ${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
 type Target = { collection: number, id: number, claim: boolean }
@@ -67,9 +112,9 @@ type Route = { method: string, path: string }
 type Form = Record<string, string>
 ${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
 type Change = Route & { from: string, actor: string, button: string }
-type Collection = { title: string, initial: string, fields: { key: string, label: string, maximum?: number }[], submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
+type Collection = { title: string, initial: string, fields: { key: string, label: string, maximum?: number${modeled ? ", range?: number[]" : ""} }[],${modeled ? " removal?: Route," : ""} submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
-const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : ""}${linked ? ' | "links"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : ""}${linked ? ", links: Actions" : ""} } = raw
+const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : ""}${linked ? ' | "links"' : ""}${modeled ? ' | "reports"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : ""}${linked ? ", links: Actions" : ""}${modeled ? ", reports: { title: string, label: string, source: string, read: Route }[]" : ""} } = raw
 
 function left(value: string, maximum?: number) {
   return maximum === undefined ? undefined : maximum - Array.from(value).length
@@ -82,7 +127,7 @@ function Counter({ remaining }: { remaining: number | undefined }) {
   </span>
 }
 
-async function list(collection: Collection, tag: string) {
+${modeled ? totals : ""}async function list(collection: Collection, tag: string) {
   const response = await fetch(collection.list.path, { headers: { "If-Match": tag } })
   if (!response.ok) throw Error("List failed")
   const rows: unknown = await response.json()
@@ -91,8 +136,12 @@ async function list(collection: Collection, tag: string) {
     if (!row || typeof row !== "object" || !Number.isSafeInteger(row.id) || typeof row.status !== "string" ||
         typeof row.owner !== "string" || (row.assignee !== null && typeof row.assignee !== "string")) throw Error("Invalid item")
     const values: Form = {}
-    for (const { key } of collection.fields) {
-      if (typeof row[key] !== "string") throw Error("Missing field")
+    for (const { key${modeled ? ", range" : ""} } of collection.fields) {
+${modeled ? `      if (range) {
+        values[key] = numericField(row[key], range)
+        continue
+      }
+` : ""}      if (typeof row[key] !== "string") throw Error("Missing field")
       values[key] = row[key]
     }
 ${linked ? entryRows : ""}    return { id: row.id, status: row.status, owner: row.owner, assignee: row.assignee, values${linked ? ", replies, count, marked" : ""} }
@@ -125,7 +174,7 @@ ${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useStat
   const [drafts, setDrafts] = useState<Record<number, Form>>({})
   const [expires, setExpires] = useState(0)
   const [items, setItems] = useState<Entry[][]>([])
-  const [busy, setBusy] = useState(true)
+${modeled ? "  const [totals, setTotals] = useState<Total[][]>([])\n" : ""}  const [busy, setBusy] = useState(true)
   const [stale, setStale] = useState(false)
   const [error, setError] = useState("")
   const [conflict, setConflict] = useState<Target | null>(null)
@@ -142,7 +191,7 @@ ${personal ? `  const [members, setMembers] = useState<string[]>([])
     setDrafts({})
     setConflict(null)
     setItems([])
-${personal ? "    setSavingFile(false)\n" : ""}  }
+${modeled ? "    setTotals([])\n" : ""}${personal ? "    setSavingFile(false)\n" : ""}  }
 
   useEffect(() => {
     if (!expires) return
@@ -161,7 +210,7 @@ ${personal ? "    setSavingFile(false)\n" : ""}  }
       const user = await session()
       if (signal?.aborted) return
       sameSession = user.tag === tag
-      const [lists${personal ? ", names" : ""}] = await Promise.all([Promise.all(plan.collections.map(collection => list(collection, user.tag)))${personal ? ", directory(plan.file)" : ""}])
+      const [lists${modeled ? ", results" : ""}${personal ? ", names" : ""}] = await Promise.all([Promise.all(plan.collections.map(collection => list(collection, user.tag)))${modeled ? ", Promise.all(plan.reports.map(report => summary(report.read, user.tag)))" : ""}${personal ? ", directory(plan.file)" : ""}])
       if (signal?.aborted) return
       if (tag && !sameSession) setDrafts({})
       setTag(user.tag)
@@ -169,7 +218,7 @@ ${personal ? "    setSavingFile(false)\n" : ""}  }
       setMember(user.name)
       setExpires(user.expires)
 ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
-      setStale(false)
+${modeled ? "      setTotals(results)\n" : ""}      setStale(false)
       const current = target && sameSession && lists[target.collection]?.some(row => row.id === target.id)
       if (current) setConflict(target)
       setError(current ? "" : message)
@@ -196,9 +245,11 @@ ${personal ? "      setMembers(names)\n" : ""}      setItems(lists)
     setError("")
     if (route === plan.leave) clear()
     try {
-      const response = await fetch(route.path, { method: route.method,
+${modeled ? `      const payload = body && index !== undefined ? Object.fromEntries(plan.collections[index].fields.map(field =>
+        [field.key, field.range ? Number(body[field.key]) : body[field.key]])) : body
+` : ""}      const response = await fetch(route.path, { method: route.method,
         headers: { "If-Match": tag, ...(body ? { "Content-Type": "application/json" } : {}) },
-        body: body ? JSON.stringify(body) : undefined })
+        body: body ? JSON.stringify(${modeled ? "payload" : "body"}) : undefined })
       if (response.status === 412) { switched(); return }
       if (route === plan.leave && !response.ok) throw Error("Sign-out failed")
       if (!response.ok) {
@@ -251,7 +302,8 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
       </form>}
       {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
-${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
+${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out ends access. Your name stays registered.</p>}
+` : ""}${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}
 ` : ""}${personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out leaves your file in storage.${linked ? " Your name stays on public posts." : ""} Your name alone can’t restore access.</p>}
       {member && !stale && <PersonalFile key={tag} actions={plan.file} tag={tag} switched={switched} busy={busy} block={setSavingFile} expired={() => {
         reset("Your session ended.")
@@ -263,7 +315,7 @@ ${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone
       </section>}
 ` : ""}      {plan.collections.map((collection, i) => {
         const draft = drafts[i] ?? {}
-        const ready = collection.fields.every(({ key, maximum }) => draft[key]?.trim() && (left(draft[key], maximum) ?? 0) >= 0)
+        const ready = collection.fields.every(({ key, maximum${modeled ? ", range" : ""} }) => draft[key]?.trim() && ${modeled ? "within(draft[key], range) && " : ""}(left(draft[key], maximum) ?? 0) >= 0)
         const rows = items[i] ?? []
         return <section data-list={i} key={collection.list.path} className="mt-10">
           {collection.title !== plan.title && <h2 className="mb-4 text-xl font-semibold tracking-tight">{collection.title}</h2>}
@@ -271,24 +323,26 @@ ${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone
             event.preventDefault()
             if (ready) void save(collection.create, Object.fromEntries(collection.fields.map(({ key }) => [key, draft[key].trim()])), i)
           }}>
-            {collection.fields.map(({ key, label, maximum }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
+            {collection.fields.map(({ key, label, maximum${modeled ? ", range" : ""} }, j) => <label className="grid min-w-0 flex-1 basis-40 gap-2 text-sm font-semibold" key={key}>
               {label}
-              <input className={input} id={"field-" + i + "-" + j} aria-label={label} required value={draft[key] ?? ""} maxLength={maximum ? undefined : 500}
-                aria-invalid={(left(draft[key] ?? "", maximum) ?? 0) < 0}
+              <input className={input} ${modeled ? `{...(range ? { type: "number", min: range[0], max: range[1], step: 1, "aria-describedby": "hint-" + i + "-" + j } : {})}
+                ` : ""}id={"field-" + i + "-" + j} aria-label={label} required value={draft[key] ?? ""} maxLength={maximum ? undefined : 500}
+                aria-invalid={${modeled ? '(!!draft[key] && !within(draft[key], range)) || ' : ""}(left(draft[key] ?? "", maximum) ?? 0) < 0}
                 onChange={event => {
                   const value = event.currentTarget.value
                   setDrafts(all => ({ ...all, [i]: { ...all[i], [key]: value } }))
                 }} />
-              <Counter remaining={left(draft[key] ?? "", maximum)} />
+${modeled ? `              {range && <span id={"hint-" + i + "-" + j} className="text-xs font-normal text-stone-600">Whole numbers from {range[0]} to {range[1]}</span>}
+` : ""}              <Counter remaining={left(draft[key] ?? "", maximum)} />
             </label>)}
             <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
-          {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
+${modeled ? rankings : ""}          {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
           <ul className="divide-y divide-stone-300 border-t border-stone-300">
             {rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-4 py-5">
               <div className="grid min-w-0 flex-1 basis-56 gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
-${linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
+${modeled || linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
                   {row.assignee && <span>Assigned to <span data-assignee="">{row.assignee}</span></span>}
                 </div>
                 {collection.fields.map(({key, label}, j) => j === 0
@@ -304,7 +358,7 @@ ${linked && !showStatus ? "" : '                  <span data-status="" className
                 <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
                   onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
                     target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}
-${linked ? `              <Responses key={tag} member={member} row={row} locked={${personal ? "working" : "busy"} || stale} save={save} />\n` : ""}            </li>)}
+${modeled ? removeButton : ""}${linked ? `              <Responses key={tag} member={member} row={row} locked={${personal ? "working" : "busy"} || stale} save={save} />\n` : ""}            </li>)}
           </ul>
         </section>
       })}

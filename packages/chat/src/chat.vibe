@@ -1555,6 +1555,10 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
 
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean, routes: CoordinatorContext["routes"]) {
   const part = applicationPart(input)
+  if (routes?.membership && canDescribeWorkflow(routes)) {
+    lines.push("Use workflow for the approved lists and member totals. Give the actual product title and required form fields. Membership, IDs, removals and ordering are supplied. Include exact integer bounds. Use routes only for a custom service.")
+    return lines.join("\n\n")
+  }
   if (routes?.membership) {
     for (const { owned, name, automatic, whole } of routes.routes) {
       if (whole) lines.push(name + " expects whole numbers. Check Number.isSafeInteger on the submitted JSON number. Never round or truncate it. Reject decimals.")

@@ -255,8 +255,111 @@ const firstVisit = `  async function join(page, name) {
   assert.equal(await page.locator("[data-account]").textContent(), "Ari")
 `
 
+const checkReports = `  async function checkReports() {
+    for (const report of plan.reports) {
+      const source = plan.collections.find(item => item.list.path === report.source)
+      const sums = new Map()
+      for (const row of await rows(source)) {
+        const value = report.operation === "count" ? 1 : row[report.field]
+        sums.set(row.owner, (sums.get(row.owner) ?? 0) + value)
+      }
+      const expected = [...sums].map(([name, total]) => ({ name, total }))
+        .sort((a, b) => b.total - a.total || (a.name < b.name ? -1 : 1))
+      assert.deepEqual(await (await expect(request, report.read, 200)).json(), expected)
+    }
+  }
+  await checkReports()
+`
+
+const recordChecks = `    const upper = { ...fields }
+    for (const { key, range } of collection.fields) if (range) upper[key] = range[1]
+    const create = async (person, body) => (await expect(person.client, collection.create, collection.create.status, body)).json()
+    const first = await create(visitors[0], fields)
+    const second = await create(visitors[0], upper)
+    const third = await create(visitors[1], fields)
+    const saved = await rows(collection)
+    assert.deepEqual(saved.slice(0, 3), [third, second, first])
+    assert.equal(first.owner, "Max")
+    assert.equal(third.owner, "Eli")
+    for (const { key } of collection.fields) {
+      assert.equal(first[key], fields[key])
+      assert.equal(second[key], upper[key])
+      assert.equal(third[key], fields[key])
+    }
+    await checkReports()
+    const remove = collection.removal
+    if (remove) {
+      await expect(request, remove, 401, undefined, second.id)
+      await expect(owner.client, remove, 403, undefined, second.id)
+      await expect(owner.client, remove, 404, undefined, Number.MAX_SAFE_INTEGER)
+      assert.deepEqual(await rows(collection), saved)
+      await checkReports()
+      const drop = () => send(visitors[0].client, remove, undefined, second.id)
+      const results = await Promise.all([drop(), drop()])
+      assert.deepEqual(results.map(result => result.status).sort(), [204, 404])
+      assert.deepEqual(await rows(collection), saved.filter(item => item.id !== second.id))
+      await checkReports()
+      await expect(visitors[0].client, remove, 204, undefined, first.id)
+      const more = extra(remove)
+      for (let n = 0; n < more; n++) {
+        const next = await create(visitors[0], fields)
+        await expect(visitors[0].client, remove, 204, undefined, next.id)
+      }
+      await expect(visitors[0].client, remove, 404, undefined, first.id)
+      assert.deepEqual(await rows(collection), saved.filter(item => item.id !== first.id && item.id !== second.id))
+      await checkReports()
+    }
+`
+
+const badNumbers = `      if (range) {
+        for (const bad of [null, String(range[0]), 1.5, range[0] - 1, range[1] + 1]) {
+          await expect(owner.client, collection.create, 400, { ...fields, [key]: bad })
+        }
+        continue
+      }
+`
+
+const numericControls = `        if (field.range) {
+          const [low, high] = field.range
+          const input = page.locator("#field-" + i + "-" + j)
+          const submit = page.locator("#save-" + i)
+          for (const number of [low - 1, 1.5, high + 1]) {
+            await input.fill(String(number))
+            assert.ok(await submit.isDisabled())
+          }
+          await input.fill(String(high))
+          await page.locator("#save-" + i + ":enabled").waitFor()
+          await input.fill(String(low))
+          continue
+        }
+`
+
+const recordBrowserChecks = `      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")
+      assert.equal(await row(visitor).locator("[data-remove]").count(), 0)
+      const reportRows = async (browser, removed) => {
+        for (const [index, report] of plan.reports.entries()) {
+          if (report.source !== collection.list.path) continue
+          const current = browser.locator("[data-report='" + index + "'] li").filter({ has: browser.getByText("Ari", { exact: true }) })
+          if (removed) assert.equal(await current.count(), 0)
+          else assert.equal(await current.locator("[data-total]").textContent(), String(report.operation === "count" ? 1 : payload[report.field]))
+        }
+      }
+      await reportRows(page, false)
+      await reportRows(visitor, false)
+      if (collection.removal) {
+        await row(page).locator("[data-remove]").click()
+        await row(page).waitFor({ state: "detached" })
+        await reportRows(page, true)
+        await visitor.reload()
+        await visitor.locator("[data-account]").waitFor()
+        assert.equal(await row(visitor).count(), 0)
+        await reportRows(visitor, true)
+        await checkReports()
+      }
+      await fitsPhone()`
+
 /** @throws {never} */
-export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false) {
+export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false, modeled = false) {
   return `import assert from "node:assert/strict"
 
 const plan = ${config}
@@ -299,7 +402,7 @@ export default async function check(request, site) {
     return { client, name }
   }
 ${boundaryChecks}  function values(collection, text) {
-    return Object.fromEntries(collection.fields.map(({key}, i) => [key, i ? text + " field " + i : text]))
+    return Object.fromEntries(collection.fields.map(({key${modeled ? ", range" : ""}}, i) => [key, ${modeled ? "range ? range[0] : " : ""}i ? text + " field " + i : text]))
   }
   const initial = await Promise.all(plan.collections.map(rows))
   await expect(request, plan.session, 401)
@@ -307,11 +410,11 @@ ${boundaryChecks}  function values(collection, text) {
   const owner = await member("Nina")
   const visitors = [await member("Max"), await member("Eli")]
   await expect(request, plan.join, 409, identity(owner.name))
-${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collections.entries()) {
+${modeled ? checkReports : ""}${personal ? fileServiceChecks : ""}  for (const [i, collection] of plan.collections.entries()) {
     const fields = values(collection, "First contribution")
     await expect(request, collection.create, 401, fields)
-    for (const { key } of collection.fields) {
-      await expect(owner.client, collection.create, 400, { ...fields, [key]: "   " })
+    for (const { key${modeled ? ", range" : ""} } of collection.fields) {
+${modeled ? badNumbers : ""}      await expect(owner.client, collection.create, 400, { ...fields, [key]: "   " })
       await expect(owner.client, collection.create, 400, { ...fields, [key]: 42 })
     }
     assert.deepEqual(await rows(collection), initial[i])
@@ -371,7 +474,7 @@ ${linked ? '      if (plan.links.reply) expected.replies = []\n      if (plan.li
         assert.deepEqual(await read(), expected)
       }
     }
-  }
+${modeled ? recordChecks : ""}  }
 ${linked ? entryServiceChecks : ""}${personal && linked ? mixedChecks : ""}  if (plan.leave) {
     await expect(owner.client, plan.leave, 204)
     await expect(owner.client, plan.session, 401)
@@ -380,7 +483,7 @@ ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expe
   }
 
 ${firstVisit}  const visitor = await site.open()
-${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
+${linked || modeled ? `  await visitor.setViewportSize({ width: 360, height: 740 })
   const fitsPhone = async () => assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 ` : ""}  for (const [i, collection] of plan.collections.entries()) {
     const paths = [...collection.paths].sort((a, b) => b.length - a.length)
@@ -390,9 +493,9 @@ ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
       const text = "Community item " + (i + 1) + "-" + (n + 1)
       const payload = values(collection, text)
       const row = browser => browser.locator("li").filter({ has: browser.getByRole("heading", { name: text, exact: true }) })
-      for (const [j, field] of collection.fields.entries()) await page.locator("#field-" + i + "-" + j).fill(payload[field.key])
+      for (const [j, field] of collection.fields.entries()) await page.locator("#field-" + i + "-" + j).fill(${modeled ? "String(payload[field.key])" : "payload[field.key]"})
       for (const [j, field] of collection.fields.entries()) {
-        if (!field.maximum) continue
+${modeled ? numericControls : ""}        if (!field.maximum) continue
         const input = page.locator("#field-" + i + "-" + j)
         await checkLimit(input, page.locator("#save-" + i), field.maximum)
         await input.fill(payload[field.key])
@@ -402,7 +505,7 @@ ${linked ? `  await visitor.setViewportSize({ width: 360, height: 740 })
       await visitor.reload()
       await row(visitor).waitFor()
       assert.equal(await row(visitor).locator("[data-owner]").textContent(), "Ari")
-${linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)\n      if (collection.transitions.length) assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
+${modeled ? '      await fitsPhone()' : linked ? '      await fitsPhone()\n      assert.equal(await row(visitor).locator("[data-reply], [data-response]").count(), 0)\n      if (collection.transitions.length) assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)' : '      assert.equal(await row(visitor).locator("[data-status]").textContent(), collection.initial)'}
       if (!i && !n) {
         assert.equal(await row(visitor).getByRole("button").count(), 0)
         await join(visitor, "Rue")
@@ -458,7 +561,7 @@ ${linked ? `        for (const view of [actor, other]) {
       }
       await page.reload()
       await row(page).waitFor()
-${linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")\n      if (path.length) assert.equal(await row(page).locator("[data-status]").textContent(), collection.transitions[path.at(-1)].to)' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
+${modeled ? recordBrowserChecks : linked ? '      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")\n      if (path.length) assert.equal(await row(page).locator("[data-status]").textContent(), collection.transitions[path.at(-1)].to)' : '      assert.equal(await row(page).locator("[data-status]").textContent(), path.length ? collection.transitions[path.at(-1)].to : collection.initial)'}
     }
   }
 ${personal ? fileBrowserChecks : ""}  if (plan.leave) {

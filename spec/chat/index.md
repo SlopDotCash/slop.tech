@@ -1598,6 +1598,28 @@ check. Keep any shared requirements and the original brief. Preserve
 all outcomes for schema, UI, tests and final review. If a workflow can
 generate every group in one operation, give it the whole plan.
 
+For an approved member service the agent can describe several public
+lists, their required text and whole-number fields, creation forms,
+single-record removals and public totals per member as one data model.
+Bind each list to its approved read and member write. A total must name
+its source. A sum must name an integer field from that source. Do not
+exchange a count and a sum or publish an extra endpoint or partial model.
+Leave application-specific handlers available for custom behavior.
+Keep the field names, bounds and visible controls together. Match both
+ends of any stated range. Enforce them in the interface and on direct
+writes. Bind the creator to the signed-in account in the insert. Reject
+fractions, blanks and out-of-range values. Keep separate members' rows
+even if all the values are identical. Show the most recent row first.
+
+Compute totals from the remaining rows, highest first, with a stable
+order for ties. Including members who have no records is an error. A
+second browser can see a saved value and its effect on the totals after
+reloading. Only the creator can remove a row. Check a visitor, a different
+member, a missing row, and the record after a rejected change. Exercise
+both range limits, the persisted order, a member's last removal, and
+the updated result in the browser and through the service. Verify every
+approved response even if several stories use the same operation.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
@@ -2492,6 +2514,31 @@ pure def lawNoClaimWhileAssigned(hasAssignee: bool, actor: str, expected: bool):
     not(permitsTransition(actor, false, hasAssignee, false, expected))) and
   returnsToClaim(true, "claim", true) and not(returnsToClaim(false, "claim", true)) and
   not(returnsToClaim(true, "owner", true)) and not(returnsToClaim(true, "claim", false))
+
+pure def modelMemberData(managed: bool, allKnown: bool, lists: int, changes: int, mapped: int, total: int): bool =
+  managed and allKnown and 1 <= lists and lists <= 5 and changes > 0 and mapped == total
+
+pure def lawOnlyCompleteDataModels(managed: bool, allKnown: bool, lists: int, changes: int, mapped: int, total: int): bool =
+  (modelMemberData(managed, allKnown, lists, changes, mapped, total) implies
+    (managed and allKnown and 1 <= lists and lists <= 5 and changes > 0 and mapped == total)) and
+  modelMemberData(true, true, 2, 3, 10, 10) and not(modelMemberData(true, true, 2, 3, 9, 10))
+
+pure def fieldRange(low: int, high: int, stated: int, matched: int): bool =
+  low <= high and stated == matched
+
+pure def lawKeepBothFieldLimits(low: int, high: int, stated: int, matched: int): bool =
+  (fieldRange(low, high, stated, matched) implies (low <= high and stated == matched)) and
+  fieldRange(1, 99, 2, 2) and not(fieldRange(1, 99, 2, 1)) and not(fieldRange(99, 1, 2, 2))
+
+pure def measureRecords(counting: bool, source: bool, numeric: bool, needsSum: bool): bool =
+  source and (if (counting) not(needsSum) else needsSum and numeric)
+
+pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool, needsSum: bool): bool =
+  (measureRecords(counting, source, numeric, needsSum) implies
+    (source and (counting or numeric) and (needsSum != counting))) and
+  measureRecords(false, true, true, true) and not(measureRecords(false, true, false, true)) and
+  measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
+  not(measureRecords(false, true, true, false))
 
 pure def stageWorkflow(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
   planned == mapped and mapped == distinct and matches and actions > 0 and reached == actions

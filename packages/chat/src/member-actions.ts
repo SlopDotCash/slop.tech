@@ -82,14 +82,21 @@ export function memberContracts(text: string | undefined, checks: Outcomes) {
       sections.set(title.trim(), content.join("\n").trim())
     }
   }
-  const contracts = new Map<string, { statuses: Set<number>; automatic: boolean; whole: boolean }>()
+  const contracts = new Map<string, {
+    statuses: Set<number>; automatic: boolean; whole: boolean; limits: readonly (readonly [number, number])[]; metric?: "count" | "sum"
+  }>()
   for (const [key, group] of Map.groupBy(checks, row => row.method + " " + row.path)) {
     const statuses = new Set(group.map(item => item.status))
     const stories = [...new Set(group.map(item => item.story))].map(story => sections.get(story) ?? "")
     const whole = statuses.has(400) && stories.some(story => /\b(?:whole numbers?|integers?|no decimals?|reject decimals?)\b/i.test(story))
     const automatic = supplyOwnedAction(managed, key.startsWith("DELETE ") && key.endsWith("/:id"),
       stories.every(story => story.endsWith(ownItem)), statuses.size === 4 && statuses.has(204))
-    contracts.set(key, { statuses, automatic, whole })
+    const terms = [...stories, ...group.map(item => item.story)].join("\n")
+    const limits = whole ? [...terms.matchAll(/(?:^|[^\d.])(-?\d+)\s*(?:[-–…]|to|through|and)\s*(-?\d+)\b/gi)]
+      .map(match => [Number(match[1]), Number(match[2])] as const) : []
+    const metric = /\b(?:counts?|number of)\b/i.test(terms) ? "count"
+      : /\b(?:sum|totals?|leaderboard|rankings?|standings)\b/i.test(terms) ? "sum" : undefined
+    contracts.set(key, { statuses, automatic, whole, limits, metric })
   }
   return contracts
 }
