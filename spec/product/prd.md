@@ -631,6 +631,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   or someone submitting invalid data. Test sign-out by ending the session.
   When an operation can finish without a response, give the agent that
   operation to correct and recheck the group before saving it.
+  If I ask for lists with totals, the agent can derive forms, storage,
+  totals and tests together. It checks who owns each record, the exact
+  limits I gave and how the totals change after a removal. I review the
+  product behavior without having to name tables or write queries.
   Keep one reviewable plan for a large product, including its later
   stories and refusal cases. Support up to 128,000 characters and 1,024
   approved backend outcomes within a one MiB project record. Opening or

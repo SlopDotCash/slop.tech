@@ -1557,12 +1557,19 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
 
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean, routes: CoordinatorContext["routes"]) {
   const part = applicationPart(input)
+  if (routes?.membership && canDescribeWorkflow(routes)) {
+    lines.push("Use workflow for the approved lists and member totals. Give the actual product title and required form fields. Membership, IDs, removals and ordering are supplied. Include exact integer bounds. Use routes only for a custom service.")
+    return lines.join("\n\n")
+  }
   if (routes?.membership) {
-    for (const { owned, name } of routes.routes) {
-      if (owned) lines.push("Use " + JSON.stringify({ [name]: { removeOwn: true } }) + " for a simple removal. Its table " + owned.table +
+    for (const { owned, name, automatic, whole } of routes.routes) {
+      if (whole) lines.push(name + " expects whole numbers. Check Number.isSafeInteger on the submitted JSON number. Never round or truncate it. Reject decimals.")
+      if (automatic && owned) lines.push(name + " is already implemented. Use table " + owned.table +
+        " with id INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER NOT NULL REFERENCES members(id). Set owner to userId. Read the display name using JOIN members m ON m.id = owner. Calculate summaries from current records.")
+      else if (owned) lines.push("Use " + JSON.stringify({ [name]: { removeOwn: true } }) + " for a simple removal. Its table " + owned.table +
         " must have id INTEGER PRIMARY KEY AUTOINCREMENT and owner INTEGER NOT NULL REFERENCES members(id). When inserting set owner from userId. Use JOIN members m ON m.id = owner to read the owner's name. Derive summaries from current data.")
     }
-    lines.push("Use routes for these operations only: " + JSON.stringify(routes.routes.filter(route => !route.supplied).map(route => route.name)),
+    lines.push("Use routes for these operations only: " + JSON.stringify(routes.routes.filter(route => !route.supplied && !route.automatic).map(route => route.name)),
       "Join, resume and sign out are already implemented. Use the existing members(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) table. userId is the signed-in member's integer id. Never accept it in the request. Only custom tables need a schema later.")
     return lines.join("\n\n")
   }

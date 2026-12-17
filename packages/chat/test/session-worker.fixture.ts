@@ -302,6 +302,50 @@ export async function verifyWorkflow(entry: string, sessions: string, migration:
   }
 }
 
+export async function verifyRecordModel(entry: string, sessions: string, migration: string) {
+  const worker = sessionWorker(entry, sessions)
+  try {
+    const db = await worker.getD1Database("DB")
+    for (const sql of migration.split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run()
+    const client = workflowClient(worker)
+    const join = async (name: string) => {
+      const reply = await client("POST", "members", "", { name })
+      assert.equal(reply.status, 201)
+      return reply.headers.get("set-cookie")?.split(";")[0] ?? ""
+    }
+    const first = await join("Fern")
+    const other = await join("Mei")
+    const plant = (seeds: unknown, cookie = first) => client("POST", "plants", cookie, { name: "Rose", seeds, owner: 2 })
+    const totals = async () => (await client("GET", "seeds")).json()
+    const plots = async () => (await client("GET", "plots/count")).json()
+    assert.deepEqual(await totals(), [])
+    assert.equal((await plant(1, "")).status, 401)
+    for (const bad of [0, "1", 1.5, 100, null]) assert.equal((await plant(bad)).status, 400)
+    assert.equal((await plant(1)).status, 201)
+    assert.equal((await plant(99)).status, 201)
+    assert.equal((await plant(1, other)).status, 201)
+    assert.equal((await client("POST", "plots", other, { name: "Bed", seeds: 99 })).status, 201)
+    assert.deepEqual(await plots(), [{ name: "Mei", total: 1 }])
+    assert.deepEqual(await (await client("GET", "plants")).json(), [
+      { id: 3, owner: "Mei", seeds: 1, name: "Rose", status: "Saved", assignee: null },
+      { id: 2, owner: "Fern", seeds: 99, name: "Rose", status: "Saved", assignee: null },
+      { id: 1, owner: "Fern", seeds: 1, name: "Rose", status: "Saved", assignee: null },
+    ])
+    assert.equal((await client("DELETE", "plants/2")).status, 401)
+    assert.equal((await client("DELETE", "plants/2", other)).status, 403)
+    assert.equal((await client("DELETE", "plants/4", other)).status, 404)
+    assert.deepEqual(await totals(), [{ name: "Fern", total: 100 }, { name: "Mei", total: 1 }])
+    const remove = () => client("DELETE", "plants/2", first)
+    assert.deepEqual((await Promise.all([remove(), remove()])).map(result => result.status).sort(), [204, 404])
+    assert.deepEqual(await totals(), [{ name: "Fern", total: 1 }, { name: "Mei", total: 1 }])
+    assert.equal((await client("DELETE", "plants/1", first)).status, 204)
+    assert.deepEqual(await totals(), [{ name: "Mei", total: 1 }])
+    assert.deepEqual(await plots(), [{ name: "Mei", total: 1 }])
+  } finally {
+    await worker.dispose()
+  }
+}
+
 export async function verifyMemberChanges(entry: string, sessions: string, migration: string) {
   const worker = sessionWorker(entry, sessions)
   try {

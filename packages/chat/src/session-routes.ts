@@ -4,7 +4,7 @@ import { parse, type Statement } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { memberRoutes, memberTable, newRemoval, usesMembership } from "./member-actions.ts"
+import { memberContracts, memberRoutes, memberTable, newRemoval } from "./member-actions.ts"
 import { groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -26,6 +26,12 @@ export interface SessionRoute {
   readonly conflict: boolean
   readonly member?: boolean
   readonly supplied?: boolean
+  readonly automatic?: boolean
+  readonly whole?: boolean
+  readonly limits?: readonly (readonly [number, number])[]
+  readonly metric?: "sum" | "count"
+  readonly labels?: readonly string[]
+  readonly roles?: readonly string[]
   readonly removal?: readonly string[]
   readonly owned?: { readonly table: string; readonly fields: readonly string[]; readonly owner: string; readonly body: string }
 }
@@ -65,20 +71,19 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
-  const membership = usesMembership(requirements, checks)
-  const statuses = new Map<string, Set<number>>()
-  if (membership) for (const [i, key] of keys.entries()) {
-    const group = statuses.get(key) ?? new Set<number>()
-    group.add(checks[i].status)
-    statuses.set(key, group)
-  }
+  const contracts = memberContracts(requirements, checks)
+  const membership = !!contracts
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => {
     const route = { name, conflict: conflicts.has(name) }
     if (!membership) return route
-    const outcomes = statuses.get(name)
+    const details = contracts?.get(name)
+    const outcomes = details?.statuses
     const removal = name.startsWith("DELETE ") && name.includes(":") && outcomes?.has(403)
       ? name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1)) : undefined
-    return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned: newRemoval(membership, name, removal, outcomes) }
+    const owned = newRemoval(membership, name, removal, outcomes)
+    return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned,
+      automatic: !!owned && details?.automatic, whole: details?.whole, limits: details?.limits,
+      metric: details?.metric, labels: details?.labels, roles: details?.roles }
   })
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
@@ -123,7 +128,7 @@ export const routesGuide = [
 
 /** @throws {never} */
 export function routesTool({ routes, personal, append, membership }: SessionBatch) {
-  const handlers = Schema.Struct(Object.fromEntries(routes.filter(route => !route.supplied).map(({ name, member, owned }) => {
+  const handlers = Schema.Struct(Object.fromEntries(routes.filter(route => !route.supplied && !route.automatic).map(({ name, member, owned }) => {
     if (membership && !member) return [name, Schema.Struct({ ...Handler.fields, access: Schema.Literal("public") })]
     if ((append || membership) && member) {
       const custom = Schema.Struct({ ...Handler.fields, access: Schema.Literal("member") })
@@ -195,7 +200,7 @@ function handlerSource(route: SessionRoute, input: unknown) {
     code = repaired
   }
   if (parsed.response !== "reply") return { issue: route.name + " — Return a response on every path. Check missing branches and bare returns." }
-  const issue = serviceIssue(parsed.program, route.conflict, route.removal)
+  const issue = serviceIssue(parsed.program, route.conflict, route.removal, route.whole)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
@@ -244,6 +249,7 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const data = { ...proposal, handlers: { ...proposal.handlers } }
   if (batch.membership) {
     for (const route of routes) {
+      if (route.automatic && !Object.hasOwn(data.handlers, route.name)) data.handlers[route.name] = { removeOwn: true }
       if (route.supplied) {
         if (Object.hasOwn(data.handlers, route.name)) return "Leave the built-in membership operations unchanged. Only supply the custom operations."
         data.handlers[route.name] = memberRoutes.get(route.name)
