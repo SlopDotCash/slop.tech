@@ -27,7 +27,10 @@ export function BackendOutcomes({ checks, detail, unlinked, failed = [], actions
           <span>{actions?.get(method + " " + path + " " + status) ??
             (status >= 400 ? refused[status] ?? "Request rejected" : allowed[method])}</span>
           {rows.length > 1 ? <span>×{rows.length}</span> : null}
-          {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
+          {detail ? <code className="min-w-0 max-w-full text-xs [overflow-wrap:anywhere]">
+            {method} {Array.from(path.matchAll(/\/[^/]*|^[^/]+/g), part =>
+              <span key={part.index}>{part.index > 0 && <wbr />}{part[0]}</span>)} · {status}
+          </code> : null}
           {missed ? <span className="font-medium text-destructive">Needs attention{rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</span> : null}
         </li>
       })}

@@ -317,7 +317,7 @@ function Plan({
   const sub = current !== chapters[0] ? current : undefined
   const visible = sub ? chapters.filter((h) => h.line >= sub.line && h.line < sub.end) : chapters
   const head = sheet?.headings.find((h) => h.line === line)
-  const checked = head && checkedStories.find(group => group.related?.h === head)
+  const checked = head ? checkedStories.filter(group => group.related?.h === head) : []
   const excerpt = !isDoc && line > 1 ? documentSections(path).find((h) => h.line === line) : undefined
   const start = head?.line ?? excerpt?.line ?? 1
   const broad = head && head.level > 1 ? head : undefined
@@ -395,7 +395,11 @@ function Plan({
             <>
               <div className={styles.tools}>
                 {broad && <a href={pathOf(path)}>Full model</a>}
-                {checked && <a href={"#build/checks/" + checked.key}>{checked.checks.length} backend checks</a>}
+                {checked.map(group => (
+                  <a key={group.key} href={"#build/checks/" + group.key}>
+                    {checked.length > 1 ? group.name + " · " : ""}{group.checks.length} backend checks
+                  </a>
+                ))}
                 {scene.index >= 0 && (
                   <a href={sceneOf(scene)}>
                     View {scenes[scene.index].name}
@@ -882,7 +886,7 @@ function CheckedStories({ action }: { action: string }) {
             <Icon name="arrow" className="rotate-180" />
             {selected ? "All backend checks" : "Build"}
           </a>
-          {external("View run", applicationCheck.run)}
+          {external(applicationCheck.timedOut ? "View receipt" : "View run", applicationCheck.run)}
         </header>
         <h1>{selected?.name ?? "Backend checks"}</h1>
         <p>
@@ -928,8 +932,11 @@ function Build({ preview }: { preview: string }) {
           : applicationCheck ? "Web and backend checks passed" : "Web package verified locally"}</h1>
         {applicationCheck ? (
           <p>
-            An adapted import passed <a href="#build/checks">{applicationCheck.expectations} API checks</a>. In a private preview, a test user signed in,
-            posted, received the live update and read the saved post back. {external("View run", applicationCheck.run)}
+            An adapted import passed <a href="#build/checks">{applicationCheck.expectations} API checks</a>.{" "}
+            {applicationCheck.scenario === "cash"
+              ? "A private preview listed projects and contributors. Wallet settings still required sign-in."
+              : "In a private preview, a test user signed in, posted, received the live update and read the saved post back."}{" "}
+            {external(applicationCheck.timedOut ? "View receipt" : "View run", applicationCheck.run)}
           </p>
         ) : (
           <p>
@@ -1061,7 +1068,8 @@ function Build({ preview }: { preview: string }) {
         <h2>What remains unverified</h2>
         <p>
           {applicationCheck ? (
-            <>The import used a scripted conversation and simulated providers. Generating this app from a prompt,
+            <>{applicationCheck.timedOut && <>The separate {external("GitHub run", applicationCheck.timedOut)} timed out.{" "}</>}
+              The import used a scripted conversation and simulated providers. Generating this app from a prompt,
               connecting live services and deploying to production remain unverified.</>
           ) : (
             <>

@@ -2,6 +2,7 @@
 import { ApiChecks } from "@vc/kit"
 import { clean, slug } from "../../headings.ts"
 import links from "../../../links.json" with { type: "json" }
+import cashReceipt from "./cash-build.json" with { type: "json" }
 import feedBuild from "./feed-build.json" with { type: "json" }
 import { Schema } from "effect"
 import { createContext, use } from "react"
@@ -118,6 +119,18 @@ const checkedActions = new Map([
   ["GET /api/posts/:id 200", "Check the like count"],
   ["DELETE /api/posts/:id/like 200", "Remove a like"],
   ["GET /api/markets 200", "Read public markets"],
+  ["GET /api/v1/projects 200", "Browse public projects"],
+  ["GET /api/v1/points/people 200", "Browse contributors"],
+  ["POST /api/v1/points/wallet-sign-in/challenge 200", "Issue a fresh wallet challenge"],
+  ["GET /api/v1/points/wallet-sign-in/setting 401", "Sign-in required to read wallet settings"],
+  ["POST /api/v1/points/join 200", "Open an account session"],
+  ["POST /api/v1/points/join 401", "Reject a reused sign-in"],
+  ["GET /api/v1/points/me 200", "Check the current session"],
+  ["GET /api/v1/notifications/email 403", "Block access after an account switch"],
+  ["GET /api/v1/notifications/email 200", "Read my email preferences"],
+  ["POST /api/v1/points/wallet-sign-in/setting 200", "Turn off wallet sign-in"],
+  ["GET /api/v1/points/wallet-sign-in/setting 200", "Read the saved preference"],
+  ["POST /api/v1/points/signout 200", "End the account session"],
 ])
 
 const relatedStories = new Map<string, readonly [string, number]>([
@@ -125,16 +138,28 @@ const relatedStories = new Map<string, readonly [string, number]>([
   ["Publish and reply", ["spec/social/posts.md", 165]],
   ["React to a post", ["spec/social/posts.md", 322]],
   ["Browse markets", ["spec/markets/prediction.md", 222]],
+  ["Browse as a contributor or maintainer", ["spec/frontend/projections.md", 10]],
+  ["Start a wallet login", ["spec/backend/walletSignIn.md", 31]],
+  ["Sign in once", ["spec/backend/accounts.md", 43]],
+  ["Protect account settings", ["spec/backend/walletSignIn.md", 169]],
+  ["Sign out", ["spec/backend/accounts.md", 43]],
 ])
 
 export function library(value: unknown, id: Project) {
   const { item, audit } = bundle(value)
   const record = Schema.decodeUnknownSync(Struct({ audit: Schema.Record(text, Schema.Unknown) }))(value).audit
   if (audit.sha !== item.sha || item.id !== id) throw Error("The imported build and plan differ.")
-  const applicationCheck = item.id === feedBuild.scenario && item.sha === feedBuild.source && item.repo === feedBuild.repository &&
-    feedBuild.kind === "passed" && feedBuild.model === "scripted" && feedBuild.scope === "isolated" &&
-    feedBuild.preview.private && feedBuild.preview.providers === "simulated" && feedBuild.preview.sha === feedBuild.sha &&
-    feedBuild.preview.api === "post" && feedBuild.expectations === feedBuild.apiChecks.length ? feedBuild : undefined
+  const cashBuild = {
+    ...cashReceipt,
+    run: "https://github.com/SlopDotCash/slop.tech/blob/af24d1e21fcdb96502a9a80a1951c1b457dad957/apps/web/src/screens/guest/cash-build.json",
+    timedOut: "https://github.com/SlopDotCash/slop.tech/actions/runs/49893418500",
+  }
+  const applicationCheck = [{ ...feedBuild, timedOut: undefined }, cashBuild].find(build =>
+    item.id === build.scenario && item.sha === build.source && item.repo === build.repository &&
+    build.kind === "passed" && build.model === "scripted" && build.scope === "isolated" &&
+    build.preview.private && build.preview.providers === "simulated" && build.preview.sha === build.sha &&
+    ((id === "feed" && build.preview.api === "post") || (id === "cash" && build.preview.api === "directory")) &&
+    build.expectations > 0 && build.expectations === build.apiChecks.length)
   const url = "https://github.com/" + item.repo
   const file = (path: string, line?: number) => url + "/blob/" + item.sha + "/" + path + (line ? "#L" + line : "")
   const live = links[item.id]
