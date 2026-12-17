@@ -2093,11 +2093,11 @@ pure def lawRespectDiscussionUpdates(requested: bool, manual: bool, transport: b
   followDiscussion(true, false, false) and not(followDiscussion(true, true, false)) and
   not(followDiscussion(true, false, true)) and not(followDiscussion(false, false, false))
 
-pure def watchApprovedList(approved: bool, linked: bool, enabled: bool): bool =
-  approved and linked and enabled
+pure def watchApprovedList(approved: bool, linked: bool, automatic: bool): bool =
+  approved and linked and automatic
 
-pure def lawOnlyWatchApprovedList(approved: bool, linked: bool, enabled: bool): bool =
-  (watchApprovedList(approved, linked, enabled) iff (approved and linked and enabled)) and
+pure def lawOnlyWatchApprovedList(approved: bool, linked: bool, automatic: bool): bool =
+  (watchApprovedList(approved, linked, automatic) iff (approved and linked and automatic)) and
   watchApprovedList(true, true, true) and not(watchApprovedList(true, false, true)) and
   not(watchApprovedList(false, true, true)) and not(watchApprovedList(true, true, false))
 
