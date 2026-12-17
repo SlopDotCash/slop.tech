@@ -873,7 +873,7 @@ function plannedRoutes(job: CoordinateJobInput) {
   const pending = remaining && remaining.paths.length > 1 && remaining.paths.at(-1) === initialMigration
     ? { paths: remaining.paths.slice(0, -1), files: stagedSource(draft?.files) } : undefined
   const fresh = !draft?.files.length && applicationEntry(job) === "server/index.mjs"
-  return sessionRoutes(fresh || !!pending, !!job.shared, job.apiChecks, pending)
+  return sessionRoutes(fresh || !!pending, !!job.shared, job.apiChecks, pending, job.requirements)
 }
 
 function serviceScreen(job: CoordinateJobInput) {
@@ -1554,6 +1554,11 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
 
 function applicationInstructions(input: CoordinateJobInput, lines: string[], files: SourceFiles, suggestions: boolean, routes: CoordinatorContext["routes"]) {
   const part = applicationPart(input)
+  if (routes?.membership) {
+    lines.push("Use routes for these operations only: " + JSON.stringify(routes.routes.filter(route => !route.supplied).map(route => route.name)),
+      "Join, resume and sign out are already implemented. Use the existing members(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) table. userId is the signed-in member's integer id. Never accept it in the request. Only custom tables need a schema later.")
+    return lines.join("\n\n")
+  }
   if (routes?.modules.length && canDescribeWorkflow(routes)) {
     lines.push("Use workflow to implement all of the approved groups together. If using routes instead, start with only these operations: " +
       JSON.stringify(routes.routes.map(route => route.name)))
@@ -1566,6 +1571,7 @@ function applicationInstructions(input: CoordinateJobInput, lines: string[], fil
   }
   if (input.draft?.remaining) {
     if (schemaStep(input) && files["server/migrations/0000_session.sql"]) {
+      if (files["server/migrations/0000_session.sql"].includes("CREATE TABLE members ")) lines.push("The members table already exists. Do not define it again. Only create the other tables.")
       lines.push("Use write for " + initialMigration + ". Inspect every SQL string in server/index.mjs and any imported route modules. Create each app table, its primary key, constraints and all columns. SQLite assigns IDs to INTEGER PRIMARY KEY. Session storage already exists. Leave it out of this migration.")
     } else if (schemaStep(input)) lines.push("The staged Worker writes to SQLite. Use write to create its tables in " + initialMigration +
       ". Match every column and constraint to the approved behavior and staged SQL. Leave the Worker in place.")

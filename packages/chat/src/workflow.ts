@@ -8,6 +8,7 @@ import { filePanel, fileRegistration } from "./file-panel.ts"
 import { responseChanges } from "./conversation-removal.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
+import { memberTable as members } from "./member-actions.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const label = Schema.NonEmptyString.check(Schema.isMaxLength(80), Schema.isPattern(/^\S(?:[^\r\n]*\S)?$/))
@@ -418,8 +419,6 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   return choices.length <= 6 ? choices : []
 }
 
-const members = `CREATE TABLE members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
-`
 const records = `CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
 CREATE INDEX records_by_collection ON records(collection, id DESC);
 `

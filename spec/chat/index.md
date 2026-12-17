@@ -1085,6 +1085,27 @@ plan must fit the same limits and pass the same checks for sharing,
 story coverage and refused changes as a one-reply plan. Never write
 files or ask for approval between sections.
 
+In a new shared app with read-only visitors where a person explicitly
+joins by unique display name and can sign out, use the existing member
+service alongside custom operations. Keep the ordinary path for returning
+login, custom account rules, named identity providers and credentials.
+The first story explains how long access lasts and what sign-out means.
+Link it to joining with a new name, refusing blank and taken names,
+resuming the session and revoking it, including signed-out refusals.
+Reading an account never tests signing out. Never store a session in
+the page or let a name reopen an old account.
+
+For each custom operation name the people allowed to perform it. Expand
+the signed-out check before approval for every member-only operation.
+For an owner's record, check a different signed-in person and a missing
+record too. Invalid input cannot stand in for either refusal. Keep the
+agent's other checks and preserve the links to every story. A public
+read stays public. Do not treat a session operation as an app change.
+Bind the standard handler group only for the unchanged member story and
+the complete matching check list. Reuse the same session store and member
+table for the agent's own handlers. Keep the agent responsible for its
+own data, interface and checks. Never overwrite an existing sign-in flow.
+
 A new brief that asks members to manage their own uploaded files can
 describe standard service actions alongside custom requests. Only offer
 the file vocabulary for a personal file request. A public post, task
@@ -1810,6 +1831,41 @@ pure def memberServiceCoversSession(combined: bool, join: bool, resume: bool, le
 pure def lawMembershipKeepsSignOut(combined: bool, join: bool, resume: bool, leave: bool): bool =
   ((combined and memberServiceCoversSession(combined, join, resume, leave)) implies (join and resume and leave)) and
   memberServiceCoversSession(true, true, true, true) and not(memberServiceCoversSession(true, true, true, false))
+
+pure def namedMembership(fresh: bool, uniqueName: bool, join: bool, leave: bool, readers: bool, custom: bool): bool =
+  fresh and uniqueName and join and leave and readers and not(custom)
+
+pure def lawMemberChoiceNeedsExplicitBrief(fresh: bool, uniqueName: bool, join: bool, leave: bool, readers: bool, custom: bool): bool =
+  (namedMembership(fresh, uniqueName, join, leave, readers, custom) implies
+    (fresh and uniqueName and join and leave and readers and not(custom))) and
+  namedMembership(true, true, true, true, true, false) and
+  not(namedMembership(true, true, true, true, true, true)) and
+  not(namedMembership(false, true, true, true, true, false))
+
+pure def accessRefusal(access: str, status: int): bool =
+  (status == 401 and (access == "member" or access == "owner")) or
+    ((status == 403 or status == 404) and access == "owner")
+
+pure def lawCheckEachMemberBoundary(status: int): bool =
+  not(accessRefusal("public", status)) and
+  (accessRefusal("member", status) iff (status == 401)) and
+  (accessRefusal("owner", status) iff (status == 401 or status == 403 or status == 404))
+
+pure def memberOperations(shared: bool, conflicts: int, reads: int, writes: int, publicWrites: int): bool =
+  shared and conflicts == 0 and reads > 0 and writes > 0 and publicWrites == 0
+
+pure def lawKeepMemberAppActions(shared: bool, conflicts: int, reads: int, writes: int, publicWrites: int): bool =
+  (memberOperations(shared, conflicts, reads, writes, publicWrites) implies
+    (shared and conflicts == 0 and reads > 0 and writes > 0 and publicWrites == 0)) and
+  memberOperations(true, 0, 1, 2, 0) and not(memberOperations(true, 0, 1, 1, 1))
+
+pure def composeMemberService(approved: bool, complete: bool, unchanged: bool, custom: int): bool =
+  approved and complete and unchanged and custom > 0
+
+pure def lawOnlyApprovedMemberService(approved: bool, complete: bool, unchanged: bool, custom: int): bool =
+  (composeMemberService(approved, complete, unchanged, custom) implies
+    (approved and complete and unchanged and custom > 0)) and
+  composeMemberService(true, true, true, 1) and not(composeMemberService(true, true, false, 1))
 
 pure def offerEntryVocabulary(fresh: bool, publicText: bool, member: bool, linked: bool, privateOnly: bool): bool =
   fresh and publicText and member and linked and not(privateOnly)

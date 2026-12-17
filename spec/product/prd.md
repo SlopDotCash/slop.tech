@@ -625,6 +625,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   isolated database and private file storage before a preview is ready.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
+  For simple membership by unique display name, show how long I keep
+  access, how I leave and what other people cannot change. When only
+  members can write, test a visitor separately from a different member
+  or someone submitting invalid data. Test sign-out by ending the session.
   When an operation can finish without a response, give the agent that
   operation to correct and recheck the group before saving it.
   Keep one reviewable plan for a large product, including its later
