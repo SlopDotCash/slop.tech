@@ -442,6 +442,8 @@ agent read source when it needs it. Do not bury a requested change above
 the entire previous implementation. If a story has room for a new
 requirement, the agent can add it to that story by its visible title.
 Keep the prior text and every earlier outcome, including their order.
+Let the agent omit outcomes when only the experience changes. Reading
+an existing public list again does not add a sign-in requirement.
 Add only distinct outcomes for that title. Do not change a route to
 make it fit. Reject ambiguous headings, unknown titles, duplicate edits,
 empty additions and overflow as a group. Use the full document for a
@@ -522,6 +524,15 @@ that the response is already gone and refreshes the list. Check that
 simultaneous requests produce only one success, and that the original
 entry, votes, status and remaining responses are unchanged.
 Keep the current preview while the replacement is being checked.
+
+A designer can add automatic updates to an existing discussion by
+changing its read story. If the approved routes and outcomes still
+match and the source exactly matches the generated application, offer
+the agent a single coordinated change to the screen, service and
+journey. Keep the database and every existing action. On a request
+for manual refresh, stop background reads and retain explicit refresh.
+Never infer a change from an unrelated paragraph or overwrite a
+customized screen. Recheck the existing outcomes on the new revision.
 
 For a shorter text limit on an existing shared form, let the agent
 select the affected input by its action, label and story. Only offer
@@ -1224,6 +1235,28 @@ agent’s own prose for custom outcomes and interface details. Never
 rewrite a prior plan or edits made by the designer this way. When
 custom actions require a different account model, keep their own
 checks and wording.
+
+For a public discussion that should update on its own, put that
+promise on the story that reads the list. Describe the visible result
+and how an unfinished reply is protected. Keep a request for manual
+refresh manual. An explicit request for a streaming protocol needs
+its own service and checks. The ordinary list cannot stand in for it.
+Decide from the approved read story when building. Do not infer it
+from a title, a different story or the original message after an edit.
+
+While that list is visible, check for new rows and changes every few
+seconds through the approved read, with the current session. Use one
+read at a time. Pause when hidden, during writes and when the account
+cannot be confirmed. Resume on return. An older read cannot replace
+a newer write. Never move a draft between people. Preserve the current
+person’s unsent text, focus and own choices while another person
+contributes. On a network failure keep the last view, explain that
+updates are paused and retry with a delay. Retain manual refresh.
+Check that a second browser already on the page sees the entry,
+replies and count changes before any reload, with its draft intact.
+To test a claim race on a live page, delay one actual claim until the
+other one wins. Confirm the losing request returns a conflict and names
+the winner. Never use a cancellable refresh as the delayed request.
 
 On the screen, show the session limit and the consequence of signing
 out where the visitor chooses a name. Provide an unambiguous sign-out
@@ -2080,6 +2113,22 @@ pure def lawOnlyApprovedMemberService(approved: bool, complete: bool, unchanged:
     (approved and complete and unchanged and custom > 0)) and
   composeMemberService(true, true, true, 1) and not(composeMemberService(true, true, false, 1))
 
+pure def followDiscussion(requested: bool, manual: bool, transport: bool): bool =
+  requested and not(manual or transport)
+
+pure def lawRespectDiscussionUpdates(requested: bool, manual: bool, transport: bool): bool =
+  (followDiscussion(requested, manual, transport) iff (requested and not(manual) and not(transport))) and
+  followDiscussion(true, false, false) and not(followDiscussion(true, true, false)) and
+  not(followDiscussion(true, false, true)) and not(followDiscussion(false, false, false))
+
+pure def watchApprovedList(approved: bool, linked: bool, automatic: bool): bool =
+  approved and linked and automatic
+
+pure def lawOnlyWatchApprovedList(approved: bool, linked: bool, automatic: bool): bool =
+  (watchApprovedList(approved, linked, automatic) iff (approved and linked and automatic)) and
+  watchApprovedList(true, true, true) and not(watchApprovedList(true, false, true)) and
+  not(watchApprovedList(false, true, true)) and not(watchApprovedList(true, true, false))
+
 pure def offerEntryVocabulary(fresh: bool, publicText: bool, member: bool, linked: bool, privateOnly: bool): bool =
   fresh and publicText and member and linked and not(privateOnly)
 
@@ -2274,6 +2323,16 @@ pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int
       original > 0 and original <= original + extra and original + extra <= 1024)) and
   mayExtendStories(1, 1, true, 32000, 128, 0) and mayExtendStories(1, 1, true, 128000, 1023, 1) and
   not(mayExtendStories(1, 1, true, 100, 1024, 1))
+
+pure def offerDiscussionRevision(intact: bool, readsEntries: bool, requested: bool, wasLive: bool, wantsLive: bool): bool =
+  intact and readsEntries and requested and wasLive != wantsLive
+
+pure def lawKeepTheReviewedDiscussion(intact: bool, readsEntries: bool, requested: bool, wasLive: bool, wantsLive: bool): bool =
+  (offerDiscussionRevision(intact, readsEntries, requested, wasLive, wantsLive) implies
+    (intact and readsEntries and requested and wasLive != wantsLive)) and
+  offerDiscussionRevision(true, true, true, false, true) and offerDiscussionRevision(true, true, true, true, false) and
+  not(offerDiscussionRevision(false, true, true, false, true)) and not(offerDiscussionRevision(true, false, true, false, true)) and
+  not(offerDiscussionRevision(true, true, false, true, false)) and not(offerDiscussionRevision(true, true, true, true, true))
 
 pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
   approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500
