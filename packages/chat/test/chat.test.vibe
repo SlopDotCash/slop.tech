@@ -8,7 +8,7 @@ import { verifyAssignments, verifyEntries, verifyMemberChanges, verifyRecordMode
 import { storageFiles } from "../src/personal-files.ts"
 import { actionBatch, actionRevision, removalMigrationIssue } from "../src/action-revision.ts"
 import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
-import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
+import { canDescribeWorkflow, workflowFiles, workflowRevisions } from "../src/workflow.ts"
 import { repairOptions, sourcePath, workerPath } from "../src/scaffold.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -3183,6 +3183,41 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     try check(ideaTables.includes("CREATE TABLE marks") && !ideaTables.includes("replies") && !ideaBackend.includes("DELETE FROM marks") &&
       !ideaBackend.includes("INSERT INTO replies") && ideaTest.includes("visitor.setViewportSize("),
       "exercise the small screen and omit unused storage and operations")
+    const ideaPage = (try ideaFile("src/App.tsx")).text
+    const ideaCode = { [worker]: ideaBackend, "src/App.tsx": ideaPage, "server/check.mjs": ideaTest }
+    const refreshRequest = "Show new ideas and vote counts automatically without reloading. Keep my draft."
+    const readChecks = readyToVote.buildState.apiChecks ?? []
+    try same(workflowRevisions(ideaCode, readChecks, "Support an idea", refreshRequest), [])
+    try same(workflowRevisions(ideaCode, readChecks, "Read ideas", "Use WebSockets for live updates."), [])
+    try same(workflowRevisions({ ...ideaCode, "src/App.tsx": ideaPage + "\n" }, readChecks, "Read ideas", refreshRequest), [])
+    let previousVote = readyToVote
+    for (const add of [refreshRequest, "Switch to manual refresh only. Stop automatic updates."]) {
+      const follow = add === refreshRequest
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "amend", input: { stories: [{ title: "Read ideas", add, apiChecks: [] }] } },
+        { kind: "tool_use", name: "build", input: { summary: "Apply the approved update to reading ideas.", edits: [1] } },
+      )
+      try done(try garden.transport.tool("chat_steer", { ...polls, mode: "Plan", note: add }, ids.make("IdemKey")), "change how to follow an open list")
+      try garden.cells.deliverAll()
+      const update = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", polls, ids.make("IdemKey")), "review how readers see changes")
+      const wording = update.buildState.requirements
+      try same([update.buildState.phase, wording?.includes(add), update.buildState.apiChecks], ["waiting", true, ideaChecks])
+      try same((try ideaFile("src/App.tsx")).text.includes("Updates paused."), !follow)
+      try done(try garden.transport.tool("chat_answer", { ...polls, answer: "Build it", approvePlan: true,
+        expectedPlan: wording, expectedChecks: ideaChecks }, ids.make("IdemKey")), "approve the list update")
+      try garden.cells.deliverAll()
+      const currentVote = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", polls, ids.make("IdemKey")), "check the existing discussion")
+      try same([currentVote.buildState.error, currentVote.buildState.phase, currentVote.buildState.apiChecks], [undefined, "checking", ideaChecks])
+      try same((try tip(garden.repo, "thread/" + polls.thread))?.parents, [previousVote.buildState.sha])
+      try same((try ideaFile("server/migrations/0001_schema.sql")).text, ideaTables)
+      const screen = (try ideaFile("src/App.tsx")).text
+      const updatedService = (try ideaFile(worker)).text
+      const journey = (try ideaFile("server/check.mjs")).text
+      try same([screen.includes("Updates paused."), updatedService.includes('"live": true'), journey.includes("await waiting.inputValue()")],
+        [follow, follow, follow])
+      if (!follow) try same([screen, updatedService, journey], [ideaPage, ideaBackend, ideaTest])
+      previousVote = currentVote
+    }
     const restricted = { ...review, thread: ids.make("ThreadId") }
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { ...ideaPlan, sections: [{ heading: "Ideas", stories: [

@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
-import { entryBindings, files as standardActions } from "./planned-services.ts"
+import { offerDiscussionRevision, offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
+import { discussionPreference, entryBindings, files as standardActions } from "./planned-services.ts"
 import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
@@ -402,10 +402,10 @@ export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, wo
 }
 
 /** @throws {never} */
-export function workflowLimits(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
+export function workflowRevisions(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
   story: string, request: string) {
   const sizes = new Set(Array.from(request.matchAll(/\b([1-9]\d{0,3})[\s-]+(?:characters?|chars?)\b/gi), match => Number(match[1])))
-  if (!sizes.size) return []
+  if (!sizes.size && discussionPreference(request) === undefined) return []
   const source = ["server/index.mjs", "src/App.tsx", "server/check.mjs"]
   const config = files[source[0]]?.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
   const counts = files[source[2]]?.match(/const repeats = new Map\(Object.entries\((\{.*\})\)\)/)?.[1]
@@ -419,6 +419,21 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
     files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled, plan.live) &&
     files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled, plan.live)
   if (!same) return []
+  const desired = discussionPreference(request)
+  const read = checks.some(item => item.story === story && item.method === "GET" && item.path === "/api/entries" && item.status === 200)
+  if (entries && !sizes.size && offerDiscussionRevision(same, read, desired !== undefined, !!plan.live, !!desired)) {
+    const next = JSON.stringify({ ...plan, live: desired || undefined }, null, 2)
+    const updated = [
+      service(next, !!plan.file, entries, modeled),
+      workflowScreen(next, !!plan.file, true, !!entries.claim, modeled, desired),
+      workflowJourney(next, !!plan.file, repeats, true, modeled, desired),
+    ]
+    const description = (desired
+      ? "Show new posts and changes in other visible browsers automatically. Keep drafts and confirm updates before reload."
+      : "Refresh on demand only. Keep the Refresh button and test that a fresh read shows the changes.") +
+      " Keep the existing service, permissions, data, input limits and checks."
+    return [{ description, edits: source.map((path, i) => ({ path, before: files[path], after: updated[i] })) }]
+  }
   const choices: { description: string; edits: { path: string; before: string; after: string }[] }[] = []
   const offer = (action: typeof observedRoute.Type, name: string, prior: number, update: (size: number) => unknown) => {
     const outcomes = checks.filter(item => item.story === story && item.method === action.method && item.path === action.path)

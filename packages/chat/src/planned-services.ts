@@ -132,10 +132,12 @@ function personalRequest(fresh: boolean, brief: string) {
 const streamProtocol = /\b(?:web[ -]?sockets?|server[ -]sent events?|sse|eventsource|socket\.io|push notifications?)\b/i
 
 /** @throws {never} */
-export function followsDiscussion(text: string) {
-  const requested = /\b(?:live (?:updates?|feed|board|discussion|posts?|comments?|replies|bulletin)|real[ -]?time|auto[ -]?(?:refresh|updates?)|(?:refresh|updates?|appears?|changes?) automatically|without (?:having to |a |manually )?(?:reload|refresh)(?:ing)?|(?:reload|refresh) (?:every|each) \w+ seconds?)\b/i.test(text)
+export function discussionPreference(text: string) {
+  const streaming = streamProtocol.test(text)
+  const requested = /\b(?:live (?:updates?|feed|board|discussion|posts?|comments?|replies|bulletin)|real[ -]?time|auto(?:matic)?[ -]?(?:refresh|updates?)|(?:refresh|updates?|appears?|changes?|arrive|appear) automatically|automatically (?:refresh|reload|update)|without (?:having to |a |manually )?(?:reload|refresh)(?:ing)?|(?:reload|refresh) (?:every|each) \w+ seconds?|as (?:they|changes) happen)\b/i.test(text)
   const manual = /\b(?:(?:no|never|do not|don.t|disable|avoid|stop|without)\s+(?:use |show |want |enable )?(?:automatic(?:ally)?|auto[ -]?(?:refresh|updates?)|live updates?|real[ -]?time|polling)|manual(?:ly)? (?:refresh|reload|updates?) only|only (?:after|on|when) (?:a |i |we |they )?(?:manual )?(?:refresh|reload)|only (?:refresh|reload) manually)\b/i.test(text)
-  return followDiscussion(requested, manual, streamProtocol.test(text))
+  if (followDiscussion(requested, manual, streaming)) return true
+  if (manual && !streaming) return false
 }
 
 /** @throws {never} */
@@ -168,7 +170,7 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
     const author = finish && /\b(?:author|owner|creator|poster|requester|who (?:created|posted))\b/i.test(finish)
     const assigned = finish && /\b(?:assignee|claimant|winner|who (?:took|claimed|volunteered))\b/i.test(finish)
     const personal = !file?.scoped ? undefined : file.remove ? "delete" : "keep"
-    return { live: followsDiscussion(brief), claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
+    return { live: discussionPreference(brief) === true, claim, personal, required: required.filter(key => !excluded.includes(key)), excluded, completion: !finish ? "none" : author && !assigned ? "author" : assigned && !author ? "assignee" : "either" }
   }
   if (file) return "files"
   const guests = /\b(?:visitors?|guests?) (?:can |may )?(?:only (?:read|view|browse)|(?:are )?read[- ]only)\b/i.test(active)

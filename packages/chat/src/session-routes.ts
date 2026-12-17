@@ -4,7 +4,7 @@ import { parse, type Statement } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { followsDiscussion } from "./planned-services.ts"
+import { discussionPreference } from "./planned-services.ts"
 import { memberContracts, memberRoutes, memberTable, newRemoval, storyDetails } from "./member-actions.ts"
 import { watchApprovedList, groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
@@ -78,7 +78,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const lists = checks.filter(row => row.method === "GET" && row.path === "/api/entries" && row.status === 200)
   const stories = lists.length ? storyDetails(requirements) : undefined
   const wording = lists.map(row => stories?.get(row.story)).filter((text): text is string => !!text)
-  const live = watchApprovedList(wording.length > 0, wording.length === lists.length, followsDiscussion(wording.join("\n")))
+  const live = watchApprovedList(wording.length > 0, wording.length === lists.length, discussionPreference(wording.join("\n")) === true)
   const contracts = memberContracts(requirements, checks)
   const membership = !!contracts
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => {
