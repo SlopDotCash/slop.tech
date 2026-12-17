@@ -202,7 +202,8 @@ function handlerSource(route: SessionRoute, input: unknown, ownerTable?: string)
     code = repaired
   }
   if (parsed.response !== "reply") return { issue: route.name + " — Return a response on every path. Check missing branches and bare returns." }
-  const issue = serviceIssue(parsed.program, route.conflict, route.removal, route.whole, ownerTable)
+  const params = route.step ? route.name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1)) : undefined
+  const issue = serviceIssue(parsed.program, route.conflict, route.removal, route.whole, ownerTable, params)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"

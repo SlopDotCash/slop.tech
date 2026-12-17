@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { ownerInsert, losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { changeWrite, ownerInsert, losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -242,8 +242,9 @@ export function draftWorker(path: string, source: string) {
 const literalSql = (value?: AnyNode | null) => value?.type === "Literal" && typeof value.value === "string" ? value.value
   : value?.type === "TemplateLiteral" && !value.expressions.length ? value.quasis[0].value.cooked : undefined
 
-function scopedWrite(nodes: AnyNode[], params: readonly string[]) {
-  const diagnostic = "Use one conditional DELETE. Bind every params field and userId in its WHERE clause with ?. Store const result = await run(sql, ...values), then if (!result.changes) return empty(404). Distinguish a forbidden request with 403 before the write."
+function scopedWrite(nodes: AnyNode[], params: readonly string[], transition = false) {
+  const diagnostic = transition ? "Use one UPDATE. In its WHERE clause match the previous status or state, the path ID from params and the member with userId. Check result.changes or the row from RETURNING before reporting success. Report 409 if that state changed."
+    : "Use one conditional DELETE. Bind every params field and userId in its WHERE clause with ?. Store const result = await run(sql, ...values), then if (!result.changes) return empty(404). Distinguish a forbidden request with 403 before the write."
   const writes = nodes.filter((node): node is CallExpression => node.type === "CallExpression" &&
     node.callee.type === "Identifier" && ["one", "all", "run"].includes(node.callee.name) &&
     /^\s*(?:DELETE|UPDATE)\b/i.test(literalSql(node.arguments[0]) ?? ""))
@@ -281,7 +282,12 @@ function scopedWrite(nodes: AnyNode[], params: readonly string[]) {
           !item.computed && item.property.type === "Identifier" && item.property.name === "changes"
     })
   })
-  return scopedDeletion(true, caller, params.length, params.filter(key => keys.has(key)).length, checked) ? undefined : diagnostic
+  const bound = params.filter(key => keys.has(key)).length
+  if (transition) {
+    const guarded = /^\s*UPDATE\b/i.test(sql) && /\b(?:state|status)\s*=\s*(?:\?|['"])/i.test(where)
+    return changeWrite(true, guarded, caller && bound > 0 && bound === params.length, checked) ? undefined : diagnostic
+  }
+  return scopedDeletion(true, caller, params.length, bound, checked) ? undefined : diagnostic
 }
 
 function bindsOwner(write: CallExpression, sql: string, table: string) {
@@ -300,10 +306,11 @@ function bindsOwner(write: CallExpression, sql: string, table: string) {
 }
 
 /** @throws {never} */
-export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[], whole = false, ownerTable?: string) {
+export function serviceIssue(program: Program, conflict: boolean, removal?: readonly string[], whole = false, ownerTable?: string, stepParams?: readonly string[]) {
   const nodes = syntaxNodes(program)
-  if (removal) {
-    const issue = scopedWrite(nodes, removal)
+  const required = stepParams ?? removal
+  if (required) {
+    const issue = scopedWrite(nodes, required, !!stepParams)
     if (issue) return issue
   }
   const results = new Set<string>()

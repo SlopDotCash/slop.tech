@@ -124,7 +124,7 @@ export function memberContracts(text: string | undefined, checks: Outcomes) {
     const terms = [...stories, ...group.map(item => item.story)].join("\n")
     const limits = whole ? [...terms.matchAll(/(?:^|[^\d.])(-?\d+)\s*(?:[-–…]|to|through|and)\s*(-?\d+)\b/gi)]
       .map(match => [Number(match[1]), Number(match[2])] as const) : []
-    const metric = /\b(?:counts?|number of)\b/i.test(terms) ? "count"
+    const metric = /\b(?:counts?|number of)\b/i.test(terms.replaceAll(creditText, "")) ? "count"
       : /\b(?:sum|totals?|leaderboard|rankings?|standings)\b/i.test(terms) ? "sum" : undefined
     const words = terms.toLowerCase()
     const labels = Array.from(words.matchAll(/\b([a-z]+)(?:['’]s)?\s+name\b/g), match => match[1])

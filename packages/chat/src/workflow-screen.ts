@@ -106,15 +106,52 @@ const removeButton = `              {member === row.owner && collection.removal 
                 </button>}
 `
 
+const stepControl = `function NextStep({ step, index, disabled, submit }: {
+  step: Change, index: number, disabled: boolean, submit: (body?: Form) => void
+}) {
+  const [note, setNote] = useState("")
+  if (!step.note) return <button data-step={index} className={button + " min-h-11 max-w-full"} disabled={disabled} onClick={() => submit()}>{step.button}</button>
+  return <form className="grid w-full min-w-0 gap-3 sm:flex sm:items-end" onSubmit={event => {
+    event.preventDefault()
+    if (!disabled && note.trim()) submit({ note: note.trim() })
+  }}>
+    <label className="grid min-w-0 flex-1 gap-1 text-sm font-medium">{step.note}
+      <input className={input} data-note={index} value={note} required maxLength={500}
+        onChange={event => setNote(event.currentTarget.value)} disabled={disabled} />
+    </label>
+    <button data-step={index} className={button + " min-h-11"} disabled={disabled || !note.trim()}>{step.button}</button>
+  </form>
+}
+
+`
+
+const priorNotes = `                {collection.transitions.map((step, index) => step.note && row.notes[index] &&
+                  <p key={index} className="rounded-lg border-l-2 border-stone-300 bg-white px-3 py-2 text-sm leading-6">
+                    <span className="block font-medium text-stone-600">{step.note}</span>
+                    <span data-saved-note={index}>{row.notes[index]}</span>
+                  </p>)}
+`
+
+const nextStep = `                <NextStep key={tag + step.path + step.method} step={step} index={j} disabled={busy || stale}
+                  submit={body => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
+                    target: { collection: i, id: row.id, claim: step.actor === "claim" } }, body)} />)}`
+
+const submitted = `    if (!row.notes || typeof row.notes !== "object" || Array.isArray(row.notes) ||
+        !Object.entries(row.notes).every(([j, note]) => collection.transitions[Number(j)]?.note && typeof note === "string")) {
+      throw Error("Invalid note")
+    }
+`
+
 /** @throws {never} */
-export function workflowScreen(config: string, personal = false, linked = false, showStatus = false, modeled = false) {
+export function workflowScreen(config: string, personal = false, linked = false, showStatus = false, modeled: boolean | "steps" = false) {
+  const steps = modeled === "steps"
   return `import { useEffect, useState } from "react"
 ${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
 type Target = { collection: number, id: number, claim: boolean }
 type Route = { method: string, path: string }
 type Form = Record<string, string>
-${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
-type Change = Route & { from: string, actor: string, button: string }
+${linked ? entryTypes : ""}type Entry = { id: number, owner: string, status: string, assignee: string | null, values: Form${steps ? ", notes: Form" : ""}${linked ? ", replies: Reply[], count: number, marked: boolean" : ""} }
+type Change = Route & { from: string, actor: string, button: string${steps ? ", note?: string" : ""} }
 type Collection = { title: string, initial: string, fields: { key: string, label: string, maximum?: number${modeled ? ", range?: number[]" : ""} }[],${modeled ? " removal?: Route," : ""} submit: string, empty: string, list: Route, create: Route, transitions: Change[] }
 const raw = ${config}
 const plan: Omit<typeof raw, "collections" | "leave"${personal ? ' | "file"' : ""}${linked ? ' | "links"' : ""}${modeled ? ' | "reports"' : ""}> & { collections: Collection[], leave: Route | null${personal ? ", file: FileActions" : ""}${linked ? ", links: Actions" : ""}${modeled ? ", reports: { title: string, label: string, source: string, read: Route }[]" : ""} } = raw
@@ -140,14 +177,11 @@ ${modeled ? totals : ""}async function list(collection: Collection, tag: string)
         typeof row.owner !== "string" || (row.assignee !== null && typeof row.assignee !== "string")) throw Error("Invalid item")
     const values: Form = {}
     for (const { key${modeled ? ", range" : ""} } of collection.fields) {
-${modeled ? `      if (range) {
-        values[key] = numericField(row[key], range)
-        continue
-      }
+${modeled ? `      if (range) { values[key] = numericField(row[key], range); continue }
 ` : ""}      if (typeof row[key] !== "string") throw Error("Missing field")
       values[key] = row[key]
     }
-${linked ? entryRows : ""}    return { id: row.id, status: row.status, owner: row.owner, assignee: row.assignee, values${linked ? ", replies, count, marked" : ""} }
+${steps ? submitted : ""}${linked ? entryRows : ""}    return { id: row.id, status: row.status, owner: row.owner, assignee: row.assignee, values${steps ? ", notes: row.notes" : ""}${linked ? ", replies, count, marked" : ""} }
   })
 }
 
@@ -172,7 +206,7 @@ const button = "rounded-lg bg-stone-950 px-4 py-2.5 text-sm font-semibold text-w
 const input = "block w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-base font-normal focus:outline-2 focus:outline-orange-600"
 const link = "text-sm font-medium text-stone-600 underline-offset-4 hover:underline disabled:opacity-40"
 
-${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useState<string | null>(null)
+${steps ? stepControl : ""}${linked ? entryControl : ""}${sessionView}  const [member, setMember] = useState<string | null>(null)
   const [name, setName] = useState("")
   const [drafts, setDrafts] = useState<Record<number, Form>>({})
   const [expires, setExpires] = useState(0)
@@ -322,7 +356,7 @@ ${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access
         const rows = items[i] ?? []
         return <section data-list={i} key={collection.list.path} className="mt-10">
           {collection.title !== plan.title && <h2 className="mb-4 text-xl font-semibold tracking-tight">{collection.title}</h2>}
-          {member && <form className={collection.fields.length === 1 ? "mb-5 flex flex-wrap items-end gap-3" : "mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white p-5"} onSubmit={event => {
+          {member && <form className={collection.fields.length === 1 ? "mb-5 flex flex-wrap items-end gap-3" : "mb-6 grid gap-3 rounded-2xl border border-stone-200 bg-white ${steps ? "items-start p-4 min-[420px]:grid-cols-2 sm:p-5" : "p-5"}"} onSubmit={event => {
             event.preventDefault()
             if (ready) void save(collection.create, Object.fromEntries(collection.fields.map(({ key }) => [key, draft[key].trim()])), i)
           }}>
@@ -338,29 +372,29 @@ ${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access
 ${modeled ? `              {range && <span id={"hint-" + i + "-" + j} className="text-xs font-normal text-stone-600">Whole numbers from {range[0]} to {range[1]}</span>}
 ` : ""}              <Counter remaining={left(draft[key] ?? "", maximum)} />
             </label>)}
-            <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
+            <button id={"save-" + i} className={button + " min-h-[46px] max-w-full justify-self-end${steps ? " col-span-full" : ""}"} disabled={!ready || ${personal ? "working" : "busy"} || stale}>{collection.submit}</button>
           </form>}
 ${modeled ? rankings : ""}          {!busy && !stale && !rows.length && <p className="py-6 text-stone-500">{collection.empty}</p>}
           <ul className="divide-y divide-stone-300 border-t border-stone-300">
-            {rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-4 py-5">
-              <div className="grid min-w-0 flex-1 basis-56 gap-2">
+            {rows.map(row => <li key={row.id} className="flex ${steps ? "flex-col items-start" : "flex-wrap items-center justify-between"} gap-4 py-5">
+              <div className="grid min-w-0 ${steps ? "w-full" : "flex-1 basis-56"} gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
-${modeled || linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
+${modeled === true || linked && !showStatus ? "" : '                  <span data-status="" className={"rounded-md px-2 py-1 text-xs font-medium " + (row.status === collection.initial ? "bg-emerald-100 text-emerald-950" : collection.transitions.some(step => step.from === row.status) ? "bg-orange-100 text-orange-950" : "bg-stone-200 text-stone-700")}>{row.status}</span>\n'}                  <span>By <span data-owner="">{row.owner}</span></span>
                   {row.assignee && <span>Assigned to <span data-assignee="">{row.assignee}</span></span>}
                 </div>
                 {collection.fields.map(({key, label}, j) => j === 0
                   ? <h3 key={key} className="text-lg font-semibold leading-snug">{row.values[key]}</h3>
                   : <p key={key} className="text-sm"><span className="text-stone-500">{label}</span> {row.values[key]}</p>)}
-                {conflict?.collection === i && conflict.id === row.id && <p role="alert" className="text-sm font-medium text-orange-900">
+${steps ? priorNotes : ""}                {conflict?.collection === i && conflict.id === row.id && <p role="alert" className="text-sm font-medium text-orange-900">
                   {conflict.claim && row.assignee && row.assignee !== member
                     ? row.assignee + " already took this."
                     : "This changed. You’re seeing the latest version."}
                 </p>}
               </div>
               {collection.transitions.map((step, j) => allowed(step, row, member) &&
-                <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
+${steps ? nextStep : `                <button data-step={j} className={button} key={step.path + step.method} disabled={${personal ? "working" : "busy"} || stale}
                   onClick={() => void save({ method: step.method, path: step.path.replace(/:[A-Za-z]\\w*/, String(row.id)),
-                    target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}
+                    target: { collection: i, id: row.id, claim: step.actor === "claim" } })}>{step.button}</button>)}`}
 ${modeled ? removeButton : ""}${linked ? `              <Responses key={tag} member={member} row={row} locked={${personal ? "working" : "busy"} || stale} save={save} />\n` : ""}            </li>)}
           </ul>
         </section>
