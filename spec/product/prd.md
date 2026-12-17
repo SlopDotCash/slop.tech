@@ -717,6 +717,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Apply a later request for automatic or manual refresh to the approved
   read story and the existing app. Keep its people, data and actions.
   Preserve public access when only the reading experience changes.
+  On shared tasks keep public replies with the right item and separate
+  from the assignee’s submission. The discussion, assignment status and
+  credit for accepted work should update together when requested.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash

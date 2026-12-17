@@ -1728,6 +1728,22 @@ browser has already completed the same step. If the agent supplies
 custom code for a state change, return an unconditional update for
 correction. A read before that write cannot prevent a race.
 
+When members can reply to work on a public list, include the missing
+parent refusal as well as signed-out and empty input refusals. Associate
+the reply with its exact parent and the signed-in author. Show replies
+in order under that item. A reply cannot change the assignee, a review
+note, the stage or a score. Use the combined implementation only for a
+single unambiguous collection with the approved reply operation, its
+whole outcome set and no removal. Other combinations need custom code.
+Keep the public read, submission and review checks in the same journey.
+
+If the brief asks for automatic updates to one such list, describe them
+in its read story before approval. Use the approved story to refresh
+the records and their summaries together. Keep the reader’s draft.
+Test that the second reader sees the new record, reply, state and final
+score without reloading. Never turn a request to read a separate ranking
+or a private screen into automatic updates to the list.
+
 When a summary credits finished assignments, sum or count the matching
 list for its assignees in the final approved state only. Do not credit
 the author. A retry cannot add to the score twice. Check all earlier
@@ -2740,6 +2756,34 @@ pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool
   measureRecords(false, true, true, true) and not(measureRecords(false, true, false, true)) and
   measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
   not(measureRecords(false, true, true, false))
+
+pure def memberResponse(nested: bool, signedIn: bool, creates: bool, discussed: bool): bool =
+  nested and signedIn and creates and discussed
+
+pure def lawReplyNeedsAParent(nested: bool, signedIn: bool, creates: bool, discussed: bool): bool =
+  (memberResponse(nested, signedIn, creates, discussed) iff
+    (nested and signedIn and creates and discussed)) and
+  memberResponse(true, true, true, true) and not(memberResponse(true, false, true, true)) and
+  not(memberResponse(false, true, true, true))
+
+pure def connectListDiscussion(lists: int, matches: int, removals: int, exact: bool): bool =
+  lists == 1 and matches == 1 and removals == 0 and exact
+
+pure def lawKeepRepliesOnTheirList(lists: int, matches: int, removals: int, exact: bool): bool =
+  (connectListDiscussion(lists, matches, removals, exact) implies
+    (lists == 1 and matches == 1 and removals == 0 and exact)) and
+  connectListDiscussion(1, 1, 0, true) and not(connectListDiscussion(2, 1, 0, true)) and
+  not(connectListDiscussion(1, 2, 0, true)) and not(connectListDiscussion(1, 1, 1, true)) and
+  not(connectListDiscussion(1, 1, 0, false))
+
+pure def offerListUpdates(requested: bool, lists: int, readable: bool, unrelated: bool): bool =
+  requested and lists == 1 and readable and not(unrelated)
+
+pure def lawNoImplicitListRefresh(requested: bool, lists: int, readable: bool, unrelated: bool): bool =
+  (offerListUpdates(requested, lists, readable, unrelated) iff
+    (requested and lists == 1 and readable and not(unrelated))) and
+  offerListUpdates(true, 1, true, false) and not(offerListUpdates(true, 1, false, false)) and
+  not(offerListUpdates(true, 2, true, false)) and not(offerListUpdates(true, 1, true, true))
 
 pure def recordSequence(count: int, firstClaim: bool, claims: int, finalAuthor: bool, credited: bool): bool =
   if (count == 0) not(credited) else
