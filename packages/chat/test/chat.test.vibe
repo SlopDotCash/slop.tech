@@ -1904,7 +1904,7 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     const fullPlan = partialPlan + "\n\n## Planting\n\n### Add a plant\n\nI can add a plant. Reject blank names."
     const request = "Make the regional garden registry. Let anyone add a plant with a nonblank name."
     try scriptReplies(garden.endpoints.llm,
-      { ...localPlan("Only part of the registry"), stopReason: "max_tokens" }, outline, list,
+      { kind: "blocks", content: [{ type: "tool_use", name: "plan", input: localPlan("Only part of the registry").input }], stopReason: "max_tokens" }, outline, list,
       { ...add, input: { ...add.input, stories: [{ ...add.input.stories[0], title: "Story: [LIST PLANTS](#list)" }] } },
       add, { kind: "tool_use", name: "coverage", input: { refusals: [{ action: 1, status: 400 }] } },
     )
