@@ -402,7 +402,7 @@ const snapshot = () => {
   const backend = focus === "backend" || focus === "database" || focus?.assertion || focus?.control;
   const rank = name => name === target ? -2 :
     (focus?.order || focus?.control || focus === "reload" || focus === "console") && ${screenPath}.test(name) ? -2 :
-    (focus === "sharing" || focus === "selector" || focus?.assertion || focus?.control || focus?.script) && ${journeyPath}.test(name) ? -1 :
+    (focus === "sharing" || focus === "selector" || focus === "forward" || focus?.assertion || focus?.control || focus?.script) && ${journeyPath}.test(name) ? -1 :
     focus === "list" && (${screenPath}.test(name) || ${workerPath}.test(name)) ? -1 :
     backend && (${workerPath}.test(name) || ${journeyPath}.test(name) || name === lastMigration) ? -1 :
     backend && ${serverModule}.test(name) ? 0 :
