@@ -975,10 +975,44 @@ export effect function githubSetup(raw: unknown, evidence: Evidence, callback?: 
   return result.success
 }
 
+const DisconnectRequest = Schema.Struct({
+  epoch: Schema.NullOr(Connection.fields.epoch),
+  status: Schema.NullOr(Connection.fields.status),
+  requests: Schema.NullOr(Schema.fromJsonString(Schema.Array(Schema.NonEmptyString))),
+  current: Schema.Int,
+})
+
+effect function disconnectRequest(db: D1DatabaseLike, cell: Project, key: string, connection?: typeof Connection.Type) {
+  const open = `SELECT json_group_array(id) FROM (
+    SELECT id FROM github_oauth WHERE org = ? AND project = ? AND status IN ('pending', 'claimed') AND expires > ? ORDER BY id)`
+  const scope = [cell.org, cell.project, Date.now()]
+  const rows = try Effect.tryPromise({ try: () => db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS github_disconnects (id TEXT PRIMARY KEY, epoch TEXT, status TEXT, requests TEXT)"),
+    db.prepare(`INSERT INTO github_disconnects (id, epoch, status, requests) VALUES (?, ?, ?, (${open})) ON CONFLICT(id) DO NOTHING RETURNING id`)
+      .bind(key, connection?.epoch ?? null, connection?.status ?? null, ...scope),
+    db.prepare(`SELECT epoch, status, requests, requests IS (${open}) AS current FROM github_disconnects WHERE id = ?`)
+      .bind(...scope, key),
+  ]), catch: () => unavailable })
+  const row = Schema.decodeUnknownOption(DisconnectRequest)(rows.at(-1)?.results[0])
+  if (Option.isNone(row)) throw unavailable
+  return { ...row.value, replay: !rows[1]?.results.length }
+}
+
 export effect function disconnectGitHub(cell: Project, viewer: Acting, idem: IdemKey) {
+  const person = builderPerson(viewer)
+  if (!person || !permits(viewer, "Build")) throw mirrorDenied
   const cells = try Cells
+  const db = try githubConnectionStore()
+  const key = try Effect.tryPromise({ try: () => digest("sha256", JSON.stringify([cell.org, cell.project, person, idem])), catch: () => unavailable })
   const connection = try projectGitHubBinding(cell)
-  if (connection?.status === "active") {
+  const saved = try disconnectRequest(db, cell, key, connection)
+  const done = { kind: "done" as const, value: {}, seq: 0 }
+  if (saved.requests === null) return done
+  const pending = saved.status === "selected" || (saved.status !== "active" && saved.requests.length > 0)
+  const command = { kind: "tool" as const, tool: "projects_stopMirror", acting: viewer, idem, input: { org: cell.org, project: cell.project, pending } }
+  const previous = saved.replay ? try cells.command(cell, { ...command, refuseNew: { kind: "Rejected", event: "stopMirror" } }) : undefined
+  if (previous && previous.kind !== "done" && (!saved.current || saved.epoch !== (connection?.epoch ?? null) || saved.status !== (connection?.status ?? null))) return previous
+  if (previous?.kind !== "done" && connection?.status === "active") {
     const config = try sourceInputs()
     const active = try resolveGitHubConnection(config, cells, cell, connection.epoch)
     if (active) {
@@ -990,18 +1024,17 @@ export effect function disconnectGitHub(cell: Project, viewer: Acting, idem: Ide
       if (result.kind !== "reconcile") throw mirrorAccess
     }
   }
-  const db = try githubConnectionStore()
-  const pending = connection?.status === "selected" || (connection?.status !== "active" && Boolean(try Effect.tryPromise({
-    try: () => db.prepare("SELECT 1 FROM github_oauth WHERE org = ? AND project = ? AND status IN ('pending', 'claimed') AND expires > ? LIMIT 1").bind(cell.org, cell.project, Date.now()).first(),
-    catch: () => unavailable,
-  })))
-  const reply = try cells.command(cell, { kind: "tool", tool: "projects_stopMirror", acting: viewer, idem, input: { org: cell.org, project: cell.project, pending } })
+  const reply = previous?.kind === "done" ? previous : try cells.command(cell, command)
   if (reply.kind === "done") {
+    const requests = JSON.stringify(saved.requests)
     try Effect.tryPromise({ try: () => db.batch([
-      db.prepare("UPDATE github_connections SET status = 'disconnected', epoch = ? WHERE org = ? AND project = ? AND (epoch = ? OR (status = 'selected' AND epoch IN (SELECT id FROM github_oauth WHERE status = 'claimed')))").bind(ids.make("IdemKey"), cell.org, cell.project, connection?.epoch ?? null),
-      db.prepare("UPDATE github_oauth SET status = 'failed' WHERE org = ? AND project = ? AND status IN ('pending', 'claimed')").bind(cell.org, cell.project),
+      db.prepare(`UPDATE github_connections SET status = 'disconnected', epoch = ? WHERE org = ? AND project = ? AND status != 'disconnected'
+        AND (epoch = ? OR (status = 'selected' AND epoch IN (SELECT value FROM json_each(?))))`).bind(ids.make("IdemKey"), cell.org, cell.project, saved.epoch, requests),
+      db.prepare(`UPDATE github_oauth SET status = 'failed' WHERE org = ? AND project = ? AND status IN ('pending', 'claimed')
+        AND id IN (SELECT value FROM json_each(?))`).bind(cell.org, cell.project, requests),
+      db.prepare("UPDATE github_disconnects SET epoch = NULL, status = NULL, requests = NULL WHERE id = ?").bind(key),
     ]), catch: () => unavailable })
-    return { kind: "done" as const, value: {}, seq: 0 }
+    return done
   }
   return reply
 }

@@ -1,0 +1,68 @@
+diff --git a/src/parse-process.js b/src/parse-process.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9a2893a39314e6d3d69cf46bd8ff157afaebf0a
+--- /dev/null
++++ b/src/parse-process.js
+@@ -0,0 +1,24 @@
++import { spawnSync } from "node:child_process"
++import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs"
++import { tmpdir } from "node:os"
++import { join } from "node:path"
++
++export function parseProcess(executable, args, input) {
++  const options = { encoding: "utf8", maxBuffer: 1 << 30 }
++  if (process.platform !== "darwin" || Buffer.byteLength(input) < 64 * 1024) {
++    return spawnSync(executable, args, { ...options, input })
++  }
++  const dir = mkdtempSync(join(tmpdir(), "vibelang-estree-"))
++  try {
++    const path = join(dir, "source")
++    writeFileSync(path, input, { mode: 0o600 })
++    const fd = openSync(path, "r")
++    try {
++      return spawnSync(executable, args, { ...options, stdio: [fd, "pipe", "pipe"] })
++    } finally {
++      closeSync(fd)
++    }
++  } finally {
++    rmSync(dir, { recursive: true, force: true })
++  }
++}
+diff --git a/src/relative-output.js b/src/relative-output.js
+index 1e46dcad4c9dabbb727e2661f1df647a7c265fb7..aad2ea045814cae7efcbdbc32f2308cdbd393f4f 100644
+--- a/src/relative-output.js
++++ b/src/relative-output.js
+@@ -1,6 +1,6 @@
+ import { existsSync } from "node:fs"
+ import { dirname, resolve } from "node:path"
+-import { spawnSync } from "node:child_process"
++import { parseProcess } from "./parse-process.js"
+ import { SourceMap } from "node:module"
+ import MagicString from "magic-string"
+ import remapping from "@jridgewell/remapping"
+@@ -87,7 +87,7 @@ export function relativeOutput(result, file, backend, compiler, debug) {
+     const [executable, args] = backend.compilerCommand(compiler(), ["--estree", filename])
+     const started = Date.now()
+     debug(`imports parse start: ${filename}`)
+-    const run = spawnSync(executable, args, { input: text, encoding: "utf8", maxBuffer: 1 << 30 })
++    const run = parseProcess(executable, args, text)
+     debug(`imports parse finish: ${filename}; status=${run.status}, ms=${Date.now() - started}`)
+     if (run.error || run.status !== 0) throw new Error(`VibeLang could not read module imports in ${filename} (status ${run.status ?? run.error?.code})`)
+     let parsed
+diff --git a/src/url-output.js b/src/url-output.js
+index 8eaf9d8f1138720f808dcb721bfe3d6119d0c7b1..da3edb4db54b023c9670ff5088084e1bb7e082a9 100644
+--- a/src/url-output.js
++++ b/src/url-output.js
+@@ -1,2 +1,2 @@
+-import { spawnSync } from "node:child_process"
++import { parseProcess } from "./parse-process.js"
+ import MagicString from "magic-string"
+@@ -63,7 +63,7 @@ export function moduleUrls(code, id, { base, graph, backend, compiler, debug, ve
+   const [binary, args] = backend.compilerCommand(compiler(), ["--estree", pathname(id) + ".vibex"])
+   const started = Date.now()
+   debug(`served URL parse start: ${id}`)
+-  const run = spawnSync(binary, args, { input: code, encoding: "utf8", maxBuffer: 1 << 30 })
++  const run = parseProcess(binary, args, code)
+   debug(`served URL parse finish: ${id}; status=${run.status}, ms=${Date.now() - started}`)
+   if (run.error || run.status !== 0) throw new Error(`VibeLang could not read served module URLs in ${id} (status ${run.status ?? run.error?.code})`)
+   let parsed

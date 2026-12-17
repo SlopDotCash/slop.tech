@@ -94,6 +94,7 @@ export interface ChecksStageDetail {
 
 export interface ChecksDetailRow {
   readonly kind: "checks_detail"
+  readonly checkedApi?: string
   readonly container?: string
   readonly runKey: string
   readonly thread: string
@@ -221,6 +222,7 @@ const StoredStageMeta = Schema.Struct({
 
 schema StoredChecksDetail {
   container?: string
+  checkedApi?: string
   runKey: string
   thread: string
   runner?: Binding
@@ -523,6 +525,11 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   }
 
   const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
+  const main = Option.isSome(report) && accepted.trigger === "Merge" && accepted.result === "Passed" &&
+    accepted.position === orderedStages.length && report.value.source.ref === "refs/heads/main" &&
+    report.value.source.sha === sha && matchesCheckRun(key, report.value.source.ref, sha) &&
+    report.value.source.id === pushId(report.value.source, report.value.source.ref, sha) &&
+    report.value.outcome.kind === "passed" ? report.value.outcome.artifact : undefined
   if (Option.isSome(report)) {
     const { outcome } = report.value
     for (let i = 0; i < outcome.seconds.length && i < orderedStages.length; i += 1) {
@@ -561,6 +568,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
       (Option.isSome(source) ? ids.parse("ContainerId", detailField(detail, "container")) : undefined) : undefined
     const nextDetail: StoredChecksDetail = {
       ...(container ? { container } : {}),
+      ...(main?.storage && main.checkedApi ? { checkedApi: main.checkedApi } : {}),
       runKey: key as string,
       thread: resolvedThread,
       ...(runner ? { runner } : {}),
@@ -618,6 +626,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
   })
   return {
     kind: "checks_detail",
+    ...(stored?.checkedApi ? { checkedApi: stored.checkedApi } : {}),
     ...(mayWatchRevision(run) && stored?.container ? { container: stored.container } : {}),
     runKey: runKey as string,
     thread: stored?.thread || threadFromRunKey(runKey as string),

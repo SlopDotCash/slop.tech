@@ -418,7 +418,7 @@ function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined
     stories.flatMap(item => item.apiChecks ?? []))) {
     if (!vocabulary) return
     if (typeof vocabulary === "object") return {
-      kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
+      kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and only the requested actions. removeMark requires setMark." +
         (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
         (vocabulary.claim ? " Taking work needs claimEntry." : "") +
         (vocabulary.completion === "none" ? "" : " For completion use the offered action matching who may finish. A read or new post cannot prove a change.") +
@@ -1330,6 +1330,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return batch && (batch.files.length || batch.edits?.length) && validFiles(batch.files, sourcePath) ? { kind: "write", batch } : undefined
   }
   if (call.name === plan.name) {
+    if (byStory && typeof vocabulary === "object") return readStoryPlan(call.input, vocabulary)
     const proposal = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(ProposedPlan))(call.input, strict))
     if (!proposal) return byStory ? readStoryPlan(call.input, vocabulary) : undefined
     const text = proposal.requirements.trim()

@@ -108,6 +108,13 @@ lemma removeStory_ensures(s: Section, id: int)
   }
 }
 
+// spec/prd/index.md, "A section with no story says so and offers to write one"
+lemma lawNextStoryNumberFollowsPriorNumbers_ensures(used: seq<int>, id: int)
+  ensures (lawNextStoryNumberFollowsPriorNumbers(used, id) == true)
+{
+  ProofLib.FoldLeftAppend((candidate: int, n: int) => (if candidate <= n then n + 1 else candidate), 1, used, id);
+}
+
 // spec/prd/index.md, "A section counts its story's rules failing and proved out of all of them, leads with the failing when any fail, and reads Checking while any is being checked"
 lemma ProvedCountBounds(a: int, rules: seq<Shown>)
   ensures a <= Std.Collections.Seq.FoldLeft((n: int, r: Shown) => (if ruleState(r.rule).Proved? then (n + 1) else n), a, rules) <= a + |rules|

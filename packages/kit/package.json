@@ -16,6 +16,7 @@
     "@repo/native": "workspace:*",
     "@noble/hashes": "catalog:",
     "effect": "catalog:",
+    "marked": "18.2.0",
     "vibelang-runtime": "catalog:"
   },
   "devDependencies": {

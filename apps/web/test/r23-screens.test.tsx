@@ -76,6 +76,7 @@ interface Publication {
 
 interface ServerOptions {
   readonly refuseBuild?: boolean
+  readonly requirements?: string
   readonly canonicalOrg?: boolean
   readonly unsharedRevision?: boolean
   readonly previews?: Previews
@@ -89,6 +90,7 @@ interface ServerOptions {
 function makeServer(options: ServerOptions = {}) {
   const windows = { target: "macos", version: "1.0.2" }
   let publishPreviews = (_previews: Previews): void => assert.fail("No preview subscription")
+  let publishPrd = (_sections: unknown[], _orphans: unknown[]): void => assert.fail("No PRD subscription")
   let publishShare = (_link: string): void => assert.fail("No review subscription")
   const share = {
     ...publishedReview, on: !options.unsharedRevision, opens: 3,
@@ -140,6 +142,7 @@ function makeServer(options: ServerOptions = {}) {
   }))
   let passkeyAt = Date.now() - 12 * 60_000
   const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
+  const watches = new Set<string>()
 
   const scenes: Record<string, unknown> = {
     [`org:${org}/identity/mara`]: { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 },
@@ -158,6 +161,7 @@ function makeServer(options: ServerOptions = {}) {
               story: "s4",
               title: "Refund a cancelled stay",
               drift: "prd",
+              specVersion: 3,
               rules: [
                 { id: "r1", title: "Refunds never exceed the deposit", state: "proved", quint: "val noOverRefund = refunded <= deposit" },
                 { id: "r2", title: "24-hour grace period returns 100%", state: "tested" },
@@ -247,6 +251,16 @@ function makeServer(options: ServerOptions = {}) {
     "project:tidewater/harbor/builds/windows": { added: true, platform: "Windows", device: "Live", idle: 10, keptRecordings: 1, paused: false },
     ...approvals.frames,
     [`org:${org}/approvals/mara`]: policy,
+  }
+
+  if (options.requirements) {
+    scenes["thread:tidewater/harbor/main/chat/"] = {
+      threads: [{
+        id: "main", title: "Harbor plan", state: "waiting", mode: "plan", need: "Question",
+        buildState: { requirements: options.requirements, phase: "waiting", currentStep: "Review", steps: [] },
+        messages: [{ id: "plan", from: "agent", mode: "plan", kind: "question", text: options.requirements }],
+      }],
+    }
   }
 
   const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response => {
@@ -459,6 +473,7 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path === "/api/v1/watch") {
       const sub = url.searchParams.get("sub") ?? ""
+      watches.add(sub)
       if (sub === `list:${org}:waiting` || (sub === `list:${org}:projects` && role !== "Billing")) return sseResponse()
       if (Object.hasOwn(scenes, sub)) {
         return sseResponse((send) => {
@@ -467,6 +482,12 @@ function makeServer(options: ServerOptions = {}) {
             const rows = previews && [{ kind: "hosting_detail", previews }]
             const frame = { seq: ++seq, state: scenes[sub], rows }
             send(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
+          }
+          if (sub === `project:${org}/${project}/prd/`) {
+            publishPrd = (sections, orphans) => {
+              scenes[sub] = { sections, orphans }
+              publish()
+            }
           }
           if (sub === `project:${org}/${project}/review/review`) {
             publishShare = (link) => {
@@ -494,12 +515,13 @@ function makeServer(options: ServerOptions = {}) {
     return response
   }
   return {
-    fetcher, toolCalls, passkeys, sessions, staff, agents, windows, privateAccess,
+    fetcher, toolCalls, watches, passkeys, sessions, staff, agents, windows, privateAccess,
     switchAccount: () => {
       userId = "sam"
       scenes[`org:${org}/identity/sam`] = scenes[`org:${org}/identity/mara`]
     },
     publishPreviews: (previews: Previews) => publishPreviews(previews),
+    publishPrd: (sections: unknown[], orphans: unknown[] = []) => publishPrd(sections, orphans),
     publishShare: (link: string) => publishShare(link),
   }
 }
@@ -559,6 +581,7 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   const page = mountApp("/tidewater/harbor/prd/deposits?story=s4")
   await page.shows("Deposits and refunds")
   await page.shows("PRD ahead")
+  await page.shows("Story out of date")
   await page.shows("1 failing")
   await page.shows("1 proved")
   await page.shows("1 tested")
@@ -578,11 +601,14 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await page.shows("Saved Deposits and refunds")
 
   clickByText("Update story")
-  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
+  await waitForUi(() => assert.deepEqual(page.server.toolCalls.find((c) => c.tool === "prd_sendToAgent")?.input, {
+    org: "tidewater", project: "harbor", section: "deposits", id: 4, expectedVersion: 7, expectedSpecVersion: 3,
+  }))
   await page.close()
 
   const update = mountApp("/tidewater/harbor/prd/deposits?story=s5")
   await update.shows("Extend a booking")
+  await update.shows("PRD out of date")
   await update.shows("spec/payments/index.md · s5")
   await update.shows("No rule results")
   assert.isNull(document.querySelector('ul[aria-label="Rules of Extend a booking"]'))
@@ -600,9 +626,146 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await unlinked.shows("Story 1")
   await unlinked.shows("No rule results")
   assert.notInclude(unlinked.text(), "spec/")
+  clickByText("Edit story")
+  const placeholder = await waitForUi(() => document.querySelector<HTMLInputElement>("#prd-title") ?? assert.fail("no story title"))
+  const empty = document.querySelector<HTMLTextAreaElement>("#prd-body") ?? assert.fail("no story text")
+  assert.equal(placeholder.value, "Story 1")
+  assert.equal(empty.value, "")
+  setInput(placeholder, "Change a booking")
+  setInput(empty, "Guests can move a booking up to one week ahead.")
+  assert.isFalse(document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')?.disabled)
+  clickByText("Cancel")
+  assert.isFalse(unlinked.server.toolCalls.some(({ tool }) => tool === "prd_editSpec"))
   clickByText("Update story")
   await waitForUi(() => assert.isTrue(unlinked.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 1)))
   await unlinked.close()
+})
+
+it(`Billing reads the saved Plan and follows rule links without Chat or editing access (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
+  const page = mountApp("/tidewater/harbor/prd", { role: "Billing", requirements: "## Private proposal\nOnly visible in Chat." })
+  const readOnly = () => {
+    assert.notInclude(page.text(), "Private proposal")
+    assert.notInclude(page.text(), "Billing members manage payments for projects")
+    assert.isNull(document.querySelector('a[href^="/tidewater/harbor/chat"], a[href^="/tidewater/harbor/design"], a[href^="/tidewater/harbor/build"]'))
+    assert.isNull(document.querySelector("main form"))
+    const controls = [...document.querySelectorAll("main article button")].map((button) => button.textContent?.trim())
+    assert.deepEqual(controls.filter((label) => label !== "Rules" && label !== "Quint"), [])
+  }
+  await page.shows("Product requirements")
+  await page.shows("Guests pay a 25% deposit on booking.")
+  await page.shows("PRD out of date")
+  await page.shows("Story out of date")
+  readOnly()
+  const refund = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/prd/deposits?story=s4"]') ?? assert.fail("no refund story link")
+  act(() => refund.click())
+  await page.shows("spec/payments/index.md · s4")
+  readOnly()
+  clickByText("Quint")
+  await page.shows("noOverRefund")
+  const full = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/prd"]') ?? assert.fail("no full plan link")
+  act(() => full.click())
+  await page.shows("Assign a berth")
+  act(() => page.server.publishPrd([
+    { id: "arrival", title: "Arrival", body: "Guests check in at the desk.", version: 2, stories: [] },
+  ], [
+    { id: "deposits", version: 8, stories: [{ story: "4", title: "Refund a cancelled stay", body: "Verify the booking code.", specVersion: 3 }] },
+  ]))
+  await page.shows("No story yet")
+  await page.shows("Verify the booking code.")
+  readOnly()
+  assert.isTrue(page.server.watches.has("project:tidewater/harbor/prd/"))
+  assert.deepEqual([...page.server.watches].filter((sub) => sub.startsWith("thread:") || sub.includes("/chat/")), [])
+  assert.deepEqual(page.server.toolCalls, [])
+  await page.close()
+})
+
+it(`Builders write linked stories, retain stale edits, and reconnect orphan stories without starting a generation (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
+  const page = mountApp("/tidewater/harbor/prd", { requirements: "## Arrivals\nProposed arrival plan." })
+  await page.shows("Approve plan & build")
+  await page.shows("Deposits and refunds")
+  const section = { id: "plan-arrivals", title: "Saved arrivals", body: "Help guests check in.", version: 4 }
+  const base = { org: "tidewater", project: "harbor", section: section.id, expectedVersion: 4 }
+  const story = { title: "Check in", body: "A guest checks in with a booking code." }
+  const linked = { ...story, story: "8", specVersion: 1, drift: "ok", rules: [] }
+  const open = async (button: string) => {
+    clickByText(button)
+    const title = await waitForUi(() => document.querySelector<HTMLInputElement>("#prd-title") ?? assert.fail("no title field"))
+    const body = document.querySelector<HTMLTextAreaElement>("#prd-body") ?? assert.fail("no text field")
+    const save = document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]') ?? assert.fail("no save button")
+    const approve = [...document.querySelectorAll("button")].find((node) => node.textContent === "Approve plan & build")
+    assert.isTrue(approve?.disabled)
+    return { title, body, save }
+  }
+  const submit = async (button: string, tool: string, input: Record<string, unknown>) => {
+    clickByText(button)
+    await waitForUi(() => {
+      assert.deepEqual(page.server.toolCalls.at(-1), { tool, input })
+      assert.isNull(document.querySelector("#prd-title"))
+    })
+  }
+
+  act(() => page.server.publishPrd([{ ...section, stories: [] }]))
+  await page.shows("Write the story")
+  assert.isNotNull(document.querySelector('a[href="/tidewater/harbor/prd/plan-arrivals"]'))
+  const savedLink = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/prd/~plan-arrivals"]') ?? assert.fail("no saved section link")
+  act(() => savedLink.click())
+  await waitForUi(() => assert.notInclude(page.text(), "Proposed arrival plan."))
+  await page.shows("Write the story")
+  await page.shows("Approve plan & build")
+  const first = await open("Write the story")
+  assert.isTrue(first.save.disabled)
+  setInput(first.title, story.title)
+  setInput(first.body, story.body)
+  await submit("Save story", "prd_writeStory", { ...base, ...story })
+  act(() => page.server.publishPrd([{ ...section, stories: [linked] }]))
+  await page.shows(story.body)
+  await page.shows("No rule results")
+  assert.isNull(document.querySelector('[aria-label^="Rules of"]'))
+
+  const another = await open("Add story")
+  const extra = { title: "Late arrivals", body: "Notify the harbor when a guest is late." }
+  setInput(another.title, extra.title)
+  setInput(another.body, extra.body)
+  await submit("Save story", "prd_writeStory", { ...base, ...extra })
+
+  const edit = await open("Edit story")
+  assert.equal(edit.title.value, story.title)
+  assert.equal(edit.body.value, story.body)
+  const revision = { title: "Verify arrivals", body: "Confirm each guest’s booking code at the desk." }
+  setInput(edit.title, revision.title)
+  setInput(edit.body, revision.body)
+  act(() => page.server.publishPrd([{ ...section, stories: [{ ...linked, specVersion: 2, body: "A concurrent revision.", drift: "spec" }] }]))
+  await page.shows("Copy your draft")
+  assert.isTrue(edit.save.disabled)
+  assert.equal(edit.title.value, revision.title)
+  assert.equal(edit.body.value, revision.body)
+  clickByText("Cancel")
+  assert.isFalse(page.server.toolCalls.some(({ tool }) => tool === "prd_editSpec"))
+  const current = await open("Edit story")
+  assert.equal(current.body.value, "A concurrent revision.")
+  setInput(current.title, revision.title)
+  setInput(current.body, revision.body)
+  await submit("Save story", "prd_editSpec", { ...base, ...revision, id: 8, expectedSpecVersion: 2 })
+
+  act(() => page.server.publishPrd([], [{
+    id: section.id, version: 5, stories: [{ ...revision, story: "8", specVersion: 3 }, { ...extra, story: "11", specVersion: 1 }],
+  }]))
+  await page.shows("Stories with no PRD section")
+  await page.shows(revision.body)
+  await page.shows(extra.body)
+  assert.lengthOf([...document.querySelectorAll("button")].filter((el) => el.textContent === "Write the section"), 1)
+  const restore = await open("Write the section")
+  setInput(restore.title, section.title)
+  setInput(restore.body, section.body)
+  await submit("Save section", "prd_writeSection", { ...base, expectedVersion: 5, title: section.title, body: section.body })
+  act(() => page.server.publishPrd([{ ...section, version: 6, stories: [
+    { ...linked, ...revision, drift: "both", specVersion: 3 }, { ...linked, ...extra, story: "11", drift: "prd" },
+  ] }]))
+  await page.shows("2 stories out of date")
+  await page.shows("Story out of date · PRD out of date")
+  assert.notInclude(page.text(), "Stories with no PRD section")
+  assert.isFalse(page.server.toolCalls.some(({ tool }) => tool === "prd_sendToAgent" || tool.startsWith("chat_")))
+  await page.close()
 })
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {

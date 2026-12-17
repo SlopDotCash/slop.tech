@@ -806,6 +806,64 @@ const JOURNEYS = [
     await press("3 passed backend checks in Plan");
     await expect('.prd-row li:has-text("Run the day"):has-text("GET /api/arrivals · 403")');
     await see("GET /api/departures · 200", "GET /api/arrivals · 200");
+    at("write a replacement section for the existing report story");
+    await open("prd");
+    await tap('.prd-loose li:has-text("Run the day") button:has-text("Write the section")');
+    await fill("#prd-entry-title", "Daily operations");
+    await fill("#prd-entry-body", "Show arrivals and departures for today.");
+    await press("Save section");
+    await expect('#prd-report:has-text("Daily operations"):has-text("Story out of date") .prd-story:has-text("Run the day")');
+    await expect('#prd-report button:has-text("Update story")');
+    at("write and edit stories without attaching unrelated check results");
+    const write = async (action, title, body) => {
+      await tap(`#prd-notify button:has-text("${action}")`);
+      await fill("#prd-entry-title", title);
+      await fill("#prd-entry-body", body);
+      await press("Save story");
+      await expect(`#prd-notify .prd-story:has-text("${title}"):has-text("${body}"):has-text("No rule results")`);
+    };
+    await write("Write the story", "Receive a reminder", "Tell me where to dock.");
+    await write("Add story", "Pause reminders", "Let me skip a reminder.");
+    await tap('#prd-notify .prd-story:has-text("Receive a reminder") button:has-text("Edit story")');
+    await fill("#prd-entry-title", "Read arrival details");
+    await fill("#prd-entry-body", "Include the berth and arrival time.");
+    await press("Save story");
+    await expect('#prd-notify:has-text("PRD out of date") .prd-story:has-text("Read arrival details"):has-text("Include the berth and arrival time.")');
+    await expect('#prd-notify .prd-story:has-text("Pause reminders"):has-text("Let me skip a reminder.")');
+    at("a concurrent section save leaves the story draft available to copy");
+    await tap('#prd-notify .prd-story:has-text("Pause reminders") button:has-text("Edit story")');
+    await fill("#prd-entry-body", "Skip the next two reminders.");
+    await page.locator("#prd-notify .prd-text").evaluate((node) => node.click());
+    await page.locator("#prd-body").evaluate((node) => {
+      node.value = "Deliver reminders to the booking address.";
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+      node.form.requestSubmit();
+    });
+    await expect('.dialog [role="alert"]:has-text("Copy your draft")');
+    await expect('.dialog button[type="submit"]:disabled');
+    deepStrictEqual(await page.locator("#prd-entry-body").inputValue(), "Skip the next two reminders.");
+    await press("Cancel", page.locator(".dialog"));
+    await expect('#prd-notify:has-text("Deliver reminders to the booking address.") .prd-story:has-text("Let me skip a reminder.")');
+    at("open a replacement request in a new Chat thread");
+    const pause = '#prd-notify .prd-story:has-text("Pause reminders")';
+    const request = async (action) => {
+      await tap(`${pause} button:has-text("${action}")`);
+      const thread = await page.evaluate(() => location.hash.slice(1));
+      if (!thread.startsWith("chat/")) throw new Error("The story request did not open Chat");
+      await open("prd");
+      await expect(`${pause} [data-go="${thread}"]:has-text("Open thread")`);
+      return thread;
+    };
+    const previous = await request("Update story");
+    if (previous === await request("Replace request")) throw new Error("The earlier request still owns the story");
+    at("a human edit supersedes the request sent to Chat");
+    await tap(`${pause} button:has-text("Edit story")`);
+    await expect('.dialog [role="status"]:has-text("prevent the open Chat thread")');
+    await fill("#prd-entry-body", "Skip the next two reminders.");
+    await press("Save story");
+    await wait(60);
+    await expect(`${pause}:has-text("Skip the next two reminders."):has-text("No rule results") button:has-text("Update story")`);
+    await expect(`${pause} button:has-text("Add to PRD")`);
   }],
   ["Ship and take it back", "chat", async ({ at, press, toast, see, tap, fill, route, thread, passkey, nav, has, page, dialog, wait, demo, open }) => {
     at("merge from the thread"); await thread("t4"); await press("Merge"); await toast("Merged"); await see("Checking v42");

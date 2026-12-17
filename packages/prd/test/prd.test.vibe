@@ -137,7 +137,7 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     try done(try transport.tool("prd_removeSection", base, ids.make("IdemKey")), "removeSection")
     const removed = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
     const stories = afterReuse.standings.map(({ id, specVersion }) => ({ story: String(id), specVersion }))
-    try same(removed[0]?.rows, [{ kind: "orphan", id: section, stories }])
+    try same(removed[0]?.rows, [{ kind: "orphan", id: section, version: afterReuse.state.prdVersion, stories }])
     const restored = try done<SectionSnapshot>(try transport.tool("prd_writeSection", { ...base, body: "New ordering flow" }, ids.make("IdemKey")), "writeSection")
     try same([restored.body, restored.standings[0]?.standing], ["New ordering flow", "PrdAhead"])
     const relinked = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
@@ -177,6 +177,80 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     try same(handoffs(), [])
     const retained = try done<SectionSnapshot>(try transport.tool("prd_readPrd", delivery, ids.make("IdemKey")), "delivery remains unsent")
     try same(retained.standings[0]?.readAt, 0)
+
+    const returns = { org, project, section: "returns" }
+    const returnsKey = returns.section as InstanceKey
+    const draft = { ...returns, title: " Return a parcel ", body: " Show a return label. ", expectedVersion: 1 }
+    for (const invalidDraft of [{ title: " " }, { body: "" }, { title: "a".repeat(161) }, { body: "b".repeat(12001) }, { expectedVersion: 2 }]) {
+      const refused = transport.tool("prd_writeStory", { ...draft, ...invalidDraft }, ids.make("IdemKey")) catch (error) => error
+      try same(refused.kind, "NotAnInput")
+    }
+    const writeKey = ids.make("IdemKey")
+    const authored = try done<SectionSnapshot>(try transport.tool("prd_writeStory", draft, writeKey), "save story wording")
+    try same(authored.standings[0]?.title, "Return a parcel")
+    try same(authored.standings[0]?.body, "Show a return label.")
+    try cells.crash(projectCell)
+    try same(try done(try transport.tool("prd_writeStory", draft, writeKey), "replay authoring"), authored)
+    const also = { ...draft, title: "Track a parcel", body: "Show its location." }
+    const two = try done<SectionSnapshot>(try transport.tool("prd_writeStory", also, ids.make("IdemKey")), "another story from the same section")
+    try same(two.standings.map(item => item.id), [1, 2])
+    try done(try transport.tool("prd_removeStory", { ...returns, id: 2 }, ids.make("IdemKey")), "remove the latest story")
+    const taken = transport.tool("prd_writeStory", { ...returns, id: 2 }, ids.make("IdemKey")) catch (error) => error
+    try same(taken.kind, "NotAnInput")
+    const three = try done<SectionSnapshot>(try transport.tool("prd_writeStory", also, ids.make("IdemKey")), "do not reuse removed numbers")
+    try same(three.standings.map(item => item.id), [1, 3])
+    try done(try transport.tool("prd_editPrd", { ...returns, body: "Arrange collection." }, ids.make("IdemKey")), "edit the linked section")
+    const sendAt = { ...returns, id: 1, expectedVersion: 2, expectedSpecVersion: 1 }
+    const initialThread = ids.make("ThreadId")
+    try done(try transport.tool("prd_sendToAgent", { ...sendAt, thread: initialThread }, ids.make("IdemKey")), "request updates to authored story")
+    const sentStory = try Schema.decodeUnknownEffect(Schema.Struct({ prompt: Schema.String }))(handoffs()[0])
+    try check(sentStory.prompt.includes("### Return a parcel") && sentStory.prompt.includes("Show a return label.") && sentStory.prompt.includes("Arrange collection."), "Chat gets both ends of the link")
+    try cells.deliverAll()
+    const human = { ...sendAt, title: "Return a parcel", body: "Offer a pickup date." }
+    const changed = try done<SectionSnapshot>(try transport.tool("prd_editSpec", human, ids.make("IdemKey")), "edit while Chat works")
+    try same([changed.standings[0]?.standing, changed.standings[0]?.readAt], ["BothMoved", 0])
+    const conflict = transport.tool("prd_editSpec", { ...human, body: "A competing edit." }, ids.make("IdemKey")) catch (error) => error
+    try same(conflict.kind, "NotAnInput")
+    const staleSend = transport.tool("prd_sendToAgent", sendAt, ids.make("IdemKey")) catch (error) => error
+    try same(staleSend.kind, "NotAnInput")
+    const bare = transport.tool("prd_editSpec", { ...returns, id: 1 }, ids.make("IdemKey")) catch (error) => error
+    try same(bare.kind, "NotAnInput")
+    const actual = try cells.at(projectCell)
+    const merge = (sender: typeof initialThread, requirements: string, seq: number) => actual.command({
+      kind: "signal", signal: wireSignal({ ...threadCell, thread: sender }, projectCell, returnsKey, "chatMergePrd", { section: returns.section, version: 2, id: 1, requirements }, seq),
+    })
+    const readReturns = () => transport.tool("prd_readPrd", returns, ids.make("IdemKey"))
+    const heading = "### Return a parcel"
+    try merge(initialThread, `${heading}\nSuperseded.`, 5)
+    try same((try done<SectionSnapshot>(try readReturns(), "late merge after edit")).standings, changed.standings)
+    const currentThread = ids.make("ThreadId")
+    try done(try transport.tool("prd_sendToAgent", { ...sendAt, thread: currentThread, expectedSpecVersion: 2 }, ids.make("IdemKey")), "send current story")
+    try cells.deliverAll()
+    try merge(currentThread, `${heading}\nOne.\n${heading}\nTwo.`, 6)
+    const exampleThread = ids.make("ThreadId")
+    try done(try transport.tool("prd_sendToAgent", { ...sendAt, thread: exampleThread, expectedSpecVersion: 2 }, ids.make("IdemKey")), "replace request after ambiguous match")
+    try cells.deliverAll()
+    try merge(exampleThread, `~~~\n${heading}\nExample.\n~~~`, 7)
+    const ambiguous = try done<SectionSnapshot>(try readReturns(), "missing or ambiguous stories stay out of date")
+    try same([ambiguous.standings[0]?.body, ambiguous.standings[0]?.standing], [human.body, "BothMoved"])
+    const finalThread = ids.make("ThreadId")
+    try done(try transport.tool("prd_sendToAgent", { ...sendAt, thread: finalThread, expectedSpecVersion: 2 }, ids.make("IdemKey")), "retry after missing story")
+    try cells.deliverAll()
+    try done(try transport.tool("prd_editPrd", { ...returns, body: "Arrange collection and insurance." }, ids.make("IdemKey")), "section changes after request")
+    try merge(finalThread, `## Returns\n${heading}\nChoose a collection day.\n### Track a parcel\nUnrelated.`, 8)
+    const merged = try done<SectionSnapshot>(try readReturns(), "merge only the story and version read")
+    try same(merged.standings.map(item => [item.body, item.standing]), [["Choose a collection day.", "PrdAhead"], [also.body, "PrdAhead"]])
+    try done(try transport.tool("prd_removeSection", returns, ids.make("IdemKey")), "orphan authored stories")
+    try cells.crash(projectCell)
+    const afterCrash = try cells.at(projectCell)
+    const orphan = try (afterCrash.watch("prd", returnsKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    try same(orphan[0]?.rows, [{ kind: "orphan", id: returns.section, version: 3,
+      stories: merged.standings.map(({ id, title, body, specVersion }) => ({ story: String(id), title, body, specVersion })) }])
+    const rewrite = { ...returns, expectedVersion: 3, title: "Returns", body: "Book and track collection." }
+    const relink = try done<SectionSnapshot>(try transport.tool("prd_writeSection", rewrite, ids.make("IdemKey")), "relink all stories")
+    try same(relink.standings, merged.standings)
+    const replay = transport.tool("prd_writeSection", rewrite, ids.make("IdemKey")) catch (error) => error
+    try same(replay.kind, "NotAnInput")
 
     const agg = sectionSnapshotOf(recSnap.state, [
       { rule: { edits: 1, checkedAt: 1, found: "HeldByProof" }, checking: false },
