@@ -4,7 +4,7 @@ import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, a
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
-import { verifyEntries, verifyMemberChanges, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
+import { verifyEntries, verifyMemberChanges, verifyRecordModel, verifyPrivateDirectory, verifyScreens, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { storageFiles } from "../src/personal-files.ts"
 import { routeFiles, sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
@@ -2107,13 +2107,87 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     try check(typeof withoutRow === "string" && withoutRow.includes("INSERT ... RETURNING"), "ask for a row when the handler reads an insert result")
     const duplicateJoin = planned && routeFiles(planned, { handlers: { ...ownPlants, "POST /api/members": handlers["POST /api/join"] } })
     try check(typeof duplicateJoin === "string" && duplicateJoin.includes("unchanged"), "keep the approved membership implementation")
+    const removeName = "DELETE /api/plants/:id"
+    const plain = planned?.routes.find(route => route.name === removeName)
+    try same(plain?.automatic, true)
+    const extended = sessionRoutes(true, true, required, undefined, record?.replace("Other records stay unchanged.", "Also archive its notes."))
+    try same(extended?.routes.find(route => route.name === removeName)?.automatic, false)
+    const numeric = sessionRoutes(true, true, required, undefined, record?.replace("nonempty name", "nonempty name and an integer count"))
+    const truncated = numeric && routeFiles(numeric, { handlers: { ...ownPlants,
+      "POST /api/plants": { access: "member", javascriptBody: "return json({ count: parseInt(body.count) }, 201)" },
+    } })
+    try check(typeof truncated === "string" && truncated.includes("Reject fractions"), "never round down an invalid integer field")
     const manual = planned && routeFiles(planned, { handlers: ownPlants })
     try check(Array.isArray(manual), "custom conditional deletion stays available")
     const assembled = planned && routeFiles(planned, { handlers: { ...ownPlants, "DELETE /api/plants/:id": { removeOwn: true } } })
+    const automatic = planned && routeFiles(planned, { handlers: {
+      "GET /api/plants": handlers["GET /api/plants"], "POST /api/plants": handlers["POST /api/plants"],
+    } })
+    try same(automatic, assembled)
     const sources = new Map((assembled && typeof assembled === "object" && !("files" in assembled) ? assembled : []).map(file => [file.path, file.content] as const))
     const plantSchema = initialSql.slice(initialSql.indexOf("CREATE TABLE plants"))
     try Effect.tryPromise(() => verifyMemberChanges(sources.get(worker) ?? "", sources.get("server/session.mjs") ?? "",
       (sources.get("server/migrations/0000_session.sql") ?? "") + plantSchema))
+    const produce = { ...named, thread: ids.make("ThreadId") }
+    const harvest = [
+      { ...actions[0], requirements: "Anyone can read the latest plants with the grower’s name." },
+      { ...actions[1], requirements: "A plant has a name and seeds (1–99). Reject blank names, decimals or out-of-range amounts." }, actions[2],
+      { title: "Seed totals", requirements: "Anyone can see the total seeds per grower, highest first.",
+        operations: [{ ...actions[0].operations[0], path: "/api/seeds" }] },
+      { title: "Latest plots", requirements: "Anyone can see plots.",
+        operations: [{ ...actions[0].operations[0], path: "/api/plots" }] },
+      { title: "Add a plot", requirements: "I can save a plot with a name.",
+        operations: [{ ...actions[1].operations[0], path: "/api/plots" }] },
+      { title: "Plot count", requirements: "Anyone can see the number of plots per member.",
+        operations: [{ ...actions[0].operations[0], path: "/api/plots/count" }] },
+    ]
+    try scriptReplies(garden.endpoints.llm, planPlants(harvest))
+    try done(try garden.transport.tool("chat_startThread", { ...produce, prompt: namedBrief + " Add named plots, seed totals and a plot count.", mode: "Plan" }, ids.make("IdemKey")), "plan several related lists")
+    try garden.cells.deliverAll()
+    const growers = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", produce, ids.make("IdemKey")), "review both sets of records")
+    const seedList = "GET /api/plants"
+    const plots = "GET /api/plots"
+    const amount = { key: "seeds", label: "Seeds", kind: "integer", minimum: 1, maximum: 99 }
+    const plot = { title: "Plots", submit: "Add plot", empty: "No plots yet.", fields: [{ key: "name", label: "Name", kind: "text" }] }
+    const bloom = { title: "Plants", submit: "Save", empty: "No plants yet.", fields: [
+      { key: "grower", label: "Grower's Name", kind: "text" }, ...plot.fields, amount,
+    ] }
+    const tally = { title: "Seed totals", label: "seeds", source: seedList, operation: "sum", field: "seeds" }
+    const seedModel = {
+      title: "Growers", lists: { [seedList]: bloom, [plots]: plot }, summaries: {
+        "GET /api/seeds": tally,
+        "GET /api/plots/count": { title: "Plot count", label: "plots", source: plots, operation: "count", field: null },
+      },
+    }
+    const measures = sessionRoutes(true, true, growers.buildState.apiChecks, undefined, growers.buildState.requirements)
+    try check(!!measures && canDescribeWorkflow(measures), "the whole model is available from the approved plan")
+    for (const change of [{ source: plots }, { field: "name" }, { operation: "count", field: null }]) {
+      const invalid = measures && workflowFiles(measures, { ...seedModel, summaries: { ...seedModel.summaries,
+        "GET /api/seeds": { ...tally, ...change },
+      } })
+      try check(typeof invalid === "string" && invalid.includes("source list"), "bind the requested sum to the correct list and field")
+    }
+    const emptyModel = measures && workflowFiles(measures, { ...seedModel, lists: { [plots]: plot } })
+    try check(typeof emptyModel === "string" && emptyModel.includes("every list"), "include every source")
+    const badRange = { ...seedModel, lists: { ...seedModel.lists, [seedList]: {
+      ...bloom, fields: [...plot.fields, { ...amount, maximum: 100 }],
+    } } }
+    const mismatched = measures && workflowFiles(measures, badRange)
+    try check(typeof mismatched === "string" && mismatched.includes("requested ranges"), "keep both bounds")
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "workflow", input: badRange },
+      { kind: "tool_use", name: "workflow", input: seedModel }, submitReview)
+    try done(try garden.transport.tool("chat_answer", { ...produce, approvePlan: true, answer: "Build it",
+      expectedPlan: growers.buildState.requirements, expectedChecks: growers.buildState.apiChecks }, ids.make("IdemKey")), "build both collections")
+    try garden.cells.deliverAll()
+    const sow = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", produce, ids.make("IdemKey")), "review data model")
+    try same([sow.buildState.error, sow.buildState.phase], [undefined, "checking"])
+    const seedFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+      garden.repo + "/file?ref=thread/" + produce.thread + "&path=" + path, { headers: repoHeaders }))
+    const seedView = (try seedFile("src/App.tsx")).text
+    const seedBackend = (try seedFile(worker)).text
+    const seedSessions = (try seedFile("server/session.mjs")).text
+    const seedStorage = (try seedFile("server/migrations/0000_session.sql")).text + (try seedFile("server/migrations/0001_schema.sql")).text
+    try Effect.tryPromise(() => verifyRecordModel(seedBackend, seedSessions, seedStorage))
     const large = { ...review, thread: ids.make("ThreadId") }
     const lists = ["latest", "oldest", "alphabetical", "reverse", "total", "first", "last"]
     const collectionChecks = lists.map(name => ({ story: "Browse collections", method: "GET", path: "/api/plants/" + name, status: 200 }))
@@ -2406,6 +2480,7 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
     try check(typeof renamed === "string" && renamed.includes("approved membership"), "a public read cannot become a member directory")
     const accountScreens = [
       { app: view },
+      { app: seedView },
       { app: (try lockerFile("src/App.tsx")).text, file: (try lockerFile("src/PersonalFile.tsx")).text },
     ]
     try Effect.tryPromise(() => verifyScreens(accountScreens))

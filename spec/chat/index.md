@@ -1110,7 +1110,16 @@ the complete matching check list. Reuse the same session store and member
 table for the agent's own handlers. In a new table the agent can select
 the same guarded removal for one owner and a numeric primary key. Only
 offer it for the exact success, signed-out, other-owner and missing
-outcomes. Keep custom logic available. Require a returned row when
+outcomes. If the agent requests a single owner deletion in the plan,
+explain its scope on the story. When that wording and all four results
+are approved for a new member app, supply the guarded handler. Never
+infer a simple removal for a custom action with extra work. A product
+with an edited story can still use its own implementation. Keep custom
+logic available. Count separately described refusals separately even
+when two of them use the same response status.
+When whole-number input is required, reject a proposed handler that
+parses a prefix of a decimal as a valid integer. Keep parameter parsing
+separate from field validation. Require a returned row when
 reading the result of an insert with one. Match a single literal array
 of bound arguments in the same order as individual arguments. Keep
 the agent responsible for its
@@ -1589,6 +1598,34 @@ check. Keep any shared requirements and the original brief. Preserve
 all outcomes for schema, UI, tests and final review. If a workflow can
 generate every group in one operation, give it the whole plan.
 
+For an approved member service the agent can describe several public
+lists, their required text and whole-number fields, creation forms,
+single-record removals and public totals per member as one data model.
+Bind each list to its approved read and member write. A total must name
+its source. A sum must name an integer field from that source. Do not
+exchange a count and a sum or publish an extra endpoint or partial model.
+Leave application-specific handlers available for custom behavior.
+The name of a member in a list or ranking comes from the current
+session when that person saves a record. Do not ask for the same name
+a second time. If the list shows a role’s name and the matching report
+groups by that role, the name is supplied by membership. Only infer
+this connection when the creation story does not ask for a separate
+name for that role. Preserve other names such as a plant or a location.
+Keep the field names, bounds and visible controls together. Match both
+ends of any stated range. Enforce them in the interface and on direct
+writes. Bind the creator to the signed-in account in the insert. Reject
+fractions, blanks and out-of-range values. Keep separate members' rows
+even if all the values are identical. Show the most recent row first.
+
+Compute totals from the remaining rows, highest first, with a stable
+order for ties. Including members who have no records is an error. A
+second browser can see a saved value and its effect on the totals after
+reloading. Only the creator can remove a row. Check a visitor, a different
+member, a missing row, and the record after a rejected change. Exercise
+both range limits, the persisted order, a member's last removal, and
+the updated result in the browser and through the service. Verify every
+approved response even if several stories use the same operation.
+
 Parse each handler before staging. If an otherwise invalid quoted SQL literal spans lines,
 escape only those line breaks and require the complete function to parse.
 Keep the session migration separate and stage all handlers before asking
@@ -1874,6 +1911,21 @@ pure def newOwnerRemoval(managed: bool, exact: bool, single: bool, plain: bool):
 pure def lawRemoveOnlySimpleOwnedRows(managed: bool, exact: bool, single: bool, plain: bool): bool =
   (newOwnerRemoval(managed, exact, single, plain) implies (managed and exact and single and plain)) and
   newOwnerRemoval(true, true, true, true) and not(newOwnerRemoval(true, false, true, true))
+
+pure def supplyOwnedAction(managed: bool, single: bool, stated: bool, ordinary: bool): bool =
+  managed and single and stated and ordinary
+
+pure def lawSupplyOnlyNamedOwnedChanges(managed: bool, single: bool, stated: bool, ordinary: bool): bool =
+  (supplyOwnedAction(managed, single, stated, ordinary) implies (managed and single and stated and ordinary)) and
+  supplyOwnedAction(true, true, true, true) and not(supplyOwnedAction(true, true, false, true)) and
+  not(supplyOwnedAction(true, true, true, false))
+
+pure def losesDecimal(wholeRequired: bool, truncate: bool, parameter: bool): bool =
+  wholeRequired and truncate and not(parameter)
+
+pure def lawDoNotTruncateSubmittedNumbers(wholeRequired: bool, truncate: bool, parameter: bool): bool =
+  (losesDecimal(wholeRequired, truncate, parameter) iff (wholeRequired and truncate and not(parameter))) and
+  losesDecimal(true, true, false) and not(losesDecimal(true, true, true))
 
 pure def requireInsertResult(row: bool, insert: bool, returning: bool): bool =
   row and insert and not(returning)
@@ -2468,6 +2520,40 @@ pure def lawNoClaimWhileAssigned(hasAssignee: bool, actor: str, expected: bool):
     not(permitsTransition(actor, false, hasAssignee, false, expected))) and
   returnsToClaim(true, "claim", true) and not(returnsToClaim(false, "claim", true)) and
   not(returnsToClaim(true, "owner", true)) and not(returnsToClaim(true, "claim", false))
+
+pure def modelMemberData(managed: bool, allKnown: bool, lists: int, changes: int, mapped: int, total: int): bool =
+  managed and allKnown and 1 <= lists and lists <= 5 and changes > 0 and mapped == total
+
+pure def lawOnlyCompleteDataModels(managed: bool, allKnown: bool, lists: int, changes: int, mapped: int, total: int): bool =
+  (modelMemberData(managed, allKnown, lists, changes, mapped, total) implies
+    (managed and allKnown and 1 <= lists and lists <= 5 and changes > 0 and mapped == total)) and
+  modelMemberData(true, true, 2, 3, 10, 10) and not(modelMemberData(true, true, 2, 3, 9, 10))
+
+pure def useMemberLabel(isText: bool, displayName: bool, visibleRole: bool, perRole: bool, entered: bool): bool =
+  isText and (displayName or (visibleRole and perRole and not(entered)))
+
+pure def lawKeepTheSignedInName(isText: bool, displayName: bool, visibleRole: bool, perRole: bool, entered: bool): bool =
+  (useMemberLabel(isText, displayName, visibleRole, perRole, entered) implies
+    (isText and (displayName or (visibleRole and perRole and not(entered))))) and
+  useMemberLabel(true, false, true, true, false) and not(useMemberLabel(true, false, true, true, true)) and
+  not(useMemberLabel(true, false, true, false, false)) and useMemberLabel(true, true, false, false, true)
+
+pure def fieldRange(low: int, high: int, stated: int, matched: int): bool =
+  low <= high and stated == matched
+
+pure def lawKeepBothFieldLimits(low: int, high: int, stated: int, matched: int): bool =
+  (fieldRange(low, high, stated, matched) implies (low <= high and stated == matched)) and
+  fieldRange(1, 99, 2, 2) and not(fieldRange(1, 99, 2, 1)) and not(fieldRange(99, 1, 2, 2))
+
+pure def measureRecords(counting: bool, source: bool, numeric: bool, needsSum: bool): bool =
+  source and (if (counting) not(needsSum) else needsSum and numeric)
+
+pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool, needsSum: bool): bool =
+  (measureRecords(counting, source, numeric, needsSum) implies
+    (source and (counting or numeric) and (needsSum != counting))) and
+  measureRecords(false, true, true, true) and not(measureRecords(false, true, false, true)) and
+  measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
+  not(measureRecords(false, true, true, false))
 
 pure def stageWorkflow(planned: int, mapped: int, distinct: int, matches: bool, reached: int, actions: int): bool =
   planned == mapped and mapped == distinct and matches and actions > 0 and reached == actions

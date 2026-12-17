@@ -8,11 +8,10 @@ import { filePanel, fileRegistration } from "./file-panel.ts"
 import { responseChanges } from "./conversation-removal.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
+import { label, key, numericInput, recordBindings, recordForm, recordGuide, recordTool, removeRecord, summarizeRecords } from "./record-model.ts"
 import { memberTable as members } from "./member-actions.ts"
 
 const strict = { onExcessProperty: "error" } as const
-const label = Schema.NonEmptyString.check(Schema.isMaxLength(80), Schema.isPattern(/^\S(?:[^\r\n]*\S)?$/))
-const key = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,47}$/))
 const route = Schema.NonEmptyString.check(Schema.isMaxLength(190)).annotate({ description: "Exact METHOD /api/path from the plan, including :id where present." })
 const Transition = Schema.Struct({
   route, button: label, from: label, to: label,
@@ -144,6 +143,7 @@ function fileForm(batch: SessionBatch, input: unknown) {
 
 /** @throws {never} */
 export function specializedGuide(batch: SessionBatch) {
+  if (recordBindings(batch)) return recordGuide
   const links = linkedActions(batch)
   if (links) return "Use workflow for the approved public text entries and member actions. " +
     (links.personal ? "It also supplies the private file for each member. Choose a short fileTitle making its privacy clear. " : "") +
@@ -159,6 +159,8 @@ export function specializedGuide(batch: SessionBatch) {
 
 /** @throws {never} */
 export function workflowTool(batch: SessionBatch) {
+  const model = recordBindings(batch)
+  if (model) return recordTool(model)
   const actions = linkedActions(batch)
   if (actions) return {
     name: "workflow", description: "Implement member posts and all approved interactions. Provide only the visible labels.",
@@ -189,6 +191,7 @@ export const workflowGuide = [
 
 /** @throws {never} */
 export function canDescribeWorkflow(batch: SessionBatch) {
+  if (batch.membership) return !!recordBindings(batch)
   const names = batch.routes.map(route => route.name)
   const concrete = names.filter(name => !name.includes(":"))
   const actions = names.filter(name => /^(?:PATCH|PUT|POST) [^:]+:\w+(?:\/[^:]+)?$/.test(name))
@@ -230,7 +233,7 @@ function formValid(form: Form) {
     distinct(controls) && form.transitions.every(edge => edge.from !== edge.to)
 }
 
-function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type | NonNullable<ReturnType<typeof entryForm>>) {
+function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type | NonNullable<ReturnType<typeof entryForm>> | Exclude<ReturnType<typeof recordForm>, string>) {
   const names: string[] = []
   let matches = true, reached = 0, actions = 0
   function bind(name: string, methods: readonly string[], successes: readonly number[], failures: readonly number[], dynamic = false) {
@@ -288,8 +291,17 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
     if (!paths) release = true
     reached += paths?.length ?? 0
     actions += transitions.length
-    return { ...collection, list, create, transitions, paths }
+    const removal = "removal" in collection && collection.removal ? bind(collection.removal, ["DELETE"], [204], [401, 403, 404], true) : undefined
+    const extra = Number(!!removal) + Number(collection.fields.some(field => "range" in field))
+    actions += extra
+    reached += extra
+    return { ...collection, list, create, transitions, paths, removal }
   })
+  const reports = "reports" in form ? form.reports.map(report => ({
+    ...report, read: bind(report.read, ["GET"], [200], []), source: report.source.slice(4),
+  })) : undefined
+  actions += reports?.length ?? 0
+  reached += reports?.length ?? 0
   if (release) return "An assigned record cannot return to a claimable state. Use routes to release the assignment before another claim."
   if (reserved.has(form.nameField.toLowerCase()) || !form.collections.every(formValid) ||
       !distinct(collections.map(collection => collection.title))) return "Choose distinct field keys and labels. Keep ownership, assignment, ID and status out of inputs. Every change needs distinct start and end states."
@@ -300,16 +312,18 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
       (!leave && missing.some(name => name.startsWith("DELETE ")) ? " For sign-out set leave to the approved method and path." : "")
     return "Match every approved METHOD /api/path and outcome once. Use routes for any unsupported operations."
   }
-  return { ...form, join, session, leave, collections, file, linked: undefined, links }
+  return { ...form, join, session, leave, collections, reports, file, linked: undefined, links }
 }
 
 /** @throws {never} */
 export function workflowFiles(group: SessionBatch, input: unknown) {
   if (!canDescribeWorkflow(group)) return
-  const entries = linkedActions(group)
-  const batch = entries && group.whole ? { ...group, ...group.whole } : group
-  const form = entries ? entryForm(entries, input) : fileBindings(batch) ? fileForm(batch, input)
+  const model = recordBindings(group)
+  const entries = model ? undefined : linkedActions(group)
+  const batch = (model || entries) && group.whole ? { ...group, ...group.whole } : group
+  const form = model ? recordForm(model, input) : entries ? entryForm(entries, input) : fileBindings(batch) ? fileForm(batch, input)
     : Option.getOrUndefined(Schema.decodeUnknownOption(Workflow)(input, strict))
+  if (typeof form === "string") return form
   if (!form && entries) return "Provide short, distinct labels for each action. Use markButton for a reaction like Vote, undoButton for Remove vote and completeButton only for finishing work. Include only the requested labels. Omit routes and code."
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
   const plan = compile(batch, form)
@@ -326,11 +340,11 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     if (extra) repeats[key] = extra
   }
   return [
-    ...sessionFiles(service(config, !!file, entries), [], !!file),
-    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records : "") + entryStorage(entries) },
+    ...sessionFiles(service(config, !!file, entries, !!model), [], !!file),
+    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(!!model) : "") + entryStorage(entries) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, !!model) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, !!model) },
   ]
 }
 
@@ -354,7 +368,7 @@ export function matchesService(prefix: string, checks: NonNullable<SessionBatch[
   if (!config) return false
   const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
   if (!plan || !Schema.is(observedForm)(plan)) return false
-  return service(config, !!plan.file, entryBindings(true, checks)) === prefix + "export default service({ ...handlers, ...changes })\n"
+  return service(config, !!plan.file, entryBindings(true, checks), Object.hasOwn(plan, "reports")) === prefix + "export default service({ ...handlers, ...changes })\n"
 }
 
 /** @throws {never} */
@@ -388,9 +402,10 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
   if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return []
   const entries = entryBindings(true, checks)
-  const same = files[source[0]] === service(config, !!plan.file, entries) &&
-    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim) &&
-    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries)
+  const modeled = Object.hasOwn(plan, "reports")
+  const same = files[source[0]] === service(config, !!plan.file, entries, modeled) &&
+    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled) &&
+    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled)
   if (!same) return []
   const choices: { description: string; edits: { path: string; before: string; after: string }[] }[] = []
   const offer = (action: typeof observedRoute.Type, name: string, prior: number, update: (size: number) => unknown) => {
@@ -410,6 +425,7 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
     offer(reply, links.replyLabel, reply.maximum ?? 500, size => ({ ...plan, links: { ...links, reply: { ...reply, maximum: size } } }))
   }
   for (const collection of plan.collections) for (const field of collection.fields) {
+    if ("range" in field) continue
     offer(collection.create, field.label, field.maximum ?? 500, size => ({
       ...plan, collections: plan.collections.map(item => item === collection ? {
         ...item, fields: item.fields.map(control => control === field ? { ...control, maximum: size } : control),
@@ -419,11 +435,11 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   return choices.length <= 6 ? choices : []
 }
 
-const records = `CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
+const records = (modeled: boolean) => `CREATE TABLE records (id INTEGER PRIMARY KEY${modeled ? " AUTOINCREMENT" : ""}, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
 CREATE INDEX records_by_collection ON records(collection, id DESC);
 `
 
-function service(config: string, personal: boolean, entries?: EntryActions) {
+function service(config: string, personal: boolean, entries?: EntryActions, modeled = false) {
   const linked = entryProjection(entries)
   return `import { service } from "./session.mjs"
 ${personal ? 'import { personal } from "./personal.mjs"\n' : ""}
@@ -468,7 +484,7 @@ for (const collection of plan.collections) {
   register(collection.create, true, async ({ body, userId, one, json }) => {
     const values = {}
     for (const field of collection.fields) {
-      const value = text(body, field.key, 500, field.maximum)
+${modeled ? numericInput : ""}      const value = text(body, field.key, 500, field.maximum)
       if (!value) return json({ error: "Check " + field.label + "." }, 400)
       values[field.key] = value
     }
@@ -476,7 +492,7 @@ for (const collection of plan.collections) {
       key, userId, collection.initial, JSON.stringify(values))
     return json(item(await one(projection + " AND r.id = ?", ${entries?.mark ? "userId, " : ""}key, saved.id)), collection.create.status)
   })
-${entryHandlers(entries)}  for (const step of collection.transitions) {
+${modeled ? removeRecord : entryHandlers(entries)}  for (const step of collection.transitions) {
     const param = step.path.split("/").find(part => part.startsWith(":")).slice(1)
     const guard = step.actor === "owner" ? "owner = ?" : step.actor === "claim" ? "owner <> ? AND assignee IS NULL" : "assignee = ?"
     changes[step.method + " " + step.path] = { member: true, async handle({ params, userId, one, json, empty }) {
@@ -492,7 +508,7 @@ ${entryHandlers(entries)}  for (const step of collection.transitions) {
     } }
   }
 }
-
+${modeled ? summarizeRecords : ""}
 export default service({ ...handlers, ...changes })
 `
 }
