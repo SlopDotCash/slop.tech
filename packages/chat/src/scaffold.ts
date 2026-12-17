@@ -3,7 +3,7 @@ import { ApiChecks, cleanStoryTitle, ListingSchema, viewPath, type RepairFocus, 
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import { claimExercise, exercise, formJourney, singleExercise, type FormContract } from "./form-journey.ts"
-import { boardServices, checkedEntryNames, entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
+import { boardServices, checkedEntryNames, entriesGuide, entryNamesSchema, entryRequirements, EntryServices, FileServices, serviceChecks, serviceGaps, servicePlanFits, Services, servicesGuide, type ServiceVocabulary } from "./planned-services.ts"
 import { personalGuide } from "./personal-files.ts"
 import { revisionTool, type RevisionPart } from "./action-revision.ts"
 import { routeFiles, routesGuide, routesTool, type SessionBatch } from "./session-routes.ts"
@@ -415,17 +415,23 @@ function readStoryPlan(input: unknown, vocabulary: ServiceVocabulary | undefined
   if (!draft) return
   const stories = draft.sections.flatMap(section => section.stories)
   if (stories.some(item => !item.apiChecks && (typeof vocabulary !== "object" || !item.services?.length))) return
-  if (!servicePlanFits(vocabulary, draft.dataFlow === "sharedChanges", stories.flatMap(item => item.services ?? []),
-    stories.flatMap(item => item.apiChecks ?? []))) {
+  const shared = draft.dataFlow === "sharedChanges"
+  const choices = stories.flatMap(item => item.services ?? [])
+  const custom = stories.flatMap(item => item.apiChecks ?? [])
+  if (!servicePlanFits(vocabulary, shared, choices, custom)) {
     if (!vocabulary) return
-    if (typeof vocabulary === "object") return {
-      kind: "format", diagnostic: "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
-        (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
-        (vocabulary.personal ? " Also include separate saveMyFile and readMyFile actions" +
-          (vocabulary.personal === "delete" ? " and deleteMyFile." : ".") + " A private upload never counts as a public interaction." : "") +
-        (vocabulary.claim ? " Taking work needs claimEntry." : "") +
-        (vocabulary.completion === "none" ? "" : " For completion use the offered action matching who may finish. A read or new post cannot prove a change.") +
-        " For other behavior give distinct custom apiChecks.",
+    if (typeof vocabulary === "object") {
+      const gaps = shared && choices.length && !custom.length ? serviceGaps(vocabulary, choices) : []
+      return {
+        kind: "format", gaps, diagnostic: (gaps.length ? "Keep the other operations and add the missing actions " + gaps.join(", ") + ". " : "") +
+          "Use sharedChanges with membership, listEntries, createEntry and the requested reply or mark actions. removeMark requires setMark." +
+          (vocabulary.required.length ? " Include all of " + vocabulary.required.join(", ") + "." : "") +
+          (vocabulary.personal ? " Also include separate saveMyFile and readMyFile actions" +
+            (vocabulary.personal === "delete" ? " and deleteMyFile." : ".") + " A private upload never counts as a public interaction." : "") +
+          (vocabulary.claim ? " Taking work needs claimEntry." : "") +
+          (vocabulary.completion === "none" ? "" : " For completion use the offered action matching who may finish. A read or new post cannot prove a change.") +
+          " For other behavior give distinct custom apiChecks.",
+      }
     }
     return { kind: "format", diagnostic: "Check the service choices. Any service needs dataFlow sharedChanges. A personal file needs both saveMyFile and readMyFile. Include deleteMyFile only if requested. Use empty services for a device-only app." }
   }
@@ -596,7 +602,7 @@ const GeneratedApp = Schema.fromJsonString(Schema.toCodecJson(Schema.Struct({
 export type GeneratedAppFile = typeof AppFile.Type
 
 export type ParsedCodePlan =
-  | { readonly kind: "format"; readonly diagnostic?: string }
+  | { readonly kind: "format"; readonly diagnostic?: string; readonly gaps?: readonly string[] }
   | { readonly kind: "inspect"; readonly query: typeof Inspect.Type }
   | { readonly kind: "handlers"; readonly diagnostic?: string }
   | { readonly kind: "workflow"; readonly diagnostic?: string }

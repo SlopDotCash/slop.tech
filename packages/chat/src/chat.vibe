@@ -622,6 +622,7 @@ interface ProjectDraft {
   readonly reviewed?: readonly number[]
   readonly extended?: true
   readonly planReview?: "classify" | "write" | "amend"
+  readonly missingActions?: readonly string[]
   readonly storyReview?: { readonly titles: readonly string[]; readonly retry: boolean; readonly refusal?: boolean }
   readonly files: PreparedChanges["files"]
   readonly next?: string
@@ -1935,12 +1936,18 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   }
   if (job.mode === "Plan" && plan?.kind === "format") {
     const step = (job.draft?.step ?? 0) + 1
-    if (job.draft?.planReview || !Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) {
+    const previous = job.draft?.missingActions ?? []
+    const missing = plan.gaps ?? []
+    const progress = Chat.closesServiceGaps(!base && !job.requirements, job.draft?.planReview === "classify",
+      previous.length, missing.length, missing.filter(action => previous.includes(action)).length)
+    if (job.draft?.planReview && !progress || !Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) {
+      if (missing.length) return stopped("The plan still leaves out requested actions. No changes were built.")
       if (job.draft?.planReview === "amend") return stopped("The agent could not include your change in the plan. The existing app is unchanged.")
       return stopped("The plan could not be read. Your project is unchanged.")
     }
     const next = plan.diagnostic ?? "The draft was invalid. Use the plan schema with distinct, short story titles. Keep requirements within 32000 characters. Include at most 128 responses on /api paths without queries. Use :id for path parameters."
-    const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview: amendableStories(job) ? "amend" : "classify",
+    const input: CoordinateJobInput = { ...job, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted,
+      missingActions: missing, planReview: amendableStories(job) ? "amend" : "classify",
       operation: ids.make("IdemKey"), query: undefined, next } }
     return { events: [], result: { kind: "prepared" as const, input } }
   }

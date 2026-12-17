@@ -167,6 +167,20 @@ function expand(choices: typeof Services.Type) {
     key === "membership" ? ["joinMember", "resumeSession", "signOut"] : key === "joinAndResume" ? ["joinMember", "resumeSession"] : [key]))
 }
 
+/** @throws {never} */
+export function serviceGaps(board: Board, choices: typeof Services.Type) {
+  const named = expand(choices)
+  const required: (keyof typeof actions)[] = ["joinMember", "resumeSession", "listEntries", "createEntry", ...board.required]
+  if (board.claim) required.push("claimEntry")
+  if (board.personal) required.push("saveMyFile", "readMyFile", "signOut")
+  if (board.personal === "delete") required.push("deleteMyFile")
+  const missing: string[] = required.filter(key => !named.has(key))
+  if (board.completion === "author" && !named.has("completeByAuthor")) missing.push("completeByAuthor")
+  if (board.completion === "assignee" && !named.has("completeByAssignee")) missing.push("completeByAssignee")
+  if (board.completion === "either" && !named.has("completeByAuthor") && !named.has("completeByAssignee")) missing.push("completion")
+  return missing
+}
+
 type RequestOutcome = { method: string; path: string; status: number }
 const requestKey = (row: RequestOutcome) => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\/(?:\{\w+\}|:\w+)(?=\/|$)/g, "/:id")
 

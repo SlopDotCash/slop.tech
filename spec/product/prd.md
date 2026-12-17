@@ -662,7 +662,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   replying or voting. Check that a private draft stays with its member
   while others use the public discussion, including after a reload.
   Before showing the plan, check separately for each requested reply,
-  vote and undo. Let the agent repair a missing operation automatically.
+  vote and undo. Let the agent repair missing operations automatically.
+  Continue while each correction closes gaps without losing prior work.
   When people reply or vote, keep each reply with its entry. Show the
   count and the current member’s choice. Confirm that double submission
   cannot create an extra vote and that one person cannot undo another

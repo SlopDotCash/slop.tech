@@ -528,7 +528,13 @@ before trimming. Check that the limit itself works and one more character
 is refused in the actual page and API. Keep the other tests running.
 Do not silently drop a story or outcome to fit the limits of 32,000
 characters and 128 checks. A malformed first draft can be requested
-again once before stopping. Never put the invalid plan up for approval.
+again once before stopping. A well-formed service plan with missing
+operations is different. Identify the missing actions. After the first
+correction, continue only while each new list of gaps is a proper
+nonempty subset of the previous one, on the original project version
+and inside the existing draft limit. Never renew a retry by changing
+wording, duplicating a check or trading one omission for another.
+Never put the invalid plan up for approval.
 Write the requirements before choosing requests. Keep the designer’s
 own actions, roles and labels. Avoid a sample product in the planning
 instructions. For a new shared product, compare the story headings
@@ -1754,6 +1760,15 @@ pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWr
   coverEntryWrites(true, true, false, false, 3, 1, 4) and
   not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
   not(coverEntryWrites(false, false, false, false, 3, 1, 1))
+
+pure def closesServiceGaps(initial: bool, samePlan: bool, prior: int, remaining: int, retained: int): bool =
+  initial and samePlan and 0 < remaining and remaining < prior and remaining == retained
+
+pure def lawRequireFewerMissingActions(initial: bool, samePlan: bool, prior: int, remaining: int, retained: int): bool =
+  (closesServiceGaps(initial, samePlan, prior, remaining, retained) implies
+    (initial and samePlan and 0 < remaining and remaining < prior and remaining == retained)) and
+  closesServiceGaps(true, true, 4, 2, 2) and not(closesServiceGaps(true, true, 3, 2, 1)) and
+  not(closesServiceGaps(true, true, 2, 2, 2)) and not(closesServiceGaps(true, false, 4, 2, 2))
 
 pure def mixedActionsFit(mixed: bool, shared: bool, list: bool, post: bool, save: bool, read: bool,
     wantsDelete: bool, removes: bool): bool =

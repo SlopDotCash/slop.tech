@@ -2356,15 +2356,30 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       ...words, title: "Critique", fileTitle: "Private draft", saveButton: "Save", downloadButton: "Download", removeButton: "Delete",
       claimButton: "Take", completeButton: "Finish",
     }
+    const combinedBrief = "Members join a public board to post requests, reply, vote and undo a vote. " +
+        "Another member can claim an open request. Only the author can mark it done. Each member can upload a private draft file, download it or delete it."
+    const swapped = { ...review, thread: ids.make("ThreadId") }
     try scriptReplies(garden.endpoints.llm,
       combinedPlan([...jointStories.slice(0, 1), ...draftStories, { title: "Vote", services: ["saveMyFile"] }]),
+      combinedPlan([...jointStories, ...draftStories.slice(0, 2)]),
+    )
+    try done(try garden.transport.tool("chat_startThread", {
+      ...swapped, mode: "Plan", prompt: combinedBrief,
+    }, ids.make("IdemKey")), "reject losing the private delete while adding a discussion")
+    try garden.cells.deliverAll()
+    const notReady = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", swapped, ids.make("IdemKey")),
+      "check that trading omissions cannot keep a plan running")
+    try same([notReady.buildState.phase, notReady.buildState.apiChecks, try head(garden.repo, "thread/" + swapped.thread)],
+      ["failed", undefined, undefined])
+    try check(notReady.buildState.error?.includes("leaves out requested actions") === true, "explain the remaining gap")
+    try scriptReplies(garden.endpoints.llm,
+      combinedPlan([...jointStories.slice(0, 1), ...draftStories.slice(0, 2), { title: "Vote", services: ["saveMyFile"] }]),
       combinedPlan([...jointStories, ...draftStories.slice(0, 2)]),
       combinedPlan([...jointStories, ...draftStories]),
       { kind: "tool_use", name: "workflow", input: combinedWords }, submitReview,
     )
     try done(try garden.transport.tool("chat_startThread", {
-      ...combined, mode: "Plan", prompt: "Members join a public board to post requests, reply, vote and undo a vote. " +
-        "Another member can claim an open request. Only the author can mark it done. Each member can upload a private draft file, download it or delete it.",
+      ...combined, mode: "Plan", prompt: combinedBrief,
     }, ids.make("IdemKey")), "plan public conversations and private files together")
     try garden.cells.deliverAll()
     const mixedPlan = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", combined, ids.make("IdemKey")),
