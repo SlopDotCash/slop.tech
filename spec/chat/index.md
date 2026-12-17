@@ -1095,7 +1095,11 @@ resuming the session and revoking it, including signed-out refusals.
 Reading an account never tests signing out. Never store a session in
 the page or let a name reopen an old account.
 
-For each custom operation name the people allowed to perform it. Expand
+For each custom operation name the people allowed to perform it. When
+a brief explicitly lists a public read and the agent makes it private,
+send it back before approval. Never widen access automatically. A private
+read has to stay private. Keep conflicting public and private operations
+out of the same contract. Expand
 the signed-out check before approval for every member-only operation.
 For an owner's record, check a different signed-in person and a missing
 record too. Invalid input cannot stand in for either refusal. Keep the
@@ -1103,7 +1107,13 @@ agent's other checks and preserve the links to every story. A public
 read stays public. Do not treat a session operation as an app change.
 Bind the standard handler group only for the unchanged member story and
 the complete matching check list. Reuse the same session store and member
-table for the agent's own handlers. Keep the agent responsible for its
+table for the agent's own handlers. In a new table the agent can select
+the same guarded removal for one owner and a numeric primary key. Only
+offer it for the exact success, signed-out, other-owner and missing
+outcomes. Keep custom logic available. Require a returned row when
+reading the result of an insert with one. Match a single literal array
+of bound arguments in the same order as individual arguments. Keep
+the agent responsible for its
 own data, interface and checks. Never overwrite an existing sign-in flow.
 
 A new brief that asks members to manage their own uploaded files can
@@ -1850,6 +1860,27 @@ pure def lawCheckEachMemberBoundary(status: int): bool =
   not(accessRefusal("public", status)) and
   (accessRefusal("member", status) iff (status == 401)) and
   (accessRefusal("owner", status) iff (status == 401 or status == 403 or status == 404))
+
+pure def revisitMemberAccess(statedPublic: bool, privateRead: bool, conflict: bool): bool =
+  conflict or (statedPublic and privateRead)
+
+pure def lawReturnConflictingAccess(statedPublic: bool, privateRead: bool, conflict: bool): bool =
+  (revisitMemberAccess(statedPublic, privateRead, conflict) iff (conflict or (statedPublic and privateRead))) and
+  revisitMemberAccess(true, true, false) and not(revisitMemberAccess(false, true, false))
+
+pure def newOwnerRemoval(managed: bool, exact: bool, single: bool, plain: bool): bool =
+  managed and exact and single and plain
+
+pure def lawRemoveOnlySimpleOwnedRows(managed: bool, exact: bool, single: bool, plain: bool): bool =
+  (newOwnerRemoval(managed, exact, single, plain) implies (managed and exact and single and plain)) and
+  newOwnerRemoval(true, true, true, true) and not(newOwnerRemoval(true, false, true, true))
+
+pure def requireInsertResult(row: bool, insert: bool, returning: bool): bool =
+  row and insert and not(returning)
+
+pure def lawInsertMustReturnReadRow(row: bool, insert: bool, returning: bool): bool =
+  (requireInsertResult(row, insert, returning) iff (row and insert and not(returning))) and
+  requireInsertResult(true, true, false) and not(requireInsertResult(true, true, true))
 
 pure def memberOperations(shared: bool, conflicts: int, reads: int, writes: int, publicWrites: int): bool =
   shared and conflicts == 0 and reads > 0 and writes > 0 and publicWrites == 0
