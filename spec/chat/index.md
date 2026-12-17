@@ -1767,6 +1767,15 @@ Test that the second reader sees the new record, reply, state and final
 score without reloading. Never turn a request to read a separate ranking
 or a private screen into automatic updates to the list.
 
+After approval, a designer can switch between automatic and manual
+refresh by changing just the story for reading one public collection.
+Match the read route and its outcomes to that story. Keep signed-in
+replies, role checks, assignment stages, scores, limits and data intact.
+A separate ranking or a private read cannot authorize a list change.
+Recreate the current page, service and browser checks from their saved
+settings first. Leave custom source and ambiguous requests for the
+agent to inspect.
+
 When a summary credits finished assignments, sum or count the matching
 list for its assignees in the final approved state only. Do not credit
 the author. A retry cannot add to the score twice. Check all earlier
@@ -2369,6 +2378,16 @@ pure def lawKeepTheReviewedDiscussion(intact: bool, readsEntries: bool, requeste
   offerDiscussionRevision(true, true, true, false, true) and offerDiscussionRevision(true, true, true, true, false) and
   not(offerDiscussionRevision(false, true, true, false, true)) and not(offerDiscussionRevision(true, false, true, false, true)) and
   not(offerDiscussionRevision(true, true, false, true, false)) and not(offerDiscussionRevision(true, true, true, true, true))
+
+pure def reviewedListRead(lists: int, matching: int, restricted: bool, linked: bool): bool =
+  lists == 1 and matching == 1 and not(restricted) and linked
+
+pure def lawEditOnlyTheReviewedList(lists: int, matching: int, restricted: bool, linked: bool): bool =
+  (reviewedListRead(lists, matching, restricted, linked) iff
+    (lists == 1 and matching == 1 and not(restricted) and linked)) and
+  reviewedListRead(1, 1, false, true) and not(reviewedListRead(2, 1, false, true)) and
+  not(reviewedListRead(1, 0, false, true)) and not(reviewedListRead(1, 1, true, true)) and
+  not(reviewedListRead(1, 1, false, false))
 
 pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
   approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500
