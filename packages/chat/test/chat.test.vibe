@@ -2346,8 +2346,28 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const jobProposal = queue.map(row => row.title === "Post"
       ? { ...row, requirements: "Jobs have a title (1-50 chars) and 1 to 50 points, whole numbers only." }
       : row)
-    try scriptReplies(garden.endpoints.llm, planPlants([...jobProposal, comment, { ...ranking,
-      requirements: "Credit only completed work. Set completedByAssignee true for this GET." }]),
+    const hiddenComment = { ...comment, requirements: "Replies are public but hidden from guests until a job is done." }
+    const restrictedJobs = { ...review, thread: ids.make("ThreadId") }
+    const privateRead = { title: "Read replies", requirements: "Only members can read replies.", operations: [
+      { ...actions[0].operations[0], path: "/api/jobs/:id/replies", access: "member" },
+    ] }
+    try scriptReplies(garden.endpoints.llm, planPlants([...queue, comment, ranking]),
+      planPlants([...queue, comment, ranking, privateRead]))
+    try done(try garden.transport.tool("chat_startThread", { ...restrictedJobs, mode: "Plan",
+      prompt: contribution + " Members can reply to a job. Only members can read replies. Keep job listings public." },
+      ids.make("IdemKey")), "separate protected replies from public jobs")
+    try garden.cells.deliverAll()
+    const limitedJobs = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", restrictedJobs, ids.make("IdemKey")), "review member replies")
+    const limitedChecks = limitedJobs.buildState.apiChecks ?? []
+    try same(limitedChecks.filter(item => item.method === "GET" && item.path === "/api/jobs/:id/replies").map(item => item.status), [200, 401])
+    const privateGroup = sessionRoutes(true, true, limitedChecks, undefined, limitedJobs.buildState.requirements)
+    try check(!!privateGroup && !canDescribeWorkflow(privateGroup), "the public list cannot take over a protected read")
+    const hiddenScore = { ...ranking, requirements: "Sum points per contributor. No guests can see it." }
+    try scriptReplies(garden.endpoints.llm,
+      planPlants([...jobProposal, hiddenComment, hiddenScore]),
+      planPlants([...jobProposal, { ...comment, requirements: "Members reply. No replies visible to guests." }, ranking]),
+      planPlants([...jobProposal, { ...comment, requirements: "Visitors can read replies. Guests cannot post a reply." }, { ...ranking,
+        requirements: "Credit only completed work. Set completedByAssignee true for this GET." }]),
       { kind: "tool_use", name: "workflow", input: { ...jobForm,
         lists: { "GET /api/jobs": { ...jobForm.lists["GET /api/jobs"], title: "Open Jobs" } },
       } }, submitReview)
@@ -2358,6 +2378,8 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
     const sharedWork = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", teamJobs, ids.make("IdemKey")), "review live jobs")
     const sharedPlan = sharedWork.buildState.requirements
     const sharedChecks = sharedWork.buildState.apiChecks ?? []
+    try check(!!sharedPlan?.includes("Visitors can read replies. Guests cannot post a reply.") && !sharedPlan.includes("No guests"),
+      "return all conflicting reads for correction before approving the board")
     const suggested = "Give the job a title (1-50 chars) and 1 to 50 points."
     const preliminary = (message: string, first = true, attached = false) =>
       memberDraft([{ role: "user", text: message }], sharedChecks, suggested, first, attached)

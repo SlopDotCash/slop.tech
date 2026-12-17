@@ -1,8 +1,8 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { ApiChecks } from "@vc/kit"
 import { Schema } from "effect"
-import { memberResponse, offerListUpdates, omitCopiedTextRange, requiresStepInput, changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
-import { discussionPreference, serviceChecks } from "./planned-services.ts"
+import { checkReaderBoundary, memberResponse, offerListUpdates, omitCopiedTextRange, requiresStepInput, changeRefusal, contributionPlan, accessRefusal, composeMemberService, memberOperations, newOwnerRemoval, revisitMemberAccess, supplyOwnedAction } from "../gen/chat.ts"
+import { discussionPreference, hiddenReads, serviceChecks } from "./planned-services.ts"
 
 const title = "Join, return and sign out"
 const requirements = "I can join with a unique display name. Blank or taken names are refused. I stay signed in for up to seven days in this browser. Signing out ends access. My name stays registered and cannot be used to get back in."
@@ -224,6 +224,32 @@ function announcedReads(history: readonly { readonly role: string; readonly text
   return terms
 }
 
+function readReview(checks: Outcomes, text: string, intent: string) {
+  const details = storyDetails(text)
+  const restricted = hiddenReads(intent).map(line => new Set(line.split(/\W+/)))
+  const reads = new Set(checks.filter(item => item.method === "GET").map(item => item.path))
+  const attached = new Map<string, Set<string>>()
+  for (const row of checks) {
+    if (row.method !== "POST" || reads.has(row.path)) continue
+    const parent = /^(\/api\/[^/:]+)\/:id\/(?:replies|comments)$/.exec(row.path)?.[1]
+    if (!parent) continue
+    const stories = attached.get(parent) ?? new Set<string>()
+    stories.add(row.story)
+    attached.set(parent, stories)
+  }
+  return (path: string, rows: Outcomes, protectedRead: boolean) => {
+    const titles = new Set([...rows.map(row => row.story), ...(attached.get(path) ?? [])])
+    const topics = new Set([path.split("/").at(-1)?.toLowerCase() ?? ""])
+    if (attached.has(path)) for (const label of ["comments", "replies"]) topics.add(label)
+    for (const title of titles) for (const word of title.toLowerCase().split(/\W+/)) {
+      if (word.length >= 4 && !["read", "show", "view", "list", "open", "browse", "latest", "public"].includes(word)) topics.add(word)
+    }
+    const blocked = [...titles].some(title => hiddenReads(details.get(title) ?? "").length > 0)
+    const requested = restricted.some(words => [...topics].some(topic => words.has(topic)))
+    return checkReaderBoundary(rows.some(row => row.status < 300), protectedRead, blocked, requested)
+  }
+}
+
 /** @throws {never} */
 export function memberAccessIssue(history: readonly { readonly role: string; readonly text: string }[], checks: Outcomes, text: string) {
   const terms = announcedReads(history)
@@ -233,9 +259,11 @@ export function memberAccessIssue(history: readonly { readonly role: string; rea
   const ranking = /\b(?:leaderboard|rankings?|standings)\b/i.test(intent) && /\b(?:contributors?|assignees?|winners?|claimants?|earned)\b/i.test(intent)
   const actions = [...(memberContracts(text, checks) ?? [])]
   const steps = new Map(actions.flatMap(([name, action]) => action.step ? [[action.step, name] as const] : []))
+  const problems = new Map<string, string>()
+  const conflict = readReview(checks, text, intent)
   if (!contributionPlan(stages, steps.size, new Set(steps.values()).size, ranking, actions.some(([, action]) => action.credit))) {
-    return "Keep separate stories and changes for taking one item (access claim), submitting work (assigned), and accepting it (author). Keep the same collection as the form and a different POST path for each. Use /:id/take (claim), /:id/submit (assigned), /:id/accept (author) as the three suffixes. " +
-      (ranking ? "Add a separate public GET for the ranking with completedByAssignee true. " : "") + "Preserve all other actions and input rules."
+    problems.set("assignments", "Keep separate stories and changes for taking one item (access claim), submitting work (assigned), and accepting it (author). Keep the same collection as the form and a different POST path for each. Use /:id/take (claim), /:id/submit (assigned), /:id/accept (author) as the three suffixes. " +
+      (ranking ? "Add a separate public GET for the ranking with completedByAssignee true. " : "") + "Preserve all other actions and input rules.")
   }
   for (const [key, rows] of Map.groupBy(checks.slice(expected.length), row => row.method + " " + row.path)) {
     const success = rows.filter(item => item.status < 300).length
@@ -245,10 +273,13 @@ export function memberAccessIssue(history: readonly { readonly role: string; rea
     const explicit = read && terms.has(path.toLowerCase())
     const inconsistent = privateCount > 0 && privateCount !== success
     if (revisitMemberAccess(explicit, read && privateCount > 0, inconsistent)) {
-      return "Check " + key + (inconsistent ? ". Use the same access in each story." :
-        ". The request names this as visible to visitors. Check the brief, use public for that read and keep private records separate.")
+      problems.set(key, "Check " + key + (inconsistent ? ". Use the same access in each story." :
+        ". The request names this as visible to visitors. Check the brief, use public for that read and keep private records separate."))
+    } else if (rows[0].method === "GET" && conflict(rows[0].path, rows, privateCount > 0)) {
+      problems.set(key, "The public read " + key + " conflicts with a restriction on visitors. Check the brief. Public reads include guests. Private reads need member access. Private replies on a public list require a separate protected read. Distinguish who can read from who can post.")
     }
   }
+  if (problems.size) return { diagnostic: [...problems.values()].slice(0, 4).join("\n"), gaps: [...problems.keys()] }
 }
 
 export const memberTable = "CREATE TABLE members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);\n"

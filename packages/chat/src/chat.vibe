@@ -2465,7 +2465,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         ? { ...parsed, text: memberDraft(job.history, parsed.apiChecks, parsed.text, !job.requirements, attachments.length > 0) } : parsed
       const issue = context.vocabulary === "members" && draftPlan?.kind === "plan" && draftPlan.apiChecks
         ? memberAccessIssue(job.history, draftPlan.apiChecks, draftPlan.text) : undefined
-      const plan = issue ? { kind: "format" as const, diagnostic: issue } : draftPlan
+      const plan = issue ? { kind: "format" as const, ...issue } : draftPlan
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
