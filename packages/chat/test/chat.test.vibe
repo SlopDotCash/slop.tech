@@ -2919,6 +2919,54 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     const taking = [...squareChecks.slice(0, 21), ...accept("Take", "POST", "/api/entries/:id/claim", 200, 401, 403, 404, 409)]
     const authorChecks = [...taking, ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409)]
     try same(offeredBoard.buildState.apiChecks, authorChecks)
+    const customWrite = (path: string, method = "POST") => ({ path, method, status: method === "DELETE" ? 204 : 201 })
+    const cedar = { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", sections: [{ heading: "Requests", stories: [
+      { title: "Read", requirements: "I see every request.", apiChecks: [{ method: "GET", path: "/api/boards", status: 200 }] },
+      { title: "Join", requirements: "I can join and sign out.", apiChecks: [
+        customWrite("/api/auth/register"), customWrite("/api/auth/signout"), customWrite("/api/profiles/current", "DELETE"),
+        { method: "POST", path: "/api/auth/register", status: 409 },
+      ] },
+      { title: "Post", requirements: "I can post and reply.", apiChecks: [customWrite("/api/requests"), customWrite("/api/requests/:id/replies")] },
+      { title: "Vote", requirements: "I can vote or withdraw a vote.", apiChecks: [
+        customWrite("/api/requests/:id/votes"), { method: "POST", path: "/api/requests/:id/votes", status: 200 },
+      ] },
+      { title: "Help", requirements: "I can volunteer and the author can close the request.", apiChecks: [
+        customWrite("/api/requests/:id/take"), customWrite("/api/requests/:id/done", "PUT"),
+      ] },
+    ] }] } }
+    const cedarThread = { ...review, thread: ids.make("ThreadId") }
+    const withoutUndo = cedar.input.sections[0].stories
+    const withUndo = [...withoutUndo, { title: "Undo", requirements: "I can withdraw only my own vote.",
+      apiChecks: [customWrite("/api/requests/:id/votes", "DELETE"), { method: "DELETE", path: "/api/requests/:id/votes", status: 401 }] }]
+    try scriptReplies(garden.endpoints.llm, cedar, { ...cedar, input: { ...cedar.input, sections: [{ heading: "Requests", stories: withUndo }] } })
+    try done(try garden.transport.tool("chat_startThread", { ...cedarThread, mode: "Plan", prompt: boardBrief },
+      ids.make("IdemKey")), "distinguish account actions from withdrawing a vote")
+    try garden.cells.deliverAll()
+    const covered = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", cedarThread, ids.make("IdemKey")), "confirm each distinct change")).buildState
+    try same([covered.error, covered.phase, covered.apiChecks], [undefined, "waiting", withUndo.flatMap(item => item.apiChecks.map(row => ({ story: item.title, ...row })))])
+    const partBoard = { ...review, thread: ids.make("ThreadId") }
+    const askBoard = boardBrief + " Keep the same members and requests across every section.".repeat(55)
+    const publicPart = { heading: "Public board", stories: [{ title: "Member", services: ["membership"] },
+      ...interactions.slice(1, 3).map(({ title, services }) => ({ title, services }))] }
+    const helpPart = { heading: "Feedback and work", stories: [
+      ...interactions.slice(3, 5).map(({ title, services }) => ({ title, services })),
+      { title: "Take", services: ["claimEntry"] }, { title: "Finish", services: ["completeByAuthor"] },
+    ] }
+    try scriptReplies(garden.endpoints.llm, { kind: "tool_use", name: "outline", input: {
+      entryName: "request", markName: "vote", dataFlow: "sharedChanges", sections: [
+        { heading: publicPart.heading, scope: "Membership, public reading and posting." },
+        { heading: helpPart.heading, scope: "Replying, voting, taking work and confirming completion." },
+      ],
+    } }, { kind: "tool_use", name: "section", input: publicPart },
+      { kind: "tool_use", name: "section", input: { ...helpPart, stories: helpPart.stories.slice(0, 3) } },
+      { kind: "tool_use", name: "section", input: helpPart })
+    try done(try garden.transport.tool("chat_startThread", { ...partBoard, mode: "Plan", prompt: askBoard },
+      ids.make("IdemKey")), "link public requests to permissions drafted later")
+    try garden.cells.deliverAll()
+    const linkedBoard = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", partBoard, ids.make("IdemKey")), "review both sections at once")).buildState
+    try same([linkedBoard.error, linkedBoard.phase, linkedBoard.apiChecks], [undefined, "waiting", authorChecks])
+    try check(linkedBoard.requirements?.split("## Feedback and work")[0].includes("I see its status and who took it.") === true,
+      "an early list reflects the later assignment decision")
     const changedText = authorText.replace("Only the author can mark a taken request done.", "Only the member who took a request can mark it done.")
     try check(changedText !== authorText, "the initial review names the author")
     const assigneeChecks = [...taking, ...accept("Finish", "POST", "/api/entries/:id/finish", 200, 401, 403, 404, 409)]

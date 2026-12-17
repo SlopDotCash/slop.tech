@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Schema } from "effect"
 import type { ApiChecks } from "@vc/kit"
-import { bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
+import { linkedWrite, bindEntryActions, bindEntryFile, mixedActionsFit, linkedEntryActionsFit, entryChangesFit, coverEntryWrites, memberServiceCoversSession, offerEntryVocabulary, offerFileVocabulary, standardServicesFit } from "../gen/chat.ts"
 
 export const files = {
   joinMember: ["POST", "/api/members", [201, 400, 409]],
@@ -184,6 +184,20 @@ export function serviceGaps(board: Board, choices: typeof Services.Type) {
 type RequestOutcome = { method: string; path: string; status: number }
 const requestKey = (row: RequestOutcome) => row.method + " " + row.path.replace(/^api\//, "/api/").replace(/\/(?:\{\w+\}|:\w+)(?=\/|$)/g, "/:id")
 
+function purpose(route: string) {
+  const [method, path] = route.split(" ")
+  const words = path.replace(/\/:\w+/g, "").replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase().split(/[./_-]+/)
+  const action = words.at(-1) ?? ""
+  const identity = words.some(word => /^(?:auth|session|sessions|signin|signout|register|login|logout|join|credentials|profile|profiles)$/.test(word))
+  const retract = /^(?:remove|delete|unvote|unlike|undo|withdraw|retract|unstar|unbookmark)$/
+  const mark = /^(?:upvotes?|votes?|likes?|marks?|stars?|favou?rites?|bookmarks?|reactions?|unvote|unlike|unstar|unbookmark)$/
+  return linkedWrite(method !== "GET", identity, /^(?:reply|replies|comments?)$/.test(action),
+    mark.test(action) || (retract.test(action) && words.some(word => mark.test(word))),
+    method === "DELETE" || words.some(word => retract.test(word)),
+    /^(?:claims?|take|volunteers?|accept|reserve|assign|assignments?)$/.test(action),
+    /^(?:complet(?:e|ion)|finish|resolve|done|close|fulfil|fulfill)$/.test(action))
+}
+
 function coverBoard(board: Board, shared: boolean, named: ReadonlySet<string>, custom: readonly RequestOutcome[], offered: ReadonlySet<string>) {
   const success = new Set(custom.filter(row => row.status >= 200 && row.status < 300).map(requestKey))
   const denied = new Set(custom.filter(row => row.status === 401).map(requestKey))
@@ -208,10 +222,15 @@ function coverBoard(board: Board, shared: boolean, named: ReadonlySet<string>, c
     const remove = covered.has("deleteMyFile") || (board.personal === "delete" && reserve(name => name.startsWith("DELETE ") && denied.has(name)))
     if (!mixedActionsFit(true, shared, list, post, save, read, board.personal === "delete", remove)) return false
   }
+  const linked = new Set([...success].map(purpose))
+  if (board.required.some(key => !covered.has(key) && !linked.has(key)) ||
+    board.excluded.some(key => linked.has(key)) || !shared) return false
+  if (board.claim && !covered.has("claimEntry") && !linked.has("claimEntry")) return false
+  if (board.completion !== "none" && !covered.has("completeByAuthor") && !covered.has("completeByAssignee") && !linked.has("complete")) return false
   if (!entryChangesFit(covered.has("claimEntry"), covered.has("completeByAuthor"), covered.has("completeByAssignee"))) return false
   return entryPlan(named) && coverEntryWrites(board.claim, board.completion !== "none", covered.has("claimEntry"),
     covered.has("completeByAuthor") || covered.has("completeByAssignee"), board.required.length,
-    board.required.filter(key => covered.has(key)).length, [...success].filter(name => !name.startsWith("GET ")).length)
+    board.required.filter(key => covered.has(key)).length, [...linked].filter(Boolean).length)
 }
 
 /** @throws {never} */

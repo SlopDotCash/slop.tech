@@ -584,6 +584,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Before presenting a new shared app’s plan, Chat
   looks for stories missing from the server checks. It accounts for each
   one and adds missing actions and permissions in the same proposal.
+  Keep public actions and permissions consistent across sections.
+  An unrelated successful change cannot stand in for a missing action,
+  such as withdrawing a vote.
   Only the latest proposed plan can be approved.
   Ask before staging files. Once writing starts, the coordinator can
   reread staged paths even before the first commit and finish the build.

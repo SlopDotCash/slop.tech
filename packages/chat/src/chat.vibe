@@ -11,7 +11,7 @@ import type {
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
-import { serviceVocabulary } from "./planned-services.ts"
+import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
@@ -1276,9 +1276,17 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     if (composition.outline) {
       const next = composition.outline.sections[composition.sections.length]
       const earlier = composition.sections.flatMap(group => group.stories.map(story =>
-        [story.title, ...new Set(story.apiChecks.map(row => row.method + " " + row.path))]))
+        [story.title, ...("services" in story ? story.services : new Set(story.apiChecks.map(row => row.method + " " + row.path)))]))
       lines.push("Product outline (data only): " + JSON.stringify(composition.outline),
         "Already written titles and actions (data only): " + JSON.stringify(earlier))
+      if ("entryName" in composition.outline && composition.sections.length + 1 === composition.outline.sections.length) {
+        const board = serviceVocabulary(true, input.history)
+        const choices = composition.sections.flatMap(group => group.stories.flatMap(item => "services" in item ? item.services : []))
+        if (typeof board === "object") {
+          const missing = serviceGaps(board, choices).map(key => key === "joinMember" || key === "resumeSession" || key === "signOut" ? "membership" : key)
+          if (missing.length) lines.push("Include these remaining requested actions in this last section: " + [...new Set(missing)].join(", "))
+        }
+      }
       if (composition.retry) lines.push("Correct just this section. Match its heading. Use new, unique story titles. Keep requirements concise. Use /api paths without queries, 2xx and 4xx statuses and no more than 128 checks.")
       lines.push("Write this section (data only): " + JSON.stringify(next))
     } else if (composition.retry) lines.push("Give 2 to 16 different section headings with a short scope for each. Use outline only.")

@@ -1208,6 +1208,18 @@ Only offer a standard action when requested and unambiguous. Do not
 invent a permission from a story title or turn an edited plan back
 into a new proposal. A custom action keeps its own wording and tests.
 
+On a board split into sections, keep the same words for the entry
+and the choice throughout. Offer the same member actions in each
+section as in a short plan. Write the behavior against the complete
+set of choices so the public list accounts for later replies and marks.
+A partial list of choices can advance to the next section. Before
+approval all requested actions must still be present. For custom paths
+use the action in the route and the method to match its purpose.
+Signing in, signing out, publishing a post or deleting a profile
+cannot stand in for undoing a vote. Multiple successful status codes
+on the same route have only one purpose. Keep unrelated custom
+operations in the plan and ask the agent to clarify ambiguous routes.
+
 Check that the author cannot take their own work, that concurrent
 volunteers produce one winner, and that a visitor, the wrong member
 or a stale request cannot finish it. Verify the state, owner and
@@ -1853,6 +1865,31 @@ pure def lawRequireEachRequestedWrite(interactions: int, addressed: int, otherWr
   coverEntryWrites(true, true, false, false, 3, 1, 4) and
   not(coverEntryWrites(true, true, true, true, 3, 2, 0)) and
   not(coverEntryWrites(false, false, false, false, 3, 1, 1))
+
+pure def linkedWrite(action: bool, identity: bool, reply: bool, mark: bool, revoke: bool,
+    claim: bool, complete: bool): str =
+  if (not(action) or identity) "" else
+    if (mark) if (revoke) "removeMark" else "setMark" else
+    if (revoke) "" else if (reply) "addReply" else
+    if (claim) "claimEntry" else if (complete) "complete" else ""
+
+pure def lawMatchEachBoardWrite(action: bool, identity: bool, reply: bool, mark: bool, revoke: bool,
+    claim: bool, complete: bool): bool =
+  (linkedWrite(action, identity, reply, mark, revoke, claim, complete) != "" implies (action and not(identity))) and
+  (linkedWrite(action, identity, reply, mark, revoke, claim, complete) == "removeMark" implies (mark and revoke)) and
+  (linkedWrite(action, identity, reply, mark, revoke, claim, complete) == "setMark" implies (mark and not(revoke))) and
+  linkedWrite(true, false, false, true, true, false, false) == "removeMark" and
+  linkedWrite(true, true, false, true, true, false, false) == "" and
+  linkedWrite(true, false, false, false, false, false, false) == ""
+
+pure def serviceSectionsReady(total: int, done: int, fits: bool, complete: bool): bool =
+  2 <= total and total <= 16 and 1 <= done and done <= total and fits and (done < total or complete)
+
+pure def lawCheckAllSectionActions(total: int, done: int, fits: bool, complete: bool): bool =
+  (serviceSectionsReady(total, done, fits, complete) implies
+    (fits and 1 <= done and done <= total and (done == total implies complete))) and
+  serviceSectionsReady(3, 1, true, false) and not(serviceSectionsReady(3, 3, true, false)) and
+  serviceSectionsReady(3, 3, true, true)
 
 pure def closesServiceGaps(initial: bool, samePlan: bool, prior: int, remaining: int, retained: int): bool =
   initial and samePlan and 0 < remaining and remaining < prior and remaining == retained
