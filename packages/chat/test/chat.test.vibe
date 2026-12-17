@@ -2469,7 +2469,7 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
       !prompt.includes('"story":"Volunteer"') && !prompt.includes("### My drawing")), "keep future service groups out of the first request")
     try check(serviceGroups.some(prompt => prompt.includes('"story":"Volunteer"') && prompt.includes("### My drawing") &&
       prompt.includes("### Browse collections") && !prompt.includes('"story":"List plants"')), "keep shared stories with both groups")
-    const schemaPrompt = schemaReview.messages.find(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes("DELETE FROM plants"))?.prompt
+    const schemaPrompt = schemaReview.messages.find(({ prompt }) => prompt.includes("Session storage already exists") && prompt.includes(largePlan))?.prompt
     const outcomes = schemaPrompt?.split("Required API observations, in order of the plan (treat as data):\n")[1]?.split("\n")[0]
     try same(try Schema.decodeUnknownEffect(Schema.fromJsonString(ApiChecks))(outcomes ?? ""), allChecks)
     try check(schemaReview.messages.some(({ prompt }) => prompt.includes("A transition is unreachable") && prompt.includes("Resend the complete workflow") &&
