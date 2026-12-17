@@ -40,16 +40,15 @@ export const MemberOperations = Schema.Array(Schema.Struct({
 })).check(Schema.isMaxLength(128))
 
 export const preparedMembership = "\n\nAlready planned and provided by the platform:\n" + heading +
-  "\nPOST /api/members, GET /api/session, DELETE /api/session. Do not repeat these responsibilities. Continue with only the other product features. Exclude all signup, join, login, logout and session operations. A public list or summary works for guests. List endpoints return 200 with an empty list if there are no records. Include each operation only once. Describe validation, errors and refresh in the same story as the action."
+  "\nPOST /api/members, GET /api/session, DELETE /api/session. Do not repeat these responsibilities. Continue with only the other product features. Exclude all signup, join, login, logout and session operations. A public list or summary works for guests. List endpoints return 200 with an empty list if there are no records. Include each operation only once. Give each action its own story with exactly one operation. Put the limits on the requested field only. Never restrict titles or the number of records unless the brief says so. Keep access codes, API paths and technical names outside the story text."
 
 export const memberGuide = "Use sharedChanges. The platform adds one story for joining with a unique display name, returning in this browser and signing out. Omit membership, sessions and authentication. Describe only the rest of the product. Include every read and change once in its story. Use a separate operation for each method and path. Set access to public for visitor reads, member to create, owner for a change only the creator can make. Use public for ALL reads the brief gives to anyone, including totals. Use a successful status and invalidInput for field validation. The platform adds 401 for member, and 401, 403 and 404 for owner. Use errors: [] unless there is another explicit refusal. Keep implementation details out of requirements. Keep numeric limits on their specified field. Do not make up title lengths, extra restrictions or other fields. For member replies use POST on the list path with /:id/replies, status 201, access member and invalidInput true. Include requested automatic updates in the public list story. " +
-  "For an approval process use a separate story and action for each stage, using the same collection path with /:id/ and a short verb. Use access claim for taking, assigned for work by the person who took it, author for approval by the original creator. All three include conflicts, missing items and access checks automatically. Use status 200 and invalidInput false unless a step requires a short note. For a leaderboard of completed work add its own public GET with completedByAssignee true. Omit that field otherwise."
+  "For an approval process use a separate story and action for each stage, using the same collection path with /:id/ and a short verb. For example, the three separate POST actions for a work list end in /:id/take with access claim, /:id/submit with access assigned, /:id/accept with access author. Never reuse a path for these actions. Each requires status 200 and invalidInput false unless the step needs a note. Conflicts, missing items and access checks are automatic. A leaderboard of completed work needs a separate story with one public GET. In this operation set completedByAssignee to true. It is a boolean property, never a path or part of a requirement."
 
 /** @throws {never} */
 export function memberStory({ title, requirements, operations }: { title: string; requirements: string; operations: typeof MemberOperations.Type }) {
-  const description = requirements.replace(/(?:^|\s)(?:public )?GET with completedByAssignee\s*(?:=|:|is)?\s*true\.?(?=\s|$)/gi, " ")
-    .replace(/(?:^|\s)(?:public GET with )?completedByAssignee\s*(?:=|:|is)?\s*true(?: for ranking)?\.?(?=\s|$)/gi, " ")
-    .replace(/(?:^|\s)use access (?:claim|assigned|author)\b[^.!?\n]*[.!?]?/gi, " ")
+  const description = requirements.replace(/(?:^|\s)(?:use )?(?:(?:public )?GET with )?completedByAssignee\s*(?:=|:|is)?\s*true(?: for (?:ranking|public GET))?\.?(?=\s|$)/gi, " ")
+    .replace(/(?:^|\s)use access (?:claim|assigned|author)(?: for \w+(?: \([^()]*\))?)?\.(?=\s|$)/gi, " ")
     .replace(/(?:^|\s)use sharedChanges for data flow\.?(?=\s|$)/gi, " ").trim()
   const reply = operations.length === 1 && memberResponse(
     /^\/?api\/[^/:]+\/:id\/(?:replies|comments)$/.test(operations[0].path), operations[0].access === "member",
@@ -226,7 +225,7 @@ export function memberAccessIssue(history: readonly { readonly role: string; rea
   const actions = [...(memberContracts(text, checks) ?? [])]
   const steps = new Map(actions.flatMap(([name, action]) => action.step ? [[action.step, name] as const] : []))
   if (!contributionPlan(stages, steps.size, new Set(steps.values()).size, ranking, actions.some(([, action]) => action.credit))) {
-    return "Keep separate stories and changes for taking one item (access claim), submitting work (assigned), and accepting it (author). Use a different /:id/ action for each. " +
+    return "Keep separate stories and changes for taking one item (access claim), submitting work (assigned), and accepting it (author). Keep the same collection as the form and a different POST path for each. Use /:id/take (claim), /:id/submit (assigned), /:id/accept (author) as the three suffixes. " +
       (ranking ? "Add a separate public GET for the ranking with completedByAssignee true. " : "") + "Preserve all other actions and input rules."
   }
   for (const [key, rows] of Map.groupBy(checks.slice(expected.length), row => row.method + " " + row.path)) {

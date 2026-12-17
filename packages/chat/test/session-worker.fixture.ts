@@ -352,6 +352,7 @@ export async function verifyAssignments(entry: string, sessions: string, migrati
       ] } : {}) }])
     if (discussion) {
       const accepted = await jobs()
+      assert.ok(Array.isArray(accepted))
       assert.equal((await client("POST", "jobs", author.token, { title: "Second", points: 7 })).status, 201)
       assert.equal((await client("POST", "jobs/2/replies", author.token, { text: "Review this", entry: 1 })).status, 201)
       assert.deepEqual(await jobs(), [{ id: 2, owner: author.name, assignee: null, status: "Open", notes: {}, title: "Second", points: 7,
