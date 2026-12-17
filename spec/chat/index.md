@@ -467,7 +467,12 @@ to extend. Keep ordinary editing available for custom code, changed
 contracts, more than twelve operations at once and ambiguous matches.
 
 Require every approved handler, no extras and a successful outcome per
-action. A planned signed-out refusal requires member access. Check syntax
+action. When a response is missing, tell the agent which operation to
+finish. A complete if/else or a try and catch that both return a response
+can finish a handler. A branch that continues still needs a later
+response. A bare return leaves that path without a response. A return
+inside a nested function does not count. Keep incomplete groups unstaged
+and recheck the whole group on retry. A planned signed-out refusal requires member access. Check syntax
 and database calls before staging. Tell the agent the existing tables,
 path parameters, identity and approved outcomes. Scope changes to all
 the named records and the signed-in person. Check two different records
@@ -2413,6 +2418,20 @@ pure def lawFileScopeCoversRoute(methods: int, selected: int, prior: int, privat
     ((selected == 0 and privatePrior == 0) or (methods == selected and prior == privatePrior))) and
   fileChoicesAgree(2, 2, 0, 0) and fileChoicesAgree(1, 1, 1, 1) and
   not(fileChoicesAgree(1, 1, 1, 0)) and not(fileChoicesAgree(2, 1, 0, 0))
+
+pure def handlerPaths(branch: bool, first: str, second: str): str =
+  if (not(branch)) (if (first == "next") second else first)
+  else if (first == "empty" or second == "empty") "empty"
+  else if (first == "reply" and second == "reply") "reply"
+  else "next"
+
+pure def lawReplyOnBothPaths(first: str, second: str): bool =
+  ((handlerPaths(true, first, second) == "reply") iff (first == "reply" and second == "reply")) and
+  handlerPaths(false, "next", second) == second and
+  handlerPaths(false, "empty", second) == "empty" and
+  handlerPaths(false, "reply", second) == "reply" and
+  handlerPaths(false, handlerPaths(true, "next", "reply"), "reply") == "reply" and
+  handlerPaths(false, handlerPaths(true, "empty", "reply"), "reply") == "empty"
 
 pure def sessionHandlersComplete(planned: int, provided: int, matches: bool, parses: bool): bool =
   2 <= planned and planned <= 12 and planned == provided and matches and parses

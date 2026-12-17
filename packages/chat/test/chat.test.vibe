@@ -1973,10 +1973,10 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     try same(ordered?.map(route => route.name), ["DELETE /api/plants/current", "DELETE /api/plants/:id"])
     try same(try head(garden.repo, "thread/" + review.thread), undefined)
     const handlers = {
-      "POST /api/leave": { access: "member", javascriptBody: "return signOut()" },
+      "POST /api/leave": { access: "member", javascriptBody: "if (userId) { return signOut() } else { return empty(401) }" },
       "POST /api/join": { access: "public", javascriptBody: `const row = await one("INSERT INTO members DEFAULT VALUES RETURNING id")
 return signIn(row.id, row)` },
-      "GET /api/session": { access: "member", javascriptBody: `return json({ id: userId })` },
+      "GET /api/session": { access: "member", javascriptBody: `try { return json({ id: userId }) } catch { return empty(500) }` },
       "GET /api/plants": { access: "public", javascriptBody: `return json(await all("SELECT id, name\\nFROM plants ORDER BY id"))` },
       "POST /api/plants": { access: "member", javascriptBody: `if (typeof body.name !== "string" || !body.name.trim()) return empty(400)
 return json(await one("INSERT INTO plants(name, owner) VALUES (?, ?) RETURNING id, name", body.name.trim(), userId), 201)` },
@@ -2136,7 +2136,14 @@ return signIn(result.rows[0].id, result.rows[0])` }
     try scriptReplies(garden.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: largePlan, apiChecks: allChecks } },
       { kind: "tool_use", name: "coverage", input: { apiChecks: [], covered: ["Mobile layout"] } },
-      { kind: "tool_use", name: "routes", input: { handlers: { ...firstHandlers, "POST /api/join": badJoin } } },
+      { kind: "tool_use", name: "routes", input: { handlers: {
+        ...firstHandlers, "POST /api/join": badJoin,
+        "POST /api/leave": { access: "member", javascriptBody: "if (userId) { return signOut() }" },
+        "GET /api/session": { access: "member", javascriptBody: "if (!userId) return; return json({ id: userId })" },
+        "GET /api/plants": { access: "public", javascriptBody: "try { return json([]) } catch {}" },
+        "GET /api/plants/latest": { access: "public", javascriptBody: "function load() { return json([]) }" },
+        "POST /api/plants": { access: "member", javascriptBody: "return json({" },
+      } } },
       { kind: "tool_use", name: "routes", input: { handlers: firstHandlers } },
       { kind: "tool_use", name: "routes", input: { handlers: { "DELETE /api/plants/:id": deletion } } },
       { kind: "tool_use", name: "routes", input: { handlers: secondGroup } },
@@ -2463,6 +2470,14 @@ return json(await run("INSERT INTO plants(name, owner) VALUES (?, ?)", body.name
     try same([denied.buildState.phase, try head(garden.repo, "thread/" + draft.thread)], ["failed", undefined])
     const history = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const schemaReview = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(history.json)
+    for (const name of ["POST /api/leave", "GET /api/session", "GET /api/plants", "GET /api/plants/latest"]) {
+      try check(schemaReview.messages.some(({ prompt }) => prompt.includes(name + " — Return a response on every path")),
+        "correct a missing response for " + name)
+    }
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("POST /api/plants — Invalid JavaScript")),
+      "correct invalid JavaScript on its operation")
+    try check(schemaReview.messages.some(({ prompt }) => prompt.includes("Missing operations: GET /api/plants/reverse")),
+      "name the missing operations in this group")
     const serviceGroups = schemaReview.messages.filter(({ prompt }) => prompt.includes("Current group (data only):"))
       .map(({ prompt }) => prompt.split("Conversation:\n")[0])
     try check(serviceGroups.some(prompt => prompt.includes('"story":"List plants"') && prompt.includes("### Browse collections") &&

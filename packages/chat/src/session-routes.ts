@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { fingerprint, type ApiChecks } from "@vc/kit"
-import { parse } from "acorn"
+import { parse, type Statement } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { groupedRoutesReady, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -131,11 +131,33 @@ export function routesTool({ routes, personal, append }: SessionBatch) {
   }
 }
 
+function responsePath(node?: Statement | null): string {
+  if (!node) return "next"
+  if (node.type === "ReturnStatement") {
+    const value = node.argument
+    return !value || value.type === "Identifier" && value.name === "undefined" ||
+      value.type === "Literal" && value.value === null || value.type === "UnaryExpression" && value.operator === "void" ? "empty" : "reply"
+  }
+  if (node.type === "BlockStatement") {
+    for (const statement of node.body) {
+      const result = responsePath(statement)
+      if (result !== "next") return result
+    }
+  }
+  if (node.type === "IfStatement") return handlerPaths(true, responsePath(node.consequent), responsePath(node.alternate))
+  if (node.type === "TryStatement") {
+    const result = responsePath(node.block)
+    const handled = node.handler ? handlerPaths(true, result, responsePath(node.handler.body)) : result
+    return handlerPaths(false, responsePath(node.finalizer), handled)
+  }
+  return "next"
+}
+
 function parseHandler(code: string) {
   try {
     const program = parse("async function handle(" + args + ") {\n" + code + "\n}", { ecmaVersion: "latest", sourceType: "module" })
     const [fn] = program.body
-    return program.body.length === 1 && fn.type === "FunctionDeclaration" && fn.body.body.some(node => node.type === "ReturnStatement") ? program : undefined
+    if (program.body.length === 1 && fn.type === "FunctionDeclaration") return { program, response: responsePath(fn.body) }
   } catch {
     return undefined
   }
@@ -145,18 +167,19 @@ function handlerSource(route: SessionRoute, input: unknown) {
   const handler = route.owned && Option.isSome(Schema.decodeUnknownOption(Remove)(input, strict))
     ? { access: "member", javascriptBody: route.owned.body }
     : Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
-  if (!handler || !addedAccess(!!route.member, handler.access === "member")) return
+  if (!handler) return { issue: route.name + " — Supply access and a JavaScript body for this operation." }
+  if (!addedAccess(!!route.member, handler.access === "member")) return { issue: route.name + " — Use member access for the planned signed-out refusal." }
   let code = handler.javascriptBody.trim()
-  let program = parseHandler(code)
-  if (!program) {
+  let parsed = parseHandler(code)
+  if (!parsed) {
     const repaired = code.replace(/\b(?:one|all|run)\s*\(\s*(["'])(?:SELECT|UPDATE|DELETE|INSERT)\b[^"'\\]*\1(?=\s*[,)])/gi,
       sql => sql.replace(/\r?\n/g, "\\n"))
-    if (repaired === code) return
-    program = parseHandler(repaired)
-    if (!program) return
+    if (repaired !== code) parsed = parseHandler(repaired)
+    if (!parsed) return { issue: route.name + " — Invalid JavaScript. Supply statements for the body of an async function." }
     code = repaired
   }
-  const issue = serviceIssue(program, route.conflict, route.removal)
+  if (parsed.response !== "reply") return { issue: route.name + " — Return a response on every path. Check missing branches and bare returns." }
+  const issue = serviceIssue(parsed.program, route.conflict, route.removal)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
     ", async handle(" + args + ") {\n" + code + "\n  } }"
@@ -214,7 +237,12 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   const submitted = Object.keys(data.handlers).length
   if (batch.append ? !completeAddedActions(routes.length, submitted, matches && handlers.every(Boolean))
-    : !sessionHandlersComplete(routes.length, submitted, matches, handlers.every(Boolean))) return
+    : !sessionHandlersComplete(routes.length, submitted, matches, handlers.every(Boolean))) {
+    const missing = routes.filter(route => !Object.hasOwn(data.handlers, route.name)).map(route => route.name)
+    if (missing.length) return "Resend the whole group. Missing operations: " + missing.join(", ")
+    if (submitted > routes.length) return "Remove extra operations. Supply only the listed method and path pairs."
+    return
+  }
   const problems = handlers.flatMap(item => typeof item === "object" ? [item.issue] : [])
   if (problems.length) return problems.join("\n")
   if (!handlers.every(handler => typeof handler === "string")) return

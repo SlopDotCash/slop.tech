@@ -625,6 +625,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   isolated database and private file storage before a preview is ready.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
+  When an operation can finish without a response, give the agent that
+  operation to correct and recheck the group before saving it.
   Keep one reviewable plan for a large product, including its later
   stories and refusal cases. Support up to 128,000 characters and 1,024
   approved backend outcomes within a one MiB project record. Opening or
