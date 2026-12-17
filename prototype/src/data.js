@@ -539,6 +539,10 @@ const VC_IDLE_DEVICES = () => [["ios", "iPhone 17", "iOS Simulator"], ["android"
   s.runTraces = {
   };
   s.devices.forEach((d) => Object.assign(d, { step: d.state === "ok" ? d.steps.length : 0, idleSecs: 0, day: d.secs ? 2 : 0 }));
+  for (const d of s.devices.filter((item) => item.id === "ios" || item.id === "browser")) {
+    d.recordingForLatest = true;
+    d.recording = { ...d, steps: d.steps.slice() };
+  }
   s.devices.find((d) => d.id === "desktop").script = ["Open Harbor Booking", "Sign in as harbormaster", "Open daily report", "Print the report"];
   s.containers.forEach((c) => { c.day = c.thread === "t5" ? 1 : 2; });
   s.builds.forEach((b) => { b.day = b.state === "run" ? 2 : 1; });

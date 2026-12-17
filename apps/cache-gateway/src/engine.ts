@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   canonicalManifestPayload,
   isValidSha256Hex,
@@ -10,6 +11,7 @@ import {
   DEFAULT_GB_MONTH_MILLICENTS,
   DEFAULT_ORG_QUOTA_BYTES,
   HOURS_PER_MONTH,
+  PART_BYTES,
   SHARED_NAMESPACE,
   isExpired,
   isShareableKind,
@@ -24,6 +26,9 @@ import {
   type CacheWriter,
   type MetadataIndex,
   type MeteringRecord,
+  type MultipartUpload,
+  type R2ObjectLike,
+  type UploadPart,
 } from "./types.ts";
 
 export interface EngineConfig {
@@ -51,6 +56,9 @@ export type EngineErrorCode =
   | "digest_mismatch"
   | "empty_body"
   | "entry_exceeds_quota"
+  | "streaming_required"
+  | "length_mismatch"
+  | "transfer_failed"
   | "not_found"
   | "entry_changed"
   | "cache_expired"
@@ -98,7 +106,7 @@ export interface ReadInput {
 export interface ReadResult {
   readonly ok: true;
   readonly entry: CacheEntryRecord;
-  readonly body?: Uint8Array<ArrayBuffer>;
+  readonly body?: Uint8Array<ArrayBuffer> | NonNullable<Request["body"]>;
 }
 
 export interface DeleteInput {
@@ -216,7 +224,7 @@ async function deleteRetiredBlobs(cfg: ResolvedEngineConfig, keys: readonly stri
 }
 
 async function discardUpload(cfg: ResolvedEngineConfig, key: string): Promise<void> {
-  await cfg.metadataIndex.settleBlobDeletes({ deleted: [], retry: [key] });
+  await cfg.metadataIndex.settleBlobDeletes({ deleted: [], retry: [key] }).catch(() => undefined);
   await deleteRetiredBlobs(cfg, [key]);
 }
 
@@ -226,56 +234,110 @@ async function purgeEntry(cfg: ResolvedEngineConfig, entry: CacheEntryRecord): P
   return true;
 }
 
-async function readUpload(input: PutInput, limit: number): Promise<Uint8Array | EngineFailure> {
-  const tooLarge = () => fail(413, "entry_exceeds_quota", `Entry exceeds the organization quota of ${limit} bytes.`);
-  if (input.body === null) return new Uint8Array();
-  if (input.body instanceof Uint8Array) return input.body.byteLength > limit ? tooLarge() : input.body;
-  if (input.contentLength !== undefined && input.contentLength > limit) return tooLarge();
-  const reader = input.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      const value: unknown = chunk.value;
-      if (!(value instanceof Uint8Array)) throw new TypeError("Expected upload bytes");
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        return tooLarge();
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+function storageLimit(cfg: ResolvedEngineConfig, size: number) {
+  if (!cfg.blobStore.createMultipartUpload && size > PART_BYTES) {
+    return fail(413, "streaming_required", "The cache store cannot stream this artifact.");
   }
-  if (chunks.length === 1) return chunks[0];
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
+  return undefined;
 }
 
-function existingWrite(
+function uploadLimit(cfg: ResolvedEngineConfig, shared: boolean, size: number) {
+  if (!shared && size > cfg.quotaBytes) return fail(413, "entry_exceeds_quota", "Entry exceeds the organization quota.");
+  return storageLimit(cfg, size);
+}
+
+async function* chunks(body: PutInput["body"]) {
+  if (!body) return;
+  if (body instanceof Uint8Array) {
+    yield body;
+    return;
+  }
+  const reader = body.getReader();
+  let complete = false;
+  try {
+    while (!complete) {
+      const chunk = await reader.read();
+      if (chunk.done) complete = true;
+      else if (chunk.value instanceof Uint8Array) yield chunk.value;
+      else throw new TypeError("Expected cache bytes");
+    }
+  } finally {
+    if (!complete) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+async function readUpload(cfg: ResolvedEngineConfig, input: PutInput, shared: boolean, key: string, compareOnly: boolean) {
+  const denied = uploadLimit(cfg, shared, input.contentLength ?? 0);
+  if (denied) return denied;
+  const hash = createHash("sha256");
+  let sizeBytes = 0;
+  let used = 0;
+  let buffer = new Uint8Array(0);
+  const parts: UploadPart[] = [];
+  let upload: MultipartUpload | undefined;
+  try {
+    for await (const chunk of chunks(input.body)) {
+      sizeBytes += chunk.byteLength;
+      const excess = uploadLimit(cfg, shared, sizeBytes);
+      if (excess) return excess;
+      hash.update(chunk);
+      if (compareOnly) continue;
+      for (let offset = 0; offset < chunk.byteLength;) {
+        if (used === PART_BYTES) {
+          if (!cfg.blobStore.createMultipartUpload) return fail(413, "streaming_required", "Cannot stream this artifact.");
+          upload ??= await cfg.blobStore.createMultipartUpload(key);
+          parts.push(await upload.uploadPart(parts.length + 1, buffer));
+          used = 0;
+        }
+        const count = Math.min(PART_BYTES - used, chunk.byteLength - offset);
+        if (used + count > buffer.length) {
+          const grown = new Uint8Array(Math.min(PART_BYTES, Math.max(used + count, buffer.length * 2)));
+          grown.set(buffer.subarray(0, used));
+          buffer = grown;
+        }
+        buffer.set(chunk.subarray(offset, offset + count), used);
+        used += count;
+        offset += count;
+      }
+    }
+    if (input.contentLength !== undefined && input.contentLength !== sizeBytes) {
+      return fail(422, "length_mismatch", "The upload does not match its declared length.");
+    }
+    if (!sizeBytes) return fail(400, "empty_body", "Cache entry body must not be empty.");
+    const sha256 = hash.digest("hex");
+    if (input.declaredSha256 !== undefined && input.declaredSha256.toLowerCase() !== sha256) {
+      return fail(422, "digest_mismatch", `SHA-256 mismatch: expected ${input.declaredSha256.toLowerCase()}, got ${sha256}.`);
+    }
+    const tail = buffer.subarray(0, used);
+    if (!upload) return { ok: true as const, sizeBytes, sha256, body: tail };
+    parts.push(await upload.uploadPart(parts.length + 1, tail));
+    const stored = await upload.complete(parts);
+    upload = undefined;
+    if (stored.size !== sizeBytes) {
+      await discardUpload(cfg, key);
+      return fail(422, "length_mismatch", "Stored upload size differs from the received bytes.");
+    }
+    return { ok: true as const, sizeBytes, sha256, body: undefined };
+  } catch {
+    if (upload) await discardUpload(cfg, key);
+    return fail(503, "transfer_failed", "Upload interrupted. Retry the transfer.");
+  } finally {
+    if (upload) await upload.abort().catch(() => undefined);
+  }
+}
+
+function writeDenied(
   existing: CacheEntryRecord,
-  input: PutInput,
   auth: { readonly writer: CacheWriter; readonly projectId: string | null },
-  digest?: string,
-): PutResult | EngineFailure {
+): EngineFailure | undefined {
   if (existing.projectId !== auth.projectId) {
     return fail(403, "cross_project_forbidden", "Cross-project private cache writes are forbidden.");
   }
   if ((existing.trusted || existing.manifestSignature !== undefined) && auth.writer !== "TrustedRun") {
     return fail(403, "trusted_overwrite_forbidden", "An untrusted branch run may not overwrite a trusted cache entry.");
   }
-  if (input.allowIdempotentSameDigest && existing.kind === input.kind && existing.sha256 === digest) {
-    return { ok: true, entry: existing, alreadyCached: true, evictedKeys: [], evictedBytes: 0 };
-  }
-  return fail(409, "already_cached", `Cache entry ${input.key} is already cached.`);
+  return undefined;
 }
 
 async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<PutResult | EngineFailure> {
@@ -286,50 +348,69 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
   if (!auth.ok) return auth;
   const nowMs = cfg.now();
   const existing = await cfg.metadataIndex.get(ns.namespace, input.key);
+  const conflict = (entry: CacheEntryRecord) => storageLimit(cfg, entry.sizeBytes)
+    ?? fail(409, "already_cached", `Cache entry ${input.key} is already cached.`);
   if (existing && (!isExpired(existing, nowMs) || existing.projectId !== auth.projectId)) {
-    const conflict = existingWrite(existing, input, auth);
-    if (!input.allowIdempotentSameDigest || !conflict.ok && conflict.status === 403) return conflict;
+    const denied = writeDenied(existing, auth) ?? uploadLimit(cfg, ns.kind === "shared", input.contentLength ?? 0);
+    if (denied) return denied;
+    if (!input.allowIdempotentSameDigest) return conflict(existing);
   }
   if (input.declaredSha256 !== undefined && !isValidSha256Hex(input.declaredSha256)) {
     return fail(400, "invalid_digest", "Declared SHA-256 digest must be 64 hexadecimal characters.");
   }
-  const body = await readUpload(input, ns.kind === "org" ? cfg.quotaBytes : Number.POSITIVE_INFINITY);
-  if (!(body instanceof Uint8Array)) return body;
-  if (body.byteLength === 0) return fail(400, "empty_body", "Cache entry body must not be empty.");
-  const actualSha256 = await sha256Hex(body);
-  if (input.declaredSha256 !== undefined && input.declaredSha256.toLowerCase() !== actualSha256) {
-    return fail(422, "digest_mismatch", `SHA-256 mismatch: expected ${input.declaredSha256.toLowerCase()}, got ${actualSha256}.`);
+  const duplicate = existing && !isExpired(existing, nowMs) ? existing : undefined;
+  if (!duplicate && auth.writer === "TrustedRun" && input.kind === "ProofResults" && cfg.signingKey === undefined) {
+    return fail(500, "signing_key_unconfigured", "TRUSTED_SIGNING_KEY is required to sign trusted proof manifests.");
   }
-  if (existing && !isExpired(existing, nowMs)) return existingWrite(existing, input, auth, actualSha256);
+  const r2Key = `upload/${crypto.randomUUID()}`;
+  const upload = await readUpload(cfg, input, ns.kind === "shared", r2Key, !!duplicate);
+  if (!upload.ok) return upload;
+  const { body, sizeBytes, sha256: actualSha256 } = upload;
+  const replayDenied = (entry: CacheEntryRecord) => writeDenied(entry, auth) ??
+    (input.allowIdempotentSameDigest && entry.kind === input.kind && entry.sha256 === actualSha256 ? undefined : conflict(entry));
+  const confirmDuplicate = async (entry: CacheEntryRecord): Promise<PutResult | EngineFailure> => {
+    const denied = replayDenied(entry);
+    if (denied) return denied;
+    const current = await probeEntry(cfg, entry);
+    if (!current.ok) return current.code === "entry_changed" || current.code === "cache_expired"
+      ? fail(409, "entry_changed", "Cache entry changed during upload. Retry the transfer.") : current;
+    const changed = replayDenied(current.entry);
+    if (changed) return changed;
+    if (current.entry.sizeBytes !== sizeBytes) return conflict(current.entry);
+    return { ok: true, entry: current.entry, alreadyCached: true, evictedKeys: [], evictedBytes: 0 };
+  };
+  if (duplicate) return confirmDuplicate(duplicate);
   let manifestPayload: string | undefined;
   let manifestSignature: string | undefined;
-  if (auth.writer === "TrustedRun") {
-    if (cfg.signingKey === undefined) {
-      if (input.kind === "ProofResults") return fail(500, "signing_key_unconfigured", "TRUSTED_SIGNING_KEY is required to sign trusted proof manifests.");
-    } else {
+  try {
+    if (auth.writer === "TrustedRun" && cfg.signingKey !== undefined) {
       manifestPayload = canonicalManifestPayload({
         namespace: ns.namespace,
         key: input.key,
         kind: input.kind,
         sha256: actualSha256,
-        sizeBytes: body.byteLength,
+        sizeBytes,
         orgId: ns.orgId,
         projectId: auth.projectId,
         createdAtMs: nowMs,
       });
       manifestSignature = await signTrustedManifest(cfg.signingKey, manifestPayload);
     }
+    if (body) await cfg.blobStore.put(r2Key, body, {
+      customMetadata: {
+        sha256: actualSha256,
+        kind: input.kind,
+        writer: auth.writer,
+        ...(manifestSignature !== undefined ? { manifestSignature } : {}),
+      },
+      httpMetadata: { contentType: "application/octet-stream" },
+    });
+    if (existing) await purgeEntry(cfg, existing);
+  } catch (error) {
+    await discardUpload(cfg, r2Key);
+    throw error;
   }
-  const r2Key = `upload/${crypto.randomUUID()}`;
-  await cfg.blobStore.put(r2Key, body, {
-    customMetadata: {
-      sha256: actualSha256,
-      kind: input.kind,
-      writer: auth.writer,
-      ...(manifestSignature !== undefined ? { manifestSignature } : {}),
-    },
-    httpMetadata: { contentType: "application/octet-stream" },
-  });
+  const admittedAtMs = cfg.now();
   const record: CacheEntryRecord = {
     namespace: ns.namespace,
     orgId: ns.orgId,
@@ -340,9 +421,10 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
     writer: auth.writer,
     trusted: auth.trusted,
     sha256: actualSha256,
-    sizeBytes: body.byteLength,
+    sizeBytes,
     createdAtMs: nowMs,
-    lastAccessedAtMs: nowMs,
+    admittedAtMs,
+    lastAccessedAtMs: admittedAtMs,
     ttlMs: ttlMsFor(input.kind),
     writes: (existing?.writes ?? 0) + 1,
     hits: 0,
@@ -356,28 +438,69 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
   };
   let removed: readonly CacheEntryRecord[] | null;
   try {
-    if (existing) await purgeEntry(cfg, existing);
-    removed = await cfg.metadataIndex.admit({ ...record, admittedAtMs: cfg.now() }, cfg.quotaBytes);
+    removed = await cfg.metadataIndex.admit(record, cfg.quotaBytes);
   } catch (error) {
-    const current = await cfg.metadataIndex.get(ns.namespace, input.key);
-    if (current?.r2Key !== r2Key) await discardUpload(cfg, r2Key);
+    const current = await cfg.metadataIndex.get(ns.namespace, input.key).catch(() => undefined);
+    if (current !== undefined && current?.r2Key !== r2Key) await discardUpload(cfg, r2Key);
     throw error;
   }
   if (removed === null) {
     await discardUpload(cfg, r2Key);
     const winner = await cfg.metadataIndex.get(ns.namespace, input.key);
-    return winner ? existingWrite(winner, input, auth, actualSha256) : fail(409, "already_cached", "Concurrent cache update.");
+    return winner ? confirmDuplicate(winner) : fail(409, "already_cached", "Concurrent cache update.");
   }
   const evictedKeys: string[] = [];
   let evictedBytes = 0;
   await deleteRetiredBlobs(cfg, removed.slice(0, DELETE_BATCH_SIZE).map((entry) => entry.r2Key));
   for (const entry of removed) {
-    if (!isExpired(entry, nowMs) && entry.projectId === record.projectId) {
+    if (!isExpired(entry, admittedAtMs) && entry.projectId === record.projectId) {
       evictedKeys.push(entry.key);
       evictedBytes += entry.sizeBytes;
     }
   }
   return { ok: true, entry: record, alreadyCached: false, evictedKeys, evictedBytes };
+}
+
+async function verifiedStream(cfg: ResolvedEngineConfig, record: CacheEntryRecord, blob: R2ObjectLike) {
+  if (blob.size !== record.sizeBytes) {
+    await blob.body.cancel().catch(() => undefined);
+    return retireDamaged(cfg, record, "Stored cache blob size does not match the recorded size.");
+  }
+  const hash = createHash("sha256");
+  let total = 0;
+  const interrupted = () => fail(503, "transfer_failed", "Restore interrupted. Retry the transfer.");
+  try {
+    for await (const chunk of chunks(blob.body)) {
+      total += chunk.byteLength;
+      if (total > blob.size) return interrupted();
+      hash.update(chunk);
+    }
+  } catch {
+    return interrupted();
+  }
+  if (total !== blob.size) return interrupted();
+  if (hash.digest("hex") !== record.sha256) return retireDamaged(cfg, record, "Stored cache blob digest mismatch.");
+  const copy = await cfg.blobStore.get(record.r2Key);
+  if (!copy || !("version" in copy)) return fail(404, "entry_changed", "The cache entry changed during the restore.");
+  if (!blob.version || copy.version !== blob.version || copy.size !== blob.size) {
+    await copy.body.cancel().catch(() => undefined);
+    return fail(404, "entry_changed", "The cache entry changed during the restore.");
+  }
+  return { ok: true as const, body: copy.body };
+}
+
+function expiredEntry(record: CacheEntryRecord) {
+  return fail(404, "cache_expired", `Cache entry ${record.key} has expired.`);
+}
+
+async function probeEntry(cfg: ResolvedEngineConfig, record: CacheEntryRecord): Promise<ReadResult | EngineFailure> {
+  const head = await cfg.blobStore.head(record.r2Key);
+  const current = await cfg.metadataIndex.get(record.namespace, record.key);
+  if (current?.r2Key !== record.r2Key) return fail(404, "entry_changed", "The cache entry changed during the probe.");
+  if (isExpired(current, cfg.now())) return expiredEntry(current);
+  if (head === null) return retireDamaged(cfg, current, "Stored cache blob is missing.");
+  if (head.size !== current.sizeBytes) return retireDamaged(cfg, current, "Stored cache blob size does not match the recorded size.");
+  return { ok: true, entry: current };
 }
 
 async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<ReadResult | EngineFailure> {
@@ -397,8 +520,7 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
   if (ns.kind === "org" && record.projectId !== (principal?.projectId ?? null)) {
     return fail(403, "cross_project_forbidden", "Cross-project private cache reads are forbidden.");
   }
-  const nowMs = cfg.now();
-  if (isExpired(record, nowMs)) return fail(404, "cache_expired", `Cache entry ${input.key} has expired.`);
+  if (isExpired(record, cfg.now())) return expiredEntry(record);
   const isRelied = ns.kind === "org" && principal?.actor === "TrustedRun";
   if (isRelied && record.kind === "ProofResults" && record.writer !== "TrustedRun") {
     return fail(403, "untrusted_proof_not_reusable", "A trusted run on main may only rely on proof results written by a trusted run.");
@@ -423,23 +545,41 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
   } else if (isRelied && record.kind === "ProofResults") {
     return fail(422, "invalid_manifest_signature", "Trusted proof result is missing an Ed25519 manifest signature.");
   }
-  if (!input.includeBody) {
-    const head = await cfg.blobStore.head(record.r2Key);
-    if (head === null) return retireDamaged(cfg, record, "Stored cache blob is missing.");
-    if (head.size !== record.sizeBytes) return retireDamaged(cfg, record, "Stored cache blob size does not match the recorded size.");
-    const current = await cfg.metadataIndex.get(ns.namespace, input.key);
-    if (current?.r2Key !== record.r2Key) return fail(404, "entry_changed", "The cache entry changed during the probe.");
-    return { ok: true, entry: record };
+  const denied = storageLimit(cfg, record.sizeBytes);
+  if (!input.includeBody || denied) {
+    const probe = await probeEntry(cfg, record);
+    if (!probe.ok) return probe;
+    return denied ?? { ok: true, entry: record };
   }
   const blob = await cfg.blobStore.get(record.r2Key);
   if (blob === null) return retireDamaged(cfg, record, "Stored cache blob is missing.");
-  const actualSha256 = await sha256Hex(blob.body);
-  if (actualSha256 !== record.sha256) {
-    return retireDamaged(cfg, record, `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
+  let body: NonNullable<ReadResult["body"]>;
+  if ("version" in blob) {
+    const verified = await verifiedStream(cfg, record, blob);
+    if (!verified.ok) return verified;
+    body = verified.body;
+  } else {
+    if (blob.body.byteLength !== record.sizeBytes) return retireDamaged(cfg, record, "Stored cache blob size does not match the recorded size.");
+    const actualSha256 = await sha256Hex(blob.body);
+    if (actualSha256 !== record.sha256) {
+      return retireDamaged(cfg, record, `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
+    }
+    body = blob.body;
   }
-  const updated = await cfg.metadataIndex.touch(record, { at: nowMs, isLent: ns.kind === "shared", isRelied });
-  if (updated === null) return fail(404, "entry_changed", "The cache entry changed during the restore.");
-  return { ok: true, entry: updated, body: blob.body };
+  const at = cfg.now();
+  try {
+    const updated = await cfg.metadataIndex.touch(record, { at, isLent: ns.kind === "shared", isRelied });
+    if (updated !== null) return { ok: true, entry: updated, body };
+  } catch (error) {
+    if (!(body instanceof Uint8Array)) await body.cancel().catch(() => undefined);
+    throw error;
+  }
+  if (!(body instanceof Uint8Array)) await body.cancel().catch(() => undefined);
+  if (isExpired(record, at)) {
+    const current = await cfg.metadataIndex.get(record.namespace, record.key);
+    if (current?.r2Key === record.r2Key && isExpired(current, at)) return expiredEntry(current);
+  }
+  return fail(404, "entry_changed", "The cache entry changed during the restore.");
 }
 
 async function retireDamaged(cfg: ResolvedEngineConfig, record: CacheEntryRecord, message: string): Promise<EngineFailure> {

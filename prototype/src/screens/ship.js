@@ -534,14 +534,15 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
 
   const trySection = (s, id) => {
     const devId = id === "web" ? "browser" : STORE[id].device;
-    const d = deviceOf(s, devId);
-    const replay = s.ui.shipReplay && s.ui.shipReplay.id === d.id ? s.ui.shipReplay : null;
-    const live = d.state === "run";
+    const session = deviceOf(s, devId);
+    const live = session.state === "run";
+    const replay = !live && session.recording && s.ui.shipReplay?.id === session.id ? s.ui.shipReplay : null;
+    const d = replay ? session.recording : session;
     if (!live && s.ui.tryOpen !== d.id && !replay) return "";
     const last = Math.max(0, d.steps.length - 1);
     const at = replay ? Math.min(replay.at, last) : Math.min(d.step, last);
-    const recorded = !live && d.secs > 0;
-    const tone = live ? ["run", "running"] : recorded ? ["ok", "recorded"] : ["off", "not started"];
+    const recorded = session.recording && session.recordingForLatest;
+    const tone = live ? ["run", "running"] : replay || recorded ? ["ok", "recorded"] : ["off", session.started ? "ended" : "not started"];
     return `<section class="card ship-try" aria-label="Try on ${esc(d.name)}">
       <div class="canvas ship-stage">${d.steps.length ? frame(s, d, at, live || !!replay) : `<span class="quiet">${esc(d.name)}</span>`}</div>
       <div class="stack loose">
@@ -552,8 +553,9 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
           const done = live ? i < d.step : replay ? i < replay.at : i < d.step;
           return `<li${now ? ' aria-current="step"' : ""}><span class="mark-slot">${done ? `<span class="tone-ok" role="img" aria-label="done">${ui.icon("check", 14)}</span>` : now ? ui.dot("run", "now") : ui.dot("off", "to do")}</span><span class="${done || now ? "" : "quiet"}">${esc(text)}</span></li>`;
         }).join("")}</ol>` : ""}
+        ${!live && !replay && session.started && !recorded ? '<p class="small quiet">No recording confirmed for this session.</p>' : ""}
         <div class="row wrap">${live ? (!VC.may("build") || s.org.suspended ? "" : ui.stop("ship-try-stop", { size: "", data: { id: d.id }, label: `Stop the session on ${d.name}` }))
-          : `${recorded && !replay ? ui.btn("Watch recording", "ship-watch", { kind: "ghost", icon: "play", data: { id: d.id } }) : ""}${id !== "web" && !held() && VC.may("build") ? ui.btn("Try again", "ship-try", { data: { device: d.id, target: id } }) : ""}`}</div>
+          : `${session.recording && !replay ? ui.btn(recorded ? "Watch latest recording" : "Watch saved recording", "ship-watch", { kind: "ghost", icon: "play", data: { id: d.id } }) : ""}${id !== "web" && !held() && VC.may("build") ? ui.btn("Try again", "ship-try", { data: { device: d.id, target: id } }) : ""}`}</div>
       </div>
     </section>`;
   };
@@ -913,7 +915,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (!d) { d = deviceOf(s, el.dataset.device); s.devices.push(d); }
     const newest = buildsOf(s, el.dataset.target).find((b) => b.state === "ok");
     if (!d.steps.length) d.steps = (d.script || [`Open ${VC.project().name}`, "Go through the first screen", "Close it"]).slice();
-    Object.assign(d, { state: "run", step: 0, stepSecs: 0, secs: 0, costCents: 0, idleSecs: 0, by: d.by || "Claude Code", build: newest ? newest.n : null, day: s.billing.day });
+    Object.assign(d, { state: "run", started: true, recordingForLatest: false, step: 0, stepSecs: 0, secs: 0, costCents: 0, idleSecs: 0, by: d.by || "Claude Code", build: newest ? newest.n : null, day: s.billing.day });
     Object.assign(s.ui, { tryOpen: d.id, shipReplay: null });
   });
   const tried = (s, d) => { if (d.thread && s.messages[d.thread]) s.messages[d.thread].push({ from: "system", card: { kind: "tried", device: d.id } }); };
@@ -922,10 +924,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const d = VC.state.devices.find((x) => x.id === el.dataset.id);
     d.state = "off";
     tried(VC.state, d);
-    VC.toast(`Stopped. ${ui.dur(d.secs)} recorded`);
+    VC.toast("Session stopped.");
   });
   VC.on("ship-try-close", () => { Object.assign(VC.state.ui, { tryOpen: null, shipReplay: null }); });
-  VC.on("ship-watch", (el) => { VC.state.ui.shipReplay = { id: el.dataset.id, at: 0, secs: 0 }; });
+  VC.on("ship-watch", (el) => {
+    const d = deviceOf(VC.state, el.dataset.id);
+    if (d.recording && d.state !== "run") VC.state.ui.shipReplay = { id: d.id, at: 0, secs: 0 };
+  });
 
   /* Checks: a run on a machine of its own, through its stages to the plan's ends. The Change panel and the Running list read them. */
   const STAGES = { restore: "Set up", gen: "Generate", model: "Model", simulate: "Simulate", replay: "Replay", types: "Types", proof: "Proofs", tests: "Tests", explore: "Click-through", preview: "Deploy preview" };
@@ -1029,7 +1034,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (!d || (r.secs += 1) < 2) return;
     r.secs = 0;
     r.at += 1;
-    if (r.at >= d.steps.length) s.ui.shipReplay = null;
+    if (!d.recording || r.at >= d.recording.steps.length) s.ui.shipReplay = null;
     VC.render();
   });
 })();

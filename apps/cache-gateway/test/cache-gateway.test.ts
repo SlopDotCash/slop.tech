@@ -1,6 +1,7 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { PART_BYTES } from "../src/types.ts";
 import {
   BYTES_PER_GB,
   DAY_MS,
@@ -12,6 +13,7 @@ import {
   generateEd25519KeyPair,
   mintCacheToken,
   sha256Hex,
+  type CacheEntryRecord,
   type CacheGatewayEnv,
   type D1DatabaseLike,
   type D1PreparedStatementLike,
@@ -98,6 +100,32 @@ async function makeFixture(options?: { readonly quotaBytes?: number; readonly gb
   };
 }
 
+async function readAtExpiry(env: CacheGatewayEnv, token: string, record: CacheEntryRecord | null) {
+  const bucket = env.blobStore;
+  if (!bucket || !record) throw new Error("Expected a stored cache entry");
+  const expires = record.lastAccessedAtMs + record.ttlMs;
+  for (const method of ["GET", "HEAD"]) {
+    let now = expires - 1;
+    const finishAtExpiry = async <T>(pending: Promise<T>) => {
+      const result = await pending;
+      now = expires;
+      return result;
+    };
+    const headers = { authorization: `Bearer ${token}` };
+    const response = await cacheGatewayWorker.fetch(new Request(`https://cache.example/v1/entries/${record.key}`, { method, headers }), {
+      ...env,
+      now: () => now,
+      blobStore: {
+        ...bucket,
+        get: (key) => finishAtExpiry(bucket.get(key)),
+        head: (key) => finishAtExpiry(bucket.head(key)),
+      },
+    });
+    expect(now).toBe(expires);
+    expect([response.status, response.headers.get("x-cache-status")]).toEqual([404, "miss"]);
+  }
+}
+
 describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses")`, () => {
   it(`verifies SHA-256 integrity on upload and download and refuses duplicate writes (spec/cache/index.md, "A cached entry's content always matches the hash recorded when it was written")`, async () => {
     const fx = await makeFixture();
@@ -154,6 +182,14 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
 
     const headers = { authorization: `Bearer ${runToken}` };
     for (const method of ["GET", "HEAD"]) {
+      const original = await fx.metadataIndex.get("org:org-a", "build-1");
+      if (!original) throw new Error("Missing size check fixture");
+      await fx.metadataIndex.put({ ...original, sizeBytes: original.sizeBytes + 1 });
+      const drift = await fx.call("/v1/entries/build-1", { method, headers });
+      expect([drift.status, drift.headers.get("x-cache-status")]).toEqual([422, null]);
+      expect(await fx.metadataIndex.get("org:org-a", "build-1")).toBeNull();
+      expect(fx.blobStore.rawMap.has(original.r2Key)).toBe(false);
+      expect((await fx.call("/v1/entries/build-1", { method: "PUT", headers, body: payload })).status).toBe(201);
       for (const missing of [false, true]) {
         const uploaded = await fx.metadataIndex.get("org:org-a", "build-1");
         if (uploaded === null) throw new Error("Missing uploaded cache record");
@@ -424,6 +460,71 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect((await cacheGatewayWorker.fetch(declared, fx.env)).status).toBe(413);
     expect(declared.bodyUsed).toBe(false);
+    const fallback = await makeFixture({ quotaBytes: PART_BYTES * 2 });
+    const headers = { authorization: `Bearer ${runToken}` };
+    const path = "/v1/entries/valid";
+    expect((await fallback.call(path, { method: "PUT", headers, body: "existing" })).status).toBe(201);
+    const reduced = { ...fallback.env, QUOTA_BYTES: 1 };
+    for (const method of ["HEAD", "GET"]) {
+      const probe = await cacheGatewayWorker.fetch(new Request("https://cache.example" + path, { method, headers }), reduced);
+      expect(probe.status).toBe(200);
+      expect(probe.headers.get("content-length")).toBe("8");
+      if (method === "GET") expect(await probe.text()).toBe("existing");
+    }
+    const excess = new Request("https://cache.example/v1/entries/new", { method: "PUT", headers, body: "new" });
+    expect((await cacheGatewayWorker.fetch(excess, reduced)).status).toBe(413);
+    const oversized = new Uint8Array(PART_BYTES + 1).fill(7);
+    const refused = await fallback.call("/v1/entries/large", { method: "PUT", headers, body: oversized });
+    expect(refused.status).toBe(413);
+    expect(await refused.json()).toMatchObject({ error: "streaming_required" });
+    const incorrect = await fallback.call("/v1/entries/short", {
+      method: "PUT", headers: { ...headers, "content-length": "12" }, body: "tiny",
+    });
+    expect(incorrect.status).toBe(422);
+    expect(await (await fallback.call(path, { headers })).text()).toBe("existing");
+    const small = await fallback.metadataIndex.get("org:org-a", "valid");
+    if (!small) throw new Error("Missing existing cache entry");
+    const large = { ...small, sizeBytes: oversized.length, sha256: await sha256Hex(oversized) };
+    fallback.blobStore.rawMap.set(large.r2Key, { body: oversized });
+    await fallback.metadataIndex.put(large);
+    for (const method of ["HEAD", "GET", "PUT"]) {
+      const blocked = await fallback.call(path, { method, headers, ...(method === "PUT" ? { body: "new" } : {}) });
+      expect([blocked.status, blocked.headers.get("x-cache-status")]).toEqual([413, null]);
+    }
+    expect(await fallback.metadataIndex.get("org:org-a", "valid")).toEqual(large);
+    expect(fallback.blobStore.rawMap.get(large.r2Key)?.body).toBe(oversized);
+
+    const sqlite = new DatabaseSync(":memory:");
+    try {
+      for (const metadataIndex of [createMemoryMetadataIndex(), createD1MetadataIndex(sqliteD1(sqlite))]) {
+        let now = fx.nowMs() - 20 * DAY_MS;
+        const env = { AUTH_SECRET, QUOTA_BYTES: 2, blobStore: createMemoryBlobStore(), metadataIndex, now: () => now };
+        const call = (key: string, init: RequestInit) =>
+          cacheGatewayWorker.fetch(new Request(`https://cache.example/v1/entries/${key}`, init), env);
+        expect((await call("tool?kind=Toolchains", { method: "PUT", headers, body: "a" })).status).toBe(201);
+        now += 6 * DAY_MS;
+        expect((await call("output?kind=BuildOutput", { method: "PUT", headers, body: "b" })).status).toBe(201);
+        now += 14 * DAY_MS - 1;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            now += 1;
+            controller.enqueue(enc.encode("c"));
+            controller.close();
+          },
+        }, { highWaterMark: 0 });
+        const upload = { method: "PUT", headers, body, duplex: "half" } as const;
+        const admitted = await call("incoming?kind=BuildOutput", upload);
+        expect(admitted.status).toBe(201);
+        expect(await admitted.json()).toMatchObject({
+          evictedKeys: [], evictedBytes: 0, entry: { expiresAtMs: now + 14 * DAY_MS },
+        });
+        expect(await metadataIndex.get("org:org-a", "incoming")).toMatchObject({ admittedAtMs: now, lastAccessedAtMs: now });
+        expect(await metadataIndex.get("org:org-a", "output")).toBeNull();
+        expect(await (await call("tool", { headers })).text()).toBe("a");
+      }
+    } finally {
+      sqlite.close();
+    }
 
     const sharedLarge = await fx.call("/v1/entries/shared-big?namespace=shared&kind=PackageStore", {
       method: "PUT",
@@ -477,6 +578,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       expect((await fx.call(`/v1/entries/${kind}?kind=${kind}`, { method: "PUT", headers, body: "main" })).status).toBe(201);
     }
 
+    const branch = await fx.metadataIndex.get("org:org-a", "branch-out");
+    await readAtExpiry(fx.env, branchToken, branch);
+    expect(await fx.metadataIndex.get("org:org-a", "branch-out")).toEqual(branch);
     fx.advanceMs(13 * DAY_MS);
     expect((await fx.call("/v1/entries/branch-out", { method: "HEAD", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(200);
 
@@ -603,8 +707,71 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     fx.advanceMs(13 * DAY_MS);
     expect((await probe("other-org")).status).toBe(403);
     expect((await probe("acme")).status).toBe(200);
-    fx.advanceMs(DAY_MS);
+    const target = "/v8/artifacts/hash-abc123?teamId=acme";
+    const headers = { authorization: `Bearer ${orgToken}` };
+    const prior = await fx.metadataIndex.get("org:acme", "turbo/hash-abc123");
+    expect((await fx.call(target, { method: "PUT", headers, body: artifactBytes })).status).toBe(200);
+    expect(await fx.metadataIndex.get("org:acme", "turbo/hash-abc123")).toEqual(prior);
+    const put = (body: Uint8Array<ArrayBuffer>) => fx.call(target, { method: "PUT", headers, body });
+    const staleReplay = async (change: () => Promise<void> | void) => {
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          reading.resolve();
+          await resume.promise;
+          controller.enqueue(artifactBytes);
+          controller.close();
+        },
+      }, { highWaterMark: 0 });
+      const upload = { method: "PUT", headers, body, duplex: "half" } as const;
+      const replay = fx.call(target, upload);
+      await reading.promise;
+      try {
+        await change();
+      } finally {
+        resume.resolve();
+      }
+      const result = await replay;
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({ error: "entry_changed" });
+    };
+    await staleReplay(() => { fx.advanceMs(DAY_MS); });
     expect((await probe("acme")).status).toBe(404);
+    expect((await put(artifactBytes)).status).toBe(200);
+    const remove = async () => {
+      expect((await fx.call("/v1/entries/turbo/hash-abc123", { method: "DELETE", headers })).status).toBe(200);
+    };
+    await staleReplay(remove);
+    expect((await probe("acme")).status).toBe(404);
+    expect((await put(artifactBytes)).status).toBe(200);
+    const replacement = enc.encode("new artifact");
+    await staleReplay(async () => {
+      await remove();
+      expect((await put(replacement)).status).toBe(200);
+    });
+    expect(await (await fx.call(target, { headers })).text()).toBe("new artifact");
+    for (const damage of ["missing", "short", "metadata", "oversized"]) {
+      const record = await fx.metadataIndex.get("org:acme", "turbo/hash-abc123");
+      if (!record) throw new Error("Missing Turbo replay fixture");
+      if (damage === "missing") fx.blobStore.rawMap.delete(record.r2Key);
+      else if (damage === "short") fx.blobStore.rawMap.set(record.r2Key, { body: replacement.slice(1) });
+      else {
+        const drift = { ...record, sizeBytes: damage === "metadata" ? replacement.length + 1 : PART_BYTES + 1 };
+        for (const restricted of [{ ...drift, projectId: "another-project" }, { ...drift, trusted: true }]) {
+          await fx.metadataIndex.put(restricted);
+          expect((await put(replacement)).status).toBe(403);
+          expect(await fx.metadataIndex.get(record.namespace, record.key)).toEqual(restricted);
+          expect(fx.blobStore.rawMap.has(record.r2Key)).toBe(true);
+        }
+        await fx.metadataIndex.put(drift);
+      }
+      const damaged = await put(replacement);
+      expect(damaged.status).toBe(422);
+      expect(await damaged.json()).toMatchObject({ error: "integrity_check_failed" });
+      expect((await probe("acme")).status).toBe(404);
+      expect((await put(replacement)).status).toBe(200);
+    }
   });
 
   it(`seals one D1 snapshot per scheduled hour, including empty hours, across retries and concurrent workers (spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "The organization is billed for the gigabytes its quota counts, and a shared entry for nothing")`, async () => {
@@ -795,6 +962,23 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const reads = await Promise.all(Array.from({ length: 5 }, () => call("same", "GET")));
     expect(reads.map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
     expect((await d1Idx.get("org:org-a", "same"))?.hits).toBe(6);
+    const prior = await d1Idx.get("org:org-a", "same");
+    await readAtExpiry({ AUTH_SECRET, CACHE_DB: d1, blobStore }, token, prior);
+    expect(await d1Idx.get("org:org-a", "same")).toEqual(prior);
+    sqlite.exec(`
+      CREATE TRIGGER reject_admission BEFORE INSERT ON cache_entries WHEN NEW.key = 'bad'
+      BEGIN SELECT RAISE(ABORT, 'admission failed'); END;
+      CREATE TRIGGER reject_cleanup BEFORE INSERT ON cache_blob_deletes
+      BEGIN SELECT RAISE(ABORT, 'queue failed'); END;
+    `);
+    try {
+      await expect(call("bad", "PUT", "reject")).rejects.toThrow("admission failed");
+      expect(await d1Idx.get("org:org-a", "bad")).toBeNull();
+      expect(blobStore.rawMap.size).toBe(1);
+      expect((await call("same", "HEAD")).status).toBe(200);
+    } finally {
+      sqlite.exec("DROP TRIGGER reject_admission; DROP TRIGGER reject_cleanup;");
+    }
     const downloaded = Promise.withResolvers<void>();
     const probed = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();

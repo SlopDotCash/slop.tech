@@ -100,8 +100,22 @@ export interface BlobHead {
   readonly customMetadata?: Readonly<Record<string, string>>;
 }
 
+export const PART_BYTES = 8 * 1024 * 1024;
+
+export interface UploadPart {
+  readonly partNumber: number;
+  readonly etag: string;
+}
+
+export interface MultipartUpload {
+  uploadPart(part: number, bytes: Uint8Array): Promise<UploadPart>;
+  complete(parts: UploadPart[]): Promise<{ readonly size: number }>;
+  abort(): Promise<void>;
+}
+
 export interface BlobStore {
-  get(key: string): Promise<BlobObject | null>;
+  get(key: string): Promise<BlobObject | R2ObjectLike | null>;
+  createMultipartUpload?(key: string): Promise<MultipartUpload>;
   head(key: string): Promise<BlobHead | null>;
   put(
     key: string,
@@ -151,11 +165,14 @@ export interface CacheAccess {
 
 export interface R2ObjectLike {
   readonly size: number;
+  readonly body: NonNullable<Request["body"]>;
+  readonly version: string;
   readonly customMetadata?: Record<string, string>;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
 export interface R2BucketLike {
+  createMultipartUpload(key: string): Promise<MultipartUpload>;
   get(key: string): Promise<R2ObjectLike | null>;
   head(key: string): Promise<{ readonly size: number; readonly customMetadata?: Record<string, string> } | null>;
   put(

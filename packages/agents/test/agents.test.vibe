@@ -32,7 +32,7 @@ effect function readState(world: Effect.Success<ReturnType<typeof inCells>>, cel
   return frames[0]?.state as Work
 }
 
-it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cloud box volume lifecycle, harness usage polling, and failover order (spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: Keep working when a limit hits")', effect () => {
+it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cloud box volume lifecycle, harness usage polling, and failover order (spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Wire and tool bindings for agents and subscriptions")', effect () => {
   provide twins {
     clearAgentCaches()
     assert.strictEqual(mayRunWay("claude", "InMyCloudBox"), false)
@@ -163,10 +163,55 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try tx.tool("agents_setKeyCap", { person, org, cents: 500 }, idem())
     try world.settle()
     try world.freezeClock(world.clockNow())
+    const rejectMessage = (type: "agents.platform" | "agents.turn", body: unknown) => effect {
+      const id = idem()
+      const reply = try beforeReset.command({ kind: "outside", type, body, id, receipt: id })
+      assert.strictEqual(reply.kind === "refused" && reply.why.kind, "NotAnInput")
+    }
+    for (const minutes of [30, 0]) {
+      const id = idem()
+      const reply = try beforeReset.command({ kind: "outside", type: "agents.platform", id, receipt: id,
+        body: { action: "reportReset", account: "FirstA", minutes } })
+      assert.strictEqual(reply.kind, "ack")
+      assert.strictEqual((try readState(world, cell, me)).resetFirst, minutes)
+    }
+    const signedIn = try readState(world, cell, me)
+    const signedInBox = activeCloudBoxOf(person)
+    assert.isDefined(signedInBox)
+    for (const body of [
+      { action: "startTurn", percent: 50 }, { action: "startKeyTurn", cents: 100 },
+      { action: "offerBox", offered: true }, { action: "offerMetered", vendor: "VendorA" }, { action: "offerRotation" },
+      { action: "clearBoxLogin" }, { action: "resetWindow" }, { action: "reportReset", account: "FirstA" },
+      { action: "reportReset", minutes: 30 }, { action: "reportReset", account: "FirstA", minutes: -1 },
+      { action: "reportReset", account: "FirstA", minutes: 0.5 },
+      { action: "askForSecond" }, { action: "askForSecond", org: " " },
+    ]) try rejectMessage("agents.platform", body)
+    for (const body of [
+      { action: "clearBoxLogin", account: "FirstA" }, { action: "endTurn" },
+      { action: "startTurn" }, { action: "startTurn", percent: -1 }, { action: "startTurn", percent: 0 },
+      { action: "startTurn", percent: 0.5 }, { action: "startTurn", percent: 1.5 }, { action: "startTurn", percent: 101 },
+    ]) try rejectMessage("agents.turn", body)
+    for (const [type, body] of [
+      ["agents.platform", { action: "startTurn", percent: 50 }],
+      ["agents.turn", { action: "endTurn" }],
+    ] as const) {
+      const ignored = try beforeReset.command({ kind: "outside", type, body, id: idem() })
+      assert.strictEqual(ignored.kind, "ack")
+    }
+    try world.settle()
+    assert.deepStrictEqual(try readState(world, cell, me), signedIn)
+    assert.strictEqual(activeCloudBoxOf(person), signedInBox)
     try beforeReset.command({ kind: "outside", type: "agents.turn", body: { action: "startTurn", percent: 100 }, id: "ev-limit" })
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-limit-end" })
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "reportReset", account: "FirstA", minutes: 30 }, id: "ev-key-reset" })
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "reroute" }, id: "ev-fallback" })
+    const byKey = try readState(world, cell, me)
+    assert.strictEqual(byKey.way, "ByKey")
+    try rejectMessage("agents.turn", { action: "startKeyTurn" })
+    for (const cents of [-1, 0, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      try rejectMessage("agents.turn", { action: "startKeyTurn", cents })
+    }
+    assert.deepStrictEqual(try readState(world, cell, me), byKey)
     try beforeReset.command({ kind: "outside", type: "agents.turn", body: { action: "startKeyTurn", cents: 50 }, id: "ev-key" })
     try world.advance(30 * 60_000)
     const during = try readState(world, cell, me)
@@ -269,7 +314,15 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       assert.deepStrictEqual(await driver.observe("agent-1"), initial)
       assert.strictEqual(await driver.dispatch("agent-1", { type: "signIn", vendor: "VendorA", home: "OnDevice" }, "Me"), "accepted")
       assert.strictEqual(await driver.dispatch("agent-1", { type: "setKeyCap", cents: 500 }, "Teammate"), "refused")
+      assert.strictEqual(await driver.dispatch("agent-1", { type: "startTurn", percent: 101 }, "Me"), "refused")
       assert.strictEqual((await driver.observe("agent-1")).way, "OnMyMachine")
+      assert.strictEqual(await driver.dispatch("agent-1", { type: "startTurn", percent: 1 }, "Me"), "accepted")
+      assert.strictEqual((await driver.observe("agent-1")).usedFirst, 1)
+      assert.strictEqual(await driver.dispatch("agent-1", { type: "endTurn" }, "VibeCloud"), "accepted")
+      assert.strictEqual(await driver.dispatch("agent-1", { type: "startTurn", percent: 100 }, "Me"), "accepted")
+      assert.strictEqual((await driver.observe("agent-1")).usedFirst, 100)
+      assert.strictEqual(await driver.dispatch("agent-1", { type: "endTurn" }, "Me"), "accepted")
+      assert.strictEqual(await driver.dispatch("agent-1", { type: "startTurn", percent: 1 }, "Me"), "refused")
     })
   }
 })
