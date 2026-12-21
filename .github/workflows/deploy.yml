@@ -105,6 +105,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SLOP_CONTROL_CONFIG: ${{ secrets.SLOP_CONTROL_CONFIG }}
           SLOP_CACHE_CONFIG: ${{ secrets.SLOP_CACHE_CONFIG }}
+          SLOP_GITHUB_APP: ${{ secrets.SLOP_GITHUB_APP }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
           CF_EMAIL_TOKEN: ${{ secrets.CF_EMAIL_TOKEN }}

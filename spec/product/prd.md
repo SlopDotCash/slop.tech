@@ -1755,6 +1755,9 @@ provider. Set both the App setup URL and OAuth callback to
 Give the App contents, workflows, pull requests, statuses, checks, Actions and repository
 administration write permission. Subscribe pushes, pull requests, installations
 and installation repository changes to `<VC_ORIGIN>/hooks/github`.
+Store the App's five values as one JSON object in the environment's
+`SLOP_GITHUB_APP` secret. A deployment takes all five or none, and they
+replace the same entries in `SLOP_CONTROL_CONFIG`.
 
 No per-project installation secret is required. The server verifies the user's
 repository administration and App installation with GitHub, then binds the
