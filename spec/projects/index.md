@@ -280,7 +280,10 @@ Boat workspace can start a machine. Cache entries are created on demand.
 The last step checks capacity without renting a machine before there is
 work to do. A failed check holds progress at that step. Retry automatically
 with increasing delays, at most a day apart, and show the next attempt in
-chat while waiting.
+chat while waiting. Log which service held the step and why for the people
+who run Slop: the HTTP status, the error code and, from Boat, whether it can
+start a machine, needs a checkout or gives a reason it is blocked. Never log
+the key or the rest of the answer.
 
 On screen, while a project is provisioning, its card on the projects page and
 the header of its chat read "Setting up · N of 4", N being the parts set up
