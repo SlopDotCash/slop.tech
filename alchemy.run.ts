@@ -16,6 +16,7 @@ import {
   verifyDeploymentEndpoints,
 } from "vibestack/alchemy";
 import { cacheGateway } from "./apps/cache-gateway/deploy/cache-gateway.ts";
+import { githubAppConfig } from "./apps/control/deploy/github-app.ts";
 import { dispatch } from "./apps/dispatch/deploy/dispatch.ts";
 
 await import("vibelang/register");
@@ -109,7 +110,7 @@ export default Alchemy.Stack(
       domains: [controlDomain ?? "", cacheDomain ?? "", exactHost ?? ""],
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain, ...(productionDispatchDomain ? [productionDispatchDomain] : [])],
     });
-    const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
+    const controlConfig = { ...runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev), ...githubAppConfig(process.env.SLOP_GITHUB_APP) };
     delete controlConfig.REGISTRAR_SANDBOX_TOKEN;
     delete controlConfig.REGISTRAR_TOKEN;
     delete controlConfig.REGISTRAR_CONTACT;
