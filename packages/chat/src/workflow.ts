@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
-import { entryBindings, files as standardActions } from "./planned-services.ts"
+import { offerDiscussionRevision, offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
+import { discussionPreference, entryBindings, files as standardActions } from "./planned-services.ts"
 import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
@@ -334,7 +334,9 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     return "Reserve notes for changes to the record. Choose another field key."
   }
   const { file, ...core } = plan
-  const config = JSON.stringify(file ? plan : core, null, 2)
+  const live = !!(entries && batch.live)
+  const selected = file ? plan : core
+  const config = JSON.stringify(live ? { ...selected, live } : selected, null, 2)
   const repeats: Record<string, number> = {}
   const groups = Map.groupBy(batch.checks ?? [], row => row.method + " " + row.path + " " + row.status)
   for (const [key, rows] of groups) {
@@ -348,14 +350,15 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     ...sessionFiles(service(config, !!file, entries, mode), [], !!file),
     { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(mode) : "") + entryStorage(entries) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, mode) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, mode) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, mode, live) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, mode, live) },
   ]
 }
 
 const observedRoute = Schema.Struct({ method: Schema.String, path: Schema.String })
 const maximum = Schema.optional(Schema.Int)
 const observedForm = Schema.Struct({
+  live: Schema.optional(Schema.Literal(true)),
   collections: Schema.Array(Schema.Struct({
     create: observedRoute, transitions: Schema.optional(Schema.Array(Schema.Unknown)), fields: Schema.Array(Schema.Struct({ key, label, maximum })),
   })),
@@ -393,16 +396,16 @@ export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, wo
   if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return
   const reply = plan.links?.reply
   if (!reply || reply.method + " " + reply.path !== entries.reply || !action.startsWith("DELETE " + reply.path + "/:")) return
-  if (worker !== service(config, !!plan.file, entries) || page !== workflowScreen(config, !!plan.file, true, !!entries.claim) ||
-    check !== workflowJourney(config, !!plan.file, repeats, true)) return
+  if (worker !== service(config, !!plan.file, entries) || page !== workflowScreen(config, !!plan.file, true, !!entries.claim, false, plan.live) ||
+    check !== workflowJourney(config, !!plan.file, repeats, true, false, plan.live)) return
   return responseChanges(page, check)
 }
 
 /** @throws {never} */
-export function workflowLimits(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
+export function workflowRevisions(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
   story: string, request: string) {
   const sizes = new Set(Array.from(request.matchAll(/\b([1-9]\d{0,3})[\s-]+(?:characters?|chars?)\b/gi), match => Number(match[1])))
-  if (!sizes.size) return []
+  if (!sizes.size && discussionPreference(request) === undefined) return []
   const source = ["server/index.mjs", "src/App.tsx", "server/check.mjs"]
   const config = files[source[0]]?.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
   const counts = files[source[2]]?.match(/const repeats = new Map\(Object.entries\((\{.*\})\)\)/)?.[1]
@@ -413,9 +416,24 @@ export function workflowLimits(files: Readonly<Record<string, string>>, checks: 
   const entries = entryBindings(true, checks)
   const modeled = recordMode(plan)
   const same = files[source[0]] === service(config, !!plan.file, entries, modeled) &&
-    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled) &&
-    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled)
+    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled, plan.live) &&
+    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled, plan.live)
   if (!same) return []
+  const desired = discussionPreference(request)
+  const read = checks.some(item => item.story === story && item.method === "GET" && item.path === "/api/entries" && item.status === 200)
+  if (entries && !sizes.size && offerDiscussionRevision(same, read, desired !== undefined, !!plan.live, !!desired)) {
+    const next = JSON.stringify({ ...plan, live: desired || undefined }, null, 2)
+    const updated = [
+      service(next, !!plan.file, entries, modeled),
+      workflowScreen(next, !!plan.file, true, !!entries.claim, modeled, desired),
+      workflowJourney(next, !!plan.file, repeats, true, modeled, desired),
+    ]
+    const description = (desired
+      ? "Show new posts and changes in other visible browsers automatically. Keep drafts and confirm updates before reload."
+      : "Refresh on demand only. Keep the Refresh button and test that a fresh read shows the changes.") +
+      " Keep the existing service, permissions, data, input limits and checks."
+    return [{ description, edits: source.map((path, i) => ({ path, before: files[path], after: updated[i] })) }]
+  }
   const choices: { description: string; edits: { path: string; before: string; after: string }[] }[] = []
   const offer = (action: typeof observedRoute.Type, name: string, prior: number, update: (size: number) => unknown) => {
     const outcomes = checks.filter(item => item.story === story && item.method === action.method && item.path === action.path)

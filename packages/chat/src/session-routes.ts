@@ -4,8 +4,9 @@ import { parse, type Statement } from "acorn"
 import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
-import { memberContracts, memberRoutes, memberTable, newRemoval } from "./member-actions.ts"
-import { groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
+import { discussionPreference } from "./planned-services.ts"
+import { memberContracts, memberRoutes, memberTable, newRemoval, storyDetails } from "./member-actions.ts"
+import { watchApprovedList, groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const Handler = Schema.Struct({
@@ -48,6 +49,7 @@ export interface SessionBatch {
   readonly checks?: typeof ApiChecks.Type
   readonly personal?: ReadonlyMap<string, PersonalFile>
   readonly stored?: boolean
+  readonly live?: boolean
   readonly membership?: boolean
 }
 
@@ -73,6 +75,10 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
+  const lists = checks.filter(row => row.method === "GET" && row.path === "/api/entries" && row.status === 200)
+  const stories = lists.length ? storyDetails(requirements) : undefined
+  const wording = lists.map(row => stories?.get(row.story)).filter((text): text is string => !!text)
+  const live = watchApprovedList(wording.length > 0, wording.length === lists.length, discussionPreference(wording.join("\n")) === true)
   const contracts = memberContracts(requirements, checks)
   const membership = !!contracts
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => {
@@ -87,7 +93,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
       automatic: !!owned, whole: details?.whole, limits: details?.limits,
       metric: details?.metric, labels: details?.labels, roles: details?.roles, step: details?.step, credit: details?.credit }
   })
-  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, personal: personalPaths(checks, names, [], []) }
+  if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, live, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []
   for (let i = 0; i < routes.length;) {
     const count = sessionBatchWidth(routes.length - i)
@@ -118,7 +124,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const earlier = groups.slice(0, index).flat().map(route => route.name)
   const sources = modules.slice(0, index).map(path => pending?.files[path] ?? "")
   const personal = personalPaths(checks, groups[index].map(route => route.name), earlier, sources)
-  return { routes: groups[index], index, modules, entry, personal, stored, membership, whole: pending ? undefined : { routes, checks } }
+  return { routes: groups[index], index, modules, entry, personal, stored, membership, live, whole: pending ? undefined : { routes, checks } }
 }
 
 export const routesGuide = [
