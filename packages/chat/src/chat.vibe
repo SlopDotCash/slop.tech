@@ -12,7 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import { serviceGaps, serviceVocabulary } from "./planned-services.ts"
-import { memberAccessIssue, preparedMembership } from "./member-actions.ts"
+import { memberAccessIssue, memberDraft, preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, removalMigrationIssue, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
@@ -946,7 +946,7 @@ function promptSource(input: CoordinateJobInput) {
       return { [path]: visible[path] }
     }
   }
-  return input.draft?.query ? visible : input.focus === "sharing" || input.focus === "selector" || (focus && typeof focus !== "string" && "script" in focus)
+  return input.draft?.query ? visible : input.focus === "sharing" || input.focus === "selector" || input.focus === "forward" || (focus && typeof focus !== "string" && "script" in focus)
     ? Object.fromEntries(Object.entries(visible).filter(([path]) => journeyPath.test(path)))
     : input.focus === "reload" ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
     : input.focus === "list" || order
@@ -1501,6 +1501,13 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
       " with labeled controls bound to the existing state. Call the handler on submission and prevent default navigation. Slop will insert it above the list in " + insertion.path + ".")
     else if (input.shared) lines.push("Start with an empty database. Find the handler for creating the first record. Render its labeled inputs and submit button above the list, outside map(), before any records exist. Wire them to the existing state and handler. Keep child actions attached to the correct row. Always end loading on failure. Use short exact edits in the component.")
   }
+  if (input.mode === "Build" && focus === "forward" && !input.draft?.files.length) {
+    lines.push("The test browser could not forward a request. In server/check.mjs look for page.route handlers that delay an action. Keep the handler registered through route.fallback() and the resulting response. A handler with times: 1 can expire before the request reaches the verifier. Keep the timing, the real request and every assertion. Do not retry a write or supply a response yourself.")
+    if (options.length) {
+      lines.push("Use build with edits: [1] to keep the delayed route registered. Change nothing else.")
+      return lines.join("\n\n")
+    }
+  }
   if (input.mode === "Build" && focus === "selector" && !input.draft?.files.length) {
     lines.push("In server/check.mjs use a different, descriptive value for every independent write through the API or the UI. Match the same saved value on reload and in the other browser. Use getByText(value, { exact: true }) or a locator scoped to the right item. Do not pick the first of multiple matches. Keep every assertion. Use const other = await site.open() and other.getByText directly.",
       "Check for the same literal test value posted first by request() and later by a browser fill. If they conflict, use a distinct value in the setup request and keep the browser steps intact. Update any references to the setup record. Preserve all assertions.")
@@ -1961,7 +1968,8 @@ function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoo
   const focus = job.focus && typeof job.focus !== "string" && "reason" in job.focus ? job.focus : undefined
   const interrupted = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && pendingOutcomes(job).length ? job.focus : undefined
   if (!job.repairs) return true
-  const cases = !job.testFailure && job.focus && typeof job.focus !== "string" && "script" in job.focus && job.focus.script === "name"
+  const cases = !job.testFailure && job.focus && (job.focus === "forward" ||
+    typeof job.focus !== "string" && "script" in job.focus && job.focus.script === "name")
     ? repairOptions(job.previousFiles, job.focus)[0] : undefined
   const ordered = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && job.focus.order
   if (!job.testFailure && !focus && job.focus !== "database" && job.focus !== "console" && !interrupted && !ordered && !cases) return true
@@ -2452,10 +2460,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
-      const draftPlan = readCoordinatorReply(job, completed.success, context, options)
+      const parsed = readCoordinatorReply(job, completed.success, context, options)
+      const draftPlan = context.vocabulary === "members" && parsed?.kind === "plan" && parsed.apiChecks
+        ? { ...parsed, text: memberDraft(job.history, parsed.apiChecks, parsed.text, !job.requirements, attachments.length > 0) } : parsed
       const issue = context.vocabulary === "members" && draftPlan?.kind === "plan" && draftPlan.apiChecks
         ? memberAccessIssue(job.history, draftPlan.apiChecks, draftPlan.text) : undefined
-      const plan = issue ? { kind: "format" as const, diagnostic: issue } : draftPlan
+      const plan = issue ? { kind: "format" as const, ...issue } : draftPlan
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])

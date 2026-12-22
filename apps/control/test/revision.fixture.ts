@@ -391,6 +391,13 @@ export function checkBrowserControls(prepare: string, pack: Pack) {
     }`);
     assert.match(relative, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!/token=private|"status":200/.test(relative));
+    const forwarding = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.route(url => url.pathname === "/api/posts", route => route.fallback(), { times: 1 })
+      await site.page.evaluate(async () => { await fetch("/api/posts?query=private-value") })
+    }`);
+    assert.deepEqual(readProbe(forwarding), { check: "forward" });
+    assert.ok(!forwarding.includes("private-value"));
     const multiple = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.setContent("<button>private-label</button><button>private-label</button>")

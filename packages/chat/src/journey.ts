@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse as parseScreen, parseExpression as parseMarkup } from "@babel/parser"
 import { parse, parseExpressionAt, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
-import { changeWrite, ownerInsert, losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
+import { changeWrite, ownerInsert, losesDecimal, requireInsertResult, scopedDeletion, offerSubmitRead, rejectServiceAssumption, protectSubmittedDraft, offerMountedForm, mayObserveInput, offerClaimList, mayRepeatRead, quoteNewSelectors, offerCaseClosure, keepDelayedRoute, offerDirectCases, offerMethodRoutes, offerSharedLoader, offerWorkerEnd, revisitInsertedRow, reviewBindings, reviewRouteLabel } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -806,6 +806,34 @@ export function sharedLoader(path: string, source: string, focus: { code: string
     const changed = parse(part.slice(0, first.start) + after + part.slice(declaration.end), moduleOptions)
     const isolated = !deps.elements.length && !effect.params.length && !effect.async && effect.body.body.length === 2 && first.expression.arguments.length === 2
     if (offerSharedLoader(code, /\.[jt]sx$/.test(path), same, isolated, changed.body.length === program.body.length + 1)) return [{ path, before, after }]
+  } catch {
+    return undefined
+  }
+}
+
+/** @throws {never} */
+export function delayedRoute(path: string, source: string) {
+  try {
+    const calls = syntaxNodes(parse(source, moduleOptions)).filter((node): node is CallExpression =>
+      node.type === "CallExpression" && !!receiver(node, "route") && node.arguments.length === 3 &&
+      /^\{\s*times\s*:\s*1\s*\}$/.test(source.slice(node.arguments[2].start, node.arguments[2].end)))
+    const call = calls[0]
+    const handler = call?.arguments[1]
+    if (handler?.type !== "ArrowFunctionExpression" || !handler.async || handler.params.length !== 1 ||
+      handler.params[0].type !== "Identifier" || handler.body.type !== "BlockStatement" || handler.body.body.length !== 2) return
+    const [delay, resume] = handler.body.body.map(row =>
+      row.type === "ExpressionStatement" && row.expression.type === "AwaitExpression" ? row.expression.argument : undefined)
+    const waits = delay?.type === "MemberExpression" && !delay.computed && !delay.optional &&
+      delay.object.type === "Identifier" && delay.property.type === "Identifier" && delay.property.name === "promise"
+    const route = receiver(resume, "fallback")
+    const forwards = route?.type === "Identifier" && route.name === handler.params[0].name &&
+      resume?.type === "CallExpression" && !resume.arguments.length
+    const before = source.slice(call.start, call.end)
+    const unique = before.length <= 2048 && source.indexOf(before) === source.lastIndexOf(before) &&
+      /^\s*,\s*$/.test(source.slice(handler.end, call.arguments[2].start))
+    if (keepDelayedRoute(calls.length, waits, forwards, unique)) {
+      return { path, before, after: source.slice(call.start, handler.end) + source.slice(call.arguments[2].end, call.end) }
+    }
   } catch {
     return undefined
   }

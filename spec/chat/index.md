@@ -940,6 +940,13 @@ missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
+When the browser could not forward a request, inspect the submitted
+journey first. Keep its network assertions and timing constraints. Let
+a delayed request finish before removing its handler. Never suggest
+repeating a write on the customer’s behalf or ignoring the failure.
+If the only one-use route simply waits on a promise and forwards the
+request unchanged, offer one exact edit to keep it registered. Accept
+only that change in this repair. Leave other handlers to inspection.
 For a failing check script, look at the reported line and column in
 the submitted journey first. This file runs as a standalone module. It
 has no test framework globals. If an undefined test runner is the
@@ -1146,6 +1153,20 @@ For an owner's record, check a different signed-in person and a missing
 record too. Invalid input cannot stand in for either refusal. Keep the
 agent's other checks and preserve the links to every story. A public
 read stays public. Do not treat a session operation as an app change.
+Review who can read each collection, its replies and totals before
+showing a member plan. A successful public read cannot promise that
+the same information is hidden from visitors. Read the designer’s
+restrictions too. A reply sent by a signed-in member is still public
+when returned on a public list. A restriction on who can post does
+not restrict reading. When replies are private, require a separate
+protected read or a protected list. Do not silently change permissions.
+
+Return all conflicting reads and missing assignment rules to Chat
+together. Identify each affected operation once. Only continue a
+correction while the original set of problems strictly shrinks. Do
+not trade a missing permission for a missing review or accept a
+contradictory plan. Keep the previous project on a stalled correction.
+
 Bind the standard handler group only for the unchanged member story and
 the complete matching check list. Reuse the same session store and member
 table for the agent's own handlers. In a new table the agent can select
@@ -1731,6 +1752,44 @@ browser has already completed the same step. If the agent supplies
 custom code for a state change, return an unconditional update for
 correction. A read before that write cannot prevent a race.
 
+On the first plan for a member app, keep a numeric field’s requested
+range on that field. When the model also copies that range to a text
+label as a character count, omit that assumption if the brief did not
+give a text limit. Leave attachments, explicit length requirements
+and previously approved wording alone. Explain who may act and what
+happens. Keep generated routing hints and model property names out of
+the prose. Preserve every operation and response in the linked checks.
+
+When one list shows every stage of a task, name it for the whole
+collection. Drop its initial status from a heading only when that
+would leave the exact collection name. Keep custom headings. Show
+the guest a single session notice, including what remains public.
+
+When members can reply to work on a public list, include the missing
+parent refusal as well as signed-out and empty input refusals. Associate
+the reply with its exact parent and the signed-in author. Show replies
+in order under that item. A reply cannot change the assignee, a review
+note, the stage or a score. Use the combined implementation only for a
+single unambiguous collection with the approved reply operation, its
+whole outcome set and no removal. Other combinations need custom code.
+Keep the public read, submission and review checks in the same journey.
+
+If the brief asks for automatic updates to one such list, describe them
+in its read story before approval. Use the approved story to refresh
+the records and their summaries together. Keep the reader’s draft.
+Test that the second reader sees the new record, reply, state and final
+score without reloading. Never turn a request to read a separate ranking
+or a private screen into automatic updates to the list.
+
+After approval, a designer can switch between automatic and manual
+refresh by changing just the story for reading one public collection.
+Match the read route and its outcomes to that story. Keep signed-in
+replies, role checks, assignment stages, scores, limits and data intact.
+A separate ranking or a private read cannot authorize a list change.
+Recreate the current page, service and browser checks from their saved
+settings first. Leave custom source and ambiguous requests for the
+agent to inspect.
+
 When a summary credits finished assignments, sum or count the matching
 list for its assignees in the final approved state only. Do not credit
 the author. A retry cannot add to the score twice. Check all earlier
@@ -2061,6 +2120,16 @@ pure def lawCheckEachMemberBoundary(status: int): bool =
   (accessRefusal("member", status) iff (status == 401)) and
   (accessRefusal("owner", status) iff (status == 401 or status == 403 or status == 404))
 
+pure def checkReaderBoundary(readable: bool, restricted: bool, wordingBlocks: bool, requestBlocks: bool): bool =
+  readable and not(restricted) and (wordingBlocks or requestBlocks)
+
+pure def lawKeepGuestAccessConsistent(readable: bool, restricted: bool, wordingBlocks: bool, requestBlocks: bool): bool =
+  (checkReaderBoundary(readable, restricted, wordingBlocks, requestBlocks) iff
+    (readable and not(restricted) and (wordingBlocks or requestBlocks))) and
+  checkReaderBoundary(true, false, true, false) and checkReaderBoundary(true, false, false, true) and
+  not(checkReaderBoundary(false, false, true, false)) and not(checkReaderBoundary(true, true, false, true)) and
+  not(checkReaderBoundary(true, false, false, false))
+
 pure def revisitMemberAccess(statedPublic: bool, privateRead: bool, conflict: bool): bool =
   conflict or (statedPublic and privateRead)
 
@@ -2333,6 +2402,16 @@ pure def lawKeepTheReviewedDiscussion(intact: bool, readsEntries: bool, requeste
   offerDiscussionRevision(true, true, true, false, true) and offerDiscussionRevision(true, true, true, true, false) and
   not(offerDiscussionRevision(false, true, true, false, true)) and not(offerDiscussionRevision(true, false, true, false, true)) and
   not(offerDiscussionRevision(true, true, false, true, false)) and not(offerDiscussionRevision(true, true, true, true, true))
+
+pure def reviewedListRead(lists: int, matching: int, restricted: bool, linked: bool): bool =
+  lists == 1 and matching == 1 and not(restricted) and linked
+
+pure def lawEditOnlyTheReviewedList(lists: int, matching: int, restricted: bool, linked: bool): bool =
+  (reviewedListRead(lists, matching, restricted, linked) iff
+    (lists == 1 and matching == 1 and not(restricted) and linked)) and
+  reviewedListRead(1, 1, false, true) and not(reviewedListRead(2, 1, false, true)) and
+  not(reviewedListRead(1, 0, false, true)) and not(reviewedListRead(1, 1, true, true)) and
+  not(reviewedListRead(1, 1, false, false))
 
 pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
   approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500
@@ -2744,6 +2823,51 @@ pure def lawAggregateOnlyBoundFields(counting: bool, source: bool, numeric: bool
   measureRecords(true, true, false, false) and not(measureRecords(true, true, true, true)) and
   not(measureRecords(false, true, true, false))
 
+pure def useWholeListTitle(changes: bool, initial: bool, collection: bool): bool =
+  changes and initial and collection
+
+pure def lawNameAllVisibleStages(changes: bool, initial: bool, collection: bool): bool =
+  (useWholeListTitle(changes, initial, collection) iff (changes and initial and collection)) and
+  useWholeListTitle(true, true, true) and not(useWholeListTitle(false, true, true)) and
+  not(useWholeListTitle(true, false, true)) and not(useWholeListTitle(true, true, false))
+
+pure def omitCopiedTextRange(first: bool, attached: bool, requested: bool, numeric: bool): bool =
+  first and not(attached) and not(requested) and numeric
+
+pure def lawKeepLimitsInTheirUnits(first: bool, attached: bool, requested: bool, numeric: bool): bool =
+  (omitCopiedTextRange(first, attached, requested, numeric) iff
+    (first and not(attached) and not(requested) and numeric)) and
+  omitCopiedTextRange(true, false, false, true) and not(omitCopiedTextRange(true, true, false, true)) and
+  not(omitCopiedTextRange(true, false, true, true)) and not(omitCopiedTextRange(false, false, false, true))
+
+pure def memberResponse(nested: bool, signedIn: bool, creates: bool, discussed: bool): bool =
+  nested and signedIn and creates and discussed
+
+pure def lawReplyNeedsAParent(nested: bool, signedIn: bool, creates: bool, discussed: bool): bool =
+  (memberResponse(nested, signedIn, creates, discussed) iff
+    (nested and signedIn and creates and discussed)) and
+  memberResponse(true, true, true, true) and not(memberResponse(true, false, true, true)) and
+  not(memberResponse(false, true, true, true))
+
+pure def connectListDiscussion(lists: int, matches: int, removals: int, exact: bool): bool =
+  lists == 1 and matches == 1 and removals == 0 and exact
+
+pure def lawKeepRepliesOnTheirList(lists: int, matches: int, removals: int, exact: bool): bool =
+  (connectListDiscussion(lists, matches, removals, exact) implies
+    (lists == 1 and matches == 1 and removals == 0 and exact)) and
+  connectListDiscussion(1, 1, 0, true) and not(connectListDiscussion(2, 1, 0, true)) and
+  not(connectListDiscussion(1, 2, 0, true)) and not(connectListDiscussion(1, 1, 1, true)) and
+  not(connectListDiscussion(1, 1, 0, false))
+
+pure def offerListUpdates(requested: bool, lists: int, readable: bool, unrelated: bool): bool =
+  requested and lists == 1 and readable and not(unrelated)
+
+pure def lawNoImplicitListRefresh(requested: bool, lists: int, readable: bool, unrelated: bool): bool =
+  (offerListUpdates(requested, lists, readable, unrelated) iff
+    (requested and lists == 1 and readable and not(unrelated))) and
+  offerListUpdates(true, 1, true, false) and not(offerListUpdates(true, 1, false, false)) and
+  not(offerListUpdates(true, 2, true, false)) and not(offerListUpdates(true, 1, true, true))
+
 pure def recordSequence(count: int, firstClaim: bool, claims: int, finalAuthor: bool, credited: bool): bool =
   if (count == 0) not(credited) else
     count <= 12 and firstClaim and claims == 1 and (not(credited) or (count >= 2 and finalAuthor))
@@ -2905,6 +3029,16 @@ pure def lawLoaderKeepsCalls(code: str, screen: bool, sameCall: bool, isolated: 
   (offerSharedLoader(code, screen, sameCall, isolated, parses) implies
     ((code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses)) and
   offerSharedLoader("TS2552", true, true, true, true) and not(offerSharedLoader("TS2304", true, false, true, true))
+
+pure def keepDelayedRoute(limited: int, waits: bool, forwards: bool, unique: bool): bool =
+  limited == 1 and waits and forwards and unique
+
+pure def lawKeepDelayedRouteChecks(limited: int, waits: bool, forwards: bool, unique: bool): bool =
+  (keepDelayedRoute(limited, waits, forwards, unique) iff
+    (limited == 1 and waits and forwards and unique)) and
+  keepDelayedRoute(1, true, true, true) and not(keepDelayedRoute(2, true, true, true)) and
+  not(keepDelayedRoute(1, false, true, true)) and not(keepDelayedRoute(1, true, false, true)) and
+  not(keepDelayedRoute(1, true, true, false))
 
 pure def offerDirectCases(errorKind: str, matches: bool, calls: int, references: int): bool =
   errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references

@@ -623,6 +623,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   remain read-only. Chat can edit screens, server modules and their tests
   independently in one revision. The agent builds and exercises shared behavior against an
   isolated database and private file storage before a preview is ready.
+  A plan must agree with the checks on who can read the data. If a
+  public list would expose replies or scores described as private,
+  correct the conflict first. Keep permission to read distinct from
+  permission to post.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
   For simple membership by unique display name, show how long I keep
@@ -717,6 +721,16 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Apply a later request for automatic or manual refresh to the approved
   read story and the existing app. Keep its people, data and actions.
   Preserve public access when only the reading experience changes.
+  Use the units the designer asked for. A number of points does not
+  imply a character limit on a title.
+  On shared tasks keep public replies with the right item and separate
+  from the assignee’s submission. The discussion, assignment status and
+  credit for accepted work should update together when requested.
+  I can ask to change how this list refreshes. Show me the revised
+  read story first. Apply it without resetting the discussion, roles,
+  points or other checks. Keep unrelated stories as they were.
+  When a browser check cannot send an action, explain the failed step
+  and route it back to Chat for repair. Preserve the current preview.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery. For The Feed and slop.cash

@@ -28,7 +28,7 @@ export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   check: Schema.Literal("disabled"),
   at: Schema.Struct({ line: coordinate, column: coordinate }),
 }), Schema.Struct({
-  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]),
+  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous", "forward"]),
   at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
 
@@ -52,6 +52,7 @@ const journeyGuidance = {
   type: "The app check used a value or method it could not call. Use request(path, init) for HTTP and site.page for browser actions.",
   sharing: "Verify the saved change in a second browser. After saving on site.page, use await site.open(), sign in if needed and check that the page reads the result through the planned GET.",
   readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
+  forward: "The test browser could not send a request. Check how the test delays and forwards actions.",
   ambiguous: "The browser found several matches for a single step. Use distinct values for separate actions and check the intended item.",
   disabled: "The control stayed disabled. Check for a required field, a missing selection or data that never finished loading.",
   wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
