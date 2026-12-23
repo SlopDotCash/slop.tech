@@ -174,7 +174,7 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
     if (Result.isFailure(uploaded)) {
       if (!uploaded.failure.issue) throw uploaded.failure
       return { source, evidence, outcome: {
-        kind: "failed" as const, seconds: seconds.slice(0, 9), failedSeconds: seconds[9]!, issue: uploaded.failure.issue,
+        kind: "failed" as const, seconds: seconds.slice(0, 9), failedSeconds: seconds[9], issue: uploaded.failure.issue,
         ...(uploaded.failure.missing ? { missing: uploaded.failure.missing } : {}),
       } }
     }

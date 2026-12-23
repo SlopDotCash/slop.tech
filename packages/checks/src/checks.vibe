@@ -533,7 +533,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   if (Option.isSome(report)) {
     const { outcome } = report.value
     for (let i = 0; i < outcome.seconds.length && i < orderedStages.length; i += 1) {
-      const stageName = orderedStages[i]!
+      const stageName = orderedStages[i]
       stages[stageName] = {
         ...(stages[stageName] ?? {}),
         cached: false,
@@ -545,7 +545,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
       }
     }
     if (outcome.kind === "failed" && outcome.seconds.length < orderedStages.length) {
-      const failedStage = orderedStages[outcome.seconds.length]!
+      const failedStage = orderedStages[outcome.seconds.length]
       const guidance = failureGuidance(failedStage, report.value, accepted.external)
       stages[failedStage] = {
         ...(stages[failedStage] ?? {}),

@@ -1316,9 +1316,8 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const redirects: string[] = []
   const stepUps: Array<string> = []
   const pageErrors: Array<string> = []
-  const consoleTarget = Reflect.get(globalThis, "console") as { error: (...args: ReadonlyArray<unknown>) => void }
   const consoleErrors: Array<string> = []
-  const errorSpy = vi.spyOn(consoleTarget, "error").mockImplementation((...args: ReadonlyArray<unknown>) => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation((...args: ReadonlyArray<unknown>) => {
     consoleErrors.push(args.map(String).join(" "))
   })
   const onWindowError = (event: ErrorEvent) => pageErrors.push(String(event.message))

@@ -900,7 +900,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try promise(() => mineSse.close())
     const ownerMineAfter = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
     const noRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    try Effect.try(() => roomsMem.raw.exec(`INSERT INTO app_rooms (app, part, bytes, at) VALUES ('${org}/${project}', 'preview', 50000000, ${now}), ('${org}/${project}', 'published', 2000000000, ${now}), ('${org}/${purged}', 'published', 0, ${now})`))
+    try Effect.try(() => roomsMem.raw.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, 'preview', 50000000, ?), (?, 'published', 2000000000, ?), (?, 'published', 0, ?)").run(`${org}/${project}`, now, `${org}/${project}`, now, `${org}/${purged}`, now))
     const staffRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const ownerRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer session:${owner}` } }))
     const ownerKept = try promise(() => httpCall(handler, `${base}/api/v1/lists/kept?org=${org}&project=${project}`, { headers: { authorization: `Bearer session:${owner}` } }))

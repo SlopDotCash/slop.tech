@@ -11,7 +11,7 @@
         "packages/twins/src/artifacts.vibe"
       ],
       "status": "unverified",
-      "contractHash": "beeff39504e0f12f78954eb7ac52ddb35f3c4357c81ac31b465ab1a244546baf",
+      "contractHash": "d32ea4e4382287b6c97dc8896565509eef46cdf251ff001385a0269828a1a8cb",
       "notes": "Cloudflare Artifacts git hosting & scoped token emulator backed by real bare git repositories (mounted at /artifacts)."
     },
     {
@@ -24,9 +24,9 @@
         "packages/twins/src/boat.vibe"
       ],
       "status": "verified",
-      "contractHash": "cecde8af14d3f3ca217d14cfc0e7eff08e412d408a36542e036208bd91307164",
+      "contractHash": "03cdb2c25f08428439748274c116cc439ea3f4ea1f9327b2db2397e3fe794d05",
       "notes": "Boat.dev sandbox provisioning, exec, preview proxy, metering, and concurrency cap emulator (mounted at /boat).",
-      "verifiedAt": "2026-12-16T06:39:08.098Z",
+      "verifiedAt": "2026-12-23T07:29:46.948Z",
       "verifiedEndpoints": [
         "GET /api/v1/sandboxes"
       ],
@@ -56,7 +56,7 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "5fa2ed6a5f8067e51f9870fb0efd35a093fd309cc659c4367f31a59d4cbb2c8b",
+      "contractHash": "7459206504647227d0bcf1d8c5a66f8d3edb4c5836e0f122651c3e09f75ad405",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {
@@ -69,7 +69,7 @@
         "packages/twins/src/email.vibe"
       ],
       "status": "unverified",
-      "contractHash": "ff14e3c25eaae03f6868e07db961dc5f753c0a5d30429f15146972560d3acbd0",
+      "contractHash": "aaddf046d62c31e4e17b8af1c0a22270b8e85b1f9ccfc07499ae04aef411b503",
       "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
     },
     {
@@ -82,7 +82,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "dbc2a653461a1f13d1216d0774bbb165c3c1e4c64ea1aba1d0ca3707c833663a",
+      "contractHash": "060bfd64fd7a9cb5ddc3e5710e5bd56ad6e00b75be2c80dc4f521a871c34c957",
       "notes": "GitHub App and OAuth installation access, smart Git HTTP backed by bare repositories, history comparisons, atomic Git refs, signed webhooks, Actions dispatch and ZIP artifact downloads at /github. Verified offline against the source service. No live GitHub capture."
     },
     {
@@ -95,7 +95,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "dbc2a653461a1f13d1216d0774bbb165c3c1e4c64ea1aba1d0ca3707c833663a",
+      "contractHash": "060bfd64fd7a9cb5ddc3e5710e5bd56ad6e00b75be2c80dc4f521a871c34c957",
       "notes": "GitHub Actions OIDC signing keys at /.well-known/jwks with isolated RSA key pairs per namespace. The control endpoint issues signed test claims. No live runner attestation."
     },
     {
@@ -108,7 +108,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c5929cfb764dea3de3f734abfc02761412b7e0fe08cd34bc9f3e0469d779d457",
+      "contractHash": "75e5fa190bc16316bba0664f9200678f80fa747ac2bef383d14013a836dfdc62",
       "notes": "Deterministic emulator of the one model gateway, surplusintelligence.ai: its OpenAI-compatible chat completions (JSON and SSE with tool calls, token usage and the buyer cost, under an x-request-id whose receipt /v1/requests/<id> returns to the same key; an Idempotency-Key replays its first answer per key; only the trusted models it lists, with their prices) and model list at its root (/v1), the trusted-offer discounts at /api/markets, with scripted replies and strict QA mode (mounted at /llm)."
     },
     {
@@ -121,7 +121,7 @@
         "packages/twins/src/oauth.vibe"
       ],
       "status": "unverified",
-      "contractHash": "707d5d4a709b8ef51c46aecb19da755ffb27c5841b69c9901331faa1a7f87dcf",
+      "contractHash": "ba05c3361993b7d9f0d8c0cccb82434d283a02ae62e8b64c8f27413d95c00d8d",
       "notes": "OAuth 2.0 / OIDC emulator for GitHub, Google and legacy Apple clients, with PKCE, GitHub profile and primary email, JWKS, device flow and token revocation (mounted at /oauth).",
       "capturesDir": "emulators/captures/oauth"
     },
@@ -135,7 +135,7 @@
         "packages/twins/src/r2.vibe"
       ],
       "status": "unverified",
-      "contractHash": "735b74f10201cfa6fb350321a16f85d958edbb811de607dba54cf731e1bef8c6",
+      "contractHash": "34f3afabd08018449c7cda997b0f35e6cad55b1a738d1d36f7a27047d33d013d",
       "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts; an S3 request is taken only when signed with AWS SigV4 by its access key (r2_twin_key) or a temporary credential, never unsigned or with a bearer token (mounted at /r2)."
     },
     {
@@ -148,7 +148,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "7b541c387bad7ef231821b1321e79d830fafc9e781f6d2b3c1dcc903060cbe54",
+      "contractHash": "3c10e8da37a998b114d7a95fe60e2f7ce4a6b570e35c6e55253e6e344e930386",
       "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and puts off a move to a cheaper plan to the period end through a subscription schedule when that configuration says so, Checkout Session, invoice payment and subscription schedule reads, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -192,7 +192,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "3eff2acb7433fb02875de8c95dff0992c4f7a9a1139ecce0bb72686ee31cf009",
+      "contractHash": "b058cedff04d92cb2b09084c35d5851f914d856334fe58c31d94d43ef58ea30c",
       "notes": "Native packaging jobs, device sessions, release receipts and retained artifacts at /runners."
     },
     {

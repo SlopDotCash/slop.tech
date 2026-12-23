@@ -15,4 +15,6 @@ const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch, redirect: (url: str
 
 applyTheme(readTheme(localStorage))
 
-createRoot(document.getElementById("root")!).render(<StrictMode><App runtime={runtime} /></StrictMode>)
+const root = document.getElementById("root")
+if (!root) throw new Error("Missing root element")
+createRoot(root).render(<StrictMode><App runtime={runtime} /></StrictMode>)

@@ -141,8 +141,8 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     const { call, jar, device, link } = await signUpWithPasskey(url, operator, "ada@example.com");
     const passkeysOf = async (held: Jar) => (await (await call("/auth/passkey/list-user-passkeys", { jar: held })).json()) as Array<{ id: string }>;
     const [first] = await passkeysOf(jar);
-    expect([(await call("/auth/passkey/generate-register-options", { jar })).status, (await call("/auth/passkey/delete-passkey", { jar, json: { id: first!.id } })).status]).toEqual([403, 403]);
-    const token = new URL(link).searchParams.get("token")!;
+    expect([(await call("/auth/passkey/generate-register-options", { jar })).status, (await call("/auth/passkey/delete-passkey", { jar, json: { id: first.id } })).status]).toEqual([403, 403]);
+    const token = new URL(link).searchParams.get("token") ?? "";
     expect(storedWith(token)).toEqual({ files: true, withSecret: 0 });
     const created = await call("/auth/organization/create", { jar, json: { name: "Acme", slug: "acme" } });
     expect(created.status).toBe(200);
@@ -160,7 +160,8 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     expect([await invite(["admin", "billing"]), await invite("admin,billing")]).toEqual([400, 400]);
     const admin = await invitedAs(url, operator, owner, "bo@example.com", "admin");
     const members = (await (await call(`/auth/organization/list-members?organizationId=${acme.id}`, { jar })).json()) as { members: Array<{ id: string; role: string; user: { email: string } }> };
-    const bo = members.members.find((member) => member.user.email === "bo@example.com")!;
+    const bo = members.members.find((member) => member.user.email === "bo@example.com");
+    if (!bo) throw new Error("Missing member bo@example.com");
     const asAdmin = async (role: unknown) => (await admin.call("/auth/organization/update-member-role", { jar: admin.jar, json: { memberId: bo.id, role, organizationId: acme.id } })).status;
     expect([await asAdmin(["admin", "billing"]), await asAdmin("admin,billing"), await asAdmin("developer")]).toEqual([400, 400, 200]);
     const roles = (await (await call(`/auth/organization/list-members?organizationId=${acme.id}`, { jar })).json()) as typeof members;
@@ -174,7 +175,8 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     expect((await call("/auth/passkey/verify-registration", { jar: fresh, json: { response: phone.register(phoneOptions), name: "iPhone" } })).status).toBe(200);
     const held = await passkeysOf(fresh);
     expect(held.length).toBe(2);
-    const phoneKey = held.find((key) => key.id !== first!.id)!;
+    const phoneKey = held.find((key) => key.id !== first.id);
+    if (!phoneKey) throw new Error("Missing phone passkey");
     const changes = async (session: Jar) => [(await call("/auth/passkey/generate-register-options", { jar: session })).status, (await call("/auth/passkey/delete-passkey", { jar: session, json: { id: phoneKey.id } })).status];
     await advanceClock(4.5 * 60_000);
     expect((await call("/auth/passkey/generate-register-options", { jar: fresh })).status).toBe(200);
@@ -184,8 +186,8 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     const againOptions = (await (await call("/auth/passkey/generate-authenticate-options", { jar: again })).json()) as { challenge: string };
     expect((await call("/auth/passkey/verify-authentication", { jar: again, json: { response: device.assert(againOptions) } })).status).toBe(200);
     expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: phoneKey.id } })).status).toBe(200);
-    expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: first!.id } })).status).toBe(409);
-    expect((await passkeysOf(again)).map((key) => key.id)).toEqual([first!.id]);
+    expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: first.id } })).status).toBe(409);
+    expect((await passkeysOf(again)).map((key) => key.id)).toEqual([first.id]);
     const session = (await (await call("/auth/get-session", { jar: fresh })).json()) as { user: { email: string } };
     const orgs = (await (await call("/auth/organization/list", { jar: fresh })).json()) as Array<{ name: string; slug: string }>;
     expect({ email: session.user.email, orgs: orgs.map((org) => `${org.name} ${org.slug}`) }).toEqual({ email: "ada@example.com", orgs: ["Acme Co acme"] });
@@ -202,9 +204,10 @@ test("Connect the agent I already use: an MCP client discovers, registers itself
     const challenge = await call("/mcp", { json: listTools });
     expect(challenge.status).toBe(401);
     const resourceMetadataUrl = challenge.headers.get("www-authenticate")?.match(/resource_metadata="([^"]+)"/)?.[1];
-    const resourceMetadata = (await (await call(resourceMetadataUrl!)).json()) as { resource: string; authorization_servers: string[] };
+    if (!resourceMetadataUrl) throw new Error("Missing resource metadata URL");
+    const resourceMetadata = (await (await call(resourceMetadataUrl)).json()) as { resource: string; authorization_servers: string[] };
     expect(resourceMetadata).toMatchObject({ resource, authorization_servers: [`${url}/auth`] });
-    const issuer = new URL(resourceMetadata.authorization_servers[0]!);
+    const issuer = new URL(resourceMetadata.authorization_servers[0]);
     const metadataResponse = await call(`/.well-known/oauth-authorization-server${issuer.pathname}`);
     expect(metadataResponse.status).toBe(200);
     const metadata = (await metadataResponse.json()) as { issuer: string; registration_endpoint: string; authorization_endpoint: string; token_endpoint: string; code_challenge_methods_supported: string[] };
@@ -222,7 +225,7 @@ test("Connect the agent I already use: an MCP client discovers, registers itself
     const consentPage = new URL(toConsent.url, url);
     expect(consentPage.pathname).toBe("/signin/consent");
     const consent = (await (await call("/auth/oauth2/consent", { jar, json: { accept: true, oauth_query: consentPage.search.slice(1) } })).json()) as { url: string };
-    const code = new URL(consent.url).searchParams.get("code")!;
+    const code = new URL(consent.url).searchParams.get("code") ?? "";
     const tokenResponse = await call(metadata.token_endpoint, { form: { grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: claude.client_id, code_verifier: verifier, resource } });
     expect(tokenResponse.status).toBe(200);
     const claudeToken = (await tokenResponse.json()) as { access_token: string; token_type: string };
@@ -587,7 +590,7 @@ test("Start a project from a prompt: a member's push through the git edge reache
 
       const restAfterSpent = await restSoFar();
       const afterSpent = await Promise.all([repoToken(thirdOwner.token, { org: "umbrella", project: "shop" }), preview(thirdOwner.token, "umbrella"), confirmFirst(), developerToken()]);
-      const retryAfter = Number(afterSpent[0]!.headers.get("retry-after"));
+      const retryAfter = Number(afterSpent[0].headers.get("retry-after"));
       expect({ then: afterSpent.map((response) => response.status), allowances: await Promise.all(afterSpent.slice(0, 2).map(allowanceOf)), waits: retryAfter >= 1 && retryAfter <= 300, rest: (await restSoFar()) - restAfterSpent }).toEqual({ then: [503, 503, 200, 200], allowances: ["account", "account"], waits: true, rest: 0 });
     });
   });

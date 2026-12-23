@@ -104,7 +104,7 @@ effect function strictEqual<T>(actual: T, expected: T) {
 
 module node {
   import { assert } from "@effect/vitest"
-  import { Effect, Schema } from "effect"
+  import { Schema } from "effect"
   import { callControlTool, handoffWork, loadSession, pairComputer, pollDeviceToken, requestDeviceCode, saveSession } from "vibecloud"
   import { execFile } from "node:child_process"
   import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
