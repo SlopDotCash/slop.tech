@@ -36,6 +36,7 @@ export function Home({ runtime, viewer }: { readonly runtime: AppRuntime; readon
         <p className="max-w-xl text-base text-balance text-muted-foreground">Say it in your own words. You will see the screens and the stories change together.</p>
       </div>
       <form
+        data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
         className="mx-auto flex w-full max-w-2xl flex-col gap-2 rounded-xl border border-input bg-card p-3 shadow-sm transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20"
         onSubmit={(event) => {
           event.preventDefault()

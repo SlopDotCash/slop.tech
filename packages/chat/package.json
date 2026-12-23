@@ -28,7 +28,7 @@
     "miniflare": "5.20261113.0-beta",
     "typescript": "catalog:",
     "vibelang": "catalog:",
-    "vibestack": "https://github.com/SlopDotCash/vibestack/releases/download/v0.7.1/vibestack-0.7.1.tgz",
+    "vibestack": "https://github.com/SlopDotCash/vibestack/releases/download/v0.7.2/vibestack-0.7.2.tgz",
     "vitest": "catalog:"
   }
 }
