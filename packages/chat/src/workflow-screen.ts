@@ -142,10 +142,72 @@ const submitted = `    if (!row.notes || typeof row.notes !== "object" || Array.
     }
 `
 
+const liveReading = (personal: boolean) => `  const [paused, setPaused] = useState(false)
+  const stopReading = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    if (!tag || busy || stale${personal ? " || savingFile" : ""}) return
+    const lifetime = new AbortController()
+    let current: AbortController | undefined
+    let timer: number | undefined
+    let delay = 2000
+
+    function suspend() {
+      window.clearTimeout(timer)
+      current?.abort()
+      current = undefined
+    }
+    function schedule() {
+      if (!lifetime.signal.aborted && document.visibilityState === "visible") timer = window.setTimeout(update, delay)
+    }
+    async function update() {
+      if (current || lifetime.signal.aborted || document.visibilityState !== "visible") return
+      const read = new AbortController()
+      current = read
+      try {
+        const signal = AbortSignal.any([read.signal, AbortSignal.timeout(8000)])
+        const rows = await Promise.all(plan.collections.map(collection => list(collection, tag, signal)))
+        if (read.signal.aborted) return
+        setItems(previous => JSON.stringify(rows) === JSON.stringify(previous) ? previous : rows)
+        setPaused(false)
+        delay = 2000
+      } catch (reason) {
+        if (read.signal.aborted) return
+        if (reason instanceof Response && reason.status === 412) {
+          lifetime.abort()
+          reset("This browser switched sessions.")
+          return
+        }
+        setPaused(true)
+        delay = Math.min(30000, delay * 2)
+      } finally {
+        if (!read.signal.aborted) {
+          current = undefined
+          schedule()
+        }
+      }
+    }
+    function resume() {
+      suspend()
+      if (document.visibilityState === "visible") void update()
+    }
+    const stop = () => {
+      lifetime.abort()
+      suspend()
+    }
+    stopReading.current = stop
+    document.addEventListener("visibilitychange", resume, { signal: lifetime.signal })
+    window.addEventListener("online", resume, { signal: lifetime.signal })
+    schedule()
+    return stop
+  }, [tag, busy, stale${personal ? ", savingFile" : ""}])
+
+`
+
 /** @throws {never} */
-export function workflowScreen(config: string, personal = false, linked = false, showStatus = false, modeled: boolean | "steps" = false) {
+export function workflowScreen(config: string, personal = false, linked = false, showStatus = false, modeled: boolean | "steps" = false, live = false) {
   const steps = modeled === "steps"
-  return `import { useEffect, useState } from "react"
+  return `import { useEffect, useState${live ? ", useRef" : ""} } from "react"
 ${personal ? 'import PersonalFile, { directory, type FileActions } from "./PersonalFile.tsx"\n' : ""}
 type Target = { collection: number, id: number, claim: boolean }
 type Route = { method: string, path: string }
@@ -167,9 +229,9 @@ function Counter({ remaining }: { remaining: number | undefined }) {
   </span>
 }
 
-${modeled ? totals : ""}async function list(collection: Collection, tag: string) {
-  const response = await fetch(collection.list.path, { headers: { "If-Match": tag } })
-  if (!response.ok) throw Error("List failed")
+${modeled ? totals : ""}async function list(collection: Collection, tag: string${live ? ", signal?: AbortSignal" : ""}) {
+  const response = await fetch(collection.list.path, { ${live ? 'signal, cache: "no-store", ' : ""}headers: { "If-Match": tag } })
+${live ? "  if (response.status === 412) throw response\n" : ""}  if (!response.ok) throw Error("List failed")
   const rows: unknown = await response.json()
   if (!Array.isArray(rows)) throw Error("No list")
   return rows.map((row): Entry => {
@@ -220,8 +282,8 @@ ${personal ? `  const [members, setMembers] = useState<string[]>([])
 ` : ""}
   useSessionCheck(plan.session.path, tag, busy || stale${personal ? " || savingFile" : ""}, reset)
 
-  function clear() {
-    setMember(null)
+${live ? liveReading(personal) : ""}  function clear() {
+${live ? "    stopReading.current()\n    setPaused(false)\n" : ""}    setMember(null)
     setTag("")
     setExpires(0)
     setName("")
@@ -241,7 +303,7 @@ ${modeled ? "    setTotals([])\n" : ""}${personal ? "    setSavingFile(false)\n"
   }, [expires])
 
   async function read(signal?: AbortSignal, message = signal ? notice : "", target?: Target) {
-    setConflict(null)
+${live ? "    stopReading.current()\n    setPaused(false)\n" : ""}    setConflict(null)
     let sameSession = false
     try {
       const user = await session()
@@ -277,7 +339,7 @@ ${modeled ? "      setTotals(results)\n" : ""}      setStale(false)
 
   async function save(route: Route & { target?: Target }, body?: Form, index?: number) {
     if (busy || stale${personal ? " || savingFile" : ""}) return
-    setBusy(true)
+${live ? "    stopReading.current()\n" : ""}    setBusy(true)
     setConflict(null)
     setError("")
     if (route === plan.leave) clear()
@@ -337,7 +399,7 @@ ${personal ? "  const working = busy || savingFile\n" : ""}  return <main classN
         </label>
         <button id="join-button" disabled={!name.trim() || busy || stale} className={button}>{plan.joinButton}</button>
       </form>}
-      {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
+${live ? '      {paused && !error && !busy && <p role="status" className="mt-4 text-sm text-amber-800">Updates paused. Reconnecting…</p>}\n' : ""}      {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
       {busy && <p role="status" className="mt-4 text-sm text-stone-500">{items.length ? "Updating…" : "Loading…"}</p>}
 ${modeled ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days in this browser. Signing out ends access. Your name stays registered.</p>}
 ` : ""}${linked && !personal ? `      {!member && <p className="mt-3 text-sm text-stone-600">Access lasts up to seven days here. Signing out ends access. Your name stays on public posts.</p>}

@@ -18,7 +18,7 @@ import { memberAccessIssue, preparedMembership } from "./member-actions.ts"
 import { personalScreenGuide } from "./personal-files.ts"
 import { sessionRoutes } from "./session-routes.ts"
 import { actionBatch, actionRevision, removalMigrationIssue, revisionWrite, targetPart, type ActionRevision } from "./action-revision.ts"
-import { canDescribeWorkflow, workflowLimits } from "./workflow.ts"
+import { canDescribeWorkflow, workflowRevisions } from "./workflow.ts"
 import { memberContract } from "./member-screen.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceSeed, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
@@ -1334,7 +1334,7 @@ function buildConversationPrompt(input: CoordinateJobInput, routes: CoordinatorC
   if (revision) return revision
   if (controls?.length && input.changedStory) {
     lines.push("Approved outcomes (data): " + jsonText(input.apiChecks),
-      "Available changes to the existing form, Worker and checks (data): " +
+      "Available changes to the existing page, Worker and checks (data): " +
       jsonText(controls.map((description, i) => ({ number: i + 1, description }))),
       "Approved change to " + input.changedStory.title + ": " + input.changedStory.request)
     return lines.join("\n\n")
@@ -2232,7 +2232,7 @@ function revisionWork(input: CoordinateJobInput, original?: Pick<ThreadBuildStat
   const action = shared && apiChecks && prior
     ? actionRevision(!!change?.addition && !omitted, previousFiles, paths, prior, apiChecks, workerPath) : input.action
   const controls = change?.addition && shared && apiChecks && prior && Schema.toEquivalence(ApiChecks)(apiChecks, prior)
-    ? workflowLimits(previousFiles, apiChecks, change.title, change.request) : []
+    ? workflowRevisions(previousFiles, apiChecks, change.title, change.request) : []
   return { job: { ...input, changedStory: change, action }, controls }
 }
 

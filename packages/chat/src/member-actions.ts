@@ -100,9 +100,7 @@ export function usesMembership(text: string | undefined, checks: Outcomes) {
 }
 
 /** @throws {never} */
-export function memberContracts(text: string | undefined, checks: Outcomes) {
-  const managed = usesMembership(text, checks)
-  if (!managed) return
+export function storyDetails(text: string | undefined) {
   const sections = new Map<string, string>()
   for (const section of text?.split(/\n(?=## )/) ?? []) {
     for (const story of section.split("\n### ").slice(1)) {
@@ -110,6 +108,14 @@ export function memberContracts(text: string | undefined, checks: Outcomes) {
       sections.set(title.trim(), content.join("\n").trim())
     }
   }
+  return sections
+}
+
+/** @throws {never} */
+export function memberContracts(text: string | undefined, checks: Outcomes) {
+  const managed = usesMembership(text, checks)
+  if (!managed) return
+  const sections = storyDetails(text)
   const contracts = new Map<string, {
     statuses: Set<number>; automatic: boolean; whole: boolean; limits: readonly (readonly [number, number])[]; metric?: "count" | "sum"
     labels: string[]; roles: string[]; step?: typeof roles[number]; credit: boolean
