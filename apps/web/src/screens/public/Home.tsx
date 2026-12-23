@@ -144,6 +144,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
           What will<br />you <span className="text-primary">build?</span>
         </h1>
         <form
+          data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
           data-dragging={dragging ? "true" : "false"}
           onDragEnter={(event) => {
             event.preventDefault()
