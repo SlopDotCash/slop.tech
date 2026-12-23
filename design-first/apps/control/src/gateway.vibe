@@ -230,7 +230,7 @@ export effect function readCall(request: Request, raw: string) {
 export effect function readTrace(request: Request, trace: string) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a build's logs" }, 403)
-  const url = new URL(request.url, "http://control")
+  const url = new URL(request.url, "http://control.invalid")
   const org = ids.parse("OrgId", url.searchParams.get("org") ?? "")
   const project = ids.parse("ProjectId", url.searchParams.get("project") ?? "")
   if (org === undefined || project === undefined || trace === "") return json({ error: "name the trace's org and project" }, 400)
