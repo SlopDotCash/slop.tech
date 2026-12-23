@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Use GitHub as the source of truth"
-import { ids, type Evidence, type InstanceKey } from "@vc/kit"
+import { ids, type Evidence, type InstanceKey, jsonResponse, uriPart } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { acting, permits } from "./edge.auth.vibe"
 import { WebHeaders } from "./auth.platform.ts"
@@ -19,7 +19,7 @@ schema SourceInput {
   readonly target?: SourceTarget
 }
 const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" }
-const denied = (error: string, status: number) => HttpServerResponse.jsonUnsafe({ error }, { status, headers })
+const denied = (error: string, status: number) => jsonResponse({ error }, { status, headers })
 const failure = (cause: unknown) => cause instanceof SourceRefused ? denied(cause.message, cause.status) : denied("Source service is unavailable. No success has been recorded.", 503)
 
 effect function owner(evidence: Extract<Evidence, { kind: "session" }>, orgValue: string, projectValue: string) {
@@ -61,7 +61,7 @@ export effect function sourceRequest(evidence: Extract<Evidence, { kind: "sessio
     },
     catch: cause => cause,
   }))
-  return Result.isFailure(result) ? failure(result.failure) : HttpServerResponse.jsonUnsafe(result.success, { headers })
+  return Result.isFailure(result) ? failure(result.failure) : jsonResponse(result.success, { headers })
 }
 
 export effect function sourceCallback(evidence: Extract<Evidence, { kind: "session" }>, url: URL) {
@@ -72,7 +72,7 @@ export effect function sourceCallback(evidence: Extract<Evidence, { kind: "sessi
   if (!grant || !(try owner(evidence, grant.org, grant.project))) return denied("Connection expired or project access changed.", 403)
   const result = try Effect.result(Effect.tryPromise({ try: () => control.github.connect(nonce, evidence.person, url.searchParams.get("code") ?? ""), catch: cause => cause }))
   if (Result.isFailure(result)) return failure(result.failure)
-  return HttpServerResponse.redirect("/p/" + encodeURIComponent(grant.project) + "/app", { status: 303, headers: { ...headers, "referrer-policy": "no-referrer" } })
+  return HttpServerResponse.redirect("/p/" + uriPart(grant.project) + "/app", { status: 303, headers: { ...headers, "referrer-policy": "no-referrer" } })
 }
 
 export effect function sourceWebhook(request: HttpServerRequest.HttpServerRequest) {
@@ -80,7 +80,7 @@ export effect function sourceWebhook(request: HttpServerRequest.HttpServerReques
   if (!control) return denied("GitHub App is not configured.", 503)
   const body = new Uint8Array(request.arrayBuffer catch () => new ArrayBuffer(0))
   const result = try Effect.result(Effect.tryPromise({ try: () => control.github.webhook(new WebHeaders(request.headers), body), catch: cause => cause }))
-  return Result.isFailure(result) ? failure(result.failure) : HttpServerResponse.jsonUnsafe({ accepted: true }, { headers })
+  return Result.isFailure(result) ? failure(result.failure) : jsonResponse({ accepted: true }, { headers })
 }
 
 export effect function syncSource(org: string, project: string, expectedHead?: string) {

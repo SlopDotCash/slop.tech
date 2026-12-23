@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type InstanceKey } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type InstanceKey, jsonText } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { personActing } from "./acting.auth.vibe"
@@ -90,7 +90,7 @@ effect function workspace() {
   }
   effect function deliver(type: string, object: unknown, id = ids.make("IdemKey"), signature?: string, created?: number) {
     const now = Math.floor((try env.clock.now) / 1000)
-    const raw = JSON.stringify({ id: "evt_" + id.replace(/[^a-zA-Z0-9_]/g, "_"), type, created: created ?? now, livemode: false, data: { object } })
+    const raw = jsonText({ id: "evt_" + id.replace(/[^a-zA-Z0-9_]/g, "_"), type, created: created ?? now, livemode: false, data: { object } })
     const signed = signature ?? (try promise(() => signStripePayload(secrets.STRIPE_WEBHOOK_SECRET, now, raw)))
     return try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signed }), raw)
       |> Effect.provideService(%, ProviderInputs, inputs) |> Effect.provideService(%, Clock, env.clock))
@@ -698,9 +698,9 @@ it.live('Workspace signed forged invoices, wrong organizations and invalid signa
       { ...invoice, currency: "eur" },
       { ...invoice, livemode: true },
       { ...invoice, parent: { type: "subscription_details", subscription_details: { subscription: first.subscription,
-        metadata: { orgId: foreign, attempt: first.attempt, builders: "1", purpose: "slop-workspace-plan", offer: JSON.stringify(pro) } } } },
+        metadata: { orgId: foreign, attempt: first.attempt, builders: "1", purpose: "slop-workspace-plan", offer: jsonText(pro) } } } },
       { ...invoice, parent: { type: "subscription_details", subscription_details: { subscription: first.subscription,
-        metadata: { orgId: h.org, attempt: first.attempt, builders: "1", purpose: "slop-workspace-plan", offer: JSON.stringify(annual) } } } },
+        metadata: { orgId: h.org, attempt: first.attempt, builders: "1", purpose: "slop-workspace-plan", offer: jsonText(annual) } } } },
     ]
     for (const forged of attempts) {
       const result = try h.deliver("invoice.paid", forged)

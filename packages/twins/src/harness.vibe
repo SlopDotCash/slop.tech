@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, type Posted, bearer, bodyJson, header, iso, parseJson, query, randomToken, reply, run, scratchDir, segments, send, sha256Hex, utf8, writeTree } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 export type HarnessName = "claude" | "codex" | "antigravity" | "grok" | "muse"
 
@@ -245,8 +246,8 @@ effect function agentRefusal(world: HarnessWorld, agent: Agent) {
 }
 
 effect function postToVibeCloud(world: HarnessWorld, agent: Agent, path: string, body: string, headers: Readonly<Record<string, string>>) {
-  if (agent.vibecloud === undefined) return { status: 0, headers: {}, body: JSON.stringify({ error: "not_connected", error_description: "connect the harness to slop.tech first" }) }
-  const posted = (tryPromise(() => send(`${agent.vibecloud}${path}`, { method: "POST", headers: { "user-agent": `${clients[agent.harness].name}/${clients[agent.harness].version}`, ...headers }, body })) catch (error) => ({ status: 0, headers: {}, body: JSON.stringify({ error: "unreachable", error_description: String(error) }) }))
+  if (agent.vibecloud === undefined) return { status: 0, headers: {}, body: jsonText({ error: "not_connected", error_description: "connect the harness to slop.tech first" }) }
+  const posted = (tryPromise(() => send(`${agent.vibecloud}${path}`, { method: "POST", headers: { "user-agent": `${clients[agent.harness].name}/${clients[agent.harness].version}`, ...headers }, body })) catch (error) => ({ status: 0, headers: {}, body: jsonText({ error: "unreachable", error_description: String(error) }) }))
   agent.log.push({ at: iso(try world.controls.now), path, status: posted.status })
   return posted
 }
@@ -259,7 +260,7 @@ effect function callRpc(world: HarnessWorld, agent: Agent, method: string, param
     ...(agent.accessToken === undefined ? {} : { authorization: `Bearer ${agent.accessToken}` }),
     ...(agent.session === undefined ? {} : { "mcp-session-id": agent.session }),
   }
-  const posted = try postToVibeCloud(world, agent, agent.paths.mcp, JSON.stringify(message), headers)
+  const posted = try postToVibeCloud(world, agent, agent.paths.mcp, jsonText(message), headers)
   const session = posted.headers["mcp-session-id"]
   if (session !== undefined) agent.session = session
   const answer = messagesOf(posted).find((m) => m.id === id)

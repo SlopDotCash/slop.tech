@@ -1,5 +1,5 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Know what everything costs"
-import { CellStore, ids, type InstanceKey, type Job, type JobPlan, type SqlDriver } from "@vc/kit"
+import { CellStore, ids, type InstanceKey, type Job, type JobPlan, type SqlDriver, jsonText } from "@vc/kit"
 import { belowStripeMinimum, invoiceBase, planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { atMost, bundleCredits, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import {
@@ -67,7 +67,7 @@ effect function readPlan() {
 
 effect function writePlan(plan: WorkspacePlan) {
   const db = try CellStore
-  db.run("insert into row (area, kind, id, body) values ('billing', 'subscription', '', ?) on conflict (area, kind, id) do update set body = excluded.body", JSON.stringify(plan))
+  db.run("insert into row (area, kind, id, body) values ('billing', 'subscription', '', ?) on conflict (area, kind, id) do update set body = excluded.body", jsonText(plan))
 }
 
 function contains(seats: ReadonlyArray<typeof Seat.Type>, seat: typeof Seat.Type) {
@@ -722,7 +722,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
         const period = packCorrectionPeriod(record, now)
         trackCash(db, period ?? key, period ? "pointPackCorrection" : "pointPackCents", packCash(record) - (previous ? packCash(previous) : 0))
         db.run("insert into row (area,kind,id,body) values ('billing','pointPack',?,?) on conflict(area,kind,id) do update set body=excluded.body",
-          paymentIntent, JSON.stringify(record))
+          paymentIntent, jsonText(record))
         try writePlan(contract ? { ...plan, contract: { ...contract, credits } } : { ...plan, frozen: credits })
         return skip
       }
@@ -735,7 +735,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       const db = try CellStore
       for (const adjustment of adjustments) {
         db.run("insert into row (area,kind,id,body) values ('billing','adjustment',?,?) on conflict(area,kind,id) do nothing",
-          adjustmentId(adjustment), JSON.stringify(adjustment))
+          adjustmentId(adjustment), jsonText(adjustment))
       }
       if (!credits.length) return skip
       if (!contract) {
@@ -813,7 +813,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
             event.issued !== totals.issued || event.amount !== receipt.amount || event.discountCents !== workspaceDiscount(plan, receipt))) throw stale
         const baseInvoice = receipt.reason === "subscription_update" ? contract?.baseInvoice : receipt.invoice
         const granted = credits.find((grant) => grant.invoice === receipt.invoice)?.granted ?? 0
-        db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action, granted, startsAt }))
+        db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, jsonText({ receipt, action, granted, startsAt }))
         const next: WorkspacePlan = { roster, action: ready, contract: {
           checkout, subscription, item, price, customer, attempt, periodEnd, seats, credits, expired: archive, offer: receipt.offer, baseInvoice,
           periodStart: contract?.periodStart ?? receipt.periodStart, discount: receipt.reason === "subscription_update" ? contract?.discount : receipt.discount,
@@ -835,7 +835,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       if (event.type === "payPlan" && (event.reversedCredit !== reversedCredit || event.paidSeats !== newlyPaid.length || event.amount !== receipt.amount ||
           event.discountPercent !== (receipt.discount?.percent ?? 0) || event.creditState !== creditState)) throw stale
       const db = try CellStore
-      db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action, granted: archive ? 0 : granted }))
+      db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, jsonText({ receipt, action, granted: archive ? 0 : granted }))
       const verified = { checkout, subscription, item, price, customer, attempt, periodEnd, seats,
         periodStart: contract?.periodStart ?? receipt.periodStart, discount: receipt.reason === "subscription_update" ? contract?.discount : receipt.discount }
       if (archive) {

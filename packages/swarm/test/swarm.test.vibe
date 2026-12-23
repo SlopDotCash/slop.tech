@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
-import { builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
+import { builderPerson, checksRunKey, ids, pushId, repeatText } from "@vc/kit"
 import type { BuildOwner, CellRef, InstanceKey, Reply, Signal, SurplusTier, ThreadId, UsageSink } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -184,7 +184,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try same(cells.usageReadings().flatMap((reading) => reading.kind === "surplus" ? [reading.model] : []).sort(), ["gpt-6.3-astra"])
 
     const revision = (ref: string, sha: string) => ({ org, project, ref, sha, id: pushId({ org, project }, ref, sha) })
-    const completed = { attempt: "First", ...first, source: revision(`refs/heads/thread/${first.thread}`, "1".repeat(40)) }
+    const completed = { attempt: "First", ...first, source: revision(`refs/heads/thread/${first.thread}`, repeatText("1", 40)) }
     const checkedSignal = (source: typeof completed.source, ok: boolean, seq: number) => {
       const runKey = checksRunKey(source.ref, source.sha)
       return wireSignal(projectCell, projectCell, runKey, ok ? "checksPassSwarm" : "checksFailSwarm", { source, runKey }, seq)
@@ -220,7 +220,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     }
     try same(statuses, [[first.thread, "Review"], [first.thread, "Retrying"], [first.thread, "Working"]])
     try rt.command({ kind: "outside", type: "swarm.fail", body: completed, id: "previous-worker-after-steer" })
-    const source = revision(completed.source.ref, "2".repeat(40))
+    const source = revision(completed.source.ref, repeatText("2", 40))
     try rt.command({ kind: "outside", type: "swarm.handIn", body: { ...completed, source, receipt: fresh.id, unblocks: 1 }, id: "out-handin-steered" })
     try rt.command({ kind: "signal", signal: checkedSignal(completed.source, false, 12) })
     try rt.command({ kind: "signal", signal: checkedSignal(source, true, 13) })
@@ -230,7 +230,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const direct = transport.tool("swarm_mergeTask", { ...base, which: "Passed", unblocks: 1 }, ids.make("IdemKey")) catch (error) => error
     try same(direct.kind, "NotAnInput")
-    const merge = { goal, thread: first.thread, source: revision("refs/heads/main", "3".repeat(40)), reviewedSha: source.sha }
+    const merge = { goal, thread: first.thread, source: revision("refs/heads/main", repeatText("3", 40)), reviewedSha: source.sha }
     const threadCell: CellRef = { kind: "thread", org, project, thread: first.thread }
     try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergeSwarm", merge, 14) })
     const snapMerged = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "mergeTask")
@@ -372,7 +372,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const retryUsage = cells.usageReadings()
     const retriedTask = replanned.get("planning-failed-t1")
     if (!retriedTask) throw new UnexpectedReply({ label: "Missing second builder's retry" })
-    const handoff = { ...retriedTask, attempt: "Second", source: revision(`refs/heads/thread/${retryThread}`, "4".repeat(40)) }
+    const handoff = { ...retriedTask, attempt: "Second", source: revision(`refs/heads/thread/${retryThread}`, repeatText("4", 40)) }
     try rt.command({ kind: "outside", type: "swarm.handIn", key: failedKey, body: handoff, id: "retry-review" })
     try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, failedKey, "billingPauseSwarm", { paused: true }, 41) })
     try cells.settle()
@@ -425,8 +425,8 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       try rt.command({ kind: "outside", key: mixedKey, type: "swarm.handIn", body, id: task })
       return { thread: found.thread, source }
     }
-    const left = try handIn(leftTask, "b".repeat(40))
-    const right = try handIn(rightTask, "c".repeat(40))
+    const left = try handIn(leftTask, repeatText("b", 40))
+    const right = try handIn(rightTask, repeatText("c", 40))
     try rt.command({ kind: "signal", signal: checkedSignal(right.source, true, 21) })
     try rt.command({ kind: "signal", signal: checkedSignal(left.source, false, 22) })
     try cells.settle()
@@ -446,7 +446,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try cells.deliverAll()
     const recoveredLeft = (try workers(mixed.goal)).find((item) => item.branch === `thread/${left.thread}` && item.id !== retried.get(leftTask)?.receipt)
     if (!recoveredLeft) throw new UnexpectedReply({ label: "Missing replacement after checks" })
-    const recoveredSource = revision(left.source.ref, "d".repeat(40))
+    const recoveredSource = revision(left.source.ref, repeatText("d", 40))
     try rt.command({ kind: "outside", key: mixedKey, type: "swarm.handIn", id: "corrected-left",
       body: { thread: left.thread, receipt: recoveredLeft.id, source: recoveredSource, attempt: "First" } })
     const leftCell: CellRef = { kind: "thread", org, project, thread: left.thread }
@@ -465,7 +465,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try unfinished()
     const dropped = try done<GoalSnapshot>(try transport.tool("swarm_dropTask", { ...mixed, thread: right.thread, which: "Working" }, ids.make("IdemKey")), "close last task")
     try same([dropped.state.merged, dropped.state.dropped, dropped.state.running], [1, 1, 0])
-    try rt.command({ kind: "signal", signal: mainResult(31, true, revision("refs/heads/main", "e".repeat(40))) })
+    try rt.command({ kind: "signal", signal: mainResult(31, true, revision("refs/heads/main", repeatText("e", 40))) })
     try rt.command({ kind: "signal", signal: mainResult(32, true, confirmed.source, { ...projectCell, project: ids.make("ProjectId") }) })
     try unfinished()
     try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, mixedKey, "billingPauseSwarm", { paused: true }, 33) })
@@ -507,7 +507,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const [a, b] = pair
     if (!a || !b) throw new UnexpectedReply({ label: "Missing review pair" })
     for (const item of pair) {
-      const source = revision(`refs/heads/thread/${item.thread}`, "7".repeat(40))
+      const source = revision(`refs/heads/thread/${item.thread}`, repeatText("7", 40))
       try rt.command({ kind: "outside", type: "swarm.handIn", key: releaseKey,
         body: { ...item, source, attempt: "First", unblocks: 0 }, id: item.thread })
     }
@@ -515,7 +515,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try transport.tool("swarm_stopGoal", release, ids.make("IdemKey"))
     try same(cells.inFlight().flatMap(({ body, key }) => body.kind === "wire" && body.wire === "swarmTaskChat" &&
       Schema.is(Schema.Struct({ released: Schema.Literal(true) }))(body.msg) ? [key] : []).sort(), pair.map((item) => item.thread).sort())
-    const revised = { goal: release.goal, thread: a.thread, source: revision("refs/heads/main", "8".repeat(40)), reviewedSha: "9".repeat(40) }
+    const revised = { goal: release.goal, thread: a.thread, source: revision("refs/heads/main", repeatText("8", 40)), reviewedSha: repeatText("9", 40) }
     for (const seq of [26, 27]) {
       try rt.command({ kind: "signal", signal: wireSignal({ kind: "thread", org, project, thread: a.thread }, projectCell, releaseKey, "chatReleasedMergeSwarm", revised, seq) })
       try rt.command({ kind: "signal", signal: wireSignal({ kind: "thread", org, project, thread: b.thread }, projectCell, releaseKey, "chatDiscardSwarm", { goal: release.goal, thread: b.thread }, seq) })

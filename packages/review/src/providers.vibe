@@ -1,5 +1,5 @@
 // spec/review/index.md, "Story: Share a prototype with a client"
-import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, type CellRef, type Endpoints } from "@vc/kit"
+import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, type CellRef, type Endpoints, jsonText } from "@vc/kit"
 
 export interface SentEmail {
   readonly id: string
@@ -26,7 +26,7 @@ const retryable = { retryable: true } as const
 const terminal = { retryable: false } as const
 
 effect function postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown): unknown!{ readonly retryable: boolean }!HttpClient.HttpClient {
-  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = HttpClient.execute(req) catch effect () => { throw retryable }
   if (response.status >= 500 || response.status === 429) throw retryable

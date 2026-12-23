@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type IdemKey, type InstanceKey, jsonText, decoded } from "@vc/kit"
 import { personActing } from "./acting.auth.vibe"
 import { inCells, scratchDir, sendHttp, toUtf8Bytes } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -31,6 +31,22 @@ import { paidWalletNotice } from "../src/providers.vibe"
 import { workspaceTiers, offerPrice } from "../src/offers.ts"
 import { driver } from "./drivers/billing.ts"
 import "./workspace.vibe"
+
+effect function deepEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.deepEqual(actual, expected))
+}
+
+effect function deepStrictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function isUndefined(value: unknown) {
+  try Effect.try(() => assert.isUndefined(value))
+}
+
+effect function strictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.strictEqual(actual, expected))
+}
 
 module node {
   export function liveStripeTwin(base: string, apiKey: string, testObject?: string): typeof globalThis.fetch {
@@ -118,7 +134,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         metadata: { orgId: org, purpose: "slop-wallet-top-up", amount: "2000" },
       } },
     }
-    const rawCheckout = JSON.stringify(paidWalletTopUp)
+    const rawCheckout = jsonText(paidWalletTopUp)
     const nowSec = Math.floor((try env.clock.now) / 1000)
     const testWebhookSecret = "whsec_live_billing_test"
     const stripeInputs = { secrets: {
@@ -177,39 +193,39 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         kind: "outside", type: "billing.reserve_prompt", body: { org: workspace, project: usageProject, turn, key }, id: key, receipt: key,
       })
     }
-    for (let n = 1; n <= 10; n++) assert.strictEqual((try reserve("model/" + n, "turn/" + n)).kind, "ack")
-    assert.strictEqual((try reserve("model/10", "turn/10")).kind, "ack")
-    assert.strictEqual((try reserve("repair", "turn/10")).kind, "ack")
-    assert.strictEqual((try reserve("model/11", "turn/11")).kind, "refused")
+    for (let n = 1; n <= 10; n++) try strictEqual((try reserve("model/" + n, "turn/" + n)).kind, "ack")
+    try strictEqual((try reserve("model/10", "turn/10")).kind, "ack")
+    try strictEqual((try reserve("repair", "turn/10")).kind, "ack")
+    try strictEqual((try reserve("model/11", "turn/11")).kind, "refused")
     const repair = { ...solReading, receipt: "repaired", operation: "repair", buyerCostMicro: 100000 }
-    assert.strictEqual((try settle("repair-bill", repair)).kind, "ack")
-    assert.strictEqual((try settle("repair-replay", repair)).kind, "ack")
+    try strictEqual((try settle("repair-bill", repair)).kind, "ack")
+    try strictEqual((try settle("repair-replay", repair)).kind, "ack")
     const repaired = try wallet(payee, paying)
     const supportRows = (ref: CellRef, viewer: Acting) => effect {
       const live = try env.at(ref)
       const frames = try (live.watch("billing", supportUsageKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
       return try Schema.decodeUnknownEffect(Schema.Array(SupportUsage))(frames[0]?.rows)
     }
-    assert.deepEqual(try supportRows(payee, paying), [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
-    assert.deepEqual([repaired.freePromptsUsed, repaired.spent, repaired.machineProviderMilli], [10, paidUsage.spent, paidUsage.machineProviderMilli + 10000])
+    try deepEqual(try supportRows(payee, paying), [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
+    try Effect.try(() => assert.deepEqual([repaired.freePromptsUsed, repaired.spent, repaired.machineProviderMilli], [10, paidUsage.spent, paidUsage.machineProviderMilli + 10000]))
     const gb = 1_073_741_824
     const firstHour = Math.floor((try env.clock.now) / 3_600_000) - 15
     const cache = { org: usageOrg, project: usageProject, kind: "cache", receipt: "storage", hour: firstHour, bytes: 20 * gb }
     for (let n = 0; n < 13; n++) {
-      assert.strictEqual((try settle("cache/" + n, { ...cache, hour: firstHour + n, receipt: "storage/" + n })).kind, "ack")
+      try strictEqual((try settle("cache/" + n, { ...cache, hour: firstHour + n, receipt: "storage/" + n })).kind, "ack")
     }
-    assert.strictEqual((try settle("cache-retry", { ...cache, receipt: "retry" })).kind, "ack")
-    assert.strictEqual((try settle("cache-conflict", { ...cache, bytes: 1 })).kind, "refused")
-    assert.strictEqual((try settle("cache-zero", { ...cache, hour: firstHour + 13, bytes: 0 })).kind, "refused")
-    assert.strictEqual((try settle("cache-over", { ...cache, hour: firstHour + 13, bytes: cache.bytes + 1 })).kind, "refused")
-    assert.strictEqual((try settle("cache-org", { ...cache, org, hour: firstHour + 13 })).kind, "refused")
+    try strictEqual((try settle("cache-retry", { ...cache, receipt: "retry" })).kind, "ack")
+    try strictEqual((try settle("cache-conflict", { ...cache, bytes: 1 })).kind, "refused")
+    try strictEqual((try settle("cache-zero", { ...cache, hour: firstHour + 13, bytes: 0 })).kind, "refused")
+    try strictEqual((try settle("cache-over", { ...cache, hour: firstHour + 13, bytes: cache.bytes + 1 })).kind, "refused")
+    try strictEqual((try settle("cache-org", { ...cache, org, hour: firstHour + 13 })).kind, "refused")
     const boundaryBytes = Math.ceil(20 * gb / 3)
     const belowThreshold = { ...cache, hour: firstHour + 13, bytes: boundaryBytes - 1 }
     const neighbor = ids.make("ProjectId")
-    assert.strictEqual((try settle("cache-next", belowThreshold)).kind, "ack")
-    assert.strictEqual((try settle("cache-neighbor", { ...belowThreshold, project: neighbor, bytes: 10 * gb })).kind, "ack")
-    assert.strictEqual((try wallet(payee, paying)).spent, repaired.spent)
-    assert.strictEqual((try settle("cache-byte", { ...cache, hour: firstHour + 14, bytes: 1 })).kind, "ack")
+    try strictEqual((try settle("cache-next", belowThreshold)).kind, "ack")
+    try strictEqual((try settle("cache-neighbor", { ...belowThreshold, project: neighbor, bytes: 10 * gb })).kind, "ack")
+    try strictEqual((try wallet(payee, paying)).spent, repaired.spent)
+    try strictEqual((try settle("cache-byte", { ...cache, hour: firstHour + 14, bytes: 1 })).kind, "ack")
     const cached = try wallet(payee, paying)
     const statement = try (receipts.watch("billing", "" as InstanceKey, paying) |> Stream.take(%, 1) |> Stream.runCollect(%))
     const storage = statement[0]?.rows?.filter(Schema.is(UsageReceiptSchema)).filter((entry) => entry.meter === "cache") ?? []
@@ -219,7 +235,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         [usageProject, 15, 260 * gb + boundaryBytes, 1, 1, 555], [neighbor, 1, 10 * gb, 0, 0, 20],
       ])
     })
-    assert.strictEqual((try reserve("trial-build", "trial-turn", org)).kind, "ack")
+    try strictEqual((try reserve("trial-build", "trial-turn", org)).kind, "ack")
     const checkoutDelivery = env.receiveWebhook(
       "stripe",
       makeHeaders({ "stripe-signature": sig, "content-type": "application/json" }),
@@ -275,7 +291,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       { ...paidWalletTopUp, type: "invoice.paid", data: { object: { id: "in_unrelated", metadata: { orgId: org } } } },
       { ...paidWalletTopUp, type: "invoice.payment_failed", data: { object: { id: "in_unrelated", metadata: { orgId: org } } } },
     ], (payment) => effect {
-      const raw = JSON.stringify(payment)
+      const raw = jsonText(payment)
       const signature = try promise(() => signStripePayload(testWebhookSecret, nowSec, raw))
       const result = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signature }), raw)
         |> Effect.provideService(%, ProviderInputs, stripeInputs)
@@ -346,7 +362,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try reading(free, 1, 7200)
     try reading(free, 1, 7200, 2)
     const freeBuild = try wallet(orgCell, owner)
-    assert.deepEqual([freeBuild.spent, freeBuild.freeSecondsUsed, freeBuild.machineProviderMilli], [0, 7200, 7200])
+    try Effect.try(() => assert.deepEqual([freeBuild.spent, freeBuild.freeSecondsUsed, freeBuild.machineProviderMilli], [0, 7200, 7200]))
     try reading(first, 1, 514)
     try reading(second, 1, 514)
     const fractional = try spending()
@@ -375,8 +391,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const capped = try spending()
     try Effect.try(() => assert.strictEqual(capped, 601))
     const machineUsage = try supportRows(orgCell, owner)
-    assert.deepEqual(machineUsage.find((row) => row.project === project), { project, calls: 0, tokens: 0, seconds: 318858, charged: 600, prompts: 0 })
-    assert.deepEqual(machineUsage.find((row) => row.project === otherProject), { project: otherProject, calls: 0, tokens: 0, seconds: 515, charged: 1, prompts: 0 })
+    try Effect.try(() => assert.deepEqual(machineUsage.find((row) => row.project === project), { project, calls: 0, tokens: 0, seconds: 318858, charged: 600, prompts: 0 }))
+    try Effect.try(() => assert.deepEqual(machineUsage.find((row) => row.project === otherProject), { project: otherProject, calls: 0, tokens: 0, seconds: 515, charged: 1, prompts: 0 }))
 
     const hour = 3_600_000
     const day = 24 * hour
@@ -431,7 +447,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try device(devices, 10, "Ios", 3, 60)
     const afterCapLifted = try walletAt(0)
     const deviceUsage = try supportRows(trialCell, trialOwner)
-    assert.deepEqual(deviceUsage.find((row) => row.project === devices.project), { project: devices.project, calls: 0, tokens: 0, seconds: 1320, charged: 20, prompts: 0 })
+    try Effect.try(() => assert.deepEqual(deviceUsage.find((row) => row.project === devices.project), { project: devices.project, calls: 0, tokens: 0, seconds: 1320, charged: 20, prompts: 0 }))
     try Effect.try(() => {
       assert.deepStrictEqual([atLimit, afterCapLifted].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit, w.projectPaused]), [
         [20, 20, 20600, 480, true], [20, 20, 20600, 480, false],
@@ -445,7 +461,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const renewed = try wallet(orgCell, owner)
     const ongoingTrial = try wallet(trialCell, trialOwner)
     const carried = try wallet(payee, paying)
-    assert.deepEqual([carried.freePromptsUsed, carried.freeSecondsUsed], [10, 7200])
+    try Effect.try(() => assert.deepEqual([carried.freePromptsUsed, carried.freeSecondsUsed], [10, 7200]))
     try Effect.try(() => {
       assert.deepStrictEqual([beforeMonth.spent, beforeMonth.buildsPaused, beforeMonth.balance], [601, true, 2899])
       assert.deepStrictEqual([renewed.spent, renewed.projectSpent, renewed.buildsPaused, renewed.balance], [0, 0, false, 2899])
@@ -459,7 +475,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const replayed = try wallet(orgCell, owner)
     try Effect.try(() => assert.deepStrictEqual([replayed.spent, replayed.balance], [1, 2898]))
     const rolledOver = try supportRows(orgCell, owner)
-    assert.deepEqual(rolledOver.find((row) => row.project === project), { project, calls: 0, tokens: 0, seconds: 319578, charged: 601, prompts: 0 })
+    try Effect.try(() => assert.deepEqual(rolledOver.find((row) => row.project === project), { project, calls: 0, tokens: 0, seconds: 319578, charged: 601, prompts: 0 }))
     const roster = (revision: number, builders: number, billers: number) => effect {
       const live = try env.at(orgCell)
       return try live.command({
@@ -525,7 +541,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const live = try env.at(orgCell)
       const before = try wallet(orgCell, owner)
       const request = try live.command({ kind: "tool", tool: "billing_quotePlan", acting: owner, input: { org, revision, ...(code ? { code } : {}) }, idem: ids.make("IdemKey") })
-      assert.strictEqual(request.kind, "done")
+      try Effect.try(() => assert.strictEqual(request.kind, "done"))
       const preview = try planFrame()
       const quote = preview.quote
       if (!quote) return try die(new Error(`No quote in ${preview.phase}`))
@@ -550,7 +566,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const headers = { authorization: `Bearer ${staging.STRIPE_SECRET_KEY}`, "content-type": "application/x-www-form-urlencoded" }
     effect function deliver(type: string, object: unknown, id: string, accepted: 0 | 1 = 1) {
       const created = Math.floor((try env.clock.now) / 1000)
-      const raw = JSON.stringify({ id, type, created, livemode: false, data: { object } })
+      const raw = jsonText({ id, type, created, livemode: false, data: { object } })
       const signature = try promise(() => signStripePayload(testWebhookSecret, created, raw))
       const delivery = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signature }), raw)
         |> Effect.provideService(%, ProviderInputs, planInputs)
@@ -640,7 +656,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         ])
       })
       const first = try stripe.retrievePlanInvoice(receipt.invoice)
-      const intentOf = Schema.decodeUnknownSync(Schema.NonEmptyString)
+      const intentOf = (value: unknown) => decoded(Schema.NonEmptyString, value)
       const timestamp = Math.floor((try env.clock.now) / 1000)
       const notice = {
         id: "evt_new_plan", type: "invoice.paid", created: timestamp, livemode: false,
@@ -654,14 +670,14 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       }
       effect function verifiedInvoice(payload: unknown, secrets: Readonly<Record<string, string>> = planInputs.secrets,
         endpoints = planInputs.endpoints, signingSecret = testWebhookSecret) {
-        const raw = JSON.stringify(payload)
+        const raw = jsonText(payload)
         const now = Math.floor((try env.clock.now) / 1000)
         const signature = try promise(() => signStripePayload(signingSecret, now, raw))
         return try (billing.webhooks[0].verify(makeHeaders({ "stripe-signature": signature }), toUtf8Bytes(raw))
           |> Effect.provideService(%, ProviderInputs, { endpoints, secrets })
           |> Effect.provideService(%, Clock, env.clock))
       }
-      const rawInvoice = JSON.stringify(notice)
+      const rawInvoice = jsonText(notice)
       const signed = try promise(() => signStripePayload(testWebhookSecret, timestamp, rawInvoice))
       try promise(() => sendHttp("POST", `${base}/__control/fail`, { body: { route: `invoices/${receipt.invoice}`, status: 503 } }))
       const unavailable = try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signed }), rawInvoice)
@@ -786,14 +802,14 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try deliverInvoice(first, "evt_duplicate_plan")
       const credited = try wallet(orgCell, owner)
       try Effect.try(() => assert.deepStrictEqual([credited.balance, credited.paidFor, credited.included], [replayed.balance, 3, 11250]))
-      assert.strictEqual((try reserve("late-repair", "trial-turn", org)).kind, "ack")
+      try strictEqual((try reserve("late-repair", "trial-turn", org)).kind, "ack")
       const lateRepair = { ...repair, org, receipt: "after-upgrade", operation: "late-repair" }
       const ledger = try env.at(orgCell)
-      assert.strictEqual((try settle("late-bill", lateRepair, ledger)).kind, "ack")
-      assert.strictEqual((try settle("late-replay", lateRepair, ledger)).kind, "ack")
+      try strictEqual((try settle("late-bill", lateRepair, ledger)).kind, "ack")
+      try strictEqual((try settle("late-replay", lateRepair, ledger)).kind, "ack")
       const afterRepair = try wallet(orgCell, owner)
-      assert.deepEqual([afterRepair.freePromptsUsed, afterRepair.spent, afterRepair.included, afterRepair.machineProviderMilli],
-        [1, credited.spent, credited.included, credited.machineProviderMilli + 10000])
+      try Effect.try(() => assert.deepEqual([afterRepair.freePromptsUsed, afterRepair.spent, afterRepair.included, afterRepair.machineProviderMilli],
+        [1, credited.spent, credited.included, credited.machineProviderMilli + 10000]))
       const firstSummary = try readInvoices()
       try Effect.try(() => assert.deepStrictEqual(firstSummary, [{
         kind: "planInvoice", id: first.invoice, totalCents: 7500, refundedCents: 0, creditHundredths: 11250, status: "paid",
@@ -1114,27 +1130,27 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try stripe.manageInvites({ kind: "revoke", promotion: draftId }, ids.make("IdemKey"))
       try confirmPlan("billing_approvePlan", { org, revision: 11, ...withdrawn.quote })
       const refused = try planFrame()
-      assert.deepStrictEqual([refused.phase, refused.checkoutUrl, try wallet(orgCell, owner)], ["failed", undefined, withdrawn.before])
+      try deepStrictEqual([refused.phase, refused.checkoutUrl, try wallet(orgCell, owner)], ["failed", undefined, withdrawn.before])
       const issue = try stripe.manageInvites({ kind: "issue", ...season }, ids.make("IdemKey"))
       const promotion = issue.items[0]?.promotion
       if (!promotion) return try die(new Error("No Builder discount was issued"))
       const invited = try stripe.lookupDiscount(season.code)
-      assert.deepStrictEqual(invited, { promotion, percent: 60, months: 2 })
+      try Effect.try(() => assert.deepStrictEqual(invited, { promotion, percent: 60, months: 2 }))
       const initialOffer = try startSubscription(11, 3, { code: season.code, amount: 3000 })
       const liveSub = initialOffer.subscription
       try env.advance(31_000)
       const discounted = try wallet(orgCell, owner)
       const offerPlan = try planFrame()
-      assert.deepStrictEqual([initialOffer.discount, initialOffer.amount, discounted.included, offerPlan.discount, offerPlan.periodStart, offerPlan.renewalAmount],
-        [invited, 3000, 11250, invited, initialOffer.periodStart * 1000, 3000])
+      try Effect.try(() => assert.deepStrictEqual([initialOffer.discount, initialOffer.amount, discounted.included, offerPlan.discount, offerPlan.periodStart, offerPlan.renewalAmount],
+        [invited, 3000, 11250, invited, initialOffer.periodStart * 1000, 3000]))
       try stripe.manageInvites({ kind: "revoke", promotion }, ids.make("IdemKey"))
-      assert.isUndefined(try stripe.lookupDiscount(season.code))
+      try isUndefined(try stripe.lookupDiscount(season.code))
       effect function addDiscountSeat(base: typeof initialOffer, revision: number, amount: number, credit: number, renewal: number) {
         try env.setClock((base.periodStart + base.periodEnd) * 500)
         const before = try wallet(orgCell, owner)
         const added = base.builders + 1
         const order = try approve(revision, added, amount, credit)
-        assert.strictEqual((try planFrame()).quote?.renewalAmount, renewal)
+        try strictEqual((try planFrame()).quote?.renewalAmount, renewal)
         const input = {
           ...order, subscription: base.subscription, item: base.item, price: base.price, periodEnd: base.periodEnd,
           amount, discount: base.discount, previousBuilders: base.builders,
@@ -1142,15 +1158,15 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         const applied = try stripe.applyPlanChange(input)
         if (!amount) {
           const unverified = try Effect.result(stripe.applyPlanChange({ ...input, discount: undefined }))
-          assert.strictEqual(unverified._tag, "Failure")
+          try Effect.try(() => assert.strictEqual(unverified._tag, "Failure"))
         }
         const paid = try stripe.retrievePlanInvoice(applied.invoice)
         try env.advance(31_000)
         const active = try wallet(orgCell, owner)
         const current = try planFrame()
-        assert.deepStrictEqual([paid.amount, paid.paymentIntent === null, active.paidFor, active.included,
+        try Effect.try(() => assert.deepStrictEqual([paid.amount, paid.paymentIntent === null, active.paidFor, active.included,
           active.planCharged, current.renewalAmount, current.seats.every((seat) => seat.covered)],
-          [amount, !amount, added, before.included + credit, before.planCharged + amount, renewal, true])
+          [amount, !amount, added, before.included + credit, before.planCharged + amount, renewal, true]))
       }
       try addDiscountSeat(initialOffer, 12, 500, 750, 4000)
       const advanceCycle = (subscription: string = liveSub) => promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription } }))
@@ -1162,7 +1178,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         const observation = try stripe.inspectPlan(org, {
           kind: "cycle", subscription, customer: verified.customer, attempt: verified.attempt, priorEnd: verified.periodStart,
         })
-        assert.deepStrictEqual(observation, { kind: "paid", invoice: verified })
+        try Effect.try(() => assert.deepStrictEqual(observation, { kind: "paid", invoice: verified }))
         try env.setClock(verified.periodStart * 1000)
         try env.advance(31_000)
         const active = try planFrame()
@@ -1195,12 +1211,12 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try Effect.try(() => assert.deepStrictEqual([unseen.phase, unseen.renewing], ["updating", 4]))
       try env.crash(orgCell)
       const discountedRenewal = try paidCycle(2, 2, 2000)
-      assert.deepStrictEqual(discountedRenewal.discount, invited)
-      assert.strictEqual((try planFrame()).renewalAmount, 5000)
+      try Effect.try(() => assert.deepStrictEqual(discountedRenewal.discount, invited))
+      try strictEqual((try planFrame()).renewalAmount, 5000)
       try roster(14, 1, 1)
       const fullPrice = try paidCycle(2, 1)
-      assert.isUndefined(fullPrice.discount)
-      assert.isUndefined((try planFrame()).discount)
+      try Effect.try(() => assert.isUndefined(fullPrice.discount))
+      try isUndefined((try planFrame()).discount)
       const single = try paidCycle(1, 1)
       try confirmPlan("billing_stopRenewal", { org, revision: 14, periodEnd: single.periodEnd * 1000, renewing: 1 })
       effect function finishSubscription(payment: typeof first) {
@@ -1217,11 +1233,11 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try env.advance(31_000)
       const afterGift = try wallet(orgCell, owner)
       const zeroBill = (try readInvoices()).find((row) => row.id === gift.invoice)
-      assert.deepStrictEqual([gift.amount, gift.paymentIntent, afterGift.included, afterGift.planCharged, afterGift.planDiscount,
-        zeroBill?.totalCents, zeroBill?.creditHundredths], [0, null, 3750, beforeGift.planCharged, beforeGift.planDiscount + 2500, 0, 3750])
+      try Effect.try(() => assert.deepStrictEqual([gift.amount, gift.paymentIntent, afterGift.included, afterGift.planCharged, afterGift.planDiscount,
+        zeroBill?.totalCents, zeroBill?.creditHundredths], [0, null, 3750, beforeGift.planCharged, beforeGift.planDiscount + 2500, 0, 3750]))
       try addDiscountSeat(gift, 15, 0, 0, 0)
       const renewedGift = try paidCycle(2, 2, 0, gift.subscription)
-      assert.deepStrictEqual([renewedGift.paymentIntent, renewedGift.discount], [null, gift.discount])
+      try Effect.try(() => assert.deepStrictEqual([renewedGift.paymentIntent, renewedGift.discount], [null, gift.discount]))
       try confirmPlan("billing_stopRenewal", { org, revision: 15, periodEnd: renewedGift.periodEnd * 1000, renewing: 2 })
       try planFrame()
       try finishSubscription(renewedGift)
@@ -1231,8 +1247,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try env.advance(31_000)
       try roster(16, 1, 1)
       const belowMinimum = try planFrame()
-      assert.deepStrictEqual([belowMinimum.renewalAmount, belowMinimum.belowMinimum, belowMinimum.renewing, belowMinimum.paidThrough, belowMinimum.seats[0]?.covered],
-        [25, true, 1, minimum.periodEnd * 1000, true])
+      try Effect.try(() => assert.deepStrictEqual([belowMinimum.renewalAmount, belowMinimum.belowMinimum, belowMinimum.renewing, belowMinimum.paidThrough, belowMinimum.seats[0]?.covered],
+        [25, true, 1, minimum.periodEnd * 1000, true]))
       try confirmPlan("billing_stopRenewal", { org, revision: 16, periodEnd: minimum.periodEnd * 1000, renewing: 1 })
       try planFrame()
       try finishSubscription(minimum)
@@ -1240,7 +1256,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         kind: "tool", tool: "billing_quotePlan", acting: owner, input: { org, revision: 16, code: nearMinimum.code }, idem: ids.make("IdemKey"),
       })
       const tooSmall = try planFrame()
-      assert.deepStrictEqual([tooSmall.phase, tooSmall.quote, tooSmall.checkoutUrl], ["failed", undefined, undefined])
+      try Effect.try(() => assert.deepStrictEqual([tooSmall.phase, tooSmall.quote, tooSmall.checkoutUrl], ["failed", undefined, undefined]))
       const challengedFirst = try startSubscription(17, 2)
       const initialBill = try promise(() => sendHttp("GET", `${base}/v1/invoices/${challengedFirst.invoice}`, { headers }))
       const [delayed] = try verifiedInvoice({ ...notice, id: "evt_payment_in_flight", data: { object: initialBill.json } })

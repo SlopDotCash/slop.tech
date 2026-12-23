@@ -1,5 +1,5 @@
 // spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/models/index.md, "Only what masking leaves alone is kept"
-import { buyerCost, migrateSizes, storageKeys, s3KeysOf, signS3, type Endpoints, type S3Keys } from "@vc/kit"
+import { buyerCost, migrateSizes, storageKeys, s3KeysOf, signS3, type Endpoints, type S3Keys, jsonText, uriPart } from "@vc/kit"
 import type { Call } from "../gen/models.effect.vibe"
 import { Schemas } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
@@ -141,13 +141,13 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       return answered.value
     }
   }
-  const folder = (place: CallPlace) => `calls/${[place.org, place.project, place.call].map(encodeURIComponent).join("/")}/`
+  const folder = (place: CallPlace) => `calls/${[place.org, place.project, place.call].map(uriPart).join("/")}/`
   const storage = endpoints.storage
   const objectAt = (key: string) => storage ? key : `${bucket}/${key}`
   const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
   const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
-  const tracesFolder = (place: ProjectPlace) => `calls/${[place.org, place.project, "traces"].map(encodeURIComponent).join("/")}/`
-  const traceFolder = (place: HelperTrace) => `${tracesFolder(place)}${encodeURIComponent(place.trace)}/`
+  const tracesFolder = (place: ProjectPlace) => `calls/${[place.org, place.project, "traces"].map(uriPart).join("/")}/`
+  const traceFolder = (place: HelperTrace) => `${tracesFolder(place)}${uriPart(place.trace)}/`
   const helperAt = (place: HelperPlace, part: HelperPart) =>
     objectAt(`${traceFolder(place)}task-${place.task}/${place.attempt}/${place.run}/${part}.json`)
   effect function stored<A>(work: () => Promise<A>): A!Failure {
@@ -192,7 +192,7 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     }
   }
   return Layer.succeed(CallRecords, {
-    put: (call) => put(at({ ...call, attempt: call.attempts }), JSON.stringify(call)),
+    put: (call) => put(at({ ...call, attempt: call.attempts }), jsonText(call)),
     get: (place) => effect {
       const raw = try get(at(place))
       if (raw === undefined) return undefined

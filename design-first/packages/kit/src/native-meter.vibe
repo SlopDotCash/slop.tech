@@ -1,6 +1,7 @@
 // spec/builds/index.md, "Native work requires authoritative pricing and an enforceable credit budget on every operating system"
 import { nativeClient, nativeDestinations, nativeDigest, NativeJob, nativePrices, NativeTrack } from "@repo/native"
 import { cellName, ids, type ProviderInputsShape } from "./kit.ts"
+import { jsonText } from "./text.ts"
 
 const reference = Schema.fromJsonString(Schema.Tuple([
   Schema.String, Schema.String, NativeJob.fields.target, NativeJob.fields.appId, NativeJob.fields.build, NativeJob.fields.ref,
@@ -13,12 +14,12 @@ const intent = Schema.Union([
   Schema.Struct({ ...scope, ...artifact, action: Schema.Literal("submit"), track: NativeTrack, rejected: Schema.String }),
 ])
 const operation = Schema.fromJsonString(Schema.Tuple([Schema.Literal(nativePrices.tariff), Schema.String, Schema.NonEmptyString]))
-const prefix = "/[" + JSON.stringify(nativePrices.tariff) + ","
+const prefix = "/[" + jsonText(nativePrices.tariff) + ","
 const decodeIntent = Schema.decodeUnknownOption(Schema.fromJsonString(intent))
 const hosts = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))
 
 export function nativeKey(input: typeof intent.Type) {
-  return JSON.stringify(input)
+  return jsonText(input)
 }
 
 export function nativeHost(inputs: ProviderInputsShape, host: NativeJob["platform"]) {
@@ -59,7 +60,7 @@ export effect function nativeSettlement(usage: NativeReservation, person: string
   const client = nativeHost(inputs, nativeDestinations[target].host)
   if (!client) return undefined
   const lookup = attempt.action === "submit"
-    ? JSON.stringify([attempt.jobId, attempt.checksum, attempt.track, key])
+    ? jsonText([attempt.jobId, attempt.checksum, attempt.track, key])
     : (attempt.action === "preview" ? "/v1/sessions\n" : "/v1/jobs\n") + key
   const idempotency = Effect.tryPromise(() => nativeDigest(lookup)) catch () => undefined
   if (!idempotency) return undefined

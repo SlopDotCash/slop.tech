@@ -49,7 +49,7 @@ and run them only when asked.
   2 vCPU and 4 GB, `default` 4 and 8, `large` 8 and 16 (twice the `default`
   rate), `xlarge` 16 and 32. The $20 plan reaches `large`; `xlarge` needs the
   $100 plan. A sandbox stops after 30 idle minutes unless `--idle-minutes`
-  says otherwise; running jobs renew it on the box with `boat extend self`.
+  says otherwise; running jobs renew it on the box with `boat extend <id>`.
 - **`add ssh <host> [--name N] [--user U] [--port P] [--identity FILE] [--provider NAME]`**
   adds a box to the `pool` provider (or `--provider`) and probes its
   architecture, CPUs and memory. The box needs `apt-get` with passwordless
@@ -95,7 +95,7 @@ it runs:
 | `env` | none | a variable name copied from the invoking shell, or `NAME=value`, which wins over the shell |
 | `setup` | `pnpm install --frozen-lockfile --prefer-offline` | runs step by step when `setupInputs`, Node or store change or `node_modules` is missing; a plain install step followed by another step runs only when what it installs changes (lockfiles, manifests, `.npmrc`, pnpmfile, patches) |
 | `setupInputs` | the lockfile, `pnpm-workspace.yaml`, `package.json`, `.npmrc`, `patches/**` | |
-| `provision` | `vibestack doctor --install` for vibestack and a project on it; otherwise Playwright's Chromium where the root `package.json` declares Playwright, and Quint's evaluator where the lockfile has Quint | installs box tools; runs when commands, lockfiles among `setupInputs`, `provisionInputs` or tool homes change |
+| `provision` | `vibestack doctor --install` for Vibestack and its projects, otherwise Chromium where the root declares Playwright and needs a browser | installs box tools when commands, lockfiles among `setupInputs`, `provisionInputs` or tool homes change |
 | `provisionInputs` | `**/vibestack/src/doctor.ts` | files beside lockfiles that decide what `provision` installs |
 | `start` | none | runs once per box boot in each worktree after setup and provision (e.g. a local database) |
 | `node` | `26.13.1` | exact Node version on the box, installed side by side |
@@ -106,32 +106,35 @@ it runs:
 - Scripts named `dev`, `start`, `serve`, `preview`, `studio`, `storybook` or
   `watch` are watched: no timeout, live sync, a 2 GB reservation.
 - A run reserves at most 2 GB to be admitted unless its command names its own
-  `memoryGb`, which it then reserves in full. Once started, its limit is what the box
-  can spare beside the other runs' reservations (runs share 90% of the box), never less
-  than it reserved. The box is sized so the largest command fits in that 90%.
-- Inside a run, `vibestack check`'s programs and turbo's tasks start once the box's
-  free memory covers each one's peak, learned per program in
-  `$XDG_CACHE_HOME/vibestack/memory/peaks.json`; a program alone always starts.
+  `memoryGb`, which it then reserves in full. It is admitted once what the other runs
+  take (each its reservation or what it holds, whichever is more) leaves that much of
+  the 90% of the box runs share. Its limit is then what the box can spare beside them,
+  never less than it reserved, and rises as they end. The box is sized so the largest
+  command fits in that 90%.
+- Inside a run, `vibestack check`'s programs and turbo's tasks start in turn once the
+  memory left covers each one's peak, learned per program and task under
+  `$XDG_CACHE_HOME/vibestack/memory`, beside what started ones may still grow by and the
+  one that has waited longest; the first in a run always starts. A task learns only what
+  it holds beside the programs it starts under their own leases, swapped pages included.
 - Numbers are positive and bounded, globs relative without `..`, `env`
   entries a valid variable name or `NAME=value`.
-- **Target-aware auto-presets (`packages/vibestack/src/remote/presets.ts`):**
-  Before applying committed `vibestack.json` `remote` settings (which always
-  override), Vibestack inspects the repository's manifests and `spec.owners` to
-  layer deterministic non-secret presets (union-merged in hybrid repos):
-  - **Rust (`Cargo.toml` / `lang: "rust"`):** `cargo fetch --locked`,
-    `lazyOutputs: ["target/**", "**/target/**"]`, `sccache` provisioning,
-    `env: ["RUSTC_WRAPPER=sccache", "CARGO_INCREMENTAL=0"]`, `memoryGb: 8`.
-  - **Python (`pyproject.toml` / `lang: "python"`):** `uv sync --frozen`,
-    `lazyOutputs: [".venv/**", "**/.venv/**", "**/__pycache__/**"]`, `uv`
-    provisioning, `memoryGb: 6`.
-  - **EVM / Foundry (`foundry.toml` / `lang: "solidity"`):**
-    `forge install --no-commit`, `lazyOutputs: ["out/**", "cache/**"]`,
-    `foundryup`/`halmos` provisioning, `memoryGb: 8`.
-  - **Solana (`Anchor.toml` / `lang: "solana"`):** `cargo fetch --locked`,
-    `lazyOutputs: ["target/**"]`, `memoryGb: 10`, `cpus: 4`.
-  - Run polyglot checks, QA, and emulator audits remotely with `vsr vibestack check`,
+- **Target presets** in `packages/vibestack/src/remote/presets.ts` combine
+  settings for the manifests and `spec.owners` in a project. Committed
+  `vibestack.json` remote settings take precedence.
+  - **Solidity** uses `forge install` and 8 GB of memory. Before
+    setup, put prebuilt Forge on the box's `PATH`, for example in
+    `~/.local/bin`. Provisioning checks for Forge. A missing executable stops
+    the run. The lazy outputs include `out/`, `cache/` and `gen/traces/`.
+  - **Swift** uses 6 GB and tracks `Package.swift` and `Package.resolved`.
+    **Kotlin** uses 6 GB and tracks Gradle build and settings files and the
+    version catalog. These presets have no setup command. Provide the native
+    tools on the box. A project with a Node owner also gets its Node setup.
+  - Run polyglot checks, packaging, QA, and emulator audits remotely with
+    `vsr vibestack check [--only <stage|owner>] [--frozen]`,
+    `vsr vibestack package --dry-run --json`,
+    `vsr vibestack doctor --install`,
     `vsr vibestack qa run --changed --json`, `vsr vibestack emulate audit --json`,
-    `vsr cargo …`, `vsr uv …`, or `vsr forge …`.
+    `vsr forge …`, `vsr swift …` or `vsr gradle …`.
 - **Linux vs macOS boundary:** Remote boxes are Linux x86_64. `vibestack device`
   and `pnpm cli device` always run locally, and macOS-only native builds
   (Xcode, SwiftUI, `xcodebuild`, Capacitor iOS, iOS Simulator) stay local or run
@@ -228,10 +231,19 @@ plus 30%, never more than 90% of the largest box, from the runs recorded in
 | `no box available: box bootstrap failed: …` (exit 75) | retrying will not help: give the SSH box passwordless sudo, or git, curl and xz, and use x86_64 for Dafny |
 | `setup failed with exit N` (or `provision`, `start`) | fix that command in `remote.setup`, `provision` or `start` |
 | `setup ran out of memory at its N GB limit` (or `provision`, `start`) | they run under the project's largest command's `memoryGb`: raise `remote.memoryGb` or that command's |
-| `out of memory: … hit its … limit while other runs held the rest` | raise `remote.commands.<script>.memoryGb` (`stats` suggests one) so it waits for that much |
-| `out of memory: … used all … a run may have on this box` | run fewer tasks or test workers at once: `TURBO_CONCURRENCY`, `VITEST_MAX_WORKERS` in `remote.env` |
+| `out of memory: … hit its … limit while other runs held the rest` | said mid-run, what is left of the run goes on: raise `remote.commands.<script>.memoryGb` (`stats` suggests one) so it waits for that much |
+| `out of memory: the runs on this box together filled the memory they share` | said mid-run, what is left of the run goes on; nothing in the command: run it again; a new run waits for what the others hold |
+| `out of memory: … used all … a run may have on this box` | said mid-run, what is left of the run goes on; it outgrew even what zswap could compress: run fewer tasks or test workers at once, `TURBO_CONCURRENCY`, `VITEST_MAX_WORKERS` in `remote.env` |
+| `box: zswap, cgroup controls or passwordless sudo unavailable: memory overflow cannot be compressed` | the box cannot compress memory past a limit; learned peaks still keep runs within it |
 | `timed out after N minutes` | raise `remote.commands.<script>.timeoutMinutes`, or the top-level `remote.timeoutMinutes` for every command |
 | `stopped: nothing written and under N s of CPU used in N minutes` | raise `remote.commands.<script>.stallMinutes`, or `remote.stallMinutes` for every command |
+| `stopped: the box was still preparing after N minutes …` | setup, provision or the wait for this worktree or for memory took over 3 hours, and the command never started: rerunning repeats it, so make `remote.setup` or `provision` faster, or check with `status` what holds the box; `timeoutMinutes` counts only from the command's start |
+| `stopped: it listened on a port with no client connected and did nothing for N minutes …` | a server meant to outlive its client sets `remote.commands.<script>.watch`; otherwise the command should exit instead of serving |
+| `no client for N h; stopping it` | a watched server nobody attached to for that long: reattach sooner, or raise `remote.detachHours` |
+| `no client confirmed this run within Ns`, `stopped before anything ran: …` | this machine went away before the run started and nothing ran: run the command again |
+| `cancelled by`, `stopped: a newer start of … replaced it` | nothing to do: read the result of the run that replaced it |
+| `submodules not updated; the next run retries: …` | nothing unless it repeats; then `gh auth login`, or fix the submodule's URL |
+| `box error: …` (exit 1), `live sync failed: …`, `could not stop …` | report it; after `could not stop`, its processes may still hold memory on the box |
 | `the shared cache at … does not accept this machine's boxToken` | deploy the cache worker with `CACHE_BOX_TOKEN` set to that token |
 | `cannot run X in …` (exit 127 or 126) | the program is not on the box's PATH |
 | `kept your local edits to …` | yours stayed; compare with the box's copy it names |
@@ -241,7 +253,7 @@ plus 30%, never more than 90% of the largest box, from the runs recorded in
 | `N files … stayed on the box` | `vsr pull '<glob>'` brings back the ones you need to read |
 | `another command moved this worktree to other files on the box` | that run goes on, on a mix of both, and its files are not brought back: run it again for a verdict on the files you have |
 | `cannot reach boat (…); trying again for a minute` | this machine has no network yet; it retries by itself |
-| `… your boat plan allows <type>`, `sandbox … is X; this project wants Y` | lower `memoryGb`, move to a bigger plan, or `destroy` to recreate it at the new size |
+| `… the largest your boat plan allows, it runs alone …`, `sandbox … is X; this project wants Y` | nothing to change: the command runs alone with the whole box, its tasks waiting for room; `destroy` recreates the box at the new size |
 | `ssh boxes are always on`, `ssh boxes are not created by vibestack` | `stop` and `destroy` are boat's; manage SSH boxes with their host |
 | `vibestack.json: remote …` | fix the block, then `doctor` |
 
@@ -298,14 +310,12 @@ script:
 
 1. Node 26, and pnpm 10, which switches itself to the version
    `packageManager` pins; then `pnpm install`, which runs `vibestack link`.
-2. `pnpm exec vibestack doctor --install` (in the vibestack checkout,
-   `node packages/vibestack/src/spec.ts doctor --install`): Dafny and its Z3,
-   which need x86_64; Quint's evaluator, from its release rather than the
-   GitHub API Quint's own first-run download asks, which limits the
-   addresses containers share; and Chromium, with the system libraries it
-   cannot launch without, as root or with sudo: a sudo that asks for a
-   password asks on the terminal, and with no terminal `doctor` names the
-   `sudo` command to run.
+2. Run `pnpm exec vibestack doctor --install` (in the Vibestack checkout,
+   `node packages/vibestack/src/spec.ts doctor --install`). This installs
+   Dafny with Z3 and, when needed, Chromium. The pinned Quint CLI and its
+   TypeScript evaluator come from package installation. If installing
+   Chromium's system libraries requires elevated privileges, follow the
+   specific command that `doctor` reports.
 3. Each command the project commits in `vibestack.json` `remote.setup`,
    `provision` and `start`, and each `remote.env` variable as the
    environment's variable or secret: a box runs and sets these, and no box
@@ -322,10 +332,10 @@ phase without network cannot finish it.
 
 ### Develop there
 
-- Run `pnpm exec vibestack doctor` first. A `✗` line fails it, and a `!` on
-  its `quint` or `chromium` line is a tool still missing, not a pass, though
-  it exits 0: `doctor --install` installs Dafny, Quint's evaluator and
-  Chromium.
+- Run `pnpm exec vibestack doctor` first. Resolve each `✗` and check any
+  Chromium warning before running browser tests. If Quint is missing,
+  restore the pinned package installation. Use `doctor --install` for Dafny
+  and Chromium. Supply prebuilt Foundry separately for Solidity.
 - Then `pnpm check`. A fresh container has no Turbo or spec cache, so the
   first check runs every stage; a `~/.config/vibestack/turbo-cache.json` with
   `apiUrl` and `boxToken` alone shares the Turbo remote cache where the agent

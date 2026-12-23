@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/containers/index.md, "Story: Start working in seconds"
 import { assert, it } from "@effect/vitest"
-import { Transport, cellName, ids, remoteMachine, verifiedFrom } from "../src/index.ts"
+import { Transport, cellName, ids, remoteMachine, verifiedFrom, jsonText } from "../src/index.ts"
 import type { Acting, Frame, InstanceKey, Instant, Reply, Signal, TransportShape } from "../src/index.ts"
 import { acting, actingAs, booting, callTool, called, crashed, drain, echoed, failing, frame, ledger, makeWorld, minted, peeked, refs, rings, routeTo, serve, state, timer, toySecrets, viewerOf } from "./toy.vibe"
 import type { BoxState, LedgerEvent, LedgerState, PurseState, Served, SpareState, TickerState, TimerEvent, TimerState, TrialState, WalletState, World } from "./toy.vibe"
@@ -124,7 +124,7 @@ it.effect(`A message between cells is applied once: a message whose sending hang
   try same(project.db.alarm(), made.time.now + 15 * 60 * 1000)
   try callTool(project, "secret", { key, note: echoed })
   try project.runtime.pump
-  try same(project.db.rows<{ readonly body: string }>("select body from row where area = '~kit' and kind = 'refused'"), [{ body: JSON.stringify({ job: "echo", event: "Leak", why: "not an event" }) }])
+  try same(project.db.rows<{ readonly body: string }>("select body from row where area = '~kit' and kind = 'refused'"), [{ body: jsonText({ job: "echo", event: "Leak", why: "not an event" }) }])
   try same(try state(org, "toy__tally", "tally"), { total: 0 })
   try Deferred.succeed(gate, undefined)
   try Fiber.join(first)
@@ -362,10 +362,10 @@ it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted ev
   try same(
     [project, org].flatMap((served) => served.db.rows<{ readonly kind: string; readonly body: string }>("select kind, body from row where area = '~kit' and kind in ('refused', 'stuck') order by kind, id")),
     [
-      { kind: "refused", body: JSON.stringify({ type: "toy.leak", event: "Leak", why: "no machine here takes it" }) },
-      { kind: "refused", body: JSON.stringify({ job: "echo", event: "Leak", why: "not an event" }) },
-      { kind: "stuck", body: JSON.stringify({ job: { module: "toy__ledger", key, job: "crash" }, attempts: 1, died: "Error" }) },
-      { kind: "stuck", body: JSON.stringify({ wire: "ledgerToTally", key: "tally", why: "not a message of this wire" }) },
+      { kind: "refused", body: jsonText({ type: "toy.leak", event: "Leak", why: "no machine here takes it" }) },
+      { kind: "refused", body: jsonText({ job: "echo", event: "Leak", why: "not an event" }) },
+      { kind: "stuck", body: jsonText({ job: { module: "toy__ledger", key, job: "crash" }, attempts: 1, died: "Error" }) },
+      { kind: "stuck", body: jsonText({ wire: "ledgerToTally", key: "tally", why: "not a message of this wire" }) },
     ],
   )
   for (let i = 0; i < 300; i++) try project.runtime.command({ kind: "outside", id: `leak-many-${i}`, type: "toy.leak", body: {} })
@@ -391,7 +391,7 @@ it.effect(`Nothing is lost and nothing is taken twice: the log keeps redacted ev
   try same(minted.length, mints + 1)
   for (const served of [project, org]) {
     for (const { name } of served.db.rows<{ readonly name: string }>("select name from sqlite_master where type = 'table'")) {
-      const rows = JSON.stringify(served.db.rows(`select * from ${name}`))
+      const rows = jsonText(served.db.rows(`select * from ${name}`))
       try check(!rows.includes("hunter2") && !rows.includes(toySecrets.TOY_BELL) && !rows.includes(token), `${cellName(served.ref)} keeps a secret in ${name}`)
     }
   }

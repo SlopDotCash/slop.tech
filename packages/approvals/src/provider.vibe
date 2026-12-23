@@ -1,4 +1,4 @@
-import { Clock, ProviderInputs, cloudflareEmailAddress, cloudflareEmailUrl, ids, type CellRef, type Endpoints, type OrgId, type ProjectId, type SqlDriver, type ThreadId } from "@vc/kit"
+import { Clock, ProviderInputs, cloudflareEmailAddress, cloudflareEmailUrl, ids, type CellRef, type Endpoints, type OrgId, type ProjectId, type SqlDriver, type ThreadId, jsonText } from "@vc/kit"
 import type { Role } from "../gen/identity.effect.vibe"
 
 export interface ChannelTarget {
@@ -49,7 +49,7 @@ export function configureChannelTarget(org: string, target: ChannelTarget, store
     store.run(
       "insert into row (area, kind, id, body) values ('approvals', 'channel_target', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
       org,
-      JSON.stringify(merged),
+      jsonText(merged),
     )
   }
 }
@@ -78,7 +78,7 @@ export function recordAskContext(org: string, key: string, ctx: PendingAskContex
     store.run(
       "insert into row (area, kind, id, body) values ('approvals', 'ask_context', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
       key,
-      JSON.stringify(merged),
+      jsonText(merged),
     )
   }
 }

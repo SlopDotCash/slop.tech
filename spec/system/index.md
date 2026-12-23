@@ -94,7 +94,7 @@ pure def takenOf(s: System, i: int): int = if (i == 0) s.taken0 else s.taken1
 pure def unread(s: System, i: int): int = boxAt(s, i).worked - boxAt(s, i).reported
 
 pure def canAsk(s: System, i: int): bool = and {
-  isBox(i), (if (i == 0) s.c0.phase else s.c1.phase) != C::Destroyed, not(boxAt(s, i).asking), unread(s, i) == 0,
+  isBox(i), (if (i == 0) s.c0 else s.c1).phase != C::Destroyed, not(boxAt(s, i).asking), unread(s, i) == 0,
 }
 pure def ask(s: System, i: int): System =
   val b = boxAt(s, i)

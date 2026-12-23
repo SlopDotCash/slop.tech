@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/prices.md, "A machine's hourly quote rounds up once and splitting a reading never changes the bill"; spec/billing/prices.md, "Device sessions pay by the second without rounding each reading"
 // spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
-import { CellStore, cellName, parseCellName, type CellRef, type InstanceKey, type LogPosition } from "@vc/kit"
+import { CellStore, cellName, parseCellName, type CellRef, type InstanceKey, type LogPosition, jsonText } from "@vc/kit"
 import { billableSeconds, decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, migrateMachineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
 
@@ -43,7 +43,7 @@ effect function eligibleDeviceSeconds(reading: Schema.Schema.Type<typeof DeviceR
       from row where area = 'billing' and kind = 'workPause' and body != 'null'
     )
     select coalesce(sum(min(last, finish) - max(first, start)), 0) as ms
-      from usage join pauses on start < last and finish > first`, JSON.stringify(reading.periods),
+      from usage join pauses on start < last and finish > first`, jsonText(reading.periods),
   )
   return Math.max(0, reading.seconds - Math.ceil((overlap?.ms ?? 0) / 1000))
 }
@@ -110,7 +110,7 @@ export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, even
       'receipts', json_extract(body, '$.receipts') + 1,
       'seconds', json_extract(body, '$.seconds') + json_extract(excluded.body, '$.seconds'),
       'charged', json_extract(body, '$.charged') + json_extract(excluded.body, '$.charged'))`,
-    JSON.stringify([month, source.project, meter]), JSON.stringify({ receipts: 1, seconds: event.seconds, charged: accepted.spent - prior.spent }))
+    jsonText([month, source.project, meter]), jsonText({ receipts: 1, seconds: event.seconds, charged: accepted.spent - prior.spent }))
   const browser = event.type === "chargeDevice" ? event.browser : undefined
   const carry = browser === undefined ? machineCarry(event.carry, billableSeconds(prior, event.seconds)) : deviceCarry(browser, event.carry, event.seconds)
   if (carry === event.carry && browser !== undefined) return

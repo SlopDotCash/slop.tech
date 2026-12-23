@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type FormPart, type Json, base64, bearer, bodyBytes, bodyJson, discard, formParts, fromBase64, header, iso, parseJson, query, randomToken, refusals, reply, scratchDir, segments, sha256Hex, utf8, writeTree, lifetimeOf } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { spawn } from "node:child_process"
@@ -438,7 +439,7 @@ const moduleKinds: Readonly<Record<string, string>> = {
   "application/json": "json",
 }
 
-const capnp = (value: string) => JSON.stringify(value)
+const capnp = (value: string) => jsonText(value)
 
 function kindOf(module: Module): string {
   return moduleKinds[module.type.split(";")[0].trim()] ?? (/\.(m?js)$/.test(module.name) ? "esModule" : "data")
@@ -476,7 +477,7 @@ function configOf(script: Script, port: number, newest: string): string {
     const name = capnp(rawName)
     if (b.type === "plain_text" || b.type === "secret_text") bindings.push(`(name = ${name}, text = ${capnp(String(b.text ?? ""))})`)
     else if (b.type === "assets") bindings.push(`(name = ${name}, service = "assets")`)
-    else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(JSON.stringify(b.json ?? null))})`)
+    else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(jsonText(b.json ?? null))})`)
     else if (b.type === "durable_object_namespace" && classes.includes(String(b.class_name))) bindings.push(`(name = ${name}, durableObjectNamespace = (className = ${capnp(String(b.class_name))}))`)
   }
   const modules = [script.main, ...script.modules.map((m) => m.name).filter((n) => n !== script.main)].map((name) => {
@@ -973,7 +974,7 @@ effect function cfDnsQuery(w: CfWorld, request: HttpServerRequest.HttpServerRequ
   }
   const records = [...w.dnsRecords.values()].filter((record) => record.name.toLowerCase().replace(/\.$/, "") === name)
   const answers = records.filter((record) => record.type === "TXT").map((record) =>
-    ({ name, type: 16, TTL: record.ttl, data: JSON.stringify(record.content) }))
+    ({ name, type: 16, TTL: record.ttl, data: jsonText(record.content) }))
   return try reply({ Status: records.length ? 0 : 3, TC: false, Question: [{ name, type: 16 }], Answer: answers })
 }
 
@@ -1377,11 +1378,11 @@ function assetsModule(w: CfWorld, script: Script) {
   }
   const missing = script.assetConfig.not_found_handling
   const fallback = missing === "single-page-application" ? "/index.html" : missing === "404-page" ? "/404.html" : null
-  return `const files = new Map(${JSON.stringify(files)});
+  return `const files = new Map(${jsonText(files)});
     export default { fetch(request) {
       const path = new URL(request.url).pathname;
       const choices = path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
-      const name = choices.find(key => files.has(key)) ?? ${JSON.stringify(fallback)};
+      const name = choices.find(key => files.has(key)) ?? ${jsonText(fallback)};
       const file = files.get(name);
       if (!file) return new Response("Not Found", { status: 404 });
       return new Response(request.method === "HEAD" ? null : Uint8Array.from(atob(file[0]), ch => ch.charCodeAt(0)), {

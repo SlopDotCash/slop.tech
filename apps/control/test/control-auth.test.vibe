@@ -10,7 +10,7 @@ import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { makeSwarmProviders, SwarmProviders } from "@vc/swarm"
-import { StaffLogPage, artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, threadNumberOf, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver } from "@vc/kit"
+import { StaffLogPage, artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, threadNumberOf, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver, decoded, jsonText, repeatText, uriPart } from "@vc/kit"
 import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -70,9 +70,41 @@ import {
   stubCredentials,
 } from "./stub.vibe"
 
+effect function deepStrictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function include(value: string, part: string) {
+  try Effect.try(() => assert.include(value, part))
+}
+
+effect function isFalse(value: unknown) {
+  try Effect.try(() => assert.isFalse(value))
+}
+
+effect function isNull(value: unknown) {
+  try Effect.try(() => assert.isNull(value))
+}
+
+effect function isTrue(value: unknown) {
+  try Effect.try(() => assert.isTrue(value))
+}
+
+effect function isUndefined(value: unknown) {
+  try Effect.try(() => assert.isUndefined(value))
+}
+
+effect function lengthOf<T extends { readonly length: number }>(actual: T, expected: number) {
+  try Effect.try(() => assert.lengthOf(actual, expected))
+}
+
+effect function strictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.strictEqual(actual, expected))
+}
+
 module node {
   import { assert } from "@effect/vitest"
-  import { Schema } from "effect"
+  import { Effect, Schema } from "effect"
   import { callControlTool, handoffWork, loadSession, pairComputer, pollDeviceToken, requestDeviceCode, saveSession } from "vibecloud"
   import { execFile } from "node:child_process"
   import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -455,9 +487,9 @@ effect function stalledRead(path: string, budgetMs: number, operation: unknown!{
     try Effect.sync(() => body.release())
     const signal = try promise(() => body.reading)
     try TestClock.adjust(budgetMs - 1001)
-    assert.isFalse(signal.aborted)
+    try Effect.try(() => assert.isFalse(signal.aborted))
     try TestClock.adjust(1)
-    assert.isTrue(signal.aborted)
+    try Effect.try(() => assert.isTrue(signal.aborted))
     const result = try Fiber.join(running)
     if (Result.isSuccess(result)) return try Effect.die("A partial response cannot complete the order")
     return result.failure.retryable
@@ -511,61 +543,61 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         const register = { org, project, sandbox: box.id, ttlSeconds: 600 }
         try meter.open(register)
         try meter.open(register)
-        assert.strictEqual(try leases(true), 1)
-        assert.isUndefined(try leases(false))
-        assert.isTrue(Result.isFailure(try Effect.result(meter.open({ ...register, project: ids.make("ProjectId") }))))
+        try strictEqual(try leases(true), 1)
+        try isUndefined(try leases(false))
+        try isTrue(Result.isFailure(try Effect.result(meter.open({ ...register, project: ids.make("ProjectId") }))))
         try cells.advance(601_000)
-        assert.strictEqual((try boat.getUsage(box.id)).seconds, 600)
+        try strictEqual((try boat.getUsage(box.id)).seconds, 600)
         try boat.resumeSandbox(box.id)
         try cells.advance(601_000)
-        assert.strictEqual((try boat.getUsage(box.id)).seconds, 1200)
+        try strictEqual((try boat.getUsage(box.id)).seconds, 1200)
         try dispatchScheduled(usageCron, try clock.now, {}, reopen())
         try dispatchScheduled(usageCron, try clock.now, {}, reopen())
         try boat.resumeSandbox(box.id)
         try cells.advance(601_000)
-        assert.strictEqual((try boat.getUsage(box.id)).seconds, 1800)
+        try strictEqual((try boat.getUsage(box.id)).seconds, 1800)
         try boat.resumeSandbox(box.id)
         offline = true
-        assert.isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
+        try isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
         let state = (try boat.getSandbox(box.id))?.state
         for (let attempt = 0; state === "archiving" && attempt < 100; attempt += 1) {
           try sleep("10 millis")
           state = (try boat.getSandbox(box.id))?.state
         }
-        assert.strictEqual(state, "archived")
+        try Effect.try(() => assert.strictEqual(state, "archived"))
         try cells.advance(60_000)
         const stopped = try boat.getUsage(box.id)
-        assert.deepStrictEqual([stopped.running, stopped.seconds], [false, 1800])
+        try Effect.try(() => assert.deepStrictEqual([stopped.running, stopped.seconds], [false, 1800]))
         offline = false
         interrupt = true
-        assert.isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
-        assert.strictEqual(try leases(true), 0)
-        assert.isUndefined(try boat.getSandbox(box.id))
+        try isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
+        try strictEqual(try leases(true), 0)
+        try isUndefined(try boat.getSandbox(box.id))
         try dispatchScheduled(usageCron, try clock.now, {}, reopen())
         const frame = try runtime.read(ref, "billing", "" as InstanceKey, viewer)
         const line = Schema.Struct({ kind: Schema.Literal("usageReceipt"), meter: Schema.Literal("boat"), project: Schema.String, seconds: Schema.Int, charged: Schema.Int, includedSeconds: Schema.Int })
         const lines = frame?.rows?.filter(Schema.is(line)) ?? []
-        assert.deepStrictEqual(lines.map((row) => [row.project, row.seconds, row.includedSeconds]), [[project, 600, 50], [project, 1200, 1200]])
-        assert.isAbove(lines.reduce((amount, row) => amount + row.charged, 0), 0)
+        try Effect.try(() => assert.deepStrictEqual(lines.map((row) => [row.project, row.seconds, row.includedSeconds]), [[project, 600, 50], [project, 1200, 1200]]))
+        try Effect.try(() => assert.isAbove(lines.reduce((amount, row) => amount + row.charged, 0), 0))
       }
       const usage = reopenUsage()
       const attempt = { org, project, key: "inference-1", model: "gpt-6.2-sol" as const }
       const entry = { ...attempt, receipt: "message-1", requestId: "request-1", inputTokens: 30, outputTokens: 20, buyerCostMicro: 100_000 }
       try usage.surplus.begin(attempt)
-      assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
+      try isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
       try usage.surplus.finish(attempt.key, "declined")
       try usage.surplus.begin(attempt)
       try usage.surplus.record(entry)
-      assert.isTrue(Result.isFailure(try Effect.result(usage.surplus.finish(entry.key, "declined"))))
-      assert.isTrue(Result.isFailure(try Effect.result(usage.surplus.record({ ...entry, buyerCostMicro: 1 }))))
+      try isTrue(Result.isFailure(try Effect.result(usage.surplus.finish(entry.key, "declined"))))
+      try isTrue(Result.isFailure(try Effect.result(usage.surplus.record({ ...entry, buyerCostMicro: 1 }))))
       interrupt = true
-      assert.isTrue(Result.isFailure(try Effect.result(recoverSurplus(entry, usage, "", ""))))
+      try isTrue(Result.isFailure(try Effect.result(recoverSurplus(entry, usage, "", ""))))
       const charges = () => effect {
         const frame = try runtime.read(ref, "billing", "" as InstanceKey, viewer)
         return frame?.rows?.filter(Schema.is(UsageReceiptSchema)).filter((row) => row.meter === "surplus")
           .map((row) => [row.buyerCostMicro, row.creditTicks / ticksPerHundredth, row.includedPrompt, row.charged]) ?? []
       }
-      assert.deepStrictEqual(try charges(), [[100_000, 25, true, 0]])
+      try deepStrictEqual(try charges(), [[100_000, 25, true, 0]])
       const unknown = { ...attempt, key: "no-provider-id" }
       try usage.surplus.begin(unknown)
       const origin = endpoints.llm.replace(/\/llm$/, "")
@@ -576,7 +608,7 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       try fault({ method: "GET", path: lookup, status: 503 })
       const request = { base: endpoints.llm, apiKey: "sk-ant-twin-key", content: "Plan the next edit", maxTokens: 128 }
       const generation = { org, project, operation: ids.make("IdemKey"), usage }
-      assert.isTrue(Result.isFailure(try Effect.result(generateSurplus(generation, request))))
+      try isTrue(Result.isFailure(try Effect.result(generateSurplus(generation, request))))
       try fault({ method: "GET", path: lookup, status: 200, body: { request_id: "request-2", buyer_cost_micro: 200_000 } })
       provide Cells = runtime {
         const sweep = drainSurplus(mem.db, reopenUsage(), endpoints.llm, request.apiKey)
@@ -587,11 +619,11 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       const log = try Schema.decodeUnknownEffect(Schema.Struct({
         requests: Schema.Array(Schema.Struct({ headers: Schema.Struct({ authorization: Schema.String }) })),
       }))(capture.json)
-      assert.deepStrictEqual(log.requests.map((r) => r.headers.authorization), ["Bearer sk-ant-twin-key", "Bearer sk-ant-twin-key"])
-      assert.deepStrictEqual(try charges(), [[200_000, 50, true, 0], [100_000, 25, true, 0]])
-      assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
-      assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(unknown))))
-      assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
+      try Effect.try(() => assert.deepStrictEqual(log.requests.map((r) => r.headers.authorization), ["Bearer sk-ant-twin-key", "Bearer sk-ant-twin-key"]))
+      try deepStrictEqual(try charges(), [[200_000, 50, true, 0], [100_000, 25, true, 0]])
+      try isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
+      try isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(unknown))))
+      try isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
 
       const next = { ...generation, operation: ids.make("IdemKey") }
       const order = () => generateSurplus(next, request)
@@ -600,54 +632,54 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       const receipt = `/llm/v1/requests/${requestId}`
       try fault({ method: "POST", path: messages, status: 200, headers: { "x-request-id": requestId },
         body: { id: "message-3", usage: { input_tokens: 12, output_tokens: 17 } } })
-      assert.isTrue(try stalledRead("/llm/api/markets/gpt-6.2-sol", 8_000, order()))
-      assert.isFalse(try stalledRead(messages, 180_000, order()))
+      try isTrue(try stalledRead("/llm/api/markets/gpt-6.2-sol", 8_000, order()))
+      try isFalse(try stalledRead(messages, 180_000, order()))
       const key = try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE requestId=? AND retryAt IS NOT NULL").bind(requestId).first<string>("key"))
       if (!key) return try Effect.die("Missing request id after the provider body stalled")
-      assert.isTrue(Result.isFailure(try Effect.result(order())))
+      try isTrue(Result.isFailure(try Effect.result(order())))
       const orders = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
       const history = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(orders.json)
-      assert.lengthOf(history.requests, 2)
+      try Effect.try(() => assert.lengthOf(history.requests, 2))
       const paid = () => fault({ method: "GET", path: receipt, status: 200, body: { request_id: requestId, buyer_cost_micro: 300_000 } })
       try paid()
       const unresolved = { ...attempt, key, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }
-      assert.isFalse(try stalledRead(receipt, 8_000, recoverSurplus(unresolved, reopenUsage(), request.base, request.apiKey)))
-      assert.deepStrictEqual(try charges(), [[200_000, 50, true, 0], [100_000, 25, true, 0]])
+      try isFalse(try stalledRead(receipt, 8_000, recoverSurplus(unresolved, reopenUsage(), request.base, request.apiKey)))
+      try deepStrictEqual(try charges(), [[200_000, 50, true, 0], [100_000, 25, true, 0]])
       try paid()
       for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
-      assert.deepStrictEqual(try charges(), [[300_000, 75, true, 0], [200_000, 50, true, 0], [100_000, 25, true, 0]])
-      assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
+      try deepStrictEqual(try charges(), [[300_000, 75, true, 0], [200_000, 50, true, 0], [100_000, 25, true, 0]])
+      try isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
       const outage = { ...generation, operation: ids.make("IdemKey") }
       try fault({ method: "POST", path: messages, status: 503, headers: { "x-request-id": "busy" },
         body: { type: "error", error: { type: "overloaded_error" } } })
       try fault({ method: "GET", path: "/llm/v1/requests/busy", status: 200, body: { request_id: "busy", buyer_cost_micro: 0 } })
       const unavailable = try Effect.result(generateSurplus(outage, request))
-      assert.isTrue(Result.isFailure(unavailable) && !unavailable.failure.retryable)
-      assert.deepStrictEqual((try charges())[0], [0, 0, true, 0])
-      assert.isTrue(Result.isFailure(try Effect.result(generateSurplus(outage, request))))
+      try Effect.try(() => assert.isTrue(Result.isFailure(unavailable) && !unavailable.failure.retryable))
+      try deepStrictEqual((try charges())[0], [0, 0, true, 0])
+      try isTrue(Result.isFailure(try Effect.result(generateSurplus(outage, request))))
       try drainSurplus(mem.db, reopenUsage(), endpoints.llm, request.apiKey)
-      assert.lengthOf(try charges(), 4)
+      try lengthOf(try charges(), 4)
       const after = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
       const calls = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(after.json)
-      assert.lengthOf(calls.requests, 3)
+      try Effect.try(() => assert.lengthOf(calls.requests, 3))
       try fault({ method: "POST", path: messages, status: 503, headers: { "x-request-id": "billed" },
         body: { id: "message-billed", usage: { input_tokens: 10, output_tokens: 0, buyer_cost_micro: 40_000 } } })
       const partial = try Effect.result(generateSurplus({ ...generation, operation: ids.make("IdemKey") }, request))
-      assert.isTrue(Result.isFailure(partial) && !partial.failure.retryable)
-      assert.deepStrictEqual((try charges())[0], [40_000, 10, true, 0])
+      try Effect.try(() => assert.isTrue(Result.isFailure(partial) && !partial.failure.retryable))
+      try deepStrictEqual((try charges())[0], [40_000, 10, true, 0])
       provide makeSwarmProviders({ ...cells.secrets, HARNESS_TOKEN: "twin-harness-token" }, endpoints) {
         const path = "/harness/codex/v1/handoff"
         const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")
-        assert.isTrue(try stalledRead(path, 10_000, launch, 201))
+        try isTrue(try stalledRead(path, 10_000, launch, 201))
         const worker = try launch
         const snapshot = try promise(() => sendHttp("GET", `${origin}/__control/state`))
         const handoffs = try Schema.decodeUnknownEffect(Schema.Struct({
           state: Schema.Struct({ twins: Schema.Struct({ harness: Schema.Struct({ handoffs: Schema.Array(Schema.Struct({ id: Schema.String })) }) }) }),
         }))(snapshot.json)
-        assert.deepStrictEqual(handoffs.state.twins.harness.handoffs, [{ id: worker.id }])
+        try Effect.try(() => assert.deepStrictEqual(handoffs.state.twins.harness.handoffs, [{ id: worker.id }]))
         try fault({ method: "POST", path, status: 307, headers: { location: path }, body: { id: "redirect" } })
         const redirected = try Effect.result(launch)
-        assert.isTrue(Result.isFailure(redirected) && !redirected.failure.retryable)
+        try Effect.try(() => assert.isTrue(Result.isFailure(redirected) && !redirected.failure.retryable))
       }
     }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
   }
@@ -741,7 +773,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const firstWorker = try control()
     const email = "founder@vibecloud.test"
     const sent = try promise(() => httpCall(firstWorker, `${base}/auth/sign-in/magic-link`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }),
+      method: "POST", headers: { "content-type": "application/json" }, body: jsonText({ email }),
     }))
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
     const messages = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))(inbox)
@@ -749,7 +781,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const signedIn = try promise(() => httpCall(firstWorker, link))
     const cookie = cookiePair(signedIn.setCookies)
     const create = (handler: typeof firstWorker, name: string, slug: string) => promise(() => httpCall(handler, `${base}/auth/organization/create`, {
-      method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ name, slug }),
+      method: "POST", headers: { "content-type": "application/json", cookie }, body: jsonText({ name, slug }),
     }))
     const interrupted = try create(firstWorker, "First Studio", "first-studio")
 
@@ -765,7 +797,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const second = try create(restarted, "Second Studio", "second-studio")
     const secondOrg = (try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(second.body)).id
     const wallet = (orgId: string) => effect {
-      const sub = encodeURIComponent(`org:${orgId}/billing/`)
+      const sub = uriPart(`org:${orgId}/billing/`)
       const watch = try promise(async () => {
         const opened = await openSse(restarted, `${base}/api/v1/watch?sub=${sub}`, { cookie })
         const frame = await opened.next()
@@ -809,7 +841,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       }
       const post = (path: string, body: unknown, auth = cookie, handler = recovered) =>
         httpCall(handler, `${base}/auth/organization/${path}`, {
-          method: "POST", headers: { cookie: auth, "content-type": "application/json", origin: base }, body: JSON.stringify(body),
+          method: "POST", headers: { cookie: auth, "content-type": "application/json", origin: base }, body: jsonText(body),
         })
       const invite = async (address = recipient, role = "developer", sender = cookie) => {
         const reply = await post("invite-member", { organizationId, email: address, role }, sender)
@@ -978,7 +1010,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const tool = (name: string, headers: Record<string, string>, input = {}) =>
         httpCall(recovered, `${base}/api/v1/tools/${name}`, {
           method: "POST", headers: { ...headers, origin: base, "content-type": "application/json" },
-          body: JSON.stringify({ org: organizationId, ...input }),
+          body: jsonText({ org: organizationId, ...input }),
         })
       const staffSession = async () => mintStaffToken({ person: staffPerson, exp: (await Effect.runPromise(clock.now)) + 60_000 }, staffSecret)
       const staff = await staffSession()
@@ -998,7 +1030,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const invites = (action: unknown, headers: Record<string, string> = operatorHeaders, key = ids.make("IdemKey")) =>
         httpCall(recovered, `${base}/api/v1/staff/invites`, {
           method: "POST", headers: { origin: base, "idempotency-key": key, "content-type": "application/json", ...headers },
-          body: JSON.stringify(action),
+          body: jsonText(action),
         })
       const issue = { kind: "issue", code: "STUDIO25", percent: 25, months: 3 }
       const logs = async (query: unknown, headers: Record<string, string> = operatorHeaders) => {
@@ -1075,7 +1107,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const changeAccess = (action: unknown, headers: Record<string, string> = operatorHeaders, key = ids.make("IdemKey")) =>
         httpCall(recovered, `${base}/api/v1/staff/suspension`, {
           method: "POST", headers: { origin: base, "idempotency-key": key, "content-type": "application/json", ...headers },
-          body: JSON.stringify(action),
+          body: jsonText(action),
         })
       const stopStudio = { org: secondOrg, name: "Second Studio", kind: "suspend" }
       const resumeStudio = { ...stopStudio, kind: "reinstate" }
@@ -1283,10 +1315,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       }
       const stopped = { actor: "Slop staff", project_id: "", event_kind: "identity_suspend", summary: "Slop staff suspended the organization", data: { via: "staff" } }
       const resumed = { actor: "Slop staff", project_id: "", event_kind: "identity_reinstate", summary: "Slop staff reinstated the organization", data: { via: "staff" } }
-      const staffChanges = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+      const staffChanges = (history: unknown) => decoded(Schema.Struct({ items: Schema.Array(Schema.Struct({
         actor: Schema.String, project_id: Schema.String, event_kind: Schema.String, summary: Schema.String,
         data: Schema.Struct({ via: Schema.Literal("staff") }),
-      })) }))
+      })) }), history)
       const changes = (history: unknown) => staffChanges(history).items.filter((entry) => entry.event_kind !== "identity_openSupportView")
       const statuses = async () => {
         const result = await httpCall(recovered, `${base}/api/v1/lists/orgs`, { headers: operatorHeaders })
@@ -1485,7 +1517,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const boatFault = (method: string, path: string, status: number) =>
         twinJson(`${new URL(endpoints.boat).origin}/__control/fault`, {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ method, path: `/boat/sandboxes${path}`, status, count: 1 }),
+          body: jsonText({ method, path: `/boat/sandboxes${path}`, status, count: 1 }),
         })
       const reserve = (operation: string) => Effect.runPromise(builds.reserve({ ...job, owner: rejoined.owner, operation }))
       const editor = { ...job, project, kind: "editor" as const, owner: rejoined.owner, operation: "delayed-delete" }
@@ -2157,12 +2189,12 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: jsonText({ email: "ada@vibecloud.test" }),
     }))
     const failTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.FAIL.XXXX" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: jsonText({ email: "ada@vibecloud.test" }),
     }))
     const resource = `${base}/mcp`
     const pendingGrant = try promise(async () => {
@@ -2182,7 +2214,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       }
       const submit = (path: string, data: unknown, headers: Record<string, string> = {}) => httpCall(handler, `${base}/auth/oauth2/${path}`, {
         method: "POST", headers: { origin: base, accept: "application/json", "content-type": "application/json", ...headers },
-        body: JSON.stringify(data),
+        body: jsonText(data),
       })
       const login = await authorize({})
       assert.strictEqual(login.pathname, "/signin")
@@ -2197,7 +2229,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
-      body: JSON.stringify({ email: "ada@vibecloud.test", callbackURL }),
+      body: jsonText({ email: "ada@vibecloud.test", callbackURL }),
     }))
 
     const mailbox = async () => {
@@ -2224,7 +2256,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.isTrue(account.workspaceTourPending)
       const dismiss = (person: string) => httpCall(handler, `${base}/auth/update-user`, {
         method: "POST", headers: { cookie, origin: base, "content-type": "application/json", "x-slop-person": person },
-        body: JSON.stringify({ workspaceTourPending: false }),
+        body: jsonText({ workspaceTourPending: false }),
       })
       const tour = async () => Schema.decodeUnknownSync(SessionIdentity)((await httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })).body).user.workspaceTourPending
       assert.strictEqual((await dismiss("other")).status, 403)
@@ -2241,13 +2273,13 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       httpCall(handler, `${base}/api/v1/tools/notes_add`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie, ...headers },
-        body: JSON.stringify({ org, project, text: "no verified origin" }),
+        body: jsonText({ org, project, text: "no verified origin" }),
       }),
     )))
     const calledWithSession = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base },
-      body: JSON.stringify({ org, project, text: "signed in by real cookie" }),
+      body: jsonText({ org, project, text: "signed in by real cookie" }),
     }))
 
     const grant_type = "urn:ietf:params:oauth:grant-type:device_code"
@@ -2273,7 +2305,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const addNote = (token: string, extra: Record<string, string> = {}) => promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}`, origin: base, ...extra },
-      body: JSON.stringify({ org, project, text: "from agent" }),
+      body: jsonText({ org, project, text: "from agent" }),
     }))
     const deniedAgent = try addNote(identityOnly)
     const deniedWithCookie = try addNote(identityOnly, { cookie })
@@ -2329,15 +2361,15 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         "content-type": "application/json", authorization: `Bearer ${token}`,
         ...(session === undefined ? {} : { "mcp-session-id": session }),
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: session === undefined ? "initialize" : "ping" }),
+      body: jsonText({ jsonrpc: "2.0", id: 1, method: session === undefined ? "initialize" : "ping" }),
     }))
-    const terminalSession = (try mcp(authorized)).headers["mcp-session-id"] ?? assert.fail("Missing terminal session")
-    const webSession = (try mcp(webToken.access_token)).headers["mcp-session-id"] ?? assert.fail("Missing web session")
-    assert.strictEqual((try mcp(authorized, terminalSession)).status, 200)
-    assert.strictEqual((try mcp(webToken.access_token, terminalSession)).status, 404)
+    const terminalSession = (try mcp(authorized)).headers["mcp-session-id"] ?? try Effect.try(() => assert.fail("Missing terminal session"))
+    const webSession = (try mcp(webToken.access_token)).headers["mcp-session-id"] ?? try Effect.try(() => assert.fail("Missing web session"))
+    try strictEqual((try mcp(authorized, terminalSession)).status, 200)
+    try strictEqual((try mcp(webToken.access_token, terminalSession)).status, 404)
     const webNote = try addNote(webToken.access_token, retryHeaders)
-    assert.strictEqual(webNote.status, 200)
-    assert.deepInclude(webNote.body as Record<string, unknown>, { value: { notes: ["signed in by real cookie", "from agent", "from agent"] } })
+    try Effect.try(() => assert.strictEqual(webNote.status, 200))
+    try Effect.try(() => assert.deepInclude(webNote.body as Record<string, unknown>, { value: { notes: ["signed in by real cookie", "from agent", "from agent"] } }))
     const directory = `${base}/auth/agent-connections`
     const browser = { cookie, "x-slop-person": userId }
     const listConnections = () => promise(async () => {
@@ -2352,44 +2384,44 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     })
     const disconnect = (id: string, person = userId) => promise(() => httpCall(handler, `${directory}/disconnect`, {
       method: "POST", headers: { cookie, origin: base, "content-type": "application/json", "x-slop-person": person },
-      body: JSON.stringify({ id }),
+      body: jsonText({ id }),
     }))
     const refresh = (refreshToken: string) => promise(() => httpCall(handler, `${base}/auth/oauth2/token`, {
       method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ grant_type: "refresh_token", client_id: pendingGrant.client.client_id, refresh_token: refreshToken, resource }).toString(),
     }))
     const grants = try listConnections()
-    assert.strictEqual(grants.length, 2)
-    const terminal = grants.find((grant) => grant.clientId === client_id) ?? assert.fail("Missing device grant")
-    const hosted = grants.find((grant) => grant.clientId === pendingGrant.client.client_id) ?? assert.fail("Missing web grant")
-    assert.sameMembers([...terminal.scopes], ["openid", "mcp"])
-    assert.strictEqual((try disconnect(terminal.id, "someone-else" as PersonId)).status, 403)
-    assert.strictEqual((try addNote(authorized)).status, 200)
+    try Effect.try(() => assert.strictEqual(grants.length, 2))
+    const terminal = grants.find((grant) => grant.clientId === client_id) ?? try Effect.try(() => assert.fail("Missing device grant"))
+    const hosted = grants.find((grant) => grant.clientId === pendingGrant.client.client_id) ?? try Effect.try(() => assert.fail("Missing web grant"))
+    try Effect.try(() => assert.sameMembers([...terminal.scopes], ["openid", "mcp"]))
+    try strictEqual((try disconnect(terminal.id, "someone-else" as PersonId)).status, 403)
+    try strictEqual((try addNote(authorized)).status, 200)
     const results = try Effect.all([disconnect(terminal.id), disconnect(terminal.id)], { concurrency: 2 })
-    assert.deepStrictEqual(results.map((reply) => reply.status).sort(), [200, 404])
-    assert.strictEqual((try addNote(authorized)).status, 401)
-    assert.deepStrictEqual(try listConnections(), [hosted])
+    try Effect.try(() => assert.deepStrictEqual(results.map((reply) => reply.status).sort(), [200, 404]))
+    try strictEqual((try addNote(authorized)).status, 401)
+    try deepStrictEqual(try listConnections(), [hosted])
     const reconnected = try grant("openid mcp")
-    assert.strictEqual((try addNote(reconnected)).status, 200)
-    assert.strictEqual((try mcp(reconnected, terminalSession)).status, 404)
-    assert.strictEqual((try addNote(authorized)).status, 401)
-    assert.strictEqual((try disconnect(terminal.id)).status, 404)
-    const rotated = try refresh(webToken.refresh_token ?? assert.fail("Missing refresh token"))
-    assert.strictEqual(rotated.status, 200)
-    const renewed = Schema.decodeUnknownSync(Schema.Struct({
+    try strictEqual((try addNote(reconnected)).status, 200)
+    try strictEqual((try mcp(reconnected, terminalSession)).status, 404)
+    try strictEqual((try addNote(authorized)).status, 401)
+    try strictEqual((try disconnect(terminal.id)).status, 404)
+    const rotated = try refresh(webToken.refresh_token ?? try Effect.try(() => assert.fail("Missing refresh token")))
+    try Effect.try(() => assert.strictEqual(rotated.status, 200))
+    const renewed = try Schema.decodeUnknownEffect(Schema.Struct({
       access_token: Schema.NonEmptyString, refresh_token: Schema.NonEmptyString,
     }))(rotated.body)
-    assert.deepStrictEqual((try mcp(renewed.access_token, webSession)).body, { jsonrpc: "2.0", id: 1, result: {} })
+    try deepStrictEqual((try mcp(renewed.access_token, webSession)).body, { jsonrpc: "2.0", id: 1, result: {} })
     const retried = try addNote(renewed.access_token, retryHeaders)
-    assert.strictEqual(retried.status, 200)
-    assert.deepStrictEqual(retried.body, webNote.body)
-    assert.strictEqual((try disconnect(hosted.id)).status, 200)
-    assert.strictEqual((try addNote(webToken.access_token)).status, 401)
-    assert.strictEqual((try addNote(renewed.access_token)).status, 401)
-    assert.strictEqual((try refresh(renewed.refresh_token)).status, 400)
-    assert.strictEqual((try addNote(reconnected)).status, 200)
+    try Effect.try(() => assert.strictEqual(retried.status, 200))
+    try Effect.try(() => assert.deepStrictEqual(retried.body, webNote.body))
+    try strictEqual((try disconnect(hosted.id)).status, 200)
+    try strictEqual((try addNote(webToken.access_token)).status, 401)
+    try strictEqual((try addNote(renewed.access_token)).status, 401)
+    try strictEqual((try refresh(renewed.refresh_token)).status, 400)
+    try strictEqual((try addNote(reconnected)).status, 200)
     const promptAgain = try promise(() => pendingGrant.authorize({ cookie }))
-    assert.strictEqual(promptAgain.pathname, "/signin/consent")
+    try Effect.try(() => assert.strictEqual(promptAgain.pathname, "/signin/consent"))
     const confidential = try promise(() => auth.api.registerOAuthClient({ body: {
       client_name: "Hosted workspace", redirect_uris: ["https://agent.example/callback"], token_endpoint_auth_method: "client_secret_post",
       grant_types: [grant_type], response_types: [],
@@ -2405,10 +2437,10 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.strictEqual(result.status, 200)
       return result.body
     })
-    assert.isTrue(Schema.is(Schema.Struct({ active: Schema.Literal(true), sub: Schema.Literal(userId) }))(try introspect()))
+    try isTrue(Schema.is(Schema.Struct({ active: Schema.Literal(true), sub: Schema.Literal(userId) }))(try introspect()))
     const connection = (try listConnections()).find((row) => row.clientId === confidential.client_id)
-    assert.strictEqual((try disconnect(connection?.id ?? assert.fail("Missing confidential client"))).status, 200)
-    assert.deepStrictEqual(try introspect(), { active: false })
+    try strictEqual((try disconnect(connection?.id ?? try Effect.try(() => assert.fail("Missing confidential client")))).status, 200)
+    try deepStrictEqual(try introspect(), { active: false })
 
     const mintTs = () => promise(async () => {
       const res = await twinJson(`${endpoints.turnstile}/__twin/tokens`, {
@@ -2421,14 +2453,14 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const tsReplay = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX", "cf-connecting-ip": "10.0.0.9" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
+      body: jsonText({ email: "ada@vibecloud.test" }),
     }))
     const sendLink = (email: string, device: number) => effect {
       const token = try mintTs()
       return try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
         method: "POST",
         headers: { "content-type": "application/json", "cf-turnstile-response": token, "cf-connecting-ip": `10.0.0.${device}` },
-        body: JSON.stringify({ email }),
+        body: jsonText({ email }),
       }))
     }
     const rate2 = try sendLink(email, 2)
@@ -2469,24 +2501,24 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const tombstonedOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ name: "Closed Co", slug: "closed-co" }),
+      body: jsonText({ name: "Closed Co", slug: "closed-co" }),
     }))
     const freshOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ name: "Fresh Co", slug: "fresh-co" }),
+      body: jsonText({ name: "Fresh Co", slug: "fresh-co" }),
     }))
 
     let device = 10
     const social = (target: typeof handler, provider: string) => promise(() => httpCall(target, `${base}/auth/sign-in/social`, {
       method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `10.0.0.${device++}` },
-      body: JSON.stringify({ provider, callbackURL: `${base}/` }),
+      body: jsonText({ provider, callbackURL: `${base}/` }),
     }))
     const github = try social(handler, "github")
     const google = try social(handler, "google")
     const retired = try social(handler, "apple")
     const retiredGeneric = try promise(() => httpCall(handler, `${base}/auth/sign-in/oauth2`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: "apple", callbackURL: `${base}/` }),
+      method: "POST", headers: { "content-type": "application/json" }, body: jsonText({ providerId: "apple", callbackURL: `${base}/` }),
     }))
     const nativeDb = memoryD1()
     const native = try makeAuth({ database: nativeDb.db as never, origin: base, secret: authSecret, clock, secrets: socialSecrets })
@@ -2651,57 +2683,57 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
     const runOwn = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json", cookie: "vc_review=expired-link" },
-      body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "box output" }),
+      body: jsonText({ cell: cellName({ kind: "project", org, project }), text: "box output" }),
     }))
     const runOrgDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "org", org }), text: "escape attempt" }),
+      body: jsonText({ cell: cellName({ kind: "org", org }), text: "escape attempt" }),
     }))
     const runTampered = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${runTok}x`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "tampered" }),
+      body: jsonText({ cell: cellName({ kind: "project", org, project }), text: "tampered" }),
     }))
 
     const reviewCommentOk = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
       headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json", cookie: "vc_review=expired-link" },
-      body: JSON.stringify({ org, project, text: "looks sharp" }),
+      body: jsonText({ org, project, text: "looks sharp" }),
     }))
     const reviewBuildDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
       method: "POST",
       headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json" },
-      body: JSON.stringify({ org, project, text: "no build" }),
+      body: jsonText({ org, project, text: "no build" }),
     }))
     const reviewOtherProject = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
       headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json" },
-      body: JSON.stringify({ org, project: capped, text: "wrong project" }),
+      body: jsonText({ org, project: capped, text: "wrong project" }),
     }))
     const reviewOtherOrg = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
       headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json" },
-      body: JSON.stringify({ org: otherOrg, project, text: "wrong org" }),
+      body: jsonText({ org: otherOrg, project, text: "wrong org" }),
     }))
     try promise(() => revokeReviewLink(mem.db, "share-ok-1"))
     const reviewAfterRevoke = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_remark`, {
       method: "POST",
       headers: { authorization: "Bearer vc_rev_share-ok-1", "content-type": "application/json" },
-      body: JSON.stringify({ org, project, text: "revoked" }),
+      body: jsonText({ org, project, text: "revoked" }),
     }))
 
     const staffWriteTenantDenied = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "org", org }), text: "mutate tenant" }),
+      body: jsonText({ cell: cellName({ kind: "org", org }), text: "mutate tenant" }),
     }))
     const staffPlatformOk = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${staffTok}`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "platform op" }),
+      body: jsonText({ cell: cellName({ kind: "platform" }), text: "platform op" }),
     }))
-    const orgSub = encodeURIComponent(`${cellName({ kind: "org", org })}/billing/${project}`)
+    const orgSub = uriPart(`${cellName({ kind: "org", org })}/billing/${project}`)
     const staffWatch = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${orgSub}`, { authorization: `Bearer ${staffTok}` }))
     const firstStaffEvent = try promise(() => staffWatch.next())
     try promise(() => staffWatch.close())
@@ -2710,12 +2742,12 @@ it.live(`Answer a support question & Comment and approve as a client: HMAC runTo
     try promise(() => twinJson(`${endpoints.clock.replace(/\/clock$/, "/__twin/clock")}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ advance: 40_000 }),
+      body: jsonText({ advance: 40_000 }),
     }))
     const runExpired = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "project", org, project }), text: "expired" }),
+      body: jsonText({ cell: cellName({ kind: "project", org, project }), text: "expired" }),
     }))
 
     try Effect.try(() => mem.close())
@@ -2749,7 +2781,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const { admin, team } = try listMembers(cells)
     try promise(() => twinJson(
       `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces`,
-      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ namespace }) },
+      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: jsonText({ namespace }) },
     ))
 
     const pushedEvents: Array<Command> = []
@@ -2785,7 +2817,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const editProject = (action: string, payload = {}, token = `session:${owner}`, idem = `native-${action}`) => promise(() => httpCall(handler, `${base}/api/v1/tools/projects_${action}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": idem },
-      body: JSON.stringify({ org, project, ...payload }),
+      body: jsonText({ org, project, ...payload }),
     }))
     const gitStatus = (service: "git-upload-pack" | "git-receive-pack") => promise(async () => (await httpCall(handler,
       `${base}/git/${org}/${project}.git/info/refs?service=${service}`, { headers: { authorization: `Bearer session:${owner}` } })).status)
@@ -2824,7 +2856,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       headers: { authorization: `Bearer session:${owner}`, "content-type": "application/x-git-receive-pack-request" },
       body: pushCertBody,
     }))
-    const noReportBody = `${pktLine(`${"0".repeat(40)} ${"1".repeat(40)} refs/heads/main\0side-band-64k\n`)}0000`
+    const noReportBody = `${pktLine(`${repeatText("0", 40)} ${repeatText("1", 40)} refs/heads/main\0side-band-64k\n`)}0000`
     const missingReport = try promise(() => httpCall(handler, `${base}/git/${org}/${project}.git/git-receive-pack`, {
       method: "POST",
       headers: { authorization: `Bearer session:${owner}`, "content-type": "application/x-git-receive-pack-request" },
@@ -2848,12 +2880,12 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const directTok = try promise(() => httpCall(handler, `${base}/api/v1/git/repo-token`, {
       method: "POST",
       headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project }),
+      body: jsonText({ org, project }),
     }))
     const directConfirm = try promise(() => httpCall(handler, `${base}/api/v1/git/pushed`, {
       method: "POST",
       headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project, thread: "main", sha: gitResult.sha }),
+      body: jsonText({ org, project, thread: "main", sha: gitResult.sha }),
     }))
 
     const throttledHandler = try serveLocal(projectAreas, {
@@ -2875,12 +2907,12 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const freshProject = ids.make("ProjectId")
     try promise(() => twinJson(
       `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/${namespace}/repos`,
-      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: JSON.stringify({ name: `${org}--${freshProject}` }) },
+      { method: "POST", headers: { authorization: `Bearer ${artifactsToken}`, "content-type": "application/json" }, body: jsonText({ name: `${org}--${freshProject}` }) },
     ))
     const repoPermit = (token: string, target = org) => promise(() => httpCall(throttledHandler, `${base}/api/v1/git/repo-token`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ org: target, project: freshProject }),
+      body: jsonText({ org: target, project: freshProject }),
     }))
     try listMembers(cells, otherOrg)
     const permitNow = try clock.now
@@ -2916,7 +2948,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       assert.strictEqual(await stores[1].take(permitBoundary + 90_000, retry), undefined)
     })
 
-    const watchDeleted = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:deleted`)}`, { authorization: `Bearer session:${who}` }))
+    const watchDeleted = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${uriPart(`list:${org}:deleted`)}`, { authorization: `Bearer session:${who}` }))
     effect function trash(daysLeft: number, who = owner) {
       const response = try readList("deleted", `session:${who}`)
       try Effect.try(() => {
@@ -3042,7 +3074,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     try cells.advance(22 * day + day / 2 - beforeExpiry)
     try trash(1)
     const projectWatch = () => promise(() => openSse(handler,
-      `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName(projectRef)}/projects/${project}`)}`,
+      `${base}/api/v1/watch?sub=${uriPart(`${cellName(projectRef)}/projects/${project}`)}`,
       { authorization: `Bearer session:${owner}` },
     ))
     const openProject = try projectWatch()
@@ -3066,7 +3098,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const staleRename = try editProject("rename", rename)
     const oldGrant = try promise(() => httpCall(handler, `${base}/api/v1/git/repo-token`, {
       method: "POST", headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
-      body: JSON.stringify({ org, project }),
+      body: jsonText({ org, project }),
     }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project,
       name: rename.newName, slug: "native", status: "Active", seq: 1000, updatedAt: now }))
@@ -3307,7 +3339,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const slot = { kind: "waiting" as const, op: "release" as const, orgId: org, projectId: target, updatedAt: now + minute }
     const request = (seq: number) => ({
       ...slot, seq, release: {
-        revisionId: "release-main", sha: "a".repeat(40), version: 2, requestSeq: seq, requestedAt: now + minute, expiresAt: now + 86_400_000,
+        revisionId: "release-main", sha: repeatText("a", 40), version: 2, requestSeq: seq, requestedAt: now + minute, expiresAt: now + 86_400_000,
       },
     })
     const active = { kind: "projects" as const, op: "upsert" as const, orgId: org, projectId: target, name: "Landing", slug: "landing", status: "Active", updatedAt: now }
@@ -3514,7 +3546,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepInclude(latest, { ...counts(store), updated_at: observedAt + 3 })
     })
 
-    const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
+    const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${uriPart(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
     const invalidation = try promise(() => sse.next())
     try promise(() => sse.close())
@@ -3708,7 +3740,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX" },
-      body: JSON.stringify({ email: "stepup@vibecloud.test" }),
+      body: jsonText({ email: "stepup@vibecloud.test" }),
     }))
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
     const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly links: ReadonlyArray<string> }>
@@ -3728,7 +3760,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const firstAskA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": idemA },
-      body: JSON.stringify({ org, project, text: "deploy A" }),
+      body: jsonText({ org, project, text: "deploy A" }),
     }))
     const askUrlA = ((firstAskA.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
     const askA = (/\/approve\/(ask_[0-9A-Z]{26})\?/.exec(askUrlA)?.[1] ?? "") as AskId
@@ -3736,21 +3768,21 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const rejectedVerification = try promise(() => httpCall(handler, `${base}/auth/passkey/verify-authentication`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, "x-vibecloud-ask": askA },
-      body: JSON.stringify({ response: {} }),
+      body: jsonText({ response: {} }),
     }))
     const approvalWithoutVerification = try promise(() => passkeyStepUps.consume({ sessionId, ask: askA, person: userId, now }))
 
     const bypassWithPasskeyAt = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": idemA, "x-vibecloud-ask": askA },
-      body: JSON.stringify({ org, project, text: "deploy A" }),
+      body: jsonText({ org, project, text: "deploy A" }),
     }))
 
     const idemB = "stepup-b"
     const firstAskB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": idemB },
-      body: JSON.stringify({ org, project, text: "seal B" }),
+      body: jsonText({ org, project, text: "seal B" }),
     }))
     const askUrlB = ((firstAskB.body as { readonly why?: { readonly url?: string } })?.why?.url ?? "")
     const askB = (/\/approve\/(ask_[0-9A-Z]{26})\?/.exec(askUrlB)?.[1] ?? "") as AskId
@@ -3767,12 +3799,12 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const replayOnB = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_seal`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie: approvedCookie, origin: base, "idempotency-key": idemB, "x-vibecloud-ask": askB },
-      body: JSON.stringify({ org, project, text: "seal B" }),
+      body: jsonText({ org, project, text: "seal B" }),
     }))
     const approvedA = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_publish`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie: approvedCookie, origin: base, "idempotency-key": idemA, "x-vibecloud-ask": askA },
-      body: JSON.stringify({ org, project, text: "deploy A" }),
+      body: jsonText({ org, project, text: "deploy A" }),
     }))
     const afterApproveNow = try clock.now
     const consumedSecondUse = try promise(() => passkeyStepUps.consume({ sessionId: approvedSession.session.id, ask: askA, person: userId, now: afterApproveNow }))
@@ -3796,7 +3828,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const forgedStaffRes = try promise(() => httpCall(unconfiguredHandler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${forgedStaff}`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "forged" }),
+      body: jsonText({ cell: cellName({ kind: "platform" }), text: "forged" }),
     }))
 
     const noStaffSecretBundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base } })
@@ -3813,7 +3845,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
     const staffFallbackDenied = try promise(() => httpCall(staffNoFallbackHandler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${staffSignedWithAuthSecret}`, "content-type": "application/json" },
-      body: JSON.stringify({ cell: cellName({ kind: "platform" }), text: "fallback" }),
+      body: jsonText({ cell: cellName({ kind: "platform" }), text: "fallback" }),
     }))
 
     const badPersonStaffToken = try promise(() => mintStaffToken({ person: "not-a-person-id" as PersonId, exp: now + 60_000 }, staffSecret))
@@ -3833,7 +3865,7 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
         return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.Literal(userId), createdAt: Schema.String })))(listed.body)
       }
       const remove = (id: string, actor: Readonly<Record<string, string>> = headers) => httpCall(handler, `${base}/auth/passkey/delete-passkey`, {
-        method: "POST", headers: actor, body: JSON.stringify({ id }),
+        method: "POST", headers: actor, body: jsonText({ id }),
       })
       assert.strictEqual(verification.second, 200)
       const both = await keys()
@@ -3920,21 +3952,21 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     })
 
     const guest = try promise(() => httpCall(handler, `${base}/auth/get-session`))
-    assert.strictEqual(guest.status, 200)
-    assert.isNull(guest.body)
-    assert.strictEqual(guest.headers["cache-control"], "private, no-store")
+    try Effect.try(() => assert.strictEqual(guest.status, 200))
+    try Effect.try(() => assert.isNull(guest.body))
+    try Effect.try(() => assert.strictEqual(guest.headers["cache-control"], "private, no-store"))
     const pinned = () => promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: { "x-slop-person": "previous" } }))
     const unavailable = try pinned()
-    assert.strictEqual(unavailable.status, 503)
-    assert.strictEqual(unavailable.headers["cache-control"], "private, no-store")
+    try Effect.try(() => assert.strictEqual(unavailable.status, 503))
+    try Effect.try(() => assert.strictEqual(unavailable.headers["cache-control"], "private, no-store"))
     offline = false
     const changed = try pinned()
-    assert.strictEqual(changed.status, 403)
+    try Effect.try(() => assert.strictEqual(changed.status, 403))
     const email = "coldstart@vibecloud.test"
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: jsonText({ email }),
     }))
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
     const messages = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -3948,8 +3980,8 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const oldSession = try readSession(beforeUpgrade.handler, legacyCookie)
     offline = true
     const interrupted = try promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: { cookie: legacyCookie, "cf-connecting-ip": "192.0.2.14" } }))
-    assert.strictEqual(interrupted.status, 503)
-    assert.deepStrictEqual(interrupted.setCookies, [])
+    try Effect.try(() => assert.strictEqual(interrupted.status, 503))
+    try Effect.try(() => assert.deepStrictEqual(interrupted.setCookies, []))
     offline = false
     const upgraded = try readSession(handler, legacyCookie)
     const cookie = cookiePair(upgraded.setCookies.filter((value) => value.startsWith("__Host-better-auth.session_token=")))
@@ -3961,7 +3993,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const orgCreated = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ name: "Todo Studio", slug: "todo-studio" }),
+      body: jsonText({ name: "Todo Studio", slug: "todo-studio" }),
     }))
     const orgBody = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(orgCreated.body)
     const createdOrg = ids.parse("OrgId", orgBody.id)
@@ -3971,7 +4003,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const createProject = (project: typeof newProjectId, name: string) => promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie: `${cookie}; vc_review=expired-link`, origin: base, "idempotency-key": `coldstart-create-${project}` },
-      body: JSON.stringify({
+      body: jsonText({
         org: createdOrg,
         project,
         origin: "Prompted",
@@ -3983,7 +4015,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const startThread = (project: typeof newProjectId) => promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": `coldstart-start-${project}` },
-      body: JSON.stringify({
+      body: jsonText({
         org: createdOrg,
         project,
         thread: rootThread,
@@ -4000,10 +4032,10 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const listedProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, {
       headers: { cookie },
     }))
-    const listedWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?org=${createdOrg}&person=${encodeURIComponent(sessionUser.user.id)}`, {
+    const listedWaiting = try promise(() => httpCall(handler, `${base}/api/v1/lists/waiting?org=${createdOrg}&person=${uriPart(sessionUser.user.id)}`, {
       headers: { cookie },
     }))
-    const threadSub = encodeURIComponent(`thread:${createdOrg}/${newProjectId}/${rootThread}/chat/${rootThread}`)
+    const threadSub = uriPart(`thread:${createdOrg}/${newProjectId}/${rootThread}/chat/${rootThread}`)
     const watchedThread = try promise(async () => {
       const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })
       const frame = await opened.next()
@@ -4181,7 +4213,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: jsonText({ email }),
     }))
     const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
     const messages = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -4193,7 +4225,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const orgCreated = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ name: "Todo Cloud", slug: "todo-cloud" }),
+      body: jsonText({ name: "Todo Cloud", slug: "todo-cloud" }),
     }))
     const orgBody = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(orgCreated.body)
     const createdOrg = ids.parse("OrgId", orgBody.id)
@@ -4205,7 +4237,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const tool = (name: string, key: string, input: Record<string, unknown>) => promise(() => httpCall(handler, `${base}/api/v1/tools/${name}`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": key },
-      body: JSON.stringify({ org: createdOrg, ...input }),
+      body: jsonText({ org: createdOrg, ...input }),
     }))
     const created = try tool("projects_create", "e2e-create-todo", {
       project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app",
@@ -4226,14 +4258,14 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try Effect.try(() => assert.strictEqual(provisioned, "Active"))
     const setCap = (cap: number) => effect {
       const changed = try tool("billing_changeCap", ids.make("IdemKey"), { cap })
-      assert.strictEqual(changed.status, 200)
+      try Effect.try(() => assert.strictEqual(changed.status, 200))
     }
     try meter({ org: createdOrg, project: projectId, kind: "runner", platform: "Linux", seconds: 7200, receipt: "prior-work" })
     try setCap(1)
     const summary = "Created the task list."
     const script = (item: string) => promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
       method: "POST",
-      body: JSON.stringify({ reply: { kind: "text", usage: { inputTokens: 0, outputTokens: 4000 }, text: JSON.stringify({
+      body: jsonText({ reply: { kind: "text", usage: { inputTokens: 0, outputTokens: 4000 }, text: jsonText({
         summary,
         files: [
           { path: "src/App.tsx", content: `import { useState } from "react"\nexport default function App() { const [items, setItems] = useState<string[]>([]); return <main><button onClick={() => setItems([...items, "${item}"])}>${item}</button><ul>{items.map((text, i) => <li key={i}>{text}</li>)}</ul></main> }` },
@@ -4244,7 +4276,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const privateDetail = "Orchid payroll draft"
     const started = try tool("chat_startThread", "e2e-start-todo", { ...target, mode: "build", prompt: `a simple todo app for ${privateDetail}` })
 
-    const threadSub = (thread = threadId) => encodeURIComponent(`thread:${createdOrg}/${projectId}/${thread}/chat/${thread}`)
+    const threadSub = (thread = threadId) => uriPart(`thread:${createdOrg}/${projectId}/${thread}/chat/${thread}`)
     const watched = (sub = threadSub()) => promise(async () => {
       const opened = await openSse(handler, `${base}/api/v1/watch?sub=${sub}`, { cookie })
       const frame = await opened.next()
@@ -4262,7 +4294,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const support = try promise(() => httpCall(handler, `${base}/api/v1/tools/identity_openSupportView`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${staff}`, "idempotency-key": "todo-support" },
-      body: JSON.stringify({ org: createdOrg }),
+      body: jsonText({ org: createdOrg }),
     }))
 
     const settled = effect {
@@ -4277,21 +4309,21 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const paidOrders = (count: number) => effect {
       const log = try promise(() => twinJson(`${endpoints.llm}/__twin/messages`))
       const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log)
-      const wallet = try watched(encodeURIComponent(`org:${createdOrg}/billing/`))
+      const wallet = try watched(uriPart(`org:${createdOrg}/billing/`))
       const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({
         frame: Schema.Struct({ rows: Schema.Array(Schema.Unknown) }),
       }))(wallet.frame)
       const charges = frame.rows.filter(Schema.is(UsageReceiptSchema)).filter((row) => row.meter === "surplus")
-      assert.lengthOf(messages, count)
-      assert.deepEqual(charges.map((row) => [row.project, row.includedPrompt, row.charged]), Array.from({ length: count }, () => [projectId, true as const, 0]))
+      try Effect.try(() => assert.lengthOf(messages, count))
+      try Effect.try(() => assert.deepEqual(charges.map((row) => [row.project, row.includedPrompt, row.charged]), Array.from({ length: count }, () => [projectId, true as const, 0])))
       const builds = frame.rows.filter(Schema.is(UsageReceiptSchema)).filter((row) => row.meter === "runner" && row.seconds === 600)
-      assert.deepEqual(builds.map((row) => [row.project, row.charged]), Array.from({ length: count }, () => [projectId, 1]))
+      try Effect.try(() => assert.deepEqual(builds.map((row) => [row.project, row.charged]), Array.from({ length: count }, () => [projectId, 1])))
     }
     const held = (thread = threadId) => effect {
       const snapshot = try watched(threadSub(thread))
-      assert.strictEqual(snapshot.status, 200)
-      assert.notInclude(JSON.stringify(snapshot.frame), "Buy bread")
-      assert.notInclude(JSON.stringify(snapshot.frame), "Buy apples")
+      try Effect.try(() => assert.strictEqual(snapshot.status, 200))
+      try Effect.try(() => assert.notInclude(JSON.stringify(snapshot.frame), "Buy bread"))
+      try Effect.try(() => assert.notInclude(JSON.stringify(snapshot.frame), "Buy apples"))
       const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({
         state: Schema.Struct({ stage: Schema.Literal("Waiting") }),
         rows: Schema.Array(Schema.Struct({
@@ -4303,9 +4335,9 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       const row = frame.rows[0]
       if (!row) return try Effect.die(new Error("Missing saved build"))
       const last = row.turns.at(-1)
-      assert.strictEqual(last?.id, row.savedBuild.turnId)
-      assert.strictEqual(last?.role, "assistant")
-      assert.include(last?.text ?? "", summary)
+      try Effect.try(() => assert.strictEqual(last?.id, row.savedBuild.turnId))
+      try Effect.try(() => assert.strictEqual(last?.role, "assistant"))
+      try Effect.try(() => assert.include(last?.text ?? "", summary))
       return row.savedBuild.turnId
     }
     const originalRefs = try refs
@@ -4313,101 +4345,101 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try cells.crash({ kind: "thread", org: createdOrg, ...target })
     const resumeBuild = try held()
     try paidOrders(1)
-    assert.strictEqual(try refs, originalRefs)
+    try strictEqual(try refs, originalRefs)
     try setCap(2)
     try settled
-    assert.strictEqual(try held(), resumeBuild)
+    try strictEqual(try held(), resumeBuild)
     for (const invalid of [{ resumeBuild: "stale" }, { answer: "Retry" }, { resumeBuild, message: "Also change the layout" }]) {
       const refused = try tool("chat_answer", ids.make("IdemKey"), { ...target, ...invalid })
-      assert.strictEqual(refused.status, 400)
+      try Effect.try(() => assert.strictEqual(refused.status, 400))
     }
     try settled
-    assert.strictEqual(try held(), resumeBuild)
-    assert.strictEqual(try refs, originalRefs)
+    try strictEqual(try held(), resumeBuild)
+    try strictEqual(try refs, originalRefs)
     try paidOrders(1)
     const interruptEditor = () => twinJson(`${new URL(endpoints.artifacts).origin}/__control/fault`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+      body: jsonText({
         method: "POST", status: 503, count: 1,
         path: `/artifacts/client/v4/accounts/${secrets.CF_ACCOUNT_ID}/artifacts/namespaces/${secrets.ARTIFACTS_NAMESPACE}/tokens`,
       }),
     })
     try promise(interruptEditor)
     const interrupted = try tool("chat_answer", "e2e-interrupt-todo", { ...target, resumeBuild })
-    assert.strictEqual(interrupted.status, 200)
+    try Effect.try(() => assert.strictEqual(interrupted.status, 200))
     try settled
     try cells.crash({ kind: "thread", org: createdOrg, ...target })
     const retry = try held()
-    assert.notStrictEqual(retry, resumeBuild)
-    assert.strictEqual(try refs, originalRefs)
+    try Effect.try(() => assert.notStrictEqual(retry, resumeBuild))
+    try strictEqual(try refs, originalRefs)
     try paidOrders(1)
     try promise(() => twinJson(`${new URL(endpoints.boat).origin}/__control/fault`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ method: "POST", path: "/boat/sandboxes", status: 402, count: 1 }),
+      body: jsonText({ method: "POST", path: "/boat/sandboxes", status: 402, count: 1 }),
     }))
     const declined = try tool("chat_answer", "e2e-declined-todo", { ...target, resumeBuild: retry })
-    assert.strictEqual(declined.status, 200)
+    try Effect.try(() => assert.strictEqual(declined.status, 200))
     try settled
     const approved = try held()
-    assert.notStrictEqual(approved, retry)
-    assert.strictEqual(try refs, originalRefs)
+    try Effect.try(() => assert.notStrictEqual(approved, retry))
+    try strictEqual(try refs, originalRefs)
     try paidOrders(1)
     try promise(() => mem.db.prepare("UPDATE control_active_build SET expires = unixepoch() - 1 WHERE sandbox IS NULL AND kind = 'editor'").run())
     const resume = () => tool("chat_answer", "e2e-resume-todo", { ...target, resumeBuild: approved })
     const resumed = try resume()
-    assert.strictEqual(resumed.status, 200)
+    try Effect.try(() => assert.strictEqual(resumed.status, 200))
     try settled
     const watchedBuilt = try watched()
     const checks = try promise(() => lists.staffLogs({ org: createdOrg, project: projectId, category: "build" }, cells.clockNow()))
-    assert.isAtLeast(checks.items.length, 1)
+    try Effect.try(() => assert.isAtLeast(checks.items.length, 1))
     const awaitingReview = try promise(() => lists.query({ kind: "threads", orgId: createdOrg, projectId, limit: 1, offset: 0, now: cells.clockNow() }))
-    assert.strictEqual(awaitingReview[0]?.stage, "Review")
-    assert.notInclude(JSON.stringify(checks), privateDetail)
+    try Effect.try(() => assert.strictEqual(awaitingReview[0]?.stage, "Review"))
+    try Effect.try(() => assert.notInclude(JSON.stringify(checks), privateDetail))
     const builtRefs = try refs
-    assert.include(builtRefs, `refs/heads/thread/${threadId} `)
-    assert.include(builtRefs, "refs/heads/develop ")
+    try Effect.try(() => assert.include(builtRefs, `refs/heads/thread/${threadId} `))
+    try Effect.try(() => assert.include(builtRefs, "refs/heads/develop "))
     const replay = try resume()
-    assert.strictEqual(replay.status, 200)
-    assert.deepEqual(replay.body, resumed.body)
+    try Effect.try(() => assert.strictEqual(replay.status, 200))
+    try Effect.try(() => assert.deepEqual(replay.body, resumed.body))
     try settled
-    assert.strictEqual(try refs, builtRefs)
+    try strictEqual(try refs, builtRefs)
     try paidOrders(1)
 
     const concurrent = { project: projectId, thread: ids.make("ThreadId") }
     try script("Buy apples")
     const another = try tool("chat_startThread", "e2e-start-parallel", { ...concurrent, mode: "build", prompt: "A separate task list" })
-    assert.strictEqual(another.status, 200)
+    try Effect.try(() => assert.strictEqual(another.status, 200))
     try settled
     const saved = try held(concurrent.thread)
     try paidOrders(2)
-    assert.strictEqual(try refs, builtRefs)
+    try strictEqual(try refs, builtRefs)
     try setCap(5000)
     const work = { org: createdOrg, ...target }
     const checkedSha = try promise(() => roundTripEdits(handler, base, cookie, work,
       () => Effect.runPromise(cells.crash({ kind: "thread", ...work })),
       () => Effect.runPromise(settled), interruptEditor,
     ))
-    assert.include(try refs, `refs/heads/thread/${threadId} ${checkedSha}`)
-    assert.include(try refs, `refs/heads/develop ${checkedSha}`)
+    try include(try refs, `refs/heads/thread/${threadId} ${checkedSha}`)
+    try include(try refs, `refs/heads/develop ${checkedSha}`)
     try paidOrders(2)
     const merged = try tool("chat_mergeThread", "e2e-merge-todo", target)
     try cells.deliverAll()
     const mergedRefs = try refs
-    assert.include(mergedRefs, "refs/heads/main ")
-    assert.notStrictEqual(mergedRefs, builtRefs)
+    try Effect.try(() => assert.include(mergedRefs, "refs/heads/main "))
+    try Effect.try(() => assert.notStrictEqual(mergedRefs, builtRefs))
     const moved = try tool("chat_answer", "e2e-resume-parallel", { ...concurrent, resumeBuild: saved })
-    assert.strictEqual(moved.status, 200)
+    try Effect.try(() => assert.strictEqual(moved.status, 200))
     try settled
     const stale = try watched(threadSub(concurrent.thread))
     const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({
       state: Schema.Struct({ stage: Schema.Literal("Waiting") }),
       rows: Schema.Array(Schema.Struct({ requiresFreshInstruction: Schema.Literal(true), savedBuild: Schema.optional(Schema.Unknown) })),
     }) }))(stale.frame)
-    assert.deepEqual(frame.rows, [{ requiresFreshInstruction: true }])
-    assert.strictEqual(try refs, mergedRefs)
+    try Effect.try(() => assert.deepEqual(frame.rows, [{ requiresFreshInstruction: true }]))
+    try strictEqual(try refs, mergedRefs)
     try paidOrders(2)
     const discarded = try tool("chat_discard", "e2e-discard-parallel", concurrent)
-    assert.strictEqual(discarded.status, 200)
+    try Effect.try(() => assert.strictEqual(discarded.status, 200))
     try cells.deliverAll()
     const threadsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
@@ -4415,7 +4447,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
 
     const readyNotices = () => cells.webhookDeliveries().filter((entry) =>
       entry.vendor === "boat" && entry.status === 200 && entry.body.includes('"type":"sandbox.ready"'))
-    assert.isTrue(readyNotices().some((entry) => entry.accepted === 0 && entry.body.includes('"name":"slop-')))
+    try Effect.try(() => assert.isTrue(readyNotices().some((entry) => entry.accepted === 0 && entry.body.includes('"name":"slop-'))))
     provide provider {
       const boat = try BoatProvider
       const container = ids.make("ContainerId")
@@ -4425,14 +4457,14 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       try ensuring(effect {
         const arrived = () => readyNotices().find((entry) => entry.body.includes(sandbox.id))
         for (let attempt = 0; attempt < 100 && !arrived(); attempt += 1) try sleep("20 millis")
-        assert.strictEqual(arrived()?.accepted, 1)
+        try Effect.try(() => assert.strictEqual(arrived()?.accepted, 1))
       }, Effect.ignore(boat.deleteSandbox(sandbox.id)))
     }
     try cells.close()
     const delivered = cells.webhookDeliveries()
     for (const provider of ["artifacts", "boat"]) {
       const accepted = delivered.filter((entry) => entry.vendor === provider && entry.status === 200 && entry.accepted > 0)
-      assert.isAbove(accepted.length, 0)
+      try Effect.try(() => assert.isAbove(accepted.length, 0))
     }
     try Effect.try(() => mem.close())
     try Effect.try(() => {

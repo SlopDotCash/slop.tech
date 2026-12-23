@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
-import { AppAccessRequest, AppBinding, AppService, type AppRequirements, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
+import { AppAccessRequest, AppBinding, AppService, type AppRequirements, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision, jsonText } from "@vc/kit"
 import { AppStorageUnavailable, appStorageToken, deleteDispatchWorker, inspectDispatchWorker, sha256Hex, signApplicationInput, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
 
 export interface BuiltRevision {
@@ -49,7 +49,7 @@ type ConnectionConfig = Pick<DispatchConfig, "accountId" | "dispatchNamespace" |
 type Need = (typeof AppRequirements.Type)[number]
 
 function grantKey(account: string, namespace: string, { org, project, ref }: Scope) {
-  return JSON.stringify([account, namespace, org, project, ref])
+  return jsonText([account, namespace, org, project, ref])
 }
 
 function grantIndex(connections: string | undefined) {
@@ -68,7 +68,7 @@ function grantIndex(connections: string | undefined) {
         : binding.type === "hyperdrive" ? [binding.id]
         : binding.type === "secret_text" ? [binding.text] : []
       for (const resource of resources) {
-        const id = JSON.stringify([grant.accountId, binding.type, resource])
+        const id = jsonText([grant.accountId, binding.type, resource])
         if (owners.has(id) && owners.get(id) !== key) return undefined
         owners.set(id, key)
       }

@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/review/index.md, "Story: Share the design"; spec/builds/index.md, "A finish is noticed: the person gets an email and a notice in the project, until they dismiss it"
 import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
-import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type BuildRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow } from "@vc/kit"
+import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type BuildRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow, jsonResponse, jsonText } from "@vc/kit"
 import { marginOf, roomCentsAMonth } from "@vc/billing"
 import { makeAppRooms } from "@vc/hosting"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
@@ -173,7 +173,7 @@ function letterAbout(body: unknown): LetterAbout {
 }
 
 function digestOfBody(body: unknown): Promise<string> {
-  return digest("letter", new TextEncoder().encode(JSON.stringify(body) ?? "null"))
+  return digest("letter", new TextEncoder().encode(jsonText(body) ?? "null"))
 }
 
 const failedTriesKeptMs = 2 * 24 * 60 * 60 * 1000
@@ -358,7 +358,7 @@ GROUP BY g.org_id, g.project_id
 ORDER BY p.changed_at DESC, g.project_id LIMIT ? OFFSET ?`
 
 async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
-  const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
+  const jsonOf = (data?: Record<string, unknown>) => jsonText(data ?? {})
   if (update.kind === "shares") {
     await applyShares(db, update)
     return
@@ -1041,18 +1041,18 @@ effect function granteesOf(store: ListsStore, org: OrgId, project: ProjectId) {
 }
 
 effect function grantees(store: ListsStore, evidence: Evidence, org: OrgId | undefined, project: ProjectId | undefined) {
-  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project query parameters are required" }, { status: 400 })
+  if (org === undefined || project === undefined) return jsonResponse({ error: "org and project query parameters are required" }, { status: 400 })
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "read", "review"))
-  if (Option.isNone(who) || !permits(who.value, "Build", "read")) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
-  return HttpServerResponse.jsonUnsafe({ kind: "grantees", org, project, items: try granteesOf(store, org, project) })
+  if (Option.isNone(who) || !permits(who.value, "Build", "read")) return jsonResponse({ error: "forbidden" }, { status: 403 })
+  return jsonResponse({ kind: "grantees", org, project, items: try granteesOf(store, org, project) })
 }
 
 effect function keptOf(store: ListsStore, evidence: Evidence, org: OrgId | undefined, project: ProjectId | undefined) {
-  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project query parameters are required" }, { status: 400 })
+  if (org === undefined || project === undefined) return jsonResponse({ error: "org and project query parameters are required" }, { status: 400 })
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "read", "hosting"))
-  if (Option.isNone(who) || !permits(who.value, "Build", "read")) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
+  if (Option.isNone(who) || !permits(who.value, "Build", "read")) return jsonResponse({ error: "forbidden" }, { status: 403 })
   const items = try promise(() => store.query({ kind: "kept", orgId: org, projectId: project, limit: 2, offset: 0 }))
-  return HttpServerResponse.jsonUnsafe({ kind: "kept", org, project, items })
+  return jsonResponse({ kind: "kept", org, project, items })
 }
 
 export effect function handleGetList(
@@ -1060,9 +1060,9 @@ export effect function handleGetList(
   evidence: Evidence,
   rawKind: string,
 ): HttpServerResponse.HttpServerResponse!!(Cells) {
-  if (!isListKind(rawKind)) return HttpServerResponse.jsonUnsafe({ error: `unknown list kind ${rawKind}` }, { status: 404 })
+  if (!isListKind(rawKind)) return jsonResponse({ error: `unknown list kind ${rawKind}` }, { status: 404 })
   const svc = try Effect.serviceOption(ListsService)
-  if (Option.isNone(svc)) return HttpServerResponse.jsonUnsafe({ error: "lists read model is not configured" }, { status: 503 })
+  if (Option.isNone(svc)) return jsonResponse({ error: "lists read model is not configured" }, { status: 503 })
   const rawOrg = url.searchParams.get("org")
   const rawProject = url.searchParams.get("project")
   const rawCell = url.searchParams.get("cell") ?? undefined
@@ -1075,32 +1075,32 @@ export effect function handleGetList(
   const person = personalKinds.has(rawKind) ? (evidence.kind === "access" && rawKind === "mine" ? asked : personOfEvidence(evidence)) : undefined
   const marginsOf = rawKind === "margins" || rawKind === "find" ? asked : undefined
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
+    return jsonResponse({ error: "invalid org query parameter" }, { status: 400 })
   }
   if (rawProject !== null && rawProject !== "" && project === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid project query parameter" }, { status: 400 })
+    return jsonResponse({ error: "invalid project query parameter" }, { status: 400 })
   }
   if (rawPerson !== null && rawPerson !== "" && asked === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
+    return jsonResponse({ error: "invalid person query parameter" }, { status: 400 })
   }
   if (rawKind === "grantees") return try grantees(svc.value.store, evidence, org, project)
   if (rawKind === "kept") return try keptOf(svc.value.store, evidence, org, project)
   const rawArea = url.searchParams.get("area") ?? undefined
   const area = recordAreas.find((each) => each === rawArea)
   if (rawArea !== undefined && (rawKind !== "record" || area === undefined)) {
-    return HttpServerResponse.jsonUnsafe({ error: `area filters only the record, by one of ${recordAreas.join(", ")}` }, { status: 400 })
+    return jsonResponse({ error: `area filters only the record, by one of ${recordAreas.join(", ")}` }, { status: 400 })
   }
   const allowsPlatform = staffOnlyKinds.has(rawKind)
   if (!allowsPlatform && !personalKinds.has(rawKind) && org === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "org query parameter is required" }, { status: 400 })
+    return jsonResponse({ error: "org query parameter is required" }, { status: 400 })
   }
   const reason = rawKind === "calls" && (evidence.kind !== "access" || evidence.opening === undefined) ? (url.searchParams.get("reason") ?? "").trim() : undefined
   if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) {
-    return HttpServerResponse.jsonUnsafe({ error: "name the reason for reading these records (reason, up to 500 characters)" }, { status: 400 })
+    return jsonResponse({ error: "name the reason for reading these records (reason, up to 500 characters)" }, { status: 400 })
   }
   const allowed = try authorizeListRead(evidence, rawKind, org, person, reason)
-  if (!allowed) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
-  if (rawKind === "rooms" && !svc.value.store.roomsWired) return HttpServerResponse.jsonUnsafe({ error: "what apps keep is not wired: ROUTES_DB missing" }, { status: 503 })
+  if (!allowed) return jsonResponse({ error: "forbidden" }, { status: 403 })
+  if (rawKind === "rooms" && !svc.value.store.roomsWired) return jsonResponse({ error: "what apps keep is not wired: ROUTES_DB missing" }, { status: 503 })
   const rawLimit = Number(url.searchParams.get("limit") ?? "50")
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
@@ -1114,7 +1114,7 @@ export effect function handleGetList(
     }
   }
   const items = rawKind === "calls" ? found.filter((row) => readable.has(String(row.org_id))) : found
-  return HttpServerResponse.jsonUnsafe({
+  return jsonResponse({
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),
     ...(person !== undefined ? { person } : {}),

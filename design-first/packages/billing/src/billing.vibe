@@ -26,6 +26,7 @@ import {
   type OrgId,
   type PersonId,
   type ProjectId,
+  fixed,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -207,7 +208,7 @@ const appTabOf = (project: unknown) => {
   return id ? `/p/${id}/app` : "/projects"
 }
 
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
+const dollars = (cents: number) => `$${fixed(cents / 100, 2)}`
 
 export function renewalText(r: Reminder): { readonly subject: string; readonly text: string } {
   const on = new Date(r.ends).toISOString().slice(0, 10)

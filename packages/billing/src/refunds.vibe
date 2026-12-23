@@ -1,6 +1,6 @@
 // spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/billing/index.md, "A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance"
-import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
+import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan, jsonText } from "@vc/kit"
 import { emitBillingChargeKeys, emitBillingPauseBuilds, paidBalance, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
 import { recordPrompt, recordUsage } from "./usage.vibe"
@@ -80,7 +80,7 @@ effect function recordedChanges(db: SqlDriver, payment: string): History!! {
 }
 
 function saveChanges(db: SqlDriver, payment: string, history: History) {
-  db.run("insert or replace into row (area,kind,id,body) values ('billing','checkoutAdjustments',?,?)", payment, JSON.stringify(history))
+  db.run("insert or replace into row (area,kind,id,body) values ('billing','checkoutAdjustments',?,?)", payment, jsonText(history))
 }
 
 function reversedCash(paid: number, changes: ReadonlyArray<Adjustment>, pending: boolean) {
@@ -268,7 +268,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
           having count(distinct payment.payment_intent) = ? and sum(json_extract(leg.value, '$.amount')) = ?
             and sum(json_extract(leg.value, '$.credits')) = ?
             and sum(payment.domain_only * json_extract(leg.value, '$.credits')) = ?`,
-          JSON.stringify(held.legs), key, held.legs.length, held.registrationCents, accepted.domainHold, accepted.domainCashHeld)
+          jsonText(held.legs), key, held.legs.length, held.registrationCents, accepted.domainHold, accepted.domainCashHeld)
         if (!verified) throw { kind: "Rejected" as const, event: event.type }
       }
       const { history, availableChange, payment, domainOnly } = try reconcileCheckout(db, notice)
@@ -322,13 +322,13 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
         throw { kind: "Rejected" as const, event: event.type }
       }
       const { source, hostname, period, quotedMonthlyCents } = parsed.value
-      const id = JSON.stringify([source.project, hostname, period])
+      const id = jsonText([source.project, hostname, period])
       const store = try CellStore
       const [settled] = store.rows("select id from row where area = 'billing' and kind = 'domainCharge' and id = ?", id)
       if (settled) throw { kind: "Rejected" as const, event: event.type }
       const chargedCents = accepted.spent - prior.spent
       store.run("insert into row (area, kind, id, body) values ('billing', 'domainCharge', ?, ?)", id,
-        JSON.stringify({ project: source.project, hostname, period, quotedMonthlyCents, chargedCents, absorbedCents: quotedMonthlyCents - chargedCents, at: now }))
+        jsonText({ project: source.project, hostname, period, quotedMonthlyCents, chargedCents, absorbedCents: quotedMonthlyCents - chargedCents, at: now }))
     }
     if (event.type === "reserveDomain") {
       const order = Option.getOrUndefined(Schema.decodeUnknownOption(Allocation)(detail))
@@ -343,7 +343,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
         throw { kind: "NotAnInput" as const, issues: "The paid credits or original Checkout payments changed. Check the price again." }
       }
       for (const leg of funding.legs) try applyDomainPayment(db, key, leg, false)
-      db.run("insert into row (area,kind,id,body) values ('billing','domainReservation',?,?)", key, JSON.stringify({ ...order, legs: funding.legs }))
+      db.run("insert into row (area,kind,id,body) values ('billing','domainReservation',?,?)", key, jsonText({ ...order, legs: funding.legs }))
       return skip
     }
     if (event.type === "settleDomain" || event.type === "releaseDomain") {

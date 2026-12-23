@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, bodyJson, bodyText, deliver, fromBase64, header, hmacHex, origin, query, randomFrom, randomToken, refusals, reply, segments, sha256Hex, utf8, escapeHtml } from "./boat.vibe"
+import { fixed, jsonText } from "@vc/kit"
 
 module node {
   /** @throws {never} */
@@ -171,7 +172,7 @@ function authorized(request: HttpServerRequest.HttpServerRequest): boolean {
 }
 
 function page(session: StripeObject, action: string): string {
-  const due = escapeHtml(`${((session.amount_total as number) / 100).toFixed(2)} ${String(session.currency).toUpperCase()}`)
+  const due = escapeHtml(`${fixed((session.amount_total as number) / 100, 2)} ${String(session.currency).toUpperCase()}`)
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Pay ${due}</title></head><body><main><h1>Pay ${due}</h1><form method="post" action="${escapeHtml(action)}"><label>Card number <input name="card" value="${escapeHtml(stripeTestCards.visa)}"></label><button type="submit">Pay</button></form></main></body></html>`
 }
 
@@ -254,7 +255,7 @@ effect function stripeWorld(controls: Controls) {
     const target = hook.url ?? (try controls.webhookUrl("stripe"))
     const created = try now()
     const event = keep({ id: idOf("evt"), object: "event", api_version: apiVersion, created, data: { object }, livemode: false, pending_webhooks: target === undefined ? 0 : 1, request: { id: null, idempotency_key: null }, type })
-    const body = JSON.stringify(event)
+    const body = jsonText(event)
     const delivered = try deliver(target, body, {
       "stripe-signature": `t=${created},v1=${hmacHex(stripeWebhookSecret, `${created}.${body}`)}`,
       "x-vibestack-namespace": controls.namespace,
@@ -974,7 +975,7 @@ function stripePayments(w: StripeWorld) {
     const left = (made.amount as number) - (made.amount_refunded as number)
     const amount = integer(input.amount) ?? left
     if (left === 0) return try w.invalid(`Charge ${made.id} has already been refunded.`, undefined, "charge_already_refunded")
-    if (amount > left) return try w.invalid(`Refund amount ($${(amount / 100).toFixed(2)}) is greater than unrefunded amount on charge ($${(left / 100).toFixed(2)})`, "amount", "amount_too_large")
+    if (amount > left) return try w.invalid(`Refund amount ($${fixed(amount / 100, 2)}) is greater than unrefunded amount on charge ($${fixed(left / 100, 2)})`, "amount", "amount_too_large")
     const madeRefund = w.keep({ id: w.idOf("re"), object: "refund", amount, balance_transaction: null, charge: made.id, payment_intent: made.payment_intent, currency: made.currency, created: try w.now(), metadata: metadata(input.metadata), reason: text(input.reason) ?? null, status: "succeeded" })
     made.amount_refunded = (made.amount_refunded as number) + amount
     made.refunded = made.amount_refunded === made.amount

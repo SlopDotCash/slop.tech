@@ -1,6 +1,7 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { apiTokens, identifier } from "./cloudflare.vibe"
 import { type Json, bearer, bodyJson, deliver, discard, header, hmacHex, iso, origin, query, randomToken, refusals, reply, run, sameText, scratchDir, segments, utf8, lifetimeOf } from "./boat.vibe"
+import { jsonText, repeatText } from "@vc/kit"
 
 module node {
   import { spawn, spawnSync } from "node:child_process"
@@ -447,7 +448,7 @@ effect function emitArtifactsEvent(world: ArtifactsWorld, type: "repo.pushed" | 
   world.emittedEvents.push(event)
   const url = world.hooks.webhookOverride ?? (try world.controls.webhookUrl("artifacts"))
   if (url === undefined) return
-  const body = JSON.stringify(event)
+  const body = jsonText(event)
   const ts = Math.floor(now / 1000)
   const sig = hmacHex(artifactsWebhookSecret, `${ts}.${body}`)
   try deliver(url, body, { "x-artifacts-event": type, "x-artifacts-delivery": event.id, "x-artifacts-signature": `t=${ts},v1=${sig}` })
@@ -709,7 +710,7 @@ effect function serveGit(world: ArtifactsWorld, request: HttpServerRequest.HttpS
     if (receiving && finished.status === 200) {
       const afterRefs = parseRefMap(readRefs(gitDirOf(world, repo.id)))
       const changed: Array<{ readonly ref: string; readonly before: string; readonly after: string }> = []
-      const zero = "0".repeat(40)
+      const zero = repeatText("0", 40)
       for (const [ref, sha] of afterRefs) {
         const prev = beforeRefs?.get(ref) ?? zero
         if (prev !== sha) changed.push({ ref, before: prev, after: sha })

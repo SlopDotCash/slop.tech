@@ -2,7 +2,7 @@
 import { Twins, startTwins } from "@vc/twins"
 import type { Acting, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ToolInstance } from "@vc/kit"
 import { makeHostingProvider } from "@vc/hosting"
-import { ProviderInputs, versionBundle, bindTools, cellName, defineArea, host, ids, parseCellName, wholeState } from "@vc/kit"
+import { ProviderInputs, versionBundle, bindTools, cellName, defineArea, host, ids, parseCellName, wholeState, repeatText } from "@vc/kit"
 import { decodeState as decodeOrg, initial as orgInitial } from "../gen/identity.effect.vibe"
 import type { Org, Role } from "../gen/identity.effect.vibe"
 import type { Credentials } from "../src/edge.auth.vibe"
@@ -152,7 +152,7 @@ const notes = defineArea({
             if (input.text === "withdraw") try provider.dropBuiltApps(app)
             else if (input.text === "retain") try provider.keepOnlyVersions(app, [1])
             else if (input.text !== "read") {
-              const bundle = { commit: "a".repeat(40), source: [{ path: "src/main.ts", base64: "aGk=" }], files: [{ path: "index.html", base64: input.text }] }
+              const bundle = { commit: repeatText("a", 40), source: [{ path: "src/main.ts", base64: "aGk=" }], files: [{ path: "index.html", base64: input.text }] }
               try provider.keepBuiltApp(key, bundle)
               try provider.keepBuiltApp(versionBundle(app, 2), bundle)
             }

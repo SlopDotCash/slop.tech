@@ -1,6 +1,6 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"
 import { assert, it } from "@effect/vitest"
-import { cellsOf, ids, type CellKind, type CellRef, type CourierShape, type IdemKey, type InstanceKey } from "@vc/kit"
+import { cellsOf, ids, type CellKind, type CellRef, type CourierShape, type IdemKey, type InstanceKey, jsonText, uriPart } from "@vc/kit"
 import { chat } from "@vc/chat"
 import { prd } from "@vc/prd"
 import { projects } from "@vc/projects"
@@ -304,7 +304,7 @@ it.live(`PRD merges queued before deletion cannot rewrite the plan while deleted
 type Handler = (request: Request) => Promise<Response>
 
 effect function watchOwnAgents(handler: Handler, sub: string) {
-  const received = try promise(() => sendTo(handler, `http://control.test/api/v1/watch?sub=${encodeURIComponent(sub)}`, {
+  const received = try promise(() => sendTo(handler, `http://control.test/api/v1/watch?sub=${uriPart(sub)}`, {
     method: "GET", headers: { authorization: `Bearer session:${owner}` },
   }, 1))
   return try Effect.try(() => sseEvents(received.text))
@@ -316,7 +316,7 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   const received = try promise(() => sendTo(handler, `http://control.test${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers,
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.body === undefined ? {} : { body: jsonText(init.body) }),
   }))
   const body = Effect.try(() => JSON.parse(received.text) as unknown) catch () => received.text
   return { status: received.status, body, headers: received.headers }

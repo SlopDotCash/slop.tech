@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
-import { type IdemKey, ids, type OrgId, type PersonId, type ProjectId, type ToolError, Transport } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type PersonId, type ProjectId, type ToolError, Transport, uriPart } from "@vc/kit"
 import { type Card, Schemas, type Shelf, shelved } from "../gen/web.effect.vibe"
 import { defaultFetch, readCsrfCookie } from "./shell/browser.ts"
 import { type Forbidden, type HttpOptions, setConnectionState, sseEvents, subscribeInvalidation, supportHeaders } from "./transport.vibe"
@@ -125,7 +125,7 @@ export function makeHttpLists(options: HttpOptions = {}) {
       const unsubscribe = subscribeInvalidation((area) => {
         if (concerns(area)) Queue.offerUnsafe(trigger, undefined)
       })
-      const changes = sub === undefined ? Stream.empty : sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options)
+      const changes = sub === undefined ? Stream.empty : sseEvents(`${baseUrl}/api/v1/watch?sub=${uriPart(sub)}`, options)
       const watcher = try Effect.forkDetach(Effect.ignore(Stream.runForEach(changes, (item) => item.event === "list_invalidated" ? Queue.offer(trigger, undefined) : Effect.void)))
       const loader = try Effect.forkDetach(effect {
         try load

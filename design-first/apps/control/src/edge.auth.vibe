@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Every person gets their own space at their first sign-in, which holds only them, and anyone signed in makes a team"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Answer a support question"; spec/review/index.md, "Story: Share the design"
 import type { Acting, BoundTool, CellRef, ClockShape, Evidence, IdemKey, InstanceKey, Instant, OrgId, PersonId, Principal, ProjectId, SharedPart, Surface, Verified } from "@vc/kit"
-import { Clock, cellName, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
+import { Clock, cellName, ids, ownerOfSpace, spaceOf, verifiedFrom, jsonText } from "@vc/kit"
 import { Schemas as BillingSchemas, isPaid } from "@vc/billing"
 import { accessTo, decodeSharing, invitedAs, linkAccess, sharesRow, sharingKey, type Access, type Part, type Sharing } from "@vc/review"
 import type { Permission } from "../gen/identity.effect.vibe"
@@ -382,7 +382,7 @@ export function readByReasonOnly(evidence: Evidence, reads: (viewer: Acting) => 
 
 export function misnamedNeeds(tools: ReadonlyArray<BoundTool>): ReadonlyArray<string> {
   return tools.filter((tool) => tool.instance.needs !== needsNothing && !isPermission(tool.instance.needs))
-    .map((tool) => `${tool.instance.fullName} needs ${JSON.stringify(tool.instance.needs)}`)
+    .map((tool) => `${tool.instance.fullName} needs ${jsonText(tool.instance.needs)}`)
 }
 
 function evidenceOf(principal: Record<string, unknown>): Evidence {

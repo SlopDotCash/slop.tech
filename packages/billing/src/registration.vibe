@@ -1,5 +1,5 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
-import { CellStore, Clock, type InstanceKey, type Job } from "@vc/kit"
+import { CellStore, Clock, type InstanceKey, type Job, jsonText } from "@vc/kit"
 import type { Event, Wallet } from "../gen/billing.effect.vibe"
 import { domainPayments, domainFunding } from "./refunds.vibe"
 import {
@@ -30,7 +30,7 @@ effect function order(id: string) {
 
 effect function writeOrder(id: string, record: typeof Stored.Type) {
   const db = try CellStore
-  db.run("insert into row (area, kind, id, body) values ('billing', 'registration', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", id, JSON.stringify(record))
+  db.run("insert into row (area, kind, id, body) values ('billing', 'registration', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", id, jsonText(record))
 }
 
 const livePurchase = "json_extract(body,'$.status') = 'registered' and json_extract(body,'$.sandbox') = 0"

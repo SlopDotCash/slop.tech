@@ -1,6 +1,6 @@
 // spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
-import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
+import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart, jsonResponse } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
 import { CallRecords, callsStoreOf, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
 import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
@@ -31,7 +31,7 @@ interface Answering extends Proxied {
   readonly settled: Ref.Ref<boolean>
 }
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => jsonResponse(body, { status, headers })
 
 const gatewayError = (status: number, code: string, message: string) =>
   json({ error: { message, type: "invalid_request_error", code } }, status)

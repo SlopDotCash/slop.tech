@@ -22,6 +22,7 @@ import {
   type ProjectId,
   type ThreadId,
   type ToolError,
+  fixed, jsonText,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -249,7 +250,7 @@ const notifyJobs: ReadonlyArray<Job<Event, Ask, NotifyProvider>> = [{
       if (accepted.pairing === "Telegram" && target.telegramChatId !== undefined) {
         try provider.sendTelegram(target.telegramChatId, `slop.tech pairing code (valid ${codeLife}m)`)
       } else if (accepted.pairing === "Push" && target.webpushEndpoint !== undefined) {
-        try provider.sendWebPush(target.webpushEndpoint, JSON.stringify({ title: "slop.tech pairing code", minutes: codeLife }), "normal")
+        try provider.sendWebPush(target.webpushEndpoint, jsonText({ title: "slop.tech pairing code", minutes: codeLife }), "normal")
       } else if (accepted.pairing === "Email" && target.emailAddress !== undefined) {
         try provider.sendEmail(target.emailAddress, "slop.tech pairing code", `Enter your pairing code within ${codeLife} minutes.`, target.replyToAddress)
       }
@@ -257,14 +258,14 @@ const notifyJobs: ReadonlyArray<Job<Event, Ask, NotifyProvider>> = [{
     }
     if (accepted.status === "Pending" && accepted.delivered.length > 0) {
       const summary = accepted.kind === "Approval"
-        ? `Approval needed: ${accepted.change} ($${(accepted.cents / 100).toFixed(2)})`
+        ? `Approval needed: ${accepted.change} ($${fixed(accepted.cents / 100, 2)})`
         : "Agent question waiting for your reply"
       const urgency = accepted.urgentKinds.includes(accepted.kind) ? ("high" as const) : ("normal" as const)
       for (const ch of accepted.delivered) {
         if (ch === "Telegram" && target.telegramChatId !== undefined) {
           try provider.sendTelegram(target.telegramChatId, summary, [[{ text: "Approve", callback_data: "approve" }, { text: "Decline", callback_data: "decline" }]])
         } else if (ch === "Push" && target.webpushEndpoint !== undefined) {
-          try provider.sendWebPush(target.webpushEndpoint, JSON.stringify({ title: summary, kind: accepted.kind, change: accepted.change }), urgency)
+          try provider.sendWebPush(target.webpushEndpoint, jsonText({ title: summary, kind: accepted.kind, change: accepted.change }), urgency)
         } else if (ch === "Email" && target.emailAddress !== undefined) {
           try provider.sendEmail(target.emailAddress, summary, summary, target.replyToAddress)
         }
@@ -451,7 +452,7 @@ const approvalTools = bindTools(
         }
         const result = try send(key as InstanceKey, event, actor, { project: input.project, branch: input.branch, owner })
         if (owner && Option.isSome(store)) {
-          store.value.run("insert into row (area,kind,id,body) values ('approvals','capOwner',?,?)", key, JSON.stringify(owner))
+          store.value.run("insert into row (area,kind,id,body) values ('approvals','capOwner',?,?)", key, jsonText(owner))
         }
         return result
       },

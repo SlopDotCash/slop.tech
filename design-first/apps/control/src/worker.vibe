@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "The design offers its reads and direct edits as tools"
 import type { Acting, AreaModule, BoundTool, CellRef, Evidence, IdemKey, InstanceKey, OrgId, Reply, ToolError } from "@vc/kit"
-import { Clock, ProviderInputs, Reason, answeredOutside, cellName, creditsFor, ids, parseCellName, spaceOf, unwiredEndpoints } from "@vc/kit"
+import { Clock, ProviderInputs, Reason, answeredOutside, cellName, creditsFor, ids, parseCellName, spaceOf, unwiredEndpoints, jsonResponse, jsonText } from "@vc/kit"
 import { decodeAccount, recoverCharge } from "@vc/billing"
 import { mayReadRecord } from "@vc/models"
 import { decodeSharing, invited, shareOf } from "@vc/review"
@@ -68,7 +68,7 @@ const refused = (why: ToolError): Reply => ({ kind: "refused", why })
 
 const answerOnly = (reply: Reply): Reply => reply.kind === "done" ? { kind: "done", value: reply.value, seq: reply.seq } : reply
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => jsonResponse(body, { status, headers })
 
 const unauthorized = () => json({ error: "unauthorized" }, 401)
 
@@ -314,7 +314,7 @@ effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   const idem = evidence.kind === "review"
-    ? try sure(() => `review/${JSON.stringify([evidence.link, evidence.name ?? "", header])}`)
+    ? try sure(() => `review/${jsonText([evidence.link, evidence.name ?? "", header])}`)
     : `api/${subjectOf(evidence)}/${header}`
   const { reply, status } = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, idem as IdemKey, edge.url.origin)
   return json(reply, status)
@@ -346,7 +346,7 @@ function subscriptionOf(sub: string): WatchSubscription | undefined {
   return undefined
 }
 
-const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata: ${jsonText(data)}\n\n`)
 
 const refusedWatch = (sub: string) => Stream.fromEffect(sse("forbidden", { sub }))
 
@@ -553,7 +553,7 @@ export effect function edge(areas: ReadonlyArray<AreaModule<string>>) {
   const tools = areas.flatMap((area) => area.tools)
   const misnamed = misnamedNeeds(tools)
   if (misnamed.length > 0) {
-    throw new MisnamedNeeds({ tools: `a tool must need a permission of identity's table or ${JSON.stringify(needsNothing)}: ${misnamed.join("; ")}` })
+    throw new MisnamedNeeds({ tools: `a tool must need a permission of identity's table or ${jsonText(needsNothing)}: ${misnamed.join("; ")}` })
   }
   const shared = sharedVendors(areas)
   if (shared.length > 0) {

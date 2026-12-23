@@ -8,7 +8,7 @@ import { adminAc, memberAc, ownerAc } from "better-auth/plugins/organization/acc
 import { mcp } from "@better-auth/mcp"
 import { oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/oauth-provider"
 import { passkey } from "@better-auth/passkey"
-import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
+import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug, jsonText } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
 import { appoints, builds, inviteLifeDays, linkLifeMinutes } from "../gen/identity.effect.vibe"
 import type { OrganizationBootstrap } from "./organization.auth.vibe"
@@ -192,7 +192,7 @@ async function slugNeverFreed(slug: string | undefined, organizationId: string, 
 }
 
 effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
-  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = try HttpClient.execute(req)
   const parsed = response.json catch () => undefined

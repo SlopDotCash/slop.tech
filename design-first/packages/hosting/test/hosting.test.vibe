@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { assert, it } from "@effect/vitest"
-import { dropBundle, ids, putBundle, runBundle, sendS3, versionBundle } from "@vc/kit"
+import { dropBundle, ids, putBundle, runBundle, sendS3, versionBundle, jsonText } from "@vc/kit"
 import type { Acting, AppBundle, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, r2TwinKeys, r2TwinSecrets, startTwins } from "@vc/twins"
@@ -86,7 +86,7 @@ effect function heardSeq(cells: Cells, acting: Acting, org: OrgId, project: Proj
 
 effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Record<string, unknown>): T!unknown {
   const reply = try call(cells, acting, tool, input)
-  try check(reply.ok, `${tool} was refused: ${JSON.stringify(reply.ok ? undefined : reply.why)}`)
+  try check(reply.ok, `${tool} was refused: ${jsonText(reply.ok ? undefined : reply.why)}`)
   return (reply.ok ? reply.value : undefined) as T
 }
 

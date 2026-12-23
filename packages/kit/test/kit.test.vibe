@@ -1,7 +1,7 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/identity/index.md, "Story: Work as a team"; spec/cache/index.md, "Story: Keep my cache mine"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import { assert, it } from "@effect/vitest"
 import { TestClock } from "effect/testing"
-import { Transport, cellName, ids, parseCellName, remoteMachine, resumeAsk, useTool, verifiedFrom, withInput } from "../src/index.ts"
+import { Transport, cellName, ids, parseCellName, remoteMachine, resumeAsk, useTool, verifiedFrom, withInput, jsonText } from "../src/index.ts"
 import type { Acting, AskId, Frame, InstanceKey, Instant, PersonId, Reply, Signal, TransportShape } from "../src/index.ts"
 import { acting, actingAs, booting, callTool, called, crashed, drain, echoed, failing, frame, ledger, makeWorld, minted, peeked, refs, rings, Rotated, rotateTool, rotated, routeTo, serve, state, timer, toy, toySecrets, viewerOf, waitingPeeks } from "./toy.vibe"
 import type { BoxState, LedgerEvent, LedgerState, PurseState, Served, SpareState, TickerState, TimerEvent, TimerState, TrialState, WalletState, World } from "./toy.vibe"
@@ -399,10 +399,10 @@ it.effect(`Keep secrets in their environment: the log keeps redacted events that
   try same(
     [project, org].flatMap((served) => served.db.rows<{ readonly kind: string; readonly body: string }>("select kind, body from row where area = '~kit' and kind in ('refused', 'stuck') order by kind, id")),
     [
-      { kind: "refused", body: JSON.stringify({ type: "toy.leak", event: "Leak", why: "no machine here takes it" }) },
-      { kind: "refused", body: JSON.stringify({ job: "echo", event: "Leak", why: "not an event" }) },
-      { kind: "stuck", body: JSON.stringify({ job: { module: "toy__ledger", key, job: "crash" }, attempts: 1, died: "Error" }) },
-      { kind: "stuck", body: JSON.stringify({ wire: "ledgerToTally", key: "tally", why: "not a message of this wire" }) },
+      { kind: "refused", body: jsonText({ type: "toy.leak", event: "Leak", why: "no machine here takes it" }) },
+      { kind: "refused", body: jsonText({ job: "echo", event: "Leak", why: "not an event" }) },
+      { kind: "stuck", body: jsonText({ job: { module: "toy__ledger", key, job: "crash" }, attempts: 1, died: "Error" }) },
+      { kind: "stuck", body: jsonText({ wire: "ledgerToTally", key: "tally", why: "not a message of this wire" }) },
     ],
   )
   const rang = rings.length
@@ -424,7 +424,7 @@ it.effect(`Keep secrets in their environment: the log keeps redacted events that
   try same(minted.length, mints + 1)
   for (const served of [project, org]) {
     for (const { name } of served.db.rows<{ readonly name: string }>("select name from sqlite_master where type = 'table'")) {
-      const rows = JSON.stringify(served.db.rows(`select * from ${name}`))
+      const rows = jsonText(served.db.rows(`select * from ${name}`))
       try check(!rows.includes("hunter2") && !rows.includes(toySecrets.TOY_BELL) && !rows.includes(token), `${cellName(served.ref)} keeps a secret in ${name}`)
     }
   }
@@ -749,7 +749,7 @@ it.effect(`Step up for anything risky: a web control runs its tool, and a step-u
   const input = new Rotated({ key: made.project, token: Redacted.make(token), label, pin, route: ["eu", "us", hop] })
   const asked = () => project.db.rows<{ readonly id: string; readonly body: string }>("select id, body from row where kind = 'stepUp' order by id")
     .map((row) => ({ ask: row.id, ...(parseJson(row.body) as { readonly key: string; readonly tool: string; readonly digest: string; readonly input: unknown; readonly by: string; readonly at: number }) }))
-  const kept = () => ["row", "log", "commands", "outbox"].flatMap((table) => project.db.rows<Record<string, unknown>>(`select * from ${table}`)).map((row) => JSON.stringify(row)).join("\n")
+  const kept = () => ["row", "log", "commands", "outbox"].flatMap((table) => project.db.rows<Record<string, unknown>>(`select * from ${table}`)).map((row) => jsonText(row)).join("\n")
   const resume = (ask: AskId) => Effect.promise(() => resumeAsk(runtime, ask))
   const shown = (ask: AskId, viewer: Acting) => project.runtime.watch("~kit", ask as unknown as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%)
     |> Effect.map(%, (frames) => frames[0]?.state as unknown) |> Effect.catch(%, (error) => Effect.succeed(error as unknown))
@@ -797,7 +797,7 @@ it.effect(`Step up for anything risky: a web control runs its tool, and a step-u
   passkeyFor(page!.ask, made.time.now)
   const before = rotated.length
   const approved = try resume(page!.ask)
-  try check(approved.kind === "done", `the approved request was ${JSON.stringify(approved)}`)
+  try check(approved.kind === "done", `the approved request was ${jsonText(approved)}`)
   try Fiber.join(watching)
   try same(frames.map((f) => f.state), [request, undefined])
   try same(try state(project, "toy__ledger", made.project), { count: 1, secrets: 1 })
@@ -813,7 +813,7 @@ it.effect(`Step up for anything risky: a web control runs its tool, and a step-u
   const [b, ...more] = asked()
   const hiddenInput = { key: made.project, token: "<redacted>", label: "<redacted>", pin: "<redacted>", route: ["eu", "<redacted>"] }
   try same([a?.input, b?.input, more], [hiddenInput, hiddenInput, []])
-  try check(a !== undefined && b !== undefined && a.ask !== b.ask && a.digest !== b.digest, `two requests that differ only in hidden fields kept one digest: ${JSON.stringify([a, b])}`)
+  try check(a !== undefined && b !== undefined && a.ask !== b.ask && a.digest !== b.digest, `two requests that differ only in hidden fields kept one digest: ${jsonText([a, b])}`)
   try check(["tok-a", "tok-b", "lbl-a", "lbl-b", "31337421", "hop-a", "hop-b"].every((secret) => !kept().includes(secret)), "the cell kept a hidden field")
   made.time.now += 1_000
   const fresh = { ...viewerOf(project.ref), principal: verifiedFrom({ kind: "session", person, via: "web", passkey: { ask: b!.ask as AskId, at: made.time.now as Instant } }) }
@@ -852,7 +852,7 @@ it.effect(`Step up for anything risky: a web control runs its tool, and a step-u
   passkeyFor(lateAsk!, made.time.now)
   const expired = try resume(lateAsk!)
   const renewed = approvalPage(urlOf(expired) ?? "")
-  try check(renewed !== undefined && renewed.ask !== lateAsk, `a request whose ask expired answered ${JSON.stringify(expired)}, not a new ask`)
+  try check(renewed !== undefined && renewed.ask !== lateAsk, `a request whose ask expired answered ${jsonText(expired)}, not a new ask`)
   try same([firstAsk, secondAsk].map((r) => r.kind), ["refused", "refused"])
   try same(try state(project, "toy__ledger", made.project), { count: 1, secrets: 1 })
 

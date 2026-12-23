@@ -2,7 +2,7 @@
 import { graceHours } from "@vc/billing"
 import { decodeRouteRecord, ensureDomainAliases, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import type { DispatchConfig, DomainService } from "@vc/hosting"
-import { CellStore, cellName, ids } from "@vc/kit"
+import { CellStore, cellName, ids, jsonText } from "@vc/kit"
 import { canConfirmOrganizationPurge, canRemoveWithOrganization, canRestoreWithOrganization, parseProject, projectHistory, retentionDays } from "@vc/projects"
 import { purgeProjectFiles } from "./attachments.vibe"
 import type { Cells } from "./cells.vibe"
@@ -43,7 +43,7 @@ const policyWires = new Set([...hostingWires, ...fundingWires, ...nativeWires, "
 function deadline(wallet: Wallet, store: SqlDriver, now: number) {
   if (!wallet.productionUp || wallet.dormantClosed) return 0
   if (wallet.balance + wallet.included > 0) return null
-  const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = '~kit' AND kind = 'timers' AND id = ?", JSON.stringify(["billing", ""]))
+  const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = '~kit' AND kind = 'timers' AND id = ?", jsonText(["billing", ""]))
   const timer = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Timers))(row?.body))
   if (wallet.trialCredit > 0) return (timer?.trial ?? now) + (wallet.trialDays * 24 + graceHours) * hour
   return (timer?.empty ?? now) + (graceHours - wallet.emptyHours) * hour
@@ -86,21 +86,21 @@ export effect function restorePolicy(db: D1DatabaseLike, org: string, store: Sql
   if (!policy) return
   if (sequence.prior !== null) {
     const id = ids.parse("OrgId", org)
-    if (!id || sequence.prior === JSON.stringify(policy)) return
+    if (!id || sequence.prior === jsonText(policy)) return
     const seq = Number(sequence.body) + 1
     const target = { module: "billing", key: "", job: policyJob, input: policy }
     store.transaction(() => {
       store.run("UPDATE row SET body = ? WHERE area = '~kit' AND kind = 'counter' AND id = 'outbox'", String(seq))
-      store.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", JSON.stringify(policy))
+      store.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", jsonText(policy))
       store.run(`INSERT INTO outbox (id, kind, target, body, due, attempts)
         SELECT ?, 'job', ?, state, ?, 0 FROM machine WHERE area = 'billing' AND key = ''`,
-        `${cellName({ kind: "org", org: id })}:${seq}`, JSON.stringify(target), now)
+        `${cellName({ kind: "org", org: id })}:${seq}`, jsonText(target), now)
     })
     store.setAlarm(now as Instant)
     return
   }
   const written = Effect.tryPromise(() => storeProductionPolicy(db, org, Number(sequence.body), policy.stopAt, policy.paused, policy.funded)) catch () => false
-  if (written) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'policy', '', ?)", JSON.stringify(policy))
+  if (written) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'policy', '', ?)", jsonText(policy))
 }
 
 export effect function restoreProjectPolicy(db: D1DatabaseLike, org: string, project: string, store: SqlDriver) {
@@ -112,7 +112,7 @@ export effect function restoreProjectPolicy(db: D1DatabaseLike, org: string, pro
   if (!row) return
   const active = row.phase === "Deleted" && row.byOrg ? "closed" : row.phase === "Active"
   const written = Effect.tryPromise(() => storeProjectPolicy(db, org, project, row.seq, active)) catch () => false
-  if (written) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'projectPolicy', '', ?)", JSON.stringify(active))
+  if (written) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'projectPolicy', '', ?)", jsonText(active))
 }
 
 effect function policyProjects(db: D1DatabaseLike, org: OrgId, seq: number, policy: Policy) {
@@ -163,7 +163,7 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string, 
       const store = try CellStore
       const policy = policyOf(store, now, area, key, accepted)
       if (!policy) return { kind: "skip" as const }
-      const body = JSON.stringify(policy)
+      const body = jsonText(policy)
       const [changed] = store.rows(`INSERT INTO row(area, kind, id, body) VALUES ('dispatch', 'policy', '', ?)
         ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, body)
       return changed ? { kind: "run" as const, input: policy } : { kind: "skip" as const }
@@ -252,7 +252,7 @@ function publishProjectPolicy(db: D1DatabaseLike, courier: CourierShape, hasSwar
       const phase = state?.phase
       const active = phase === "Deleted" && state?.byOrganization ? "closed" : phase === "Active"
       const [changed] = store.rows(`INSERT INTO row(area, kind, id, body) VALUES ('dispatch', 'projectPolicy', '', ?)
-        ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, JSON.stringify(active))
+        ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, jsonText(active))
       return changed || phase === "Purged" ? { kind: "run" as const, input: active } : { kind: "skip" as const }
     },
     readForDelivery: swarmSuspended,
@@ -489,8 +489,8 @@ effect function continueDelivery(page: typeof ThreadPage.Type | typeof ClosurePa
   })
   if (!Schema.is(DeliveryResult)(result)) return schedule(page, 60_000)
   const store = try CellStore
-  if (page.retry) store.run("DELETE FROM row WHERE area = 'dispatch' AND kind = ? AND id IN (SELECT value FROM json_each(?))", kind, JSON.stringify(page.retry))
-  if (result.failed.length) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) SELECT 'dispatch', ?, value, '1' FROM json_each(?)", kind, JSON.stringify(result.failed))
+  if (page.retry) store.run("DELETE FROM row WHERE area = 'dispatch' AND kind = ? AND id IN (SELECT value FROM json_each(?))", kind, jsonText(page.retry))
+  if (result.failed.length) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) SELECT 'dispatch', ?, value, '1' FROM json_each(?)", kind, jsonText(result.failed))
   if (result.after !== undefined) return schedule({ ...page, after: result.after }, 1)
   const pending = (after: string) => store.rows<{ readonly id: string }>(
     "SELECT id FROM row WHERE area = 'dispatch' AND kind = ? AND id > ? ORDER BY id LIMIT ?", kind, after, deliveryPage,
@@ -540,7 +540,7 @@ function latestActivity(store: SqlDriver, key: InstanceKey) {
   const [turn] = store.rows<{ readonly seq: number; readonly at: number }>(`SELECT seq,
     CASE WHEN json_extract(cause, '$.area') = '~tool' THEN at ELSE COALESCE(json_extract(cause, '$.at'), 0) END AS at
     FROM log WHERE area = 'chat' AND key = ? AND json_extract(event, '$.type') IN (SELECT value FROM json_each(?))
-    ORDER BY seq DESC LIMIT 1`, key, JSON.stringify(activity))
+    ORDER BY seq DESC LIMIT 1`, key, jsonText(activity))
   return turn
 }
 

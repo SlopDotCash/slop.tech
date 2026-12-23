@@ -2,6 +2,7 @@
 import type { Acting, SqlDriver } from "./kit.ts"
 import { CheckpointInput, viewPath, type Checkpoint, type ListingSchema } from "./source-revision.ts"
 import { checkpointId } from "./store.ts"
+import { jsonText } from "./text.ts"
 
 export function changedViews(
   edits: typeof CheckpointInput.Type, previous: Readonly<Record<string, string>>,
@@ -14,7 +15,7 @@ export function changedViews(
     files[path] = content
   }
   const project = { format: "slop.tech/1", requirements, listing }
-  return new TextEncoder().encode(JSON.stringify({ entry: previous["index.html"], files, project })).length <= 192 * 1024
+  return new TextEncoder().encode(jsonText({ entry: previous["index.html"], files, project })).length <= 192 * 1024
 }
 
 export schema ComputerCredential {

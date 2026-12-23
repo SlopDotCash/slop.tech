@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { BoatRefused, BundleRefused, CellStore, Clock as CellClock, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundle, dropOneOff, emit, headOf, host, openPaidMachine, closePaidMachine, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, sha256Hex, taskBranch, wholeState } from "@vc/kit"
+import { BoatRefused, BundleRefused, CellStore, Clock as CellClock, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundle, dropOneOff, emit, headOf, host, openPaidMachine, closePaidMachine, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, sha256Hex, taskBranch, wholeState, jsonText } from "@vc/kit"
 import type { AppBundle, AreaModule, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, Lens, OrgId, ProjectId, RepoAt } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
@@ -187,7 +187,7 @@ effect function pinned(key: InstanceKey): (Pin | undefined)!! {
 effect function keepPin(key: InstanceKey, pin: Pin): void!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return
-  store.value.run("insert into row (area, kind, id, body) values ('checks', 'pin', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify(pin))
+  store.value.run("insert into row (area, kind, id, body) values ('checks', 'pin', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, jsonText(pin))
 }
 
 const foundLimit = 8000
@@ -199,7 +199,7 @@ function clippedFound(output: string): string {
 effect function keepFound(key: InstanceKey, stage: Stage, output: string): void!! {
   const store = try Effect.serviceOption(CellStore)
   if (Option.isNone(store)) return
-  store.value.run("insert into row (area, kind, id, body) values ('checks', 'found', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, JSON.stringify({ stage: stageDisplayNames[stage], output: clippedFound(output) }))
+  store.value.run("insert into row (area, kind, id, body) values ('checks', 'found', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", key, jsonText({ stage: stageDisplayNames[stage], output: clippedFound(output) }))
 }
 
 effect function foundIn(key: InstanceKey): (Found | undefined)!! {
@@ -245,7 +245,7 @@ const checksLens: Lens<Run, Run, CacheDetail | undefined> = {
     }
     const expires = detail.usedAt + receiptLifetimeDays(stageAt(accepted.position)) * dayMs
     const receipt: ReceiptRow = { writer, sha256, expires }
-    store.run("insert into row (area, kind, id, body) values ('checks', 'receipt', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", detail.entry, JSON.stringify(receipt))
+    store.run("insert into row (area, kind, id, body) values ('checks', 'receipt', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", detail.entry, jsonText(receipt))
   },
 }
 

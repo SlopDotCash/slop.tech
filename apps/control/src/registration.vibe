@@ -1,6 +1,6 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 import { BuyDomainInput, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, stripeLivemode, type DomainRequest, type HeldRegistration, type Registrar } from "@vc/billing"
-import { fetchWithoutRedirect, ids, type InstanceKey, type SqlDriver } from "@vc/kit"
+import { fetchWithoutRedirect, ids, type InstanceKey, type SqlDriver, jsonText } from "@vc/kit"
 import { hmacSign } from "./auth.platform.ts"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -228,7 +228,7 @@ function cloudflareRegistrar(db: D1DatabaseLike, accountId: string, token: strin
     schemaReady = true
   }
   const digest = (target: DomainRequest, offer: Pick<HeldRegistration, "registrationCents" | "renewalCents" | "expiresAt">) =>
-    hmacSign(token, JSON.stringify(["registrar-live-usd-v1", accountId, target.org, target.orderId, target.project, target.hostname,
+    hmacSign(token, jsonText(["registrar-live-usd-v1", accountId, target.org, target.orderId, target.project, target.hostname,
       offer.registrationCents, offer.renewalCents, offer.expiresAt, terms]))
   const quote = async (target: DomainRequest) => {
     if (mode.sandbox) return price(target)

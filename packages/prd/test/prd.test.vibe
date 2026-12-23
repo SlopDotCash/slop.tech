@@ -1,6 +1,6 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"; spec/prd/index.md, "Story: Wire and tool bindings for PRD and specs"
 import { assert, it } from "@effect/vitest"
-import { builderPerson, ids } from "@vc/kit"
+import { builderPerson, ids, repeatText } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -181,7 +181,7 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     const returns = { org, project, section: "returns" }
     const returnsKey = returns.section as InstanceKey
     const draft = { ...returns, title: " Return a parcel ", body: " Show a return label. ", expectedVersion: 1 }
-    for (const invalidDraft of [{ title: " " }, { body: "" }, { title: "a".repeat(161) }, { body: "b".repeat(12001) }, { expectedVersion: 2 }]) {
+    for (const invalidDraft of [{ title: " " }, { body: "" }, { title: repeatText("a", 161) }, { body: repeatText("b", 12001) }, { expectedVersion: 2 }]) {
       const refused = transport.tool("prd_writeStory", { ...draft, ...invalidDraft }, ids.make("IdemKey")) catch (error) => error
       try same(refused.kind, "NotAnInput")
     }

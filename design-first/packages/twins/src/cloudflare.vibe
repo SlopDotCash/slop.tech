@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type FormPart, type Json, base64, bearer, bodyBytes, bodyJson, discard, formParts, fromBase64, header, iso, parseJson, query, randomToken, refusals, reply, scratchDir, segments, sha256Hex, utf8, writeTree, lifetimeOf } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { spawn } from "node:child_process"
@@ -311,7 +312,7 @@ const moduleKinds: Readonly<Record<string, string>> = {
   "application/json": "json",
 }
 
-const capnp = (value: string) => JSON.stringify(value)
+const capnp = (value: string) => jsonText(value)
 
 function kindOf(module: Module): string {
   return moduleKinds[module.type.split(";")[0].trim()] ?? (/\.(m?js)$/.test(module.name) ? "esModule" : "data")
@@ -335,7 +336,7 @@ function configOf(script: Script, port: number, newest: string): string {
   for (const b of script.bindings) {
     const name = capnp(String(b.name))
     if (b.type === "plain_text") bindings.push(`(name = ${name}, text = ${capnp(String(b.text ?? ""))})`)
-    else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(JSON.stringify(b.json ?? null))})`)
+    else if (b.type === "json") bindings.push(`(name = ${name}, json = ${capnp(jsonText(b.json ?? null))})`)
     else if (b.type === "durable_object_namespace" && classes.includes(String(b.class_name))) bindings.push(`(name = ${name}, durableObjectNamespace = (className = ${capnp(String(b.class_name))}))`)
   }
   const modules = [script.main, ...script.modules.map((m) => m.name).filter((n) => n !== script.main)].map((name) => {

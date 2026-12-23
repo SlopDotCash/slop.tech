@@ -1,7 +1,7 @@
 // spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"; spec/billing/index.md, "Story: Know what everything costs"
 // spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
 // spec/billing/prices.md, "Cache keeps fractional byte-hour charges for each project"
-import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey, type SqlDriver } from "@vc/kit"
+import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey, type SqlDriver, jsonText } from "@vc/kit"
 import { BusinessReport, type InvoiceSummary } from "./plan.ts"
 import { billableSeconds, freePlan, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { cacheCostScale, cacheCreditScale, cacheGbBytes, cacheLine, cacheProviderTicks, cacheQuotaBytes, cacheRetailTicks, providerTicks, retailTicks, ticksPerHundredth, ticksPerMillicent, usageLine, type UsageRate } from "../gen/billing__prices.effect.vibe"
@@ -19,7 +19,7 @@ const operation = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 export const Prompt = Schema.Struct({ org: resource.org, project: resource.project, key: operation, turn: operation })
 
 effect function reserved({ project, turn }: typeof Prompt.Type) {
-  const rows = (try CellStore).rows("select id from row where area='billing' and kind='freePrompt' and id=?", JSON.stringify([project, turn]))
+  const rows = (try CellStore).rows("select id from row where area='billing' and kind='freePrompt' and id=?", jsonText([project, turn]))
   return rows.length > 0
 }
 
@@ -33,7 +33,7 @@ export effect function recordPrompt(cell: CellRef, key: InstanceKey, event: Extr
       event.repeated !== (try reserved(parsed.value))) throw { kind: "Rejected" as const, event: event.type }
   const store = try CellStore
   const request = parsed.value
-  const id = JSON.stringify([request.project, request.turn])
+  const id = jsonText([request.project, request.turn])
   if (!event.repeated && !freePlan(prior)) {
     store.run("insert or ignore into row (area,kind,id,body) values ('billing','paidPrompt',?,'null')", id)
     return
@@ -89,9 +89,9 @@ function rateOf(item: Exclude<Reading, { kind: "cache" }>): UsageRate {
 
 effect function quote(item: Reading, wallet: Wallet) {
   const store = try CellStore
-  const id = JSON.stringify(item.kind === "cache" ? [item.kind, item.project, item.hour] : [item.kind, item.receipt])
+  const id = jsonText(item.kind === "cache" ? [item.kind, item.project, item.hour] : [item.kind, item.receipt])
   const fingerprint = item.kind === "cache" ? String(item.bytes)
-    : JSON.stringify([item.project, item.kind === "surplus" ? [item.model, item.buyerCostMicro, item.inputTokens, item.outputTokens] : item.kind === "runner" ? item.platform : item.kind])
+    : jsonText([item.project, item.kind === "surplus" ? [item.model, item.buyerCostMicro, item.inputTokens, item.outputTokens] : item.kind === "runner" ? item.platform : item.kind])
   const [previous] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='usageMark' and id=?", id)
   const mark = previous && (try orDie(Schema.decodeUnknownEffect(item.kind === "cache" ? CacheMark : Mark)(previous.body)))
   const carryKind = item.kind === "cache" ? "cacheCarry" : "usageCarry"
@@ -128,8 +128,8 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
   const charged = accepted.spent - prior.spent
   const creditCarry = prior.projectPaused || prior.buildsPaused ? carry.creditCarry : charged < line.due ? 0 : line.creditCarry
   const audit = item.kind === "cache" ? { at, receipt: item.receipt, quoted: line.due, providerMilli: line.providerMilli, charged } : {}
-  store.run("insert or replace into row (area,kind,id,body) values ('billing','usageMark',?,?)", id, JSON.stringify({ fingerprint, units: total, ...audit }))
-  store.run("insert or replace into row (area,kind,id,body) values ('billing',?,?,?)", carryKind, item.project, JSON.stringify({ creditCarry, costCarry: line.costCarry }))
+  store.run("insert or replace into row (area,kind,id,body) values ('billing','usageMark',?,?)", id, jsonText({ fingerprint, units: total, ...audit }))
+  store.run("insert or replace into row (area,kind,id,body) values ('billing',?,?,?)", carryKind, item.project, jsonText({ creditCarry, costCarry: line.costCarry }))
   if (item.kind === "cache") {
     const day = receiptKey([item.kind, item.project, new Date(at).toISOString().slice(0, 10)])
     const [existing] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='cacheReceipt' and id=?", day)
@@ -142,7 +142,7 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
       creditTicks: (previous?.creditTicks ?? 0) + item.bytes * cacheRetailTicks / cacheGbBytes,
       providerTicks: (previous?.providerTicks ?? 0) + item.bytes * cacheProviderTicks / cacheGbBytes,
     }
-    store.run("insert or replace into row (area,kind,id,body) values ('billing','cacheReceipt',?,?)", day, JSON.stringify(row))
+    store.run("insert or replace into row (area,kind,id,body) values ('billing','cacheReceipt',?,?)", day, jsonText(row))
     return
   }
   const rate = rateOf(item)
@@ -156,7 +156,7 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
     : item.kind === "runner"
       ? { ...recorded, meter: item.kind, seconds: delta, platform: item.platform }
       : { ...recorded, meter: item.kind, seconds: delta, platform: "Boat" }
-  store.run("insert into row (area,kind,id,body) values ('billing','usageReceipt',?,?)", row.id, JSON.stringify(row))
+  store.run("insert into row (area,kind,id,body) values ('billing','usageReceipt',?,?)", row.id, jsonText(row))
 }
 
 export const supportUsageKey = "support-usage" as InstanceKey

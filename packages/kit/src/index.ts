@@ -15,3 +15,4 @@ export { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, c
 export { Permits, eraseThread, sealProject } from "./cell.vibe";
 export { isReservedSlug, reservedSlugs, type ReservedSlug } from "./slugs.ts";
 export { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, publicGitHubRepo } from "./artifacts.ts";
+export { fixed, jsonResponse, jsonText, repeatText, uriPart, decoded } from "./text.ts";

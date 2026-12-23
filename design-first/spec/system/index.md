@@ -66,7 +66,7 @@ pure def isBox(i: int): bool = i == 0 or i == 1
 pure def mayWork(o: I::Org): bool = not(o.suspended) and o.phase == I::Active
 
 pure def canAsk(s: System, i: int): bool = and {
-  isBox(i), (if (i == 0) s.c0.phase else s.c1.phase) != C::Destroyed, not(boxAt(s, i).asking),
+  isBox(i), (if (i == 0) s.c0 else s.c1).phase != C::Destroyed, not(boxAt(s, i).asking),
 }
 pure def ask(s: System, i: int): System =
   placed(i, { ...s, net: s.net.append({ ...noMsg, kind: Ask, box: i, at: s.now }) }, { ...boxAt(s, i), asking: true })

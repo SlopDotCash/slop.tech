@@ -1,6 +1,7 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
   CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, outline, storyIndex, wholeState,
+  jsonText,
 } from "@vc/kit"
 import type {
   BuildOwner, CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SqlDriver, ThreadId, ToolError,
@@ -140,7 +141,7 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
       store.run("delete from row where area = 'prd' and kind = 'text' and id = ?", key)
     } else store.run(
       "insert into row (area, kind, id, body) values ('prd', 'text', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-      key, JSON.stringify({ title: accepted.written ? text.title : key, body: accepted.written ? text.body : "", handoffs, stories }),
+      key, jsonText({ title: accepted.written ? text.title : key, body: accepted.written ? text.body : "", handoffs, stories }),
     )
   },
   rows: (key) => effect {

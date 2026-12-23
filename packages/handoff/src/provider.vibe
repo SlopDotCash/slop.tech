@@ -1,5 +1,6 @@
 // spec/handoff/index.md, "Story: Start on my computer, continue in the browser"
 import type { Endpoints, IdemKey } from "@vc/kit"
+import { uriPart } from "@vc/kit"
 
 const field = Schema.NonEmptyString.check(Schema.isTrimmed())
 export const Destination = Schema.Struct({
@@ -81,7 +82,7 @@ export function makeHandoffProviderLayer(secrets: Readonly<Record<string, string
     runContainerCommand: ({ sandboxId, command }, idem) => effect {
       const key = secrets.BOAT_API_KEY?.trim()
       if (!key) throw invalid
-      const reply = try post(endpoints.boat, `/sandboxes/${encodeURIComponent(sandboxId)}/commands`, key, { command }, idem)
+      const reply = try post(endpoints.boat, `/sandboxes/${uriPart(sandboxId)}/commands`, key, { command }, idem)
       if (!Schema.is(completed)(reply)) throw invalid
       return reply
     },

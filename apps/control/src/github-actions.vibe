@@ -3,7 +3,7 @@ import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/ch
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { projectHistory } from "@vc/projects"
 import { removedSince } from "./policies.vibe"
-import { fetchWithoutRedirect, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
+import { fetchWithoutRedirect, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision, uriPart } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
@@ -126,7 +126,7 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
     const api = apiFor(access, binding)
     const branch = source.ref.slice("refs/heads/".length)
     if (!branch.split("/").every((part) => part && part !== "." && part !== "..")) throw invalid
-    const ref = "/git/ref/heads/" + branch.split("/").map(encodeURIComponent).join("/")
+    const ref = "/git/ref/heads/" + branch.split("/").map(uriPart).join("/")
     if (!pending) {
       const selected = try api.json(ref, Ref)
       if (selected.object.sha !== source.sha) throw invalid

@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, bodyJson, bodyText, deliver, header, origin, query, randomFrom, randomToken, reply, sameText, segments, sha256Base64url, signingKey, escapeHtml, fromBase64, utf8 } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { createECDH, createHash, createPrivateKey, createPublicKey, verify } from "node:crypto"
@@ -350,7 +351,7 @@ effect function handleOAuthWebhook(world: OAuthControlWorld, request: HttpServer
   const email = given(input.email)
   const seconds = Math.floor((try world.controls.now) / 1000)
   const jti = `apple_evt_${randomToken(10)}`
-  const eventsPayload = JSON.stringify({
+  const eventsPayload = jsonText({
     type: eventType,
     sub,
     event_time: seconds,
@@ -359,7 +360,7 @@ effect function handleOAuthWebhook(world: OAuthControlWorld, request: HttpServer
   const signed = try Effect.orDie(Effect.try(() => world.key.sign({ iss: appleAudience, aud, iat: seconds, jti, events: eventsPayload })))
   const revokedTokens = eventType === "consent-revoked" || eventType === "account-delete" ? revokeAppleSubject(world, sub) : 0
   const target = world.hook.url ?? (try world.controls.webhookUrl("oauth"))
-  const delivery = try deliver(target, JSON.stringify({ payload: signed }), {
+  const delivery = try deliver(target, jsonText({ payload: signed }), {
     "x-apple-notification-type": eventType,
     "x-vibestack-namespace": world.controls.namespace,
   })
@@ -431,7 +432,7 @@ export const oauth: Twin = {
         provider, person, clientId, redirectUri, scope, nonce: params.get("nonce") ?? undefined, challenge: params.get("code_challenge") ?? undefined, method: params.get("code_challenge_method") ?? "plain",
         offline: provider === "apple" || (provider === "google" && params.get("access_type") === "offline"), expiresAt: (try controls.now) + 10 * 60 * 1000,
       })
-      const user = provider === "apple" && mode.mode === "form_post" && /\b(name|email)\b/.test(scope) ? JSON.stringify({ name: { firstName: person.name.split(" ")[0], lastName: person.name.split(" ").slice(1).join(" ") }, email: person.email }) : undefined
+      const user = provider === "apple" && mode.mode === "form_post" && /\b(name|email)\b/.test(scope) ? jsonText({ name: { firstName: person.name.split(" ")[0], lastName: person.name.split(" ").slice(1).join(" ") }, email: person.email }) : undefined
       return answer({ code, state, user })
     }
 

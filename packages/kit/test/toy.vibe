@@ -256,8 +256,9 @@ const [rotating] = bindTools({ rotate: tool("rotate", "Add", "Passkey") }, { rot
   rotate: {
     at: () => ({ cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }),
     run: (_acting, input, send) => effect {
-      rotated.push(Redacted.value(input.token))
-      return try send(input.key as InstanceKey, { type: "Secret", token: Redacted.value(input.token) }, "person")
+      const token = try Effect.orDie(Effect.try(() => Redacted.value(input.token)))
+      rotated.push(token)
+      return try send(input.key as InstanceKey, { type: "Secret", token }, "person")
     },
   },
 })

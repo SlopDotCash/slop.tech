@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Only staff suspend or reinstate an organization"; spec/billing/index.md, "Story: Watch each organization's margin"
-import { type IdemKey, ids, type OrgId, type PersonId, StaffLogPage, type StaffLogQuery } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type PersonId, StaffLogPage, type StaffLogQuery, jsonText } from "@vc/kit"
 import { type InviteAction, InvitePage, SupportUsage } from "@vc/billing"
 import type { AuthRequests } from "../../session.vibe"
 import { readCsrfCookie } from "../../shell/browser.ts"
@@ -82,7 +82,7 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
   const post = (person: PersonId, path: "invites" | "suspension" | "logs", action: InviteRequest | Suspension | typeof StaffLogQuery.Type, idem: IdemKey) => effect {
     const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
     const response = jsonReq(`/api/v1/staff/${path}`, {
-      cache: "no-store", redirect: "error", method: "POST", body: JSON.stringify(action),
+      cache: "no-store", redirect: "error", method: "POST", body: jsonText(action),
       headers: { "x-slop-person": person, "idempotency-key": idem, ...(csrf ? { "x-csrf-token": csrf } : {}) },
     }) catch effect () => { throw unavailable }
     if (response.status === 401 || response.status === 403) throw new StaffUnavailable({ reason: "denied" })
@@ -101,7 +101,7 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
         ...(visit ? { "x-vibecloud-support": "1", "idempotency-key": visit.idem } : {}),
         ...(csrf ? { "x-csrf-token": csrf } : {}),
       },
-      ...(visit ? { method: "POST", body: JSON.stringify({ org: visit.org, activity: visit.activity ?? { offset: 0 }, projectOffset: visit.projectOffset }) } : {}),
+      ...(visit ? { method: "POST", body: jsonText({ org: visit.org, activity: visit.activity ?? { offset: 0 }, projectOffset: visit.projectOffset }) } : {}),
     }) catch effect () => { throw unavailable }
     if (result.status === 401 || result.status === 403) throw new StaffUnavailable({ reason: "denied" })
     if (visit && result.status === 409) throw new StaffUnavailable({ reason: "changed" })

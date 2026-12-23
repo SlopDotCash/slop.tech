@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, SignIns, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId, type ProviderInputsShape } from "@vc/kit"
+import { Clock, ProviderInputs, SignIns, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId, type ProviderInputsShape, jsonText } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
@@ -147,7 +147,7 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
     const appleInputs = { secrets: { APPLE_CLIENT_ID: appleClient }, endpoints: twins.endpoints }
     const signIns = { personOf: (provider: string, account: string) => succeed(provider === "apple" && account === appleSub ? ownerPerson : undefined) }
     const appleSays = (jwt: string, body: Record<string, unknown>, inputs: ProviderInputsShape = appleInputs) =>
-      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), JSON.stringify({ ...body, payload: jwt }))
+      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), jsonText({ ...body, payload: jwt }))
         |> Effect.provideService(%, ProviderInputs, inputs)
         |> Effect.provideService(%, SignIns, signIns)
         |> Effect.provideService(%, Clock, env.clock)
@@ -162,7 +162,7 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
     const stranger = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, { type: "account-delete", sub: "000999.nobody.0001", aud: appleClient }))
     const s2sStranger = try appleSays(stranger, { org: victim })
     const s2sFakeHeader = try (
-      env.receiveWebhook("apple-s2s", makeHeaders({ "x-apple-s2s-signature": "sig-valid", "content-type": "application/json" }), JSON.stringify({ org, type: "sign-out" }))
+      env.receiveWebhook("apple-s2s", makeHeaders({ "x-apple-s2s-signature": "sig-valid", "content-type": "application/json" }), jsonText({ org, type: "sign-out" }))
         |> Effect.provideService(%, ProviderInputs, appleInputs)
         |> Effect.provideService(%, SignIns, signIns)
         |> Effect.provideService(%, Clock, env.clock)

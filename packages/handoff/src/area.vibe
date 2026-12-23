@@ -30,6 +30,7 @@ import {
   type PersonId,
   type ProjectId,
   type ThreadId,
+  jsonText,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -191,7 +192,7 @@ const handoffJobs: ReadonlyArray<Job<Event, Work, HandoffProvider>> = [{
       const destination = Option.getOrUndefined(Schema.decodeUnknownOption(Destination)(detail))
       if (!destination) throw { kind: "NotAnInput" as const, issues: "Choose a vendor, repository and branch." }
       if (accepted.pending !== "Cloud") return { kind: "run" as const, input: destination }
-      store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'destination', ?, ?)", key, JSON.stringify(destination))
+      store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'destination', ?, ?)", key, jsonText(destination))
       return { kind: "skip" as const }
     }
     const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'handoff' and kind = 'destination' and id = ?", key)
@@ -295,7 +296,7 @@ const handoffTools = bindTools(
         const computerId = ids.make("ComputerId")
         const record: ComputerCredential = { name, code, proof, computerId, grant: by.grantId, person: by.person, tenure: acting.owner?.tenure }
         try send(terminal, { type: "requestCode" }, asLocalHarness())
-        store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'computer', '', ?)", JSON.stringify(record))
+        store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'computer', '', ?)", jsonText(record))
         return { org, project, thread, computerId, status: "pending" }
       },
     },
@@ -343,7 +344,7 @@ const handoffTools = bindTools(
         if (prior !== id) {
           if (prior !== input.replaces) throw { kind: "Rejected" as const, event: "offerCheckpoint" }
           try send(terminal, { type: "offerCheckpoint" }, asLocalHarness())
-          store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'checkpoint', ?, ?)", computerId, JSON.stringify(edits))
+          store.run("insert or replace into row (area, kind, id, body) values ('handoff', 'checkpoint', ?, ?)", computerId, jsonText(edits))
         }
         return { org, project, thread, computerId, id, baseSha, offered: true }
       },

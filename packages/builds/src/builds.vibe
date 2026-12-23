@@ -2,6 +2,7 @@
 import {
   BuildOwnerSchema, BuildRequester, CellStore, Channel, nativeChannels, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown, stagingAppOrigin,
   type SendIn, type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError, type UsageSink,
+  jsonText,
 } from "@vc/kit"
 import {
   apply as genApply,
@@ -349,7 +350,7 @@ function failureOf(result: unknown) {
 }
 
 function jobEvents(meta: TargetMetadata, current: StoreTarget, job: NativeJob): Event[] {
-  const ref = JSON.stringify({ source: cellName({ kind: "project", org: meta.org, project: meta.project }), key: meta.key })
+  const ref = jsonText({ source: cellName({ kind: "project", org: meta.org, project: meta.project }), key: meta.key })
   if (job.id !== meta.activeJobId || job.build !== current.started || job.clientReference !== ref ||
       job.target !== runnerTargetOf(current.platform) || job.ref !== meta.activeRef ||
       (current.build !== "Building" && current.build !== "Signing")) return []
@@ -432,7 +433,7 @@ function admitted(config: NativeBuildConfig | undefined, cell: Extract<CellRef, 
 effect function runnerUsage(config: NativeBuildConfig | undefined, cell: CellRef, key: InstanceKey, platform: Platform, job: NativeJob) {
   if (!config?.usage || !job.billedSeconds || /^gha-[a-f0-9]{64}$/.test(job.id)) return
   if (cell.kind !== "project" || job.target !== runnerTargetOf(platform) ||
-      job.clientReference !== JSON.stringify({ source: cellName(cell), key })) throw { retryable: false }
+      job.clientReference !== jsonText({ source: cellName(cell), key })) throw { retryable: false }
   try config.usage({
     kind: "runner", receipt: "runner:" + job.id, platform, seconds: job.billedSeconds,
     org: cell.org, project: cell.project,
@@ -520,7 +521,7 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
           if (!(try admitted(config, cell, "start", launch.approval)) || !currentLaunch(try orDie(decodeState(try currentState)), launch)) return { halted: true }
           const job = try providers.submitRunnerJob({
             target: accepted.platform, source: launch.revision, files, ...launch.approval, githubBinding: launch.githubBinding,
-            clientReference: JSON.stringify({ source: launch.source, key }), appId: launch.appId,
+            clientReference: jsonText({ source: launch.source, key }), appId: launch.appId,
             version: launch.version, build: launch.started, unsigned: accepted.unsigned,
             key: launch.github ? undefined : leaseSigningKey(vault, cell.org, accepted.platform, launch.sealed), idempotencyKey: idem, github: launch.github,
           })
@@ -532,7 +533,7 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         }
         const job = Option.getOrUndefined(Schema.decodeUnknownOption(NativeJob)(result))
         if (job) {
-          if ((launch.job && launch.job !== job.id) || job.clientReference !== JSON.stringify({ source: launch.source, key }) ||
+          if ((launch.job && launch.job !== job.id) || job.clientReference !== jsonText({ source: launch.source, key }) ||
               job.target !== runnerTargetOf(accepted.platform) || job.build !== launch.started || job.ref !== launch.revision.sha) {
             return { events: [], result: { failure: "The runner returned a receipt for a different build." } }
           }
@@ -667,7 +668,7 @@ function rememberReceipt(meta: TargetMetadata, state: StoreTarget, receipt: Nati
   const jobId = meta.submissionJob
   const sha256 = meta.submissionDigest
   if (!jobId || !sha256) return
-  const clientReference = JSON.stringify({ source: cellName({ kind: "project", org: meta.org, project: meta.project }), key: meta.key })
+  const clientReference = jsonText({ source: cellName({ kind: "project", org: meta.org, project: meta.project }), key: meta.key })
   const build = state.sending ? state.tracked : state.sent
   const track = state.sending ? state.requestedTrack : state.track
   meta.activeSubmissionId = receipt.id
@@ -710,7 +711,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
           if (!leased && !request.jobId.startsWith("gha-")) return { result: { absent: true, failure: "Signing key unavailable." }, events: [] }
           const sent = providers.submitStore(request.jobId, {
             name: request.file.name, sha256: request.file.sha256, version: request.version,
-            appId: request.appId, clientReference: JSON.stringify({ source: request.source, key }), track: accepted.requestedTrack,
+            appId: request.appId, clientReference: jsonText({ source: request.source, key }), track: accepted.requestedTrack,
           }, leased, idem, request.approval ?? {}) catch () => undefined
           if (sent) return { result: sent, events: [] }
         }
@@ -828,7 +829,7 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
       const target = runnerTargetOf(accepted.platform)
       if (triedOn(accepted.platform) === "Browser" ? !url : (!job || !artifact || !target)) return unavailable
       const live = providers.openDeviceSession(accepted.platform, {
-        target, platform: devicePlatformOf(accepted.platform), clientReference: JSON.stringify({ source, key }),
+        target, platform: devicePlatformOf(accepted.platform), clientReference: jsonText({ source, key }),
         url, jobId: job, artifactName: artifact?.name, artifactUrl: artifact?.url, sha256: artifact?.sha256, idleTimeoutSeconds: idleLimit,
       }, idem) catch effect (err) => {
         if (err.retryable && !lastAttempt) throw err
@@ -1099,8 +1100,9 @@ function buildTools(config?: NativeBuildConfig) {
         run: (acting, input, send) => effect {
           const k = keyOf(input.key)
           const meta = try targetMeta(input)
+          const secret = try Effect.orDie(Effect.try(() => Redacted.value(input.secret)))
           if (meta.platform !== input.platform || (input.kind && input.kind !== defaultKeyKind(input.platform)) ||
-              !validCredential(vault, input.platform, Redacted.value(input.secret)) ||
+              !validCredential(vault, input.platform, secret) ||
               ((input.platform === "Ios" || input.platform === "MacOs") && (!input.kid?.trim() || !input.iss?.trim())) ||
               (input.platform === "Windows" && (!input.azureTenantId?.trim() || !input.azureClientId?.trim()))) {
             throw { kind: "NotAnInput", issues: "The signing key must match this platform and include all identifiers." } satisfies ToolError
@@ -1108,7 +1110,7 @@ function buildTools(config?: NativeBuildConfig) {
           const sealed = sealSigningKey(vault, meta.org, {
             platform: input.platform,
             kind: input.kind ?? defaultKeyKind(input.platform),
-            secret: Redacted.value(input.secret),
+            secret,
             kid: input.kid,
             iss: input.iss,
             azureTenantId: input.azureTenantId,

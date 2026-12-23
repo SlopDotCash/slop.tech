@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only staff suspend or reinstate an organization"
-import { type AskId, type IdemKey, ids, type OrgId, type PersonId, type StaffLogQuery } from "@vc/kit"
+import { type AskId, type IdemKey, ids, type OrgId, type PersonId, type StaffLogQuery, jsonText, uriPart } from "@vc/kit"
 import { clearHomeDraft, loadHomeDraft, scopeHomeDraft } from "./attachments.ts"
 import { verifySignInDraft } from "./drafts.vibe"
 import { trackVisit } from "./location.ts"
@@ -365,7 +365,7 @@ function authRequests(options: HttpSessionOptions) {
   })
 
   const clientNameOf = (clientId: string) => effect {
-    const client = try jsonReq(`/auth/oauth2/public-client?client_id=${encodeURIComponent(clientId)}`, { cache: "no-store" })
+    const client = try jsonReq(`/auth/oauth2/public-client?client_id=${uriPart(clientId)}`, { cache: "no-store" })
     if (!client.ok || !isRecord(client.body) || client.body.client_id !== clientId) {
       throw new SignInRefused({ reason: "Could not verify the requesting app." })
     }
@@ -386,7 +386,7 @@ function authRequests(options: HttpSessionOptions) {
 
   const organizationRequest = (person: string, path: string, body?: object) => jsonReq(`/auth/organization/${path}`, {
     headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
-    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+    ...(body ? { method: "POST", body: jsonText(body) } : {}),
   })
 
   const withOrganizations = effect (user: Identity) => {
@@ -501,7 +501,7 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
       const current = try SubscriptionRef.get(ref)
       const unavailable = new SignInRefused({ reason: "Could not verify the full team. Reload to try again." })
       if (!current?.orgs?.some((item) => item.id === org)) throw unavailable
-      const query = `organizationId=${encodeURIComponent(org)}`
+      const query = `organizationId=${uriPart(org)}`
       const members: Array<TeamMember> = []
       const ids = new Set<string>()
       const people = new Set<string>()
@@ -557,7 +557,7 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
     effect reviewInvite(inviteId: string) {
       const current = try SubscriptionRef.get(ref)
       if (!current) throw changed
-      const result = try teamRead(current.id, `get-invitation?id=${encodeURIComponent(inviteId)}`)
+      const result = try teamRead(current.id, `get-invitation?id=${uriPart(inviteId)}`)
       const review = decodeReview(result.body)
       if (result.status === 403 || (Option.isSome(review) && review.value.email.toLowerCase() !== current.email.toLowerCase())) {
         throw new SignInRefused({ reason: "Use the account with the verified email address that received this invitation." })
@@ -586,7 +586,7 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
   return {
     effect askOf(code: string) {
       const current = try SubscriptionRef.get(ref)
-      const res = try jsonReq(`/auth/device?user_code=${encodeURIComponent(code)}`, { cache: "no-store" })
+      const res = try jsonReq(`/auth/device?user_code=${uriPart(code)}`, { cache: "no-store" })
       if (res.status === 400 || res.status === 404) return { kind: "unknown" } satisfies CodeAsk
       if (!res.ok) throw new SignInRefused({ reason: "Could not check the device code." })
       const request = reviewDevice(res.body, code, `${try origin}/mcp`, current?.id)
@@ -601,7 +601,7 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
       if (resume === null && !query.has("sig")) throw invalid
       const result = try jsonReq("/auth/oauth2/consent-request", {
         method: "POST", cache: "no-store", redirect: "error",
-        body: JSON.stringify(resume === null ? { query: query.toString() } : { resume }),
+        body: jsonText(resume === null ? { query: query.toString() } : { resume }),
       })
       if (!result.ok || !isRecord(result.body)) throw invalid
       if (typeof result.body.resume === "string" && /^[a-zA-Z0-9]{32}$/.test(result.body.resume)) {
@@ -622,7 +622,7 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
       if (user?.id !== request.person) throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
       const res = try jsonReq("/auth/oauth2/consent", {
         method: "POST", cache: "no-store", redirect: "error", headers: { "x-slop-person": request.person },
-        body: JSON.stringify({ accept, oauth_query: request.query }),
+        body: jsonText({ accept, oauth_query: request.query }),
       })
       const invalid = new SignInRefused({ reason: "Could not confirm the response. Start again in your agent." })
       if (!res.ok || !isRecord(res.body) || res.body.redirect !== true || typeof res.body.url !== "string") throw invalid
@@ -640,7 +640,7 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
       }
       const res = try jsonReq(`/auth/device/${decision}`, {
         method: "POST", cache: "no-store", redirect: "error", headers: actorHeaders(request.person),
-        body: JSON.stringify({ userCode: request.code }),
+        body: jsonText({ userCode: request.code }),
       })
       if (res.status === 401 || (isRecord(res.body) && res.body.code === "ACCOUNT_CHANGED")) {
         try refreshViewer
@@ -695,7 +695,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     }
     const verifyRes = try jsonReq("/auth/passkey/verify-authentication", {
       method: "POST",
-      body: JSON.stringify({ response: serializeAssertion(credential as PublicKeyCredential) }),
+      body: jsonText({ response: serializeAssertion(credential as PublicKeyCredential) }),
       headers: stepUp && "ask" in stepUp ? { ...headers, "x-vibecloud-ask": stepUp.ask } : headers,
     })
     if (!verifyRes.ok) throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
@@ -708,7 +708,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     const accountRequest = (person: PersonId, path: string, body?: object) => effect {
       const response = try jsonReq(`/auth/${path}`, {
         headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
-        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+        ...(body ? { method: "POST", body: jsonText(body) } : {}),
       })
       if (response.status === 401 || (isRecord(response.body) && response.body.code === "ACCOUNT_CHANGED")) {
         try refreshViewer
@@ -749,7 +749,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
-            body: JSON.stringify({ email: door.email, callbackURL, errorCallbackURL }),
+            body: jsonText({ email: door.email, callbackURL, errorCallbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
           return { kind: "linkSent", email: door.email } satisfies Entry
@@ -760,7 +760,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           const draft = try Effect.sync(() => loadHomeDraft())
           const res = try jsonReq("/auth/sign-in/social", {
             method: "POST",
-            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
+            body: jsonText({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, `Could not start ${door.provider} sign-in.`) })
           const target = isRecord(res.body) && res.body.redirect === true && typeof res.body.url === "string" ? URL.parse(res.body.url) : null
@@ -792,7 +792,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         return passkeys.length > 0
       },
       effect generation(person: PersonId, org: OrgId) {
-        const result = try jsonReq(`/api/v1/generation?org=${encodeURIComponent(org)}`, {
+        const result = try jsonReq(`/api/v1/generation?org=${uriPart(org)}`, {
           headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
         })
         const body = result.body
@@ -865,7 +865,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           catch: () => new SignInRefused({ reason: "Passkey registration was cancelled." }),
         })
         if (response === null) throw new SignInRefused({ reason: "Your browser could not add a passkey." })
-        const verified = try jsonReq("/auth/passkey/verify-registration", { headers, method: "POST", body: JSON.stringify({ response }) })
+        const verified = try jsonReq("/auth/passkey/verify-registration", { headers, method: "POST", body: jsonText({ response }) })
         if (!verified.ok || !Schema.is(PasskeyId)(verified.body)) {
           throw new SignInRefused({ reason: errorReason(verified.body, "Could not add the passkey.") })
         }

@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Look after slop.tech as staff"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Read a call's record"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/hosting/names.md, "Story: Name my app"
-import { ids, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReportedPart, spaceOf, Transport } from "@vc/kit"
+import { ids, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReportedPart, spaceOf, Transport, uriPart } from "@vc/kit"
 import { Schemas as BillingSchemas, toolReadAccount } from "../gen/billing.effect.vibe"
 import { Schemas as BuildSchemas, toolReadBuild } from "../gen/builds.effect.vibe"
 import { Schemas as ChatSchemas, toolReadConversation } from "../gen/chat.effect.vibe"
@@ -77,7 +77,7 @@ const rowsOf = <A>(shape: Schema.Decoder<A>) => {
   }
 }
 
-const query = (params: Readonly<Record<string, string>>) => Object.entries(params).filter(([, value]) => value !== "").map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")
+const query = (params: Readonly<Record<string, string>>) => Object.entries(params).filter(([, value]) => value !== "").map(([key, value]) => `${key}=${uriPart(value)}`).join("&")
 
 const staffList = <A>(kind: string, params: Readonly<Record<string, string>>, shape: Schema.Decoder<A>, areas: ReadonlyArray<string>) =>
   listed(`/api/v1/lists/${kind}?${query({ ...params, limit: "200" })}`, { areas }) |> Stream.map(%, rowsOf(shape))
@@ -148,13 +148,13 @@ export effect function openSupport(org: string, seen: SupportSeen, why: string) 
 export const callsOf = (trace: string, org: string, project: string) => staffList("calls", { trace, org, project }, CallRowShape, [])
 
 export effect function callRecord(call: string, org: string, project: string) {
-  const found = try Effect.mapError(listed(`/api/v1/calls/${encodeURIComponent(call)}?${query({ org, project })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
+  const found = try Effect.mapError(listed(`/api/v1/calls/${uriPart(call)}?${query({ org, project })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
   if (Option.isNone(found)) throw unread
   return try Effect.mapError(Schema.decodeUnknownEffect(CallRecord)(found.value), () => unread)
 }
 
 export effect function helperLogsOf(trace: string, org: string, project: string) {
-  const found = try Effect.mapError(listed(`/api/v1/calls/traces/${encodeURIComponent(trace)}?${query({ org, project })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
+  const found = try Effect.mapError(listed(`/api/v1/calls/traces/${uriPart(trace)}?${query({ org, project })}`, { areas: [] }) |> Stream.runHead(%), () => unread)
   if (Option.isNone(found)) throw unread
   return (try Effect.mapError(Schema.decodeUnknownEffect(Schema.Struct({ runs: Schema.Array(HelperLogShape) }))(found.value), () => unread)).runs
 }
