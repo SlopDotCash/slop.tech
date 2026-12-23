@@ -200,7 +200,7 @@ export effect function readCall(request: Request, raw: string) {
   if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a call's record" }, 403)
   const call = ids.parse("Call", raw)
   if (call === undefined) return json({ error: "not a call id" }, 400)
-  const url = new URL(request.url, "http://control")
+  const url = new URL(request.url, "http://control.invalid")
   const reason = evidence.opening === undefined ? (url.searchParams.get("reason") ?? "").trim() : undefined
   if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
   const lists = try Effect.serviceOption(ListsService)
