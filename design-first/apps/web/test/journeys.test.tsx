@@ -26,7 +26,7 @@ const errors: Array<string> = []
 
 beforeEach(() => {
   errors.length = 0
-  vi.spyOn(Reflect.get(globalThis, "console") as { error: (...args: ReadonlyArray<unknown>) => void }, "error").mockImplementation((...args: ReadonlyArray<unknown>) => {
+  vi.spyOn(console, "error").mockImplementation((...args: ReadonlyArray<unknown>) => {
     const said = args.map(String).join(" ")
     if (!said.includes("not wrapped in act")) errors.push(said)
   })

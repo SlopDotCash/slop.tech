@@ -20,6 +20,14 @@ import type { Work } from "../src/index.ts"
 import { builderActing } from "./acting.auth.vibe"
 import { driver } from "./drivers/agents.ts"
 
+effect function deepStrictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.deepStrictEqual(actual, expected))
+}
+
+effect function strictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.strictEqual(actual, expected))
+}
+
 const twins = startTwins(["clock", "harness", "boat", "llm"])
 
 function idem(): IdemKey {
@@ -35,15 +43,15 @@ effect function readState(world: Effect.Success<ReturnType<typeof inCells>>, cel
 it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cloud box volume lifecycle, harness usage polling, and failover order (spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/agents/index.md, "Story: See my limits"; spec/agents/index.md, "Story: Wire and tool bindings for agents and subscriptions")', effect () => {
   provide twins {
     clearAgentCaches()
-    assert.strictEqual(mayRunWay("claude", "InMyCloudBox"), false)
-    assert.strictEqual(mayRunWay("claude", "OnMyMachine"), true)
-    assert.strictEqual(mayRunWay("codex", "InMyCloudBox"), true)
-    assert.strictEqual(mayRunWay("grok", "PayAsYouGo"), false)
-    assert.strictEqual(mayRunWay("grok", "VendorCloud"), true)
-    assert.strictEqual(mayRunWay("muse", "VendorCloud"), false)
+    try Effect.try(() => assert.strictEqual(mayRunWay("claude", "InMyCloudBox"), false))
+    try Effect.try(() => assert.strictEqual(mayRunWay("claude", "OnMyMachine"), true))
+    try Effect.try(() => assert.strictEqual(mayRunWay("codex", "InMyCloudBox"), true))
+    try Effect.try(() => assert.strictEqual(mayRunWay("grok", "PayAsYouGo"), false))
+    try Effect.try(() => assert.strictEqual(mayRunWay("grok", "VendorCloud"), true))
+    try Effect.try(() => assert.strictEqual(mayRunWay("muse", "VendorCloud"), false))
 
-    assert.strictEqual(agents.tools.length, instances.Tool.length)
-    assert.strictEqual(agents.emits.length + agents.accepts.length, instances.Wire.length)
+    try Effect.try(() => assert.strictEqual(agents.tools.length, instances.Tool.length))
+    try Effect.try(() => assert.strictEqual(agents.emits.length + agents.accepts.length, instances.Wire.length))
 
     const world = try inCells([agents], { secrets: { BOAT_API_KEY: "boat_twin_key", LLM_API_KEY: "sk-ant-twin-key" } })
     const org = ids.make("OrgId")
@@ -53,19 +61,19 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     const tx = world.transport(me)
 
     const unavailable = storeEncryptedApiKey(person, "claude", "sk-ant-user-secret") catch () => undefined
-    assert.isUndefined(unavailable)
-    assert.strictEqual(hasEncryptedApiKey(person), false)
+    try Effect.try(() => assert.isUndefined(unavailable))
+    try Effect.try(() => assert.strictEqual(hasEncryptedApiKey(person), false))
     configureAgentsVaultSecret("vault-master-secret-test")
     try storeEncryptedApiKey(person, "claude", "sk-ant-user-secret")
-    assert.strictEqual(hasEncryptedApiKey(person), true)
-    assert.strictEqual(try decryptStoredApiKey(person), "sk-ant-user-secret")
+    try Effect.try(() => assert.strictEqual(hasEncryptedApiKey(person), true))
+    try strictEqual(try decryptStoredApiKey(person), "sk-ant-user-secret")
 
     try tryPromise(() => sendHttp("POST", `${world.endpoints.harness}/claude/heartbeat`, { namespace: world.namespace, body: {} }))
 
     const offline = makeAgentsProviderLayer({}, { ...world.endpoints, harness: "" })
     provide offline {
       const provider = try AgentsProvider
-      assert.deepStrictEqual(try provider.pollUsage("codex"), { vendor: "codex", ok: false })
+      try deepStrictEqual(try provider.pollUsage("codex"), { vendor: "codex", ok: false })
     }
     const providerLayer = makeAgentsProviderLayer({ BOAT_API_KEY: "boat_twin_key", LLM_API_KEY: "sk-ant-twin-key" }, world.endpoints)
     provide providerLayer {
@@ -75,52 +83,52 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       const agy = try provider.pollUsage("antigravity")
       const muse = try provider.pollUsage("muse")
       const origin = world.endpoints.llm.replace(/\/llm$/, "")
-      assert.deepStrictEqual(try provider.pollUsage("grok"), { vendor: "grok", ok: false })
+      try deepStrictEqual(try provider.pollUsage("grok"), { vendor: "grok", ok: false })
       const primary = { usedPercent: 35, windowDurationMins: 300, resetsAt: Math.floor((try Clock.currentTimeMillis) / 1000) + 600 }
       for (const reading of [primary, { ...primary, usedPercent: 120 }, { ...primary, usedPercent: null }]) {
         const response = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
           body: { method: "POST", path: "/harness/codex/rpc", status: 200, body: { result: { rateLimits: { primary: reading } } } },
         }))
-        assert.strictEqual(response.status, 200)
-        assert.deepStrictEqual(try provider.pollUsage("codex"), reading === primary
+        try Effect.try(() => assert.strictEqual(response.status, 200))
+        try deepStrictEqual(try provider.pollUsage("codex"), reading === primary
           ? { vendor: "codex", ok: true, usedPercent: 35, resetInMinutes: 10 } : { vendor: "codex", ok: false })
       }
       provide FetchHttpClient.RequestInit = { headers: { authorization: "local session" } } {
-        assert.deepStrictEqual(try surplusQuote("Normal", world.endpoints.llm), { inputCredits: 0.5, outputCredits: 2.5, minimumDiscount: 80 })
-        assert.deepStrictEqual(try surplusQuote("High", world.endpoints.llm), { inputCredits: 5, outputCredits: 25, minimumDiscount: 75 })
+        try deepStrictEqual(try surplusQuote("Normal", world.endpoints.llm), { inputCredits: 0.5, outputCredits: 2.5, minimumDiscount: 80 })
+        try deepStrictEqual(try surplusQuote("High", world.endpoints.llm), { inputCredits: 5, outputCredits: 25, minimumDiscount: 75 })
       }
       const capture = try tryPromise(() => sendHttp("GET", `${origin}/__control/requests?method=GET`))
       const log = try Schema.decodeUnknownEffect(Schema.Struct({
         requests: Schema.Array(Schema.Struct({ path: Schema.String, headers: Schema.Record(Schema.String, Schema.String) })),
       }))(capture.json)
       const quotes = log.requests.filter((request) => request.path.startsWith("/llm/api/markets/"))
-      assert.deepStrictEqual(quotes.map(({ path }) => path), ["/llm/api/markets/gpt-6.2-sol", "/llm/api/markets/gpt-6.3-astra"])
+      try Effect.try(() => assert.deepStrictEqual(quotes.map(({ path }) => path), ["/llm/api/markets/gpt-6.2-sol", "/llm/api/markets/gpt-6.3-astra"]))
       for (const { headers } of quotes) {
-        assert.isEmpty(["authorization", "cookie", "x-api-key", "b3", "traceparent"].filter((name) => name in headers))
+        try Effect.try(() => assert.isEmpty(["authorization", "cookie", "x-api-key", "b3", "traceparent"].filter((name) => name in headers)))
       }
       const generation = { org, project: ids.make("ProjectId"), operation: idem(), usage: world.usage, tier: "High" as const }
       const unfunded = provider.runInference({ ...generation, usage: undefined }, "Summarize open approvals") catch () => undefined
-      assert.isUndefined(unfunded)
+      try Effect.try(() => assert.isUndefined(unfunded))
       const inf = try provider.runInference(generation, "Summarize open approvals")
-      assert.strictEqual(claude.ok, true)
-      assert.strictEqual(codex.ok, true)
-      assert.strictEqual(agy.ok, true)
-      assert.strictEqual(muse.ok, true)
-      assert.strictEqual(inf.ok, true)
-      assert.isAbove(inf.outputTokens, 0)
-      assert.strictEqual(inf.credits, (2 * inf.inputTokens + 10 * inf.outputTokens) * 2.5 / 1_000_000)
+      try Effect.try(() => assert.strictEqual(claude.ok, true))
+      try Effect.try(() => assert.strictEqual(codex.ok, true))
+      try Effect.try(() => assert.strictEqual(agy.ok, true))
+      try Effect.try(() => assert.strictEqual(muse.ok, true))
+      try Effect.try(() => assert.strictEqual(inf.ok, true))
+      try Effect.try(() => assert.isAbove(inf.outputTokens, 0))
+      try Effect.try(() => assert.strictEqual(inf.credits, (2 * inf.inputTokens + 10 * inf.outputTokens) * 2.5 / 1_000_000))
       const replay = try provider.runInference(generation, "Summarize open approvals")
-      assert.deepStrictEqual(replay, inf)
-      assert.deepStrictEqual(world.usageReadings().filter((r) => r.kind === "surplus"), [{
+      try Effect.try(() => assert.deepStrictEqual(replay, inf))
+      try Effect.try(() => assert.deepStrictEqual(world.usageReadings().filter((r) => r.kind === "surplus"), [{
         kind: "surplus", model: "gpt-6.3-astra", receipt: "msg_twin_0001", org, project: generation.project,
         inputTokens: inf.inputTokens, outputTokens: inf.outputTokens, buyerCostMicro: 2 * inf.inputTokens + 10 * inf.outputTokens,
-      }])
+      }]))
       const fault = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
         body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 200, body: { type: "error", error: { type: "api_error" } } },
       }))
-      assert.strictEqual(fault.status, 200)
+      try Effect.try(() => assert.strictEqual(fault.status, 200))
       const invalid = provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals") catch () => undefined
-      assert.isUndefined(invalid)
+      try Effect.try(() => assert.isUndefined(invalid))
       const hidden = {
         id: "msg_hidden", type: "message", model: "gpt-6.3-astra", role: "assistant", stop_reason: "end_turn",
         content: [{ type: "text", text: "No open approvals" }], usage: { input_tokens: 10, output_tokens: 20 },
@@ -133,22 +141,22 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
         model: hidden.model, offers: [{ ...offer, rank: 1, healthy: false }, { ...offer, rank: 2, available: false }, { ...offer, rank: 3, discount_pct: 49.99 }, { ...offer, rank: 4, trusted: false }],
       })
       const unavailable = provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals") catch () => undefined
-      assert.isUndefined(unavailable)
-      assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1)
+      try Effect.try(() => assert.isUndefined(unavailable))
+      try Effect.try(() => assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1))
       try inject("POST", "anthropic/v1/messages", hidden, 4)
       const missingPrice = try Effect.result(provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals"))
-      assert.isTrue(Result.isFailure(missingPrice) && !missingPrice.failure.retryable)
+      try Effect.try(() => assert.isTrue(Result.isFailure(missingPrice) && !missingPrice.failure.retryable))
       for (const wrong of [{ request_id: "msg_other", buyer_cost_micro: 117 }, { buyer_cost_micro: 117, usage: { buyer_cost_micro: 90 } }]) {
         try inject("GET", "v1/requests/msg_hidden", wrong)
         const conflict = try Effect.result(provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals"))
-        assert.isTrue(Result.isFailure(conflict) && !conflict.failure.retryable)
-        assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1)
+        try Effect.try(() => assert.isTrue(Result.isFailure(conflict) && !conflict.failure.retryable))
+        try Effect.try(() => assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1))
       }
       try inject("GET", "v1/requests/msg_hidden", { request: { id: "msg_hidden", buyer_cost_micro: 117 } })
       const billed = try provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals")
-      assert.strictEqual(billed.credits, 117 * 2.5 / 1_000_000)
-      assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 2)
-      assert.strictEqual(try decryptStoredApiKey(person), "sk-ant-user-secret")
+      try Effect.try(() => assert.strictEqual(billed.credits, 117 * 2.5 / 1_000_000))
+      try Effect.try(() => assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 2))
+      try strictEqual(try decryptStoredApiKey(person), "sk-ant-user-secret")
     }
 
     const beforeReset = try world.at(cell)
@@ -157,8 +165,8 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try world.settle()
 
     const noProject = try Effect.result(tx.tool("agents_signIn", { person, org, vendor: "VendorA", home: "InBoxVolume" }, idem()))
-    assert.isTrue(Result.isFailure(noProject))
-    assert.isUndefined(activeCloudBoxOf(person))
+    try Effect.try(() => assert.isTrue(Result.isFailure(noProject)))
+    try Effect.try(() => assert.isUndefined(activeCloudBoxOf(person)))
     try tx.tool("agents_signIn", { person, org, project: ids.make("ProjectId"), vendor: "VendorA", home: "InBoxVolume" }, idem())
     try tx.tool("agents_setKeyCap", { person, org, cents: 500 }, idem())
     try world.settle()
@@ -166,18 +174,18 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     const rejectMessage = (type: "agents.platform" | "agents.turn", body: unknown) => effect {
       const id = idem()
       const reply = try beforeReset.command({ kind: "outside", type, body, id, receipt: id })
-      assert.strictEqual(reply.kind === "refused" && reply.why.kind, "NotAnInput")
+      try Effect.try(() => assert.strictEqual(reply.kind === "refused" && reply.why.kind, "NotAnInput"))
     }
     for (const minutes of [30, 0]) {
       const id = idem()
       const reply = try beforeReset.command({ kind: "outside", type: "agents.platform", id, receipt: id,
         body: { action: "reportReset", account: "FirstA", minutes } })
-      assert.strictEqual(reply.kind, "ack")
-      assert.strictEqual((try readState(world, cell, me)).resetFirst, minutes)
+      try Effect.try(() => assert.strictEqual(reply.kind, "ack"))
+      try strictEqual((try readState(world, cell, me)).resetFirst, minutes)
     }
     const signedIn = try readState(world, cell, me)
     const signedInBox = activeCloudBoxOf(person)
-    assert.isDefined(signedInBox)
+    try Effect.try(() => assert.isDefined(signedInBox))
     for (const body of [
       { action: "startTurn", percent: 50 }, { action: "startKeyTurn", cents: 100 },
       { action: "offerBox", offered: true }, { action: "offerMetered", vendor: "VendorA" }, { action: "offerRotation" },
@@ -196,61 +204,61 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       ["agents.turn", { action: "endTurn" }],
     ] as const) {
       const ignored = try beforeReset.command({ kind: "outside", type, body, id: idem() })
-      assert.strictEqual(ignored.kind, "ack")
+      try Effect.try(() => assert.strictEqual(ignored.kind, "ack"))
     }
     try world.settle()
-    assert.deepStrictEqual(try readState(world, cell, me), signedIn)
-    assert.strictEqual(activeCloudBoxOf(person), signedInBox)
+    try deepStrictEqual(try readState(world, cell, me), signedIn)
+    try Effect.try(() => assert.strictEqual(activeCloudBoxOf(person), signedInBox))
     try beforeReset.command({ kind: "outside", type: "agents.turn", body: { action: "startTurn", percent: 100 }, id: "ev-limit" })
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-limit-end" })
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "reportReset", account: "FirstA", minutes: 30 }, id: "ev-key-reset" })
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "reroute" }, id: "ev-fallback" })
     const byKey = try readState(world, cell, me)
-    assert.strictEqual(byKey.way, "ByKey")
+    try Effect.try(() => assert.strictEqual(byKey.way, "ByKey"))
     try rejectMessage("agents.turn", { action: "startKeyTurn" })
     for (const cents of [-1, 0, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
       try rejectMessage("agents.turn", { action: "startKeyTurn", cents })
     }
-    assert.deepStrictEqual(try readState(world, cell, me), byKey)
+    try deepStrictEqual(try readState(world, cell, me), byKey)
     try beforeReset.command({ kind: "outside", type: "agents.turn", body: { action: "startKeyTurn", cents: 50 }, id: "ev-key" })
     try world.advance(30 * 60_000)
     const during = try readState(world, cell, me)
-    assert.strictEqual(during.usedFirst, 0)
-    assert.strictEqual(during.way, "ByKey")
-    assert.isTrue(during.turn)
-    assert.strictEqual(during.keySpend, 50)
+    try Effect.try(() => assert.strictEqual(during.usedFirst, 0))
+    try Effect.try(() => assert.strictEqual(during.way, "ByKey"))
+    try Effect.try(() => assert.isTrue(during.turn))
+    try Effect.try(() => assert.strictEqual(during.keySpend, 50))
     try beforeReset.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-key-end" })
     try beforeReset.command({ kind: "outside", type: "agents.turn", body: { action: "startKeyTurn", cents: 50 }, id: "ev-key-again" })
     try world.crash(cell)
     try world.advance(1)
     const resumed = try readState(world, cell, me)
-    assert.strictEqual(resumed.way, "InMyCloudBox")
-    assert.strictEqual(resumed.reason, "Resumed")
-    assert.strictEqual(resumed.keySpend, 50)
-    assert.isFalse(resumed.turn)
+    try Effect.try(() => assert.strictEqual(resumed.way, "InMyCloudBox"))
+    try Effect.try(() => assert.strictEqual(resumed.reason, "Resumed"))
+    try Effect.try(() => assert.strictEqual(resumed.keySpend, 50))
+    try Effect.try(() => assert.isFalse(resumed.turn))
 
     const rt = try world.at(cell)
     try tx.tool("agents_signIn", { person, org, vendor: "VendorB", home: "OnDevice" }, idem())
     try tx.tool("agents_addSecondAccount", { person, org, home: "OnDevice" }, idem())
     try tx.tool("agents_setOrder", { person, org, order: "KeyFirst" }, idem())
-    assert.strictEqual((try readState(world, cell, me)).order, "KeyFirst")
+    try strictEqual((try readState(world, cell, me)).order, "KeyFirst")
     try tx.tool("agents_setOrder", { person, org, order: "VendorFirst" }, idem())
-    assert.strictEqual((try readState(world, cell, me)).order, "VendorFirst")
+    try strictEqual((try readState(world, cell, me)).order, "VendorFirst")
 
     try world.settle()
     const boxId = activeCloudBoxOf(person)
-    assert.isDefined(boxId)
+    try Effect.try(() => assert.isDefined(boxId))
     const sandbox = () => tryPromise(() => sendHttp("GET", world.endpoints.boat + "/sandboxes/" + boxId, {
       headers: { authorization: "Bearer boat_twin_key" },
     }))
-    assert.strictEqual((try sandbox()).status, 200)
+    try strictEqual((try sandbox()).status, 200)
 
     try rt.command({ kind: "outside", type: "agents.turn", body: { action: "startTurn", percent: 100 }, id: "ev-t1" })
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-e1" })
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "reroute" }, id: "ev-r1" })
     try world.settle()
     const rerouted = try readState(world, cell, me)
-    assert.strictEqual(rerouted.account, "OnlyB")
+    try Effect.try(() => assert.strictEqual(rerouted.account, "OnlyB"))
 
     try rt.command({ kind: "outside", type: "agents.turn", body: { action: "startTurn", percent: 40 }, id: "ev-t-b1" })
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-e-b1" })
@@ -258,15 +266,15 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "reportReset", account: "OnlyB", minutes: 60 }, id: "ev-rst-b" })
     try world.advance(10 * 60_000)
     const after10m = try readState(world, cell, me)
-    assert.strictEqual(after10m.resetFirst, 0)
-    assert.strictEqual(after10m.usedFirst, 0)
-    assert.strictEqual(after10m.resetOther, 50)
-    assert.strictEqual(after10m.usedOther, 40)
+    try Effect.try(() => assert.strictEqual(after10m.resetFirst, 0))
+    try Effect.try(() => assert.strictEqual(after10m.usedFirst, 0))
+    try Effect.try(() => assert.strictEqual(after10m.resetOther, 50))
+    try Effect.try(() => assert.strictEqual(after10m.usedOther, 40))
 
     try world.advance(50 * 60_000)
     const after60m = try readState(world, cell, me)
-    assert.strictEqual(after60m.resetOther, 0)
-    assert.strictEqual(after60m.usedOther, 0)
+    try Effect.try(() => assert.strictEqual(after60m.resetOther, 0))
+    try Effect.try(() => assert.strictEqual(after60m.usedOther, 0))
 
     try rt.command({ kind: "outside", type: "agents.turn", body: { action: "startTurn", percent: 100 }, id: "ev-t1b" })
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-e1b" })
@@ -278,18 +286,18 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "reroute" }, id: "ev-r2" })
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "askForSecond", org }, id: "ev-ask2" })
     try world.settle()
-    assert.strictEqual((try readState(world, cell, me)).consent, "Asked")
+    try strictEqual((try readState(world, cell, me)).consent, "Asked")
 
     try tx.tool("agents_answer", { person, org, yes: true }, idem())
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "moveToSecond" }, id: "ev-mv2" })
     try world.settle()
-    assert.strictEqual((try readState(world, cell, me)).account, "SecondA")
+    try strictEqual((try readState(world, cell, me)).account, "SecondA")
 
     const readAgentsReply = try tx.tool("agents_readAgents", { person, org }, idem())
-    assert.strictEqual(readAgentsReply.kind, "done")
+    try Effect.try(() => assert.strictEqual(readAgentsReply.kind, "done"))
     const readAgentsVal = (readAgentsReply as { readonly value: { readonly state: Work } }).value
-    assert.strictEqual(readAgentsVal.state.account, "SecondA")
-    assert.strictEqual(readAgentsVal.state.keyCap, 500)
+    try Effect.try(() => assert.strictEqual(readAgentsVal.state.account, "SecondA"))
+    try Effect.try(() => assert.strictEqual(readAgentsVal.state.keyCap, 500))
 
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "clearBoxLogin", account: "FirstA" }, id: "ev-clr-box" })
     try rt.command({
@@ -304,10 +312,10 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       },
     })
     try world.settle()
-    assert.strictEqual((try readState(world, cell, me)).builds, false)
-    assert.isUndefined(activeCloudBoxOf(person))
-    assert.strictEqual((try sandbox()).status, 404)
-    assert.strictEqual(hasEncryptedApiKey(person), false)
+    try strictEqual((try readState(world, cell, me)).builds, false)
+    try Effect.try(() => assert.isUndefined(activeCloudBoxOf(person)))
+    try strictEqual((try sandbox()).status, 404)
+    try Effect.try(() => assert.strictEqual(hasEncryptedApiKey(person), false))
 
     try tryPromise(async () => {
       await driver.reset()

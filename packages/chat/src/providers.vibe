@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
-import { ApiChecks, planCharacters, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
+import { ApiChecks, planCharacters, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation, jsonText, uriPart } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, RepairFocus, SourceRecovery } from "@vc/kit"
 import { mayWriteSource, planPartsReady } from "../gen/chat.effect.vibe"
 import { repositoryCommand } from "./repository.vibe"
@@ -42,7 +42,7 @@ const StudioContext = Schema.Struct({
   apiChecks: Schema.optional(ApiChecks),
   requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(planCharacters))),
   listing: Schema.optional(ListingSchema),
-}).check(Schema.makeFilter(project => new TextEncoder().encode(JSON.stringify(project)).length <= 1048576))
+}).check(Schema.makeFilter(project => new TextEncoder().encode(jsonText(project)).length <= 1048576))
 type WorkspaceRead = Workspace & EditorOperation & {
   readonly query?: Extract<ParsedCodePlan, { kind: "inspect" }>["query"]
   readonly focus?: typeof RepairFocus.Type
@@ -184,7 +184,7 @@ function trimSlash(url: string): string {
 
 effect function postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown): unknown!ProviderFailure!HttpClient.HttpClient {
   if (url === "" || (!url.startsWith("http://") && !url.startsWith("https://"))) throw retryable
-  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = HttpClient.execute(req) catch effect () => { throw retryable }
   if (response.status === 402) throw { retryable: false, paymentRequired: true }
@@ -703,7 +703,7 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
   }
 
   effect function transfer(input: WorkspaceExecInput, endpoint: string, authorized: boolean!!) {
-    const data = JSON.stringify({ files: input.files, batched: input.batched, starter: input.baseSha ? { "index.html": starter["index.html"] } : starter,
+    const data = jsonText({ files: input.files, batched: input.batched, starter: input.baseSha ? { "index.html": starter["index.html"] } : starter,
       previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context })
     if (new TextEncoder().encode(data).length <= 192 * 1024) return data
     const parts: string[] = []
@@ -714,13 +714,13 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
       const reply = editorRequest(postJson(endpoint, boatHeaders, {
         command: `umask 077; cat > .slop-part-${digest}`,
         timeoutSeconds: 10,
-        stdin: JSON.stringify(piece),
+        stdin: jsonText(piece),
       })) catch () => undefined
       const sent = finishedCommand(reply)
       if (!sent?.success || sent.exitCode !== 0) return undefined
       parts.push(digest)
     }
-    return JSON.stringify({ parts })
+    return jsonText({ parts })
   }
 
   return { editorFor, startEditor, authorization, deleteSandbox, transfer }
@@ -789,14 +789,14 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const boatHeaders: Record<string, string> = boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }
   const sandboxes = `${boatBase}/sandboxes`
   const repoAuth = { authorization: `Bearer ${artifactsToken}` }
-  const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
+  const nsUrl = `${artifactsBase}/client/v4/accounts/${uriPart(cfAccountId)}/artifacts/namespaces/${uriPart(artifactsNamespace)}`
 
   const { editorFor, startEditor, authorization, deleteSandbox, transfer } = boatEditors(sandboxes, boatHeaders, activeBuilds)
 
   effect function artifactsRemoteFor(org: string, project: string) {
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined
     const repo = artifactsRepoName({ org: org as OrgId, project: project as ProjectId })
-    const repoRaw = editorRequest(getJson(`${nsUrl}/repos/${encodeURIComponent(repo)}`, repoAuth)) catch () => undefined
+    const repoRaw = editorRequest(getJson(`${nsUrl}/repos/${uriPart(repo)}`, repoAuth)) catch () => undefined
     return try verifiedRepository(repoRaw, { name: repo, endpoint: artifactsBase, accountId: cfAccountId })
   }
 
@@ -831,7 +831,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         const command = try Effect.timeoutOrElse(postJson(endpoint, boatHeaders, {
           command: readSnapshotScript,
           timeoutSeconds: 120,
-          stdin: JSON.stringify({ query: input.query, focus }),
+          stdin: jsonText({ query: input.query, focus }),
           env: {
             SLOP_REPO_URL: repo.remote, SLOP_REPO_AUTH: token, SLOP_BRANCH: input.branch,
             SLOP_REF: ref, SLOP_SHA: sha, GIT_TERMINAL_PROMPT: "0",
@@ -873,7 +873,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         ...(writing && input.importRevision ? { SLOP_IMPORT_REF: input.importRevision.ref } : {}),
         GIT_TERMINAL_PROMPT: "0",
         ...(rechecking ? { SLOP_RECHECK: input.operationId } : {}),
-        ...(recovering ? { SLOP_TASK: JSON.stringify({ ...input.recovery, kind: "recover" }) } : writing ? { SLOP_MESSAGE: input.commitMessage, SLOP_SHA: input.expectedSha } : { SLOP_SHA: input.sha }),
+        ...(recovering ? { SLOP_TASK: jsonText({ ...input.recovery, kind: "recover" }) } : writing ? { SLOP_MESSAGE: input.commitMessage, SLOP_SHA: input.expectedSha } : { SLOP_SHA: input.sha }),
       },
     }), "130 seconds") catch () => undefined
     const command = finishedCommand(execRaw)
@@ -942,7 +942,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const publication = input.owner && {
       org: input.org, project: input.project, operation: input.operationId, owner: input.owner,
       ref: `refs/heads/${"operation" in input && input.operation === "merge" ? input.target : input.branch}`,
-      request: JSON.stringify("files" in input
+      request: jsonText("files" in input
         ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, expectedSha: input.expectedSha, createOnly: input.createOnly, context: input.context, reviewSource: input.reviewSource, importRevision: input.importRevision }, input.files.map(({ path, content }) => [path, content])]
         : "recovery" in input
           ? [input.thread, "recover", input.recovery.action, input.recovery.branch, input.recovery.head, input.recovery.selected, input.recovery.tree]
@@ -988,7 +988,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     }),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
       const raw = try getJson(
-        `${artifactsBase}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repo)}/refs`,
+        `${artifactsBase}/client/v4/accounts/${uriPart(account)}/artifacts/namespaces/${uriPart(namespace)}/repos/${uriPart(repo)}/refs`,
         { authorization: `Bearer ${artifactsToken}` },
       )
       const parsed = Schema.decodeUnknownEffect(RefsResponse)(raw) catch effect () => { throw retryable }

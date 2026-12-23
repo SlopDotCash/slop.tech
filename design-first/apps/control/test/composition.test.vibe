@@ -1,6 +1,6 @@
 // spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"
 import { assert, it } from "@effect/vitest"
-import { cellsOf, ids, spaceOf, type CellKind, type CellRef, type IdemKey } from "@vc/kit"
+import { cellsOf, ids, spaceOf, type CellKind, type CellRef, type IdemKey, jsonText } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { areas } from "../src/areas.vibe"
@@ -23,7 +23,7 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   const received = try promise(() => sendTo(handler, `http://control.test${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers,
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.body === undefined ? {} : { body: jsonText(init.body) }),
   }))
   const body = Effect.try(() => JSON.parse(received.text) as unknown) catch () => received.text
   return { status: received.status, body, headers: received.headers }

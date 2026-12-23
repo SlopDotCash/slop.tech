@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks"
-import { AppAccessRequest, connectionLabel, describeProbe, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, isBundleImport, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState } from "@vc/kit"
+import { AppAccessRequest, connectionLabel, describeProbe, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, isBundleImport, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState, jsonText } from "@vc/kit"
 import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RepairFocus, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -502,7 +502,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
     store.run(
       "insert into row (area,kind,id,body) values ('checks','currentRevision',?,?) on conflict (area,kind,id) do update set body = excluded.body",
       key,
-      JSON.stringify(source.value),
+      jsonText(source.value),
     )
   }
 
@@ -533,7 +533,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   if (Option.isSome(report)) {
     const { outcome } = report.value
     for (let i = 0; i < outcome.seconds.length && i < orderedStages.length; i += 1) {
-      const stageName = orderedStages[i]!
+      const stageName = orderedStages[i]
       stages[stageName] = {
         ...(stages[stageName] ?? {}),
         cached: false,
@@ -545,7 +545,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
       }
     }
     if (outcome.kind === "failed" && outcome.seconds.length < orderedStages.length) {
-      const failedStage = orderedStages[outcome.seconds.length]!
+      const failedStage = orderedStages[outcome.seconds.length]
       const guidance = failureGuidance(failedStage, report.value, accepted.external)
       stages[failedStage] = {
         ...(stages[failedStage] ?? {}),
@@ -581,7 +581,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
     store.run(
       "insert into row (area, kind, id, body) values ('checks', 'detail', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
       key,
-      JSON.stringify(nextDetail),
+      jsonText(nextDetail),
     )
   }
 
@@ -949,7 +949,7 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
         const github = { ...receipt, repo, repositoryId, workflowId, evidence: verified?.evidence }
         const store = try CellStore
         store.run("update row set body = json_set(body,'$.github',json(?)) where area = 'checks' and kind = 'detail' and id = ?",
-          JSON.stringify(github), key)
+          jsonText(github), key)
       }
       if (verified) return finish(verified.outcome)
       return { kind: "accepted" as const, detail: undefined, next: { afterMs: 15_000, input: { ...job, pending } } }

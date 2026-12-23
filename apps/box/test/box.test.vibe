@@ -1,6 +1,6 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/checks/index.md, "Story: Check every change"; spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/hosting/index.md, "Story: Preview every change"; spec/agents/index.md, "Story: Bring my own subscriptions"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, repeatText } from "@vc/kit"
 import {
   authorizeRunRequest,
   configFromEnv,
@@ -57,15 +57,15 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
       VC_VOLUMES_ROOT: volumesRoot,
       VC_EGRESS_MODE: "open",
     })
-    assert.strictEqual(cfg.org, org)
-    assert.strictEqual(cfg.egressPolicy?.mode, "open")
+    try Effect.try(() => assert.strictEqual(cfg.org, org))
+    try Effect.try(() => assert.strictEqual(cfg.egressPolicy?.mode, "open"))
     const unkeyed = configFromEnv({ VC_ORG_ID: org, VC_PROJECT_ID: project, VC_CONTAINER_ID: container, VC_WORKSPACE_DIR: workspaceDir })
     const unsigned = try Effect.result(Effect.scoped(runBoxDaemon(unkeyed)))
-    assert.strictEqual(unsigned._tag, "Failure")
+    try Effect.try(() => assert.strictEqual(unsigned._tag, "Failure"))
     const legacy = try mintTokenEffect({ org, project, container, lease, trusted: true, exp: nowMs + 60_000 }, "dev-box-signing-material")
     for (const secret of [unkeyed.runTokenSecret, "   "]) {
       const decision = try Effect.tryPromise(() => authorizeRunRequest(`Bearer ${legacy}`, { org, project, container }, secret, nowMs))
-      assert.deepStrictEqual(decision, { ok: false, status: 401, error: "invalid_run_token" })
+      try Effect.try(() => assert.deepStrictEqual(decision, { ok: false, status: 401, error: "invalid_run_token" }))
     }
 
     try ensuring(effect {
@@ -75,21 +75,21 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
       })
       try ensuring(effect {
         const health = try httpJson(`${daemon.url}/health`)
-        assert.strictEqual(health.status, 200)
-        assert.strictEqual(health.body.ok, true)
-        assert.strictEqual(health.body.container, container)
-        assert.strictEqual(health.body.egressMode, "open")
+        try Effect.try(() => assert.strictEqual(health.status, 200))
+        try Effect.try(() => assert.strictEqual(health.body.ok, true))
+        try Effect.try(() => assert.strictEqual(health.body.container, container))
+        try Effect.try(() => assert.strictEqual(health.body.egressMode, "open"))
 
         const unauth = try httpJson(`${daemon.url}/heartbeat`, { method: "POST" })
-        assert.strictEqual(unauth.status, 401)
-        assert.strictEqual(unauth.body.error, "missing_run_token")
+        try Effect.try(() => assert.strictEqual(unauth.status, 401))
+        try Effect.try(() => assert.strictEqual(unauth.body.error, "missing_run_token"))
 
         const badSig = try httpJson(`${daemon.url}/heartbeat`, {
           method: "POST",
           token: "vc_run_notvalid.badsig",
         })
-        assert.strictEqual(badSig.status, 401)
-        assert.strictEqual(badSig.body.error, "invalid_run_token")
+        try Effect.try(() => assert.strictEqual(badSig.status, 401))
+        try Effect.try(() => assert.strictEqual(badSig.body.error, "invalid_run_token"))
 
         const wrongOrgToken = try mintTokenEffect(
           { org: ids.make("OrgId"), project, container, lease, trusted: true, exp: nowMs + 60_000 },
@@ -99,29 +99,29 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
           method: "POST",
           token: wrongOrgToken,
         })
-        assert.strictEqual(forbidden.status, 403)
-        assert.strictEqual(forbidden.body.error, "run_token_scope_mismatch")
+        try Effect.try(() => assert.strictEqual(forbidden.status, 403))
+        try Effect.try(() => assert.strictEqual(forbidden.body.error, "run_token_scope_mismatch"))
 
         const validToken = try mintTokenEffect(
           { org, project, container, lease, trusted: true, exp: nowMs + 60_000 },
           signingSecret,
         )
-        assert.isTrue(validToken.startsWith("vc_run_"))
+        try Effect.try(() => assert.isTrue(validToken.startsWith("vc_run_")))
 
         const okHb = try httpJson(`${daemon.url}/heartbeat`, {
           method: "POST",
           token: validToken,
         })
-        assert.strictEqual(okHb.status, 200)
-        assert.strictEqual(okHb.body.ok, true)
+        try Effect.try(() => assert.strictEqual(okHb.status, 200))
+        try Effect.try(() => assert.strictEqual(okHb.body.ok, true))
 
         nowMs += 60_001
         const expired = try httpJson(`${daemon.url}/heartbeat`, {
           method: "POST",
           token: validToken,
         })
-        assert.strictEqual(expired.status, 401)
-        assert.strictEqual(expired.body.error, "run_token_expired")
+        try Effect.try(() => assert.strictEqual(expired.status, 401))
+        try Effect.try(() => assert.strictEqual(expired.body.error, "run_token_expired"))
       }, closeDaemonEffect(daemon))
 
       const scopedHealth = try Effect.scoped(
@@ -130,8 +130,8 @@ it.live(`Start working in seconds: box daemon health, HMAC-SHA256 vc_run_ token 
           return try httpJson(`${handle.url}/health`)
         },
       )
-      assert.strictEqual(scopedHealth.status, 200)
-      assert.strictEqual(scopedHealth.body.ok, true)
+      try Effect.try(() => assert.strictEqual(scopedHealth.status, 200))
+      try Effect.try(() => assert.strictEqual(scopedHealth.body.ok, true))
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
       cleanupDir(volumesRoot)
@@ -174,8 +174,8 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
               cmd: [nodeBinary(), "-e", "console.log('hello-stdout'); console.error('hello-stderr')"],
             },
           })
-          assert.strictEqual(okExec.status, 200)
-          assert.strictEqual(okExec.frames[0]?.type, "started")
+          try Effect.try(() => assert.strictEqual(okExec.status, 200))
+          try Effect.try(() => assert.strictEqual(okExec.frames[0]?.type, "started"))
           const stdoutText = okExec.frames
             .filter((f) => f.type === "stdout")
             .map((f) => (f.type === "stdout" ? f.data : ""))
@@ -185,12 +185,12 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
             .map((f) => (f.type === "stderr" ? f.data : ""))
             .join("")
           const exitFrame = okExec.frames[okExec.frames.length - 1]
-          assert.include(stdoutText, "hello-stdout")
-          assert.include(stderrText, "hello-stderr")
-          assert.strictEqual(exitFrame?.type, "exit")
+          try Effect.try(() => assert.include(stdoutText, "hello-stdout"))
+          try Effect.try(() => assert.include(stderrText, "hello-stderr"))
+          try Effect.try(() => assert.strictEqual(exitFrame?.type, "exit"))
           if (exitFrame?.type === "exit") {
-            assert.strictEqual(exitFrame.exitCode, 0)
-            assert.strictEqual(exitFrame.success, true)
+            try Effect.try(() => assert.strictEqual(exitFrame.exitCode, 0))
+            try Effect.try(() => assert.strictEqual(exitFrame.success, true))
           }
 
           const failExec = try httpNdjson(`${daemon.url}/exec`, {
@@ -200,10 +200,10 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
             },
           })
           const failExit = failExec.frames[failExec.frames.length - 1]
-          assert.strictEqual(failExit?.type, "exit")
+          try Effect.try(() => assert.strictEqual(failExit?.type, "exit"))
           if (failExit?.type === "exit") {
-            assert.strictEqual(failExit.exitCode, 42)
-            assert.strictEqual(failExit.success, false)
+            try Effect.try(() => assert.strictEqual(failExit.exitCode, 42))
+            try Effect.try(() => assert.strictEqual(failExit.success, false))
           }
 
           const missingFrames: Array<ExecNdjsonFrame> = []
@@ -214,40 +214,40 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
             () => nowMs,
             (frame) => missingFrames.push(frame),
           ))
-          assert.strictEqual(missing.exitCode, 127)
+          try Effect.try(() => assert.strictEqual(missing.exitCode, 127))
 
           const invalid = try httpNdjson(`${daemon.url}/exec`, {
             token,
             body: { cmd: [nodeBinary(), "\u0000"] },
           })
-          assert.deepStrictEqual(invalid.frames.map((f) => f.type), ["started", "stderr", "exit"])
-          assert.deepStrictEqual(missingFrames.map((f) => f.type), ["started", "stderr", "exit"])
+          try Effect.try(() => assert.deepStrictEqual(invalid.frames.map((f) => f.type), ["started", "stderr", "exit"]))
+          try Effect.try(() => assert.deepStrictEqual(missingFrames.map((f) => f.type), ["started", "stderr", "exit"]))
           const missingExit = missingFrames.at(-1)
-          assert.strictEqual(missingExit?.type === "exit" && missingExit.exitCode, 127)
+          try Effect.try(() => assert.strictEqual(missingExit?.type === "exit" && missingExit.exitCode, 127))
 
           const killed = try httpNdjson(`${daemon.url}/exec`, {
             token,
             body: { cmd: [nodeBinary(), "-e", "process.kill(process.pid, 'SIGKILL')"] },
           })
           const killedExit = killed.frames.at(-1)
-          assert.strictEqual(killedExit?.type === "exit" && killedExit.exitCode, 137)
-          assert.strictEqual(killedExit?.type === "exit" && killedExit.signal, "SIGKILL")
-          assert.isFalse(killedExit?.type === "exit" && Boolean(killedExit.timedOut))
+          try Effect.try(() => assert.strictEqual(killedExit?.type === "exit" && killedExit.exitCode, 137))
+          try Effect.try(() => assert.strictEqual(killedExit?.type === "exit" && killedExit.signal, "SIGKILL"))
+          try Effect.try(() => assert.isFalse(killedExit?.type === "exit" && Boolean(killedExit.timedOut)))
 
           const unicode = try httpNdjson(`${daemon.url}/exec`, {
             token,
             body: { cmd: [nodeBinary(), "-e", "process.stdout.write('€'.repeat(50000))"] },
           })
           const text = unicode.frames.map((f) => f.type === "stdout" ? f.data : "").join("")
-          assert.strictEqual(text, "€".repeat(50000))
+          try Effect.try(() => assert.strictEqual(text, "€".repeat(50000)))
 
           const timed = try httpNdjson(`${daemon.url}/exec`, {
             token,
             body: { cmd: [nodeBinary(), "-e", "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000)"], timeoutMs: 100 },
           })
           const timedExit = timed.frames.at(-1)
-          assert.strictEqual(timedExit?.type === "exit" && timedExit.exitCode, 124)
-          assert.strictEqual(timedExit?.type === "exit" && timedExit.timedOut, true)
+          try Effect.try(() => assert.strictEqual(timedExit?.type === "exit" && timedExit.exitCode, 124))
+          try Effect.try(() => assert.strictEqual(timedExit?.type === "exit" && timedExit.timedOut, true))
 
           const escapedExec = try httpNdjson(`${daemon.url}/exec`, {
             token,
@@ -260,31 +260,31 @@ it.live(`Pay only for seconds that work: streaming NDJSON exec (stdout, stderr, 
             .filter((f) => f.type === "stderr")
             .map((f) => (f.type === "stderr" ? f.data : ""))
             .join("")
-          assert.include(escapedStderr, "must stay inside workspace")
+          try Effect.try(() => assert.include(escapedStderr, "must stay inside workspace"))
 
           const background = try runCommandTree(daemon, token, "finish")
           const backgroundExit = background.at(-1)
-          assert.strictEqual(backgroundExit?.type === "exit" && backgroundExit.success, true)
+          try Effect.try(() => assert.strictEqual(backgroundExit?.type === "exit" && backgroundExit.success, true))
           const detached = try runCommandTree(daemon, token, "detached")
-          assert.deepStrictEqual(detached.map((f) => f.type), ["started", "exit"])
+          try Effect.try(() => assert.deepStrictEqual(detached.map((f) => f.type), ["started", "exit"]))
           const detachedExit = detached.at(-1)
-          assert.strictEqual(detachedExit?.type === "exit" && detachedExit.exitCode, 124)
-          assert.strictEqual(detachedExit?.type === "exit" && detachedExit.timedOut, true)
+          try Effect.try(() => assert.strictEqual(detachedExit?.type === "exit" && detachedExit.exitCode, 124))
+          try Effect.try(() => assert.strictEqual(detachedExit?.type === "exit" && detachedExit.timedOut, true))
           try runCommandTree(daemon, token, "disconnect")
           const hb1 = try emitHeartbeatEffect(daemon)
-          assert.strictEqual(hb1.seq, 1)
-          assert.strictEqual(hb1.controlDelivered, true)
-          assert.strictEqual(hb1.controlStatus, 200)
+          try Effect.try(() => assert.strictEqual(hb1.seq, 1))
+          try Effect.try(() => assert.strictEqual(hb1.controlDelivered, true))
+          try Effect.try(() => assert.strictEqual(hb1.controlStatus, 200))
           const hb2 = try httpJson(`${daemon.url}/heartbeat`, { method: "POST", token })
-          assert.strictEqual(hb2.status, 200)
-          assert.strictEqual(controlSink.received.length, 2)
-          assert.strictEqual(controlSink.received[0]?.body.container, container)
-          assert.isTrue(controlSink.received[0]?.authorization.startsWith("Bearer vc_run_"))
+          try Effect.try(() => assert.strictEqual(hb2.status, 200))
+          try Effect.try(() => assert.strictEqual(controlSink.received.length, 2))
+          try Effect.try(() => assert.strictEqual(controlSink.received[0]?.body.container, container))
+          try Effect.try(() => assert.isTrue(controlSink.received[0]?.authorization.startsWith("Bearer vc_run_")))
           const interrupted = try runCommandTree(daemon, token, "shutdown")
-          assert.deepStrictEqual(interrupted.map((f) => f.type), ["started", "exit"])
+          try Effect.try(() => assert.deepStrictEqual(interrupted.map((f) => f.type), ["started", "exit"]))
           const interruptedExit = interrupted.at(-1)
-          assert.strictEqual(interruptedExit?.type === "exit" && interruptedExit.exitCode, 130)
-          assert.strictEqual(interruptedExit?.type === "exit" && interruptedExit.interrupted, true)
+          try Effect.try(() => assert.strictEqual(interruptedExit?.type === "exit" && interruptedExit.exitCode, 130))
+          try Effect.try(() => assert.strictEqual(interruptedExit?.type === "exit" && interruptedExit.interrupted, true))
         }, closeDaemonEffect(daemon))
       }, controlSink.close())
     }, Effect.sync(() => {
@@ -304,9 +304,9 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
     const signingSecret = "test-signing-material-egress"
     const nowMs = 1_750_000_000_000
 
-    assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("registry.npmjs.org"))
-    assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("github.com"))
-    assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("api.anthropic.com"))
+    try Effect.try(() => assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("registry.npmjs.org")))
+    try Effect.try(() => assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("github.com")))
+    try Effect.try(() => assert.isTrue(TRIAL_EGRESS_ALLOWLIST.includes("api.anthropic.com")))
 
     try ensuring(effect {
       const daemon = try startDaemonEffect({
@@ -330,17 +330,17 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
           token,
           body: { url: "https://registry.npmjs.org/effect" },
         })
-        assert.strictEqual(allowedNpm.status, 200)
-        assert.strictEqual(allowedNpm.body.allowed, true)
+        try Effect.try(() => assert.strictEqual(allowedNpm.status, 200))
+        try Effect.try(() => assert.strictEqual(allowedNpm.body.allowed, true))
 
         const blockedEvil = try httpJson(`${daemon.url}/egress/check`, {
           method: "POST",
           token,
           body: { host: "exfil.untrusted.example" },
         })
-        assert.strictEqual(blockedEvil.status, 403)
-        assert.strictEqual(blockedEvil.body.allowed, false)
-        assert.include(String(blockedEvil.body.stderrLine ?? ""), "[box-egress] blocked outbound connection to exfil.untrusted.example")
+        try Effect.try(() => assert.strictEqual(blockedEvil.status, 403))
+        try Effect.try(() => assert.strictEqual(blockedEvil.body.allowed, false))
+        try Effect.try(() => assert.include(String(blockedEvil.body.stderrLine ?? ""), "[box-egress] blocked outbound connection to exfil.untrusted.example"))
 
         const blockedExec = try httpNdjson(`${daemon.url}/exec`, {
           token,
@@ -353,25 +353,25 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
           .map((f) => (f.type === "stderr" ? f.data : ""))
           .join("")
         const exitFrame = blockedExec.frames[blockedExec.frames.length - 1]
-        assert.include(stderr, "[box-egress] blocked outbound connection to mining.pool.invalid")
-        assert.strictEqual(exitFrame?.type, "exit")
+        try Effect.try(() => assert.include(stderr, "[box-egress] blocked outbound connection to mining.pool.invalid"))
+        try Effect.try(() => assert.strictEqual(exitFrame?.type, "exit"))
         if (exitFrame?.type === "exit") {
-          assert.strictEqual(exitFrame.exitCode, 7)
-          assert.strictEqual(exitFrame.egressBlocked, true)
-          assert.strictEqual(exitFrame.blockedHost, "mining.pool.invalid")
+          try Effect.try(() => assert.strictEqual(exitFrame.exitCode, 7))
+          try Effect.try(() => assert.strictEqual(exitFrame.egressBlocked, true))
+          try Effect.try(() => assert.strictEqual(exitFrame.blockedHost, "mining.pool.invalid"))
         }
 
         const logsRes = try httpJson(`${daemon.url}/egress/logs`, { method: "GET", token })
-        assert.strictEqual(logsRes.status, 200)
-        assert.strictEqual(logsRes.body.mode, "allowlist")
+        try Effect.try(() => assert.strictEqual(logsRes.status, 200))
+        try Effect.try(() => assert.strictEqual(logsRes.body.mode, "allowlist"))
         const entries = logsRes.body.logs as ReadonlyArray<{ readonly host: string; readonly allowed: boolean }>
-        assert.isAtLeast(entries.length, 3)
-        assert.isTrue(entries.some((e) => e.host === "mining.pool.invalid" && !e.allowed))
-        assert.isTrue(daemon.egressLogs().some((e) => e.host === "exfil.untrusted.example" && !e.allowed))
+        try Effect.try(() => assert.isAtLeast(entries.length, 3))
+        try Effect.try(() => assert.isTrue(entries.some((e) => e.host === "mining.pool.invalid" && !e.allowed)))
+        try Effect.try(() => assert.isTrue(daemon.egressLogs().some((e) => e.host === "exfil.untrusted.example" && !e.allowed)))
 
         const shutdown = try httpJson(`${daemon.url}/shutdown`, { method: "POST", token })
-        assert.strictEqual(shutdown.status, 200)
-        assert.strictEqual(shutdown.body.shuttingDown, true)
+        try Effect.try(() => assert.strictEqual(shutdown.status, 200))
+        try Effect.try(() => assert.strictEqual(shutdown.body.shuttingDown, true))
       }, closeDaemonEffect(daemon))
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
@@ -419,18 +419,18 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             token,
             body: { version: 5 },
           })
-          assert.deepStrictEqual(
+          try Effect.try(() => assert.deepStrictEqual(
             [checkRes, previewRes].map(({ status, body }) => [status, body.ok, body.status, body.bundle]),
             [[404, false, undefined, undefined], [404, false, undefined, undefined]],
-          )
+          ))
 
           const missRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: { kind: "BuildOutput", hash: "abc123" },
           })
-          assert.strictEqual(missRes.status, 200)
-          assert.strictEqual(missRes.body.hit, false)
+          try Effect.try(() => assert.strictEqual(missRes.status, 200))
+          try Effect.try(() => assert.strictEqual(missRes.body.hit, false))
 
           try Effect.scoped(effect {
             const misrouted = try runBoxDaemon({
@@ -440,9 +440,9 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             const routeError = try httpJson(`${misrouted.url}/cache/restore`, {
               method: "POST", token, body: { hash: "abc123" },
             })
-            assert.deepStrictEqual([routeError.status, routeError.body.hit, routeError.body.payloadBase64], [502, undefined, undefined])
+            try Effect.try(() => assert.deepStrictEqual([routeError.status, routeError.body.hit, routeError.body.payloadBase64], [502, undefined, undefined]))
             const noKey = try httpJson(`${misrouted.url}/cache/restore`, { method: "POST", token, body: {} })
-            assert.deepStrictEqual([noKey.status, noKey.body.error, noKey.body.hit], [400, "cache_key_required", undefined])
+            try Effect.try(() => assert.deepStrictEqual([noKey.status, noKey.body.error, noKey.body.hit], [400, "cache_key_required", undefined]))
           })
 
           try Effect.scoped(effect {
@@ -451,39 +451,39 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             const refused = try httpJson(`${offline.url}/cache/save`, {
               method: "POST", token, body: { hash: "abc123", payloadBase64: utf8ToBase64("x") },
             })
-            assert.deepStrictEqual([noEntry.status, noEntry.body.error, noEntry.body.hit, refused.status, refused.body.error], [503, "cache_unavailable", undefined, 503, "cache_unavailable"])
+            try Effect.try(() => assert.deepStrictEqual([noEntry.status, noEntry.body.error, noEntry.body.hit, refused.status, refused.body.error], [503, "cache_unavailable", undefined, 503, "cache_unavailable"]))
           })
 
           const payloadText = "compiled-artifact-v1"
           const payloadBase64 = utf8ToBase64(payloadText)
-          const rejected = []
+          const rejected: Array<number> = []
           for (const invalid of [{}, { payloadBase64: "" }, { payloadBase64: payloadBase64 + "!" },
-            { payloadBase64, expectedSha256: "0".repeat(64) }, { payloadBase64, expectedSha256: false }]) {
+            { payloadBase64, expectedSha256: repeatText("0", 64) }, { payloadBase64, expectedSha256: false }]) {
             const result = try httpJson(`${daemon.url}/cache/save`, {
               method: "POST", token, body: { hash: "abc123", ...invalid },
             })
             rejected.push(result.status)
           }
           const afterRefusals = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: { hash: "abc123" } })
-          assert.deepStrictEqual([rejected, afterRefusals.body.hit], [[400, 400, 400, 422, 400], false])
+          try Effect.try(() => assert.deepStrictEqual([rejected, afterRefusals.body.hit], [[400, 400, 400, 422, 400], false]))
           const saveRes = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST",
             token,
             body: { kind: "BuildOutput", hash: "abc123", payloadBase64 },
           })
-          assert.strictEqual(saveRes.status, 200)
-          assert.strictEqual(saveRes.body.hit, true)
-          assert.strictEqual(typeof saveRes.body.sha256, "string")
+          try Effect.try(() => assert.strictEqual(saveRes.status, 200))
+          try Effect.try(() => assert.strictEqual(saveRes.body.hit, true))
+          try Effect.try(() => assert.strictEqual(typeof saveRes.body.sha256, "string"))
 
           const hitRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: { kind: "BuildOutput", hash: "abc123", requireTrusted: true },
           })
-          assert.strictEqual(hitRes.status, 200)
-          assert.strictEqual(hitRes.body.hit, true)
-          assert.strictEqual(hitRes.body.trusted, true)
-          assert.strictEqual(hitRes.body.payloadBase64, payloadBase64)
+          try Effect.try(() => assert.strictEqual(hitRes.status, 200))
+          try Effect.try(() => assert.strictEqual(hitRes.body.hit, true))
+          try Effect.try(() => assert.strictEqual(hitRes.body.trusted, true))
+          try Effect.try(() => assert.strictEqual(hitRes.body.payloadBase64, payloadBase64))
 
           const peer = ids.make("ProjectId")
           const peerCredential = try Effect.tryPromise(() => cacheGw.projectToken(peer))
@@ -503,32 +503,32 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             const put = try httpJson(`${sibling.url}/cache/save`, { ...lookup, body: { ...lookup.body, payloadBase64: peerBytes } })
             const warm = try httpJson(`${sibling.url}/cache/restore`, lookup)
             const original = try httpJson(`${daemon.url}/cache/restore`, { ...lookup, token })
-            assert.deepStrictEqual([cold.status, cold.body.hit, put.status, warm.body.payloadBase64, original.body.payloadBase64],
-              [200, false, 200, peerBytes, payloadBase64])
+            try Effect.try(() => assert.deepStrictEqual([cold.status, cold.body.hit, put.status, warm.body.payloadBase64, original.body.payloadBase64],
+              [200, false, 200, peerBytes, payloadBase64]))
           })
 
           const other = { kind: "BuildOutput", hash: "def456" }
           const secondSave = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...other, payloadBase64 } })
-          assert.strictEqual(secondSave.status, 200)
+          try Effect.try(() => assert.strictEqual(secondSave.status, 200))
           for (const fault of ["replay", "unsigned", "signature"] as const) {
             cacheGw.corruptNextGet(fault)
             const invalid = try httpJson(`${daemon.url}/cache/restore`, {
               method: "POST", token, body: { ...other, requireTrusted: true },
             })
-            assert.deepStrictEqual([invalid.status, invalid.body.payloadBase64], [502, undefined])
-            assert.include(String(invalid.body.error), "no valid trusted manifest signature")
+            try Effect.try(() => assert.deepStrictEqual([invalid.status, invalid.body.payloadBase64], [502, undefined]))
+            try Effect.try(() => assert.include(String(invalid.body.error), "no valid trusted manifest signature"))
           }
           cacheGw.corruptNextGet("unsigned")
           const untrusted = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: other })
-          assert.deepStrictEqual([untrusted.status, untrusted.body.trusted, untrusted.body.payloadBase64], [200, false, payloadBase64])
+          try Effect.try(() => assert.deepStrictEqual([untrusted.status, untrusted.body.trusted, untrusted.body.payloadBase64], [200, false, payloadBase64]))
 
           const branch = try mintTokenEffect({ org, project, container, lease, trusted: false, exp: nowMs + 60_000 }, signingSecret)
           const proof = { kind: "ProofResults", hash: "model/merged" }
           const mismatched = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST", token: branch, body: { ...proof, payloadBase64 },
           })
-          assert.strictEqual(mismatched.status, 502)
-          assert.include(String(mismatched.body.error), "403")
+          try Effect.try(() => assert.strictEqual(mismatched.status, 502))
+          try Effect.try(() => assert.include(String(mismatched.body.error), "403"))
           const branchCredential = try Effect.tryPromise(() => cacheGw.projectToken(project, false))
           try Effect.scoped(effect {
             const feature = try runBoxDaemon({
@@ -545,32 +545,32 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             const mainFirst = { ...proof, hash: "model/main-first" }
             const firstWrite = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...mainFirst, payloadBase64 } })
             const firstRead = try restore(mainFirst)
-            assert.deepStrictEqual([firstWrite.status, firstRead.body.trusted, firstRead.body.payloadBase64], [200, true, payloadBase64])
+            try Effect.try(() => assert.deepStrictEqual([firstWrite.status, firstRead.body.trusted, firstRead.body.payloadBase64], [200, true, payloadBase64]))
             cacheGw.corruptNextGet("unsigned")
             const unverified = try restore(mainFirst)
-            assert.deepStrictEqual([unverified.status, unverified.body.payloadBase64], [502, undefined])
+            try Effect.try(() => assert.deepStrictEqual([unverified.status, unverified.body.payloadBase64], [502, undefined]))
             const branchPut = try save({ ...proof, payloadBase64: branchProof })
-            assert.strictEqual(branchPut.status, 200)
+            try Effect.try(() => assert.strictEqual(branchPut.status, 200))
             const required = { ...proof, requireTrusted: true }
             const forgedTrust = try save({ ...required, payloadBase64: branchProof })
-            assert.strictEqual(forgedTrust.status, 422)
+            try Effect.try(() => assert.strictEqual(forgedTrust.status, 422))
             const noTrusted = try restore(required)
             const mainMiss = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: proof })
-            assert.deepStrictEqual([noTrusted.status, noTrusted.body.hit, mainMiss.status, mainMiss.body.hit], [200, false, 200, false])
+            try Effect.try(() => assert.deepStrictEqual([noTrusted.status, noTrusted.body.hit, mainMiss.status, mainMiss.body.hit], [200, false, 200, false]))
             const savedProof = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...proof, payloadBase64 } })
-            assert.strictEqual(savedProof.status, 200)
+            try Effect.try(() => assert.strictEqual(savedProof.status, 200))
             const ordinary = try restore(proof)
             const verified = try restore(required)
-            assert.deepStrictEqual([ordinary.body.trusted, ordinary.body.payloadBase64, verified.body.trusted, verified.body.payloadBase64],
-              [false, branchProof, true, payloadBase64])
+            try Effect.try(() => assert.deepStrictEqual([ordinary.body.trusted, ordinary.body.payloadBase64, verified.body.trusted, verified.body.payloadBase64],
+              [false, branchProof, true, payloadBase64]))
             const alias = try restore({ kind: "trusted", hash: `ProofResults/${proof.hash}` })
-            assert.deepStrictEqual([alias.status, alias.body.payloadBase64], [422, undefined])
+            try Effect.try(() => assert.deepStrictEqual([alias.status, alias.body.payloadBase64], [422, undefined]))
           })
           cacheGw.corruptNextGet("unsigned")
           const invalidProof = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: proof })
-          assert.deepStrictEqual([invalidProof.status, invalidProof.body.payloadBase64], [502, undefined])
+          try Effect.try(() => assert.deepStrictEqual([invalidProof.status, invalidProof.body.payloadBase64], [502, undefined]))
           const signedProof = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: proof })
-          assert.deepStrictEqual([signedProof.status, signedProof.body.trusted, signedProof.body.payloadBase64], [200, true, payloadBase64])
+          try Effect.try(() => assert.deepStrictEqual([signedProof.status, signedProof.body.trusted, signedProof.body.payloadBase64], [200, true, payloadBase64]))
           const withoutKey = try Effect.scoped(effect {
             const unconfigured = try runBoxDaemon({
               ...configFromEnv({
@@ -582,8 +582,8 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             })
             return try httpJson(`${unconfigured.url}/cache/restore`, { method: "POST", token, body: proof })
           })
-          assert.deepStrictEqual([withoutKey.status, withoutKey.body.payloadBase64], [502, undefined])
-          assert.include(String(withoutKey.body.error), "no valid trusted manifest signature")
+          try Effect.try(() => assert.deepStrictEqual([withoutKey.status, withoutKey.body.payloadBase64], [502, undefined]))
+          try Effect.try(() => assert.include(String(withoutKey.body.error), "no valid trusted manifest signature"))
 
           cacheGw.corruptNextGet("body")
           const corruptRes = try httpJson(`${daemon.url}/cache/restore`, {
@@ -591,26 +591,26 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
             token,
             body: { kind: "BuildOutput", hash: "abc123" },
           })
-          assert.strictEqual(corruptRes.status, 502)
-          assert.include(String(corruptRes.body.error ?? ""), "digest mismatch")
+          try Effect.try(() => assert.strictEqual(corruptRes.status, 502))
+          try Effect.try(() => assert.include(String(corruptRes.body.error ?? ""), "digest mismatch"))
 
           const fallbackRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: {},
           })
-          assert.strictEqual(fallbackRes.status, 200)
-          assert.strictEqual(fallbackRes.body.delegated, "programs.cache")
-          assert.strictEqual(fallbackRes.body.hit, false)
+          try Effect.try(() => assert.strictEqual(fallbackRes.status, 200))
+          try Effect.try(() => assert.strictEqual(fallbackRes.body.delegated, "programs.cache"))
+          try Effect.try(() => assert.strictEqual(fallbackRes.body.hit, false))
           const configured = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST", token, body: { payloadBase64, expectedSha256: saveRes.body.sha256 },
           })
-          assert.deepStrictEqual([configured.status, configured.body.hit, configured.body.sha256], [200, true, saveRes.body.sha256])
+          try Effect.try(() => assert.deepStrictEqual([configured.status, configured.body.hit, configured.body.sha256], [200, true, saveRes.body.sha256]))
           const restored = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: {} })
-          assert.deepStrictEqual([restored.status, restored.body.trusted, restored.body.payloadBase64], [200, true, payloadBase64])
+          try Effect.try(() => assert.deepStrictEqual([restored.status, restored.body.trusted, restored.body.payloadBase64], [200, true, payloadBase64]))
           cacheGw.corruptNextGet("unsigned")
           const invalidDefault = try httpJson(`${daemon.url}/cache/restore`, { method: "POST", token, body: { requireTrusted: false } })
-          assert.deepStrictEqual([invalidDefault.status, invalidDefault.body.payloadBase64], [502, undefined])
+          try Effect.try(() => assert.deepStrictEqual([invalidDefault.status, invalidDefault.body.payloadBase64], [502, undefined]))
         }, closeDaemonEffect(daemon))
       }, cacheGw.close())
     }, Effect.sync(() => {
@@ -661,61 +661,61 @@ it.live(`Bring my own subscriptions: personal cloud-box vendor harness launcher 
             },
           },
         })
-        assert.strictEqual(aliceFirst.status, 201)
+        try Effect.try(() => assert.strictEqual(aliceFirst.status, 201))
         const s1 = aliceFirst.body.session as {
           readonly volumeDir: string
           readonly homeDir: string
           readonly envKeysExposed: ReadonlyArray<string>
         }
-        assert.isTrue(pathExists(s1.homeDir))
-        assert.isTrue(s1.envKeysExposed.includes("SAFE_FLAG"))
-        assert.isFalse(s1.envKeysExposed.includes("CLAUDE_OAUTH_TOKEN"))
-        assert.isFalse(s1.envKeysExposed.includes("BOAT_API_KEY"))
+        try Effect.try(() => assert.isTrue(pathExists(s1.homeDir)))
+        try Effect.try(() => assert.isTrue(s1.envKeysExposed.includes("SAFE_FLAG")))
+        try Effect.try(() => assert.isFalse(s1.envKeysExposed.includes("CLAUDE_OAUTH_TOKEN")))
+        try Effect.try(() => assert.isFalse(s1.envKeysExposed.includes("BOAT_API_KEY")))
 
         const aliceSecond = try httpJson(`${daemon.url}/harness/launch`, {
           method: "POST",
           token,
           body: { vendor: "codex", personId: "usr_alice", accountSlot: "second" },
         })
-        assert.strictEqual(aliceSecond.status, 201)
+        try Effect.try(() => assert.strictEqual(aliceSecond.status, 201))
         const s2 = aliceSecond.body.session as { readonly volumeDir: string }
-        assert.notStrictEqual(s1.volumeDir, s2.volumeDir)
+        try Effect.try(() => assert.notStrictEqual(s1.volumeDir, s2.volumeDir))
 
         const bobFirst = try httpJson(`${daemon.url}/harness/launch`, {
           method: "POST",
           token,
           body: { vendor: "antigravity", personId: "usr_bob", accountSlot: "first" },
         })
-        assert.strictEqual(bobFirst.status, 201)
+        try Effect.try(() => assert.strictEqual(bobFirst.status, 201))
         const s3 = bobFirst.body.session as { readonly volumeDir: string; readonly homeDir: string }
-        assert.notStrictEqual(s1.volumeDir, s3.volumeDir)
+        try Effect.try(() => assert.notStrictEqual(s1.volumeDir, s3.volumeDir))
 
         const badVendor = try httpJson(`${daemon.url}/harness/launch`, {
           method: "POST",
           token,
           body: { vendor: "unknown-agent", personId: "usr_alice" },
         })
-        assert.strictEqual(badVendor.status, 400)
+        try Effect.try(() => assert.strictEqual(badVendor.status, 400))
 
         const traversal = try httpJson(`${daemon.url}/harness/launch`, {
           method: "POST",
           token,
           body: { vendor: "muse", personId: "../usr_bob" },
         })
-        assert.strictEqual(traversal.status, 403)
+        try Effect.try(() => assert.strictEqual(traversal.status, 403))
 
         const wipeAlice = try httpJson(`${daemon.url}/harness/volume/usr_alice`, {
           method: "DELETE",
           token,
         })
-        assert.strictEqual(wipeAlice.status, 200)
-        assert.strictEqual(wipeAlice.body.wiped, true)
-        assert.isFalse(pathExists(s1.homeDir))
-        assert.isTrue(pathExists(s3.homeDir))
+        try Effect.try(() => assert.strictEqual(wipeAlice.status, 200))
+        try Effect.try(() => assert.strictEqual(wipeAlice.body.wiped, true))
+        try Effect.try(() => assert.isFalse(pathExists(s1.homeDir)))
+        try Effect.try(() => assert.isTrue(pathExists(s3.homeDir)))
 
         const sessions = daemon.harnessSessions()
-        assert.strictEqual(sessions.filter((s) => s.personId === "usr_alice" && s.status === "stopped").length, 2)
-        assert.strictEqual(sessions.filter((s) => s.personId === "usr_bob" && s.status === "running").length, 1)
+        try Effect.try(() => assert.strictEqual(sessions.filter((s) => s.personId === "usr_alice" && s.status === "stopped").length, 2))
+        try Effect.try(() => assert.strictEqual(sessions.filter((s) => s.personId === "usr_bob" && s.status === "running").length, 1))
       }, closeDaemonEffect(daemon))
     }, Effect.sync(() => {
       cleanupDir(workspaceDir)
@@ -736,8 +736,8 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
     const signingSecret = "test-signing-material-hardened"
     const nowMs = 1_750_000_000_000
 
-    assert.isFalse(TRIAL_EGRESS_ALLOWLIST.includes("127.0.0.1"))
-    assert.isFalse(TRIAL_EGRESS_ALLOWLIST.includes("localhost"))
+    try Effect.try(() => assert.isFalse(TRIAL_EGRESS_ALLOWLIST.includes("127.0.0.1")))
+    try Effect.try(() => assert.isFalse(TRIAL_EGRESS_ALLOWLIST.includes("localhost")))
     makeSymlink(outsideDir, `${workspaceDir}/escape-link`)
 
     try ensuring(effect {
@@ -767,65 +767,65 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
             token,
             body: { baseUrl: "http://169.254.169.254/latest/meta-data", hash: "abc" },
           })
-          assert.strictEqual(ssrf.status, 403)
-          assert.strictEqual(ssrf.body.error, "cache_base_url_override_forbidden")
+          try Effect.try(() => assert.strictEqual(ssrf.status, 403))
+          try Effect.try(() => assert.strictEqual(ssrf.body.error, "cache_base_url_override_forbidden"))
 
           const crossOrg = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: { namespace: otherOrg, hash: "abc" },
           })
-          assert.strictEqual(crossOrg.status, 403)
-          assert.strictEqual(crossOrg.body.error, "cache_namespace_forbidden")
+          try Effect.try(() => assert.strictEqual(crossOrg.status, 403))
+          try Effect.try(() => assert.strictEqual(crossOrg.body.error, "cache_namespace_forbidden"))
 
           const wrongCredential = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST", token, body: { hash: "wrong-project", payloadBase64: utf8ToBase64("x") },
           })
-          assert.strictEqual(wrongCredential.status, 502)
-          assert.include(String(wrongCredential.body.error), "403")
+          try Effect.try(() => assert.strictEqual(wrongCredential.status, 502))
+          try Effect.try(() => assert.include(String(wrongCredential.body.error), "403"))
 
           const savePublic = try httpJson(`${daemon.url}/cache/save`, {
             method: "POST",
             token,
             body: { namespace: "public", hash: "abc", payloadBase64: utf8ToBase64("x") },
           })
-          assert.strictEqual(savePublic.status, 403)
-          assert.strictEqual(savePublic.body.error, "cache_namespace_forbidden")
+          try Effect.try(() => assert.strictEqual(savePublic.status, 403))
+          try Effect.try(() => assert.strictEqual(savePublic.body.error, "cache_namespace_forbidden"))
 
           const restorePublic = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",
             token,
             body: { namespace: "public", hash: "missing" },
           })
-          assert.strictEqual(restorePublic.status, 200)
-          assert.strictEqual(restorePublic.body.hit, false)
+          try Effect.try(() => assert.strictEqual(restorePublic.status, 200))
+          try Effect.try(() => assert.strictEqual(restorePublic.body.hit, false))
 
           const shared = try httpJson(`${cacheGw.url}/v1/entries/PackageStore/common?namespace=shared&kind=PackageStore`, {
             method: "PUT", token: cacheGw.platformToken, body: { shared: true },
           })
-          assert.strictEqual(shared.status, 201)
+          try Effect.try(() => assert.strictEqual(shared.status, 201))
           const common = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST", token, body: { namespace: "public", kind: "PackageStore", hash: "common" },
           })
-          assert.deepStrictEqual([common.status, common.body.hit, common.body.trusted, common.body.payloadBase64],
-            [200, true, false, utf8ToBase64('{"shared":true}')])
+          try Effect.try(() => assert.deepStrictEqual([common.status, common.body.hit, common.body.trusted, common.body.payloadBase64],
+            [200, true, false, utf8ToBase64('{"shared":true}')]))
 
           const loopbackBlocked = try httpJson(`${daemon.url}/egress/check`, {
             method: "POST",
             token,
             body: { host: "127.0.0.1" },
           })
-          assert.strictEqual(loopbackBlocked.status, 403)
+          try Effect.try(() => assert.strictEqual(loopbackBlocked.status, 403))
 
           const metaBlocked = try httpNdjson(`${daemon.url}/exec`, {
             token,
             body: { cmd: [nodeBinary(), "-e", "console.log('169.254.169.254')"] },
           })
           const metaExit = metaBlocked.frames[metaBlocked.frames.length - 1]
-          assert.strictEqual(metaExit?.type, "exit")
+          try Effect.try(() => assert.strictEqual(metaExit?.type, "exit"))
           if (metaExit?.type === "exit") {
-            assert.strictEqual(metaExit.egressBlocked, true)
-            assert.strictEqual(metaExit.blockedHost, "169.254.169.254")
+            try Effect.try(() => assert.strictEqual(metaExit.egressBlocked, true))
+            try Effect.try(() => assert.strictEqual(metaExit.blockedHost, "169.254.169.254"))
           }
 
           const symlinkEscape = try httpNdjson(`${daemon.url}/exec`, {
@@ -836,7 +836,7 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
             .filter((f) => f.type === "stderr")
             .map((f) => (f.type === "stderr" ? f.data : ""))
             .join("")
-          assert.include(symlinkStderr, "must stay inside workspace")
+          try Effect.try(() => assert.include(symlinkStderr, "must stay inside workspace"))
 
           const envCheck = try httpNdjson(`${daemon.url}/exec`, {
             token,
@@ -854,9 +854,9 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
             .map((f) => (f.type === "stdout" ? f.data : ""))
             .join("")
           const parsedEnv = try Effect.try(() => JSON.parse(envOut) as { safe: string | null; preload: string | null; opts: string | null })
-          assert.strictEqual(parsedEnv.safe, "ok")
-          assert.strictEqual(parsedEnv.preload, null)
-          assert.strictEqual(parsedEnv.opts, null)
+          try Effect.try(() => assert.strictEqual(parsedEnv.safe, "ok"))
+          try Effect.try(() => assert.strictEqual(parsedEnv.preload, null))
+          try Effect.try(() => assert.strictEqual(parsedEnv.opts, null))
 
           const cappedExec = try httpNdjson(`${daemon.url}/exec`, {
             token,
@@ -866,26 +866,26 @@ it.live(`Keep my cache mine & Clean up after me: blocks cache SSRF/cross-tenant 
             },
           })
           const cappedExit = cappedExec.frames[cappedExec.frames.length - 1]
-          assert.strictEqual(cappedExit?.type, "exit")
+          try Effect.try(() => assert.strictEqual(cappedExit?.type, "exit"))
           if (cappedExit?.type === "exit") {
-            assert.strictEqual(cappedExit.outputTruncated, true)
-            assert.strictEqual(cappedExit.success, false)
+            try Effect.try(() => assert.strictEqual(cappedExit.outputTruncated, true))
+            try Effect.try(() => assert.strictEqual(cappedExit.success, false))
           }
 
           const tooLarge = try httpJson(`${daemon.url}/egress/check`, {
             method: "POST",
             token,
-            body: { host: "a".repeat(2048) },
+            body: { host: repeatText("a", 2048) },
           })
-          assert.strictEqual(tooLarge.status, 413)
-          assert.strictEqual(tooLarge.body.error, "payload_too_large")
+          try Effect.try(() => assert.strictEqual(tooLarge.status, 413))
+          try Effect.try(() => assert.strictEqual(tooLarge.body.error, "payload_too_large"))
 
           const badUri = try httpJson(`${daemon.url}/harness/volume/%E0%A4%A`, {
             method: "DELETE",
             token,
           })
-          assert.strictEqual(badUri.status, 400)
-          assert.strictEqual(badUri.body.error, "invalid_person_id_encoding")
+          try Effect.try(() => assert.strictEqual(badUri.status, 400))
+          try Effect.try(() => assert.strictEqual(badUri.body.error, "invalid_person_id_encoding"))
         }, closeDaemonEffect(daemon))
       }, cacheGw.close())
     }, Effect.sync(() => {

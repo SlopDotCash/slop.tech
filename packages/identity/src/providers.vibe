@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"
-import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, type Endpoints } from "@vc/kit"
+import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, type Endpoints, jsonText } from "@vc/kit"
 
 export interface MailPayload {
   readonly to: string
@@ -40,7 +40,7 @@ export service IdentityProviders {
 }
 
 effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
-  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = try HttpClient.execute(req)
   const parsed = response.json catch () => undefined

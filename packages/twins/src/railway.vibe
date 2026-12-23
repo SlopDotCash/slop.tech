@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { bodyJson, header, iso, randomToken, reply, sameText, segments, sha256Hex } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   export interface GqlField {
@@ -1317,7 +1318,7 @@ function resolveServiceAndTemplateMutation(state: RailwayState, auth: AuthContex
     const env = state.environments.get(environmentId)
     if (env === undefined || env.projectId !== projectId || env.deletedAt !== undefined) return { ok: false, message: `Environment ${environmentId} not found`, code: "NOT_FOUND" }
 
-    const templateHint = `${asStr(input.templateId) ?? ""} ${asStr(input.template) ?? ""} ${JSON.stringify(input.serializedConfig ?? "")}`.toLowerCase()
+    const templateHint = `${asStr(input.templateId) ?? ""} ${asStr(input.template) ?? ""} ${jsonText(input.serializedConfig ?? "")}`.toLowerCase()
     const kind: "postgres" | "redis" = templateHint.includes("redis") || templateHint.includes("valkey") ? "redis" : "postgres"
     const svcName = asStr(input.name) ?? kind
     const svc: Service = {

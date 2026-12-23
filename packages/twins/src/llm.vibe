@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, bearer, bodyJson, header, iso, query, randomToken, reply, segments } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import {
@@ -568,7 +569,7 @@ function computeUsage(
   override?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cachedTokens?: number },
 ) {
   const inputTokens = override?.inputTokens ?? estimateTokens(inputText)
-  const outputText = blocks.map((b) => b.type === "text" ? b.text : `${b.name} ${JSON.stringify(b.input)}`).join(" ")
+  const outputText = blocks.map((b) => b.type === "text" ? b.text : `${b.name} ${jsonText(b.input)}`).join(" ")
   const outputTokens = override?.outputTokens ?? estimateTokens(outputText)
   const cachedTokens = override?.cachedTokens ?? (cacheHint ? Math.floor(inputTokens / 2) : 0)
   return { inputTokens, outputTokens, cachedTokens }
@@ -627,7 +628,7 @@ function anthropicSse(messageId: string, model: string, turn: ResolvedTurn): str
       chunks.push({ event: "content_block_stop", data: { type: "content_block_stop", index } })
     } else {
       chunks.push({ event: "content_block_start", data: { type: "content_block_start", index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } } })
-      for (const piece of chunkText(JSON.stringify(block.input), 32)) {
+      for (const piece of chunkText(jsonText(block.input), 32)) {
         chunks.push({ event: "content_block_delta", data: { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: piece } } })
       }
       chunks.push({ event: "content_block_stop", data: { type: "content_block_stop", index } })
@@ -646,7 +647,7 @@ function openaiResponsesOutput(blocks: ReadonlyArray<LlmContentBlock>) {
       texts.push(block.text)
       output.push({ id: `msg_${randomToken(6)}`, type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: block.text, annotations: [] }] })
     } else {
-      output.push({ id: `fc_${randomToken(6)}`, type: "function_call", status: "completed", call_id: block.id, name: block.name, arguments: JSON.stringify(block.input) })
+      output.push({ id: `fc_${randomToken(6)}`, type: "function_call", status: "completed", call_id: block.id, name: block.name, arguments: jsonText(block.input) })
     }
   }
   return { output, outputText: texts.join("") }
@@ -675,7 +676,7 @@ function openaiResponsesSse(responseId: string, model: string, createdAt: number
       }
       chunks.push({ event: "response.output_text.done", data: { type: "response.output_text.done", output_index: i, content_index: 0, text: block.text } })
     } else {
-      const serialized = JSON.stringify(block.input)
+      const serialized = jsonText(block.input)
       for (const piece of chunkText(serialized, 32)) {
         chunks.push({ event: "response.function_call_arguments.delta", data: { type: "response.function_call_arguments.delta", output_index: i, call_id: block.id, delta: piece } })
       }
@@ -698,7 +699,7 @@ function openaiChatSse(completionId: string, model: string, created: number, tur
         chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] } })
       }
     } else {
-      const serialized = JSON.stringify(block.input)
+      const serialized = jsonText(block.input)
       chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [{ index: toolIndex, id: block.id, type: "function", function: { name: block.name, arguments: "" } }] }, finish_reason: null }] } })
       for (const piece of chunkText(serialized, 32)) {
         chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [{ index: toolIndex, function: { arguments: piece } }] }, finish_reason: null }] } })
@@ -794,7 +795,7 @@ effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.Http
     const operation = header(request, "idempotency-key")
     const previous = operation ? world.messages.get(operation) : undefined
     if (previous) {
-      if (previous.request !== JSON.stringify(body)) return try anthropicError(409, "invalid_request_error", "Idempotency key reused for a different message.")
+      if (previous.request !== jsonText(body)) return try anthropicError(409, "invalid_request_error", "Idempotency key reused for a different message.")
       return try reply(previous.response)
     }
     const market = surplusMarkets.get(model)
@@ -836,7 +837,7 @@ effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.Http
       stop_sequence: null,
       usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens, buyer_cost_micro: buyerCost },
     }
-    if (operation) world.messages.set(operation, { request: JSON.stringify(body), response })
+    if (operation) world.messages.set(operation, { request: jsonText(body), response })
     return try reply(response)
   }
   return try anthropicError(404, "not_found_error", `Unknown Anthropic route: ${request.method} ${fullPath}`)
@@ -930,7 +931,7 @@ effect function handleOpenAiChat(world: LlmWorld, vendor: "openai" | "xai" | "me
   const textParts = blocks.filter((b): b is { readonly type: "text"; readonly text: string } => b.type === "text").map((b) => b.text)
   const toolCalls = blocks
     .filter((b): b is { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> } => b.type === "tool_use")
-    .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input) } }))
+    .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: jsonText(b.input) } }))
   const finishReason = stopReason === "tool_use" ? "tool_calls" : stopReason === "max_tokens" ? "length" : "stop"
   return try reply({
     id,

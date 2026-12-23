@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, base64, bodyJson, deliver, header, hmacHex, iso, origin, randomToken, reply, segments, sha256Hex } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { createPngFixture } from "vibestack/emulate"
@@ -106,7 +107,7 @@ function idleSecondsOf(session: DeviceSession, now: number): number {
 
 function ensureRecording(session: DeviceSession): { readonly bytes: Uint8Array; readonly sha256: string } {
   if (session.recordingBytes === null || session.recordingSha256 === null) {
-    const meta = JSON.stringify({
+    const meta = jsonText({
       sessionId: session.id,
       platform: session.platform,
       device: session.device,
@@ -157,7 +158,7 @@ effect function finalizeSession(world: DevicesWorld, session: DeviceSession, end
   session.endedWebhookSent = true
   const target = try world.controls.webhookUrl("devices")
   const sec = Math.floor(endAtMs / 1000)
-  const body = JSON.stringify({ id: `evt_${randomToken(8)}`, type: "session.ended", createdAt: iso(endAtMs), session: sessionView(session, endAtMs, base) })
+  const body = jsonText({ id: `evt_${randomToken(8)}`, type: "session.ended", createdAt: iso(endAtMs), session: sessionView(session, endAtMs, base) })
   return try deliver(target, body, {
     "x-devices-signature": `t=${sec},v1=${hmacHex(devicesWebhookSecret, `${sec}.${body}`)}`,
     "x-devices-event": "session.ended",
@@ -239,7 +240,7 @@ effect function handleDeviceRequest(world: DevicesWorld, request: HttpServerRequ
       }
       const defaults = defaultDevices[platform]
       const idem = header(request, "idempotency-key")
-      const fingerprint = sha256Hex(JSON.stringify(body))
+      const fingerprint = sha256Hex(jsonText(body))
       const existing = idem ? world.starts.get(idem) : undefined
       if (existing !== undefined) {
         if (existing.fingerprint !== fingerprint) return try reply({ error: "idempotency_key_conflict" }, 409)

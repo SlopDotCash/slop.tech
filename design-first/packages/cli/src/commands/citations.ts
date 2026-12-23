@@ -182,7 +182,10 @@ function readFile(file: string, text: string, valid: ReadonlySet<string>) {
     }
   });
   const expand = (value: string, depth = 0): string =>
-    depth > 8 ? value : value.replace(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g, (whole, name: string) => (named.has(name) ? expand(named.get(name)!, depth + 1) : whole));
+    depth > 8 ? value : value.replace(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g, (whole, name: string) => {
+      const known = named.get(name);
+      return known === undefined ? whole : expand(known, depth + 1);
+    });
   const cites = (value: string) => new RegExp(CITATION.source).test(expand(value));
   const source = sourceOf(text);
   const calls: Call[] = [];

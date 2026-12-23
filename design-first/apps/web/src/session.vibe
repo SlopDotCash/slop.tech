@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
-import { ids, spaceOf, type OrgId, type PersonId } from "@vc/kit"
+import { ids, spaceOf, type OrgId, type PersonId, jsonText, repeatText } from "@vc/kit"
 import type { Door as IdentityDoor } from "../gen/identity.ts"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion, requestPasskeyCreation } from "./shell/browser.ts"
 import { invalidated } from "./transport.vibe"
@@ -104,7 +104,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
 const fromBase64Url = (encoded: string): ArrayBuffer => {
-  const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (encoded.length % 4)) % 4)
+  const padded = encoded.replace(/-/g, "+").replace(/_/g, "/") + repeatText("=", (4 - (encoded.length % 4)) % 4)
   const binary = atob(padded)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
@@ -275,7 +275,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       }
       const verifyRes = try jsonReq("/auth/passkey/verify-authentication", {
         method: "POST",
-        body: JSON.stringify({ response: serializeAssertion(credential as PublicKeyCredential) }),
+        body: jsonText({ response: serializeAssertion(credential as PublicKeyCredential) }),
       })
       if (!verifyRes.ok) {
         throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
@@ -321,7 +321,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       }
       try SubscriptionRef.set(ref, now)
       if (was !== undefined && was.device !== "" && now.device !== was.device) {
-        jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token: was.device }) }) catch () => undefined
+        jsonReq("/auth/revoke-session", { method: "POST", body: jsonText({ token: was.device }) }) catch () => undefined
         invalidated("sessions")
       }
       const again = try change
@@ -337,7 +337,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         catch: () => new SignInRefused({ reason: "Adding the passkey was cancelled." }),
       })
       if (credential === null || !("rawId" in credential)) throw new SignInRefused({ reason: "No passkey was made." })
-      const verified = try jsonReq("/auth/passkey/verify-registration", { method: "POST", body: JSON.stringify({ response: serializeAttestation(credential as PublicKeyCredential) }) })
+      const verified = try jsonReq("/auth/passkey/verify-registration", { method: "POST", body: jsonText({ response: serializeAttestation(credential as PublicKeyCredential) }) })
       if (!verified.ok) throw new SignInRefused({ reason: errorReason(verified.body, "The passkey was not added. Try again.") })
       invalidated("passkeys")
     }
@@ -356,7 +356,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
-            body: JSON.stringify({ email: door.email, callbackURL, errorCallbackURL }),
+            body: jsonText({ email: door.email, callbackURL, errorCallbackURL }),
             ...(door.proof === undefined ? {} : { headers: { "cf-turnstile-response": door.proof } }),
           })
           if (refusedAsAPerson(res.body)) throw new SignInRefused({ reason: "We could not tell that you are a person, so no link was sent. Do the check again, then send." })
@@ -366,7 +366,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
         const res = try jsonReq("/auth/sign-in/social", {
           method: "POST",
-          body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
+          body: jsonText({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
         })
         const unavailable = new SignInRefused({ reason: `Could not open ${door.provider}. Try again or request an email link.` })
         if (!res.ok || !isRecord(res.body) || res.body.redirect !== true || typeof res.body.url !== "string" || !res.body.url.startsWith("https://")) throw unavailable
@@ -382,7 +382,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         try clearViewer
       },
       effect signOutDevice(token: string) {
-        const res = try jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token }) })
+        const res = try jsonReq("/auth/revoke-session", { method: "POST", body: jsonText({ token }) })
         if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "That device is still signed in. Try again.") })
         invalidated("sessions")
       },
@@ -395,7 +395,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         try withAFreshPasskey(jsonReq("/auth/passkey/generate-register-options", { method: "GET" }), registered)
       },
       effect removePasskey(id: string) {
-        try withAFreshPasskey(jsonReq("/auth/passkey/delete-passkey", { method: "POST", body: JSON.stringify({ id }) }), () => sync(() => invalidated("passkeys")))
+        try withAFreshPasskey(jsonReq("/auth/passkey/delete-passkey", { method: "POST", body: jsonText({ id }) }), () => sync(() => invalidated("passkeys")))
       },
     }
   })

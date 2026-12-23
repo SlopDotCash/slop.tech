@@ -1,5 +1,5 @@
 // spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Know what everything costs"
-import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
+import { ids, type Endpoints, type IdemKey, type OrgId, jsonText, uriPart } from "@vc/kit"
 import { belowStripeMinimum, discountedPlanFee, planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { WorkspaceOffer, offerPrice } from "./offers.ts"
@@ -559,7 +559,7 @@ function promotions(request: PlanRequest, live: boolean) {
       if (!matches(input, coupon)) throw invalidPlan
       const result = try request("/v1/promotion_codes", {
         code, "promotion[type]": "coupon", "promotion[coupon]": coupon.id,
-        "metadata[purpose]": planCheckoutPurpose, "metadata[terms]": JSON.stringify({ percent, months }),
+        "metadata[purpose]": planCheckoutPurpose, "metadata[terms]": jsonText({ percent, months }),
       }, `invite:${key}`)
       const created = invite(result)
       if (!created?.active || created.code !== code || !matches(created, coupon)) throw invalidPlan
@@ -578,7 +578,7 @@ function offerKey(offer: WorkspaceOffer) {
 }
 
 function encodedOffer({ plan, points, cadence }: WorkspaceOffer) {
-  return JSON.stringify({ plan, points, cadence })
+  return jsonText({ plan, points, cadence })
 }
 
 function originalOffer(metadata: typeof PlanMetadata.Type) {
@@ -1296,7 +1296,7 @@ function planCheckouts(planRequest: PlanRequest, contract: PlanContract, origin:
       const metadata = {
         ...(input.offer ? { purpose: workspacePurpose, offer: encodedOffer(input.offer) } : { purpose: planCheckoutPurpose }),
         orgId, attempt, builders: String(builders),
-        ...(discount ? { discount: JSON.stringify(discount) } : {}),
+        ...(discount ? { discount: jsonText(discount) } : {}),
       }
       const fields: Record<string, string> = {}
       for (const [key, value] of Object.entries(metadata)) {
@@ -1731,7 +1731,7 @@ export function stripeBillingLayer(
           }
         },
         effect listInvoices(customer) {
-          const query = customer !== undefined && customer !== "" ? `?customer=${encodeURIComponent(customer)}` : ""
+          const query = customer !== undefined && customer !== "" ? `?customer=${uriPart(customer)}` : ""
           const list = try getJson<{ readonly data?: ReadonlyArray<StripeInvoice> }>(`/v1/invoices${query}`)
           return list.data ?? []
         },

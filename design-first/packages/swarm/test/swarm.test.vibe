@@ -1,7 +1,7 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
-import { ids, ownerOfSpace, repoName, taskBranch } from "@vc/kit"
+import { ids, ownerOfSpace, repoName, taskBranch, uriPart } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { Twins } from "@vc/twins"
@@ -90,7 +90,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
         try cells.settle()
       }
       const checked = (task: number, attempt: number) => effect {
-        const ref = encodeURIComponent(`refs/heads/${taskBranch(goal, task)}`)
+        const ref = uriPart(`refs/heads/${taskBranch(goal, task)}`)
         const url = `${store.apiUrl}/client/v4/accounts/${accountId}/artifacts/namespaces/${store.namespace}/repos/${repoName(repo)}/log?ref=${ref}&limit=1`
         const response = try Effect.tryPromise(() => sendHttp("GET", url, { headers: { authorization: `Bearer ${store.token}` } }))
         const log = try Schema.decodeUnknownEffect(RepoLog)(response.json)

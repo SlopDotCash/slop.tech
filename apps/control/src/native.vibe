@@ -2,7 +2,7 @@
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
 import { buildsVault, buildsWithSource, deviceHostConfigured, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, WorkflowAuthorization, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority, type NativeStorage } from "@vc/builds"
 import { checkedSource } from "@vc/hosting"
-import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
+import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape, jsonText, uriPart } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import type { Cells } from "./cells.vibe"
 import { edgeViewer, projectPhase } from "./edge.auth.vibe"
@@ -44,7 +44,7 @@ export { signingVault }
 const KeyRequest = Schema.Struct({ target: Schema.Literals(["Ios", "MacOs", "Android", "Windows", "Linux"]) })
 
 function signingPath(org: string, platform: string) {
-  return "signing/v1/" + encodeURIComponent(org) + "/" + platform
+  return "signing/v1/" + uriPart(org) + "/" + platform
 }
 
 export effect function loadSigningIdentity(storage: unknown, cell: CellRef, command: Command) {
@@ -105,7 +105,7 @@ export function nativeAuthority(storage: unknown, inputs: ProviderInputsShape, c
     if (!access) throw new Error("GitHub Actions no longer selected")
     return sha256Hex(JSON.stringify(access.binding))
   }
-  const signature = (grant: string) => hmacSha256Hex(git.token, JSON.stringify(["slop-native-client-v1", origin, grant]))
+  const signature = (grant: string) => hmacSha256Hex(git.token, jsonText(["slop-native-client-v1", origin, grant]))
   const client: NativeGitHubAuthority["client"] = async (input) => {
     const source = Schema.decodeUnknownSync(checkedMain)(input)
     const binding = await fingerprint(source.org, source.project)

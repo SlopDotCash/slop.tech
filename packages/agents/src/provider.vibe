@@ -1,5 +1,5 @@
 // spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: Keep working when a limit hits"
-import { generateSurplus, type Generation, type Endpoints, type SqlDriver } from "@vc/kit"
+import { generateSurplus, type Generation, type Endpoints, type SqlDriver, jsonText } from "@vc/kit"
 
 export type HarnessVendor = "claude" | "codex" | "antigravity" | "grok" | "muse"
 export type RunWay = "OnMyMachine" | "InMyCloudBox" | "ByApiKey" | "PayAsYouGo" | "VendorCloud"
@@ -199,7 +199,7 @@ export effect function storeEncryptedApiKey(personKey: string, vendor: HarnessVe
     store.run(
       "insert into row (area, kind, id, body) values ('agents', 'api_key', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
       personKey,
-      JSON.stringify(record),
+      jsonText(record),
     )
   }
   return { stored: true, vendor }

@@ -4,6 +4,7 @@ import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { githubWebhookSecret } from "../src/github.vibe"
 import { railwayTwinToken, railwayTwinWorkspaceId } from "../src/railway.vibe"
 import { discard, run, scratch, utf8 } from "../src/boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { createHmac, generateKeyPairSync, sign } from "node:crypto"
@@ -829,7 +830,7 @@ it.live(`Know what everything costs: Railway zero-CPU sleep metering, sleep-502 
         headers: wsHeaders,
         variables: { n: `cap-${i}` },
       })
-      if (r.json.errors !== undefined) throw new TestFailure({ message: `unexpected cap error at project #${i}: ${JSON.stringify(r.json.errors)}` })
+      if (r.json.errors !== undefined) throw new TestFailure({ message: `unexpected cap error at project #${i}: ${jsonText(r.json.errors)}` })
     }
     const over100 = try graphql(endpoints.railway, `mutation { projectCreate(input: { name: "cap-101" }) { id } }`, { headers: wsHeaders })
     try promise(() => http("POST", `${origin}/__control/railway/project-cap`, { body: { cap: 101 } }))

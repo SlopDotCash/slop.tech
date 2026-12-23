@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { telegramDefaultBotToken } from "../src/telegram.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { createCipheriv, createECDH, createHmac, generateKeyPairSync, randomBytes, sign } from "node:crypto"
@@ -234,25 +235,25 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
     const hook = try acquireRelease(tryPromise(() => webhookReceiver()), (r) => Effect.orDie(tryPromise(() => r.close())))
 
     const unauth = try req("GET", `${endpoints.telegram}/bot999:BAD_TOKEN/getMe`)
-    assert.strictEqual(unauth.status, 401)
-    assert.strictEqual(rec(unauth.json).ok, false)
-    assert.strictEqual(rec(unauth.json).error_code, 401)
-    assert.strictEqual(rec(unauth.json).description, "Unauthorized")
+    try Effect.try(() => assert.strictEqual(unauth.status, 401))
+    try Effect.try(() => assert.strictEqual(rec(unauth.json).ok, false))
+    try Effect.try(() => assert.strictEqual(rec(unauth.json).error_code, 401))
+    try Effect.try(() => assert.strictEqual(rec(unauth.json).description, "Unauthorized"))
 
     const me = try req("GET", `${endpoints.telegram}/bot${telegramDefaultBotToken}/getMe`)
-    assert.strictEqual(me.status, 200)
-    assert.strictEqual(rec(me.json).ok, true)
-    assert.strictEqual(rec(rec(me.json).result).is_bot, true)
-    assert.strictEqual(rec(rec(me.json).result).username, "sloptech_bot")
+    try Effect.try(() => assert.strictEqual(me.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(me.json).ok, true))
+    try Effect.try(() => assert.strictEqual(rec(rec(me.json).result).is_bot, true))
+    try Effect.try(() => assert.strictEqual(rec(rec(me.json).result).username, "sloptech_bot"))
 
     const customToken = "777001:ACME_CUSTOM_TOKEN"
     const reg = try req("POST", `${root}/__control/telegram/bot`, {
       body: { token: customToken, first_name: "Acme Approvals", username: "acme_approvals_bot" },
     })
-    assert.strictEqual(reg.status, 201)
+    try Effect.try(() => assert.strictEqual(reg.status, 201))
     const customMe = try req("GET", `${endpoints.telegram}/bot${customToken}/getMe`)
-    assert.strictEqual(customMe.status, 200)
-    assert.strictEqual(rec(rec(customMe.json).result).username, "acme_approvals_bot")
+    try Effect.try(() => assert.strictEqual(customMe.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(rec(customMe.json).result).username, "acme_approvals_bot"))
 
     const secretToken = "tg_secret_vibecloud_42"
     const setHook = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/setWebhook`, {
@@ -262,17 +263,17 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         allowed_updates: ["message", "callback_query"],
       },
     })
-    assert.strictEqual(setHook.status, 200)
-    assert.strictEqual(rec(setHook.json).result, true)
+    try Effect.try(() => assert.strictEqual(setHook.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(setHook.json).result, true))
 
     const hookInfo = try req("GET", `${endpoints.telegram}/bot${telegramDefaultBotToken}/getWebhookInfo`)
-    assert.strictEqual(hookInfo.status, 200)
-    assert.strictEqual(rec(rec(hookInfo.json).result).url, hook.url)
-    assert.strictEqual(rec(rec(hookInfo.json).result).secret_token, undefined)
-    assert.deepStrictEqual(rec(rec(hookInfo.json).result).allowed_updates, ["message", "callback_query"])
+    try Effect.try(() => assert.strictEqual(hookInfo.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(rec(hookInfo.json).result).url, hook.url))
+    try Effect.try(() => assert.strictEqual(rec(rec(hookInfo.json).result).secret_token, undefined))
+    try Effect.try(() => assert.deepStrictEqual(rec(rec(hookInfo.json).result).allowed_updates, ["message", "callback_query"]))
 
     const conflictUpdates = try req("GET", `${endpoints.telegram}/bot${telegramDefaultBotToken}/getUpdates`)
-    assert.strictEqual(conflictUpdates.status, 409)
+    try Effect.try(() => assert.strictEqual(conflictUpdates.status, 409))
 
     const sent = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: {
@@ -287,31 +288,31 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         },
       },
     })
-    assert.strictEqual(sent.status, 200)
+    try Effect.try(() => assert.strictEqual(sent.status, 200))
     const sentMsg = rec(rec(sent.json).result)
     const firstMsgId = Number(sentMsg.message_id)
-    assert.strictEqual(firstMsgId, 1)
-    assert.strictEqual(rec(sentMsg.chat).id, 1001)
-    assert.strictEqual(rec(sentMsg.chat).type, "private")
+    try Effect.try(() => assert.strictEqual(firstMsgId, 1))
+    try Effect.try(() => assert.strictEqual(rec(sentMsg.chat).id, 1001))
+    try Effect.try(() => assert.strictEqual(rec(sentMsg.chat).type, "private"))
 
     const formSent = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       raw: "chat_id=1002&text=Pairing+code%3A+482910",
       headers: { "content-type": "application/x-www-form-urlencoded" },
     })
-    assert.strictEqual(formSent.status, 200)
+    try Effect.try(() => assert.strictEqual(formSent.status, 200))
     const formMsgId = Number(rec(rec(formSent.json).result).message_id)
-    assert.strictEqual(rec(rec(formSent.json).result).text, "Pairing code: 482910")
+    try Effect.try(() => assert.strictEqual(rec(rec(formSent.json).result).text, "Pairing code: 482910"))
 
     const getSent = try req("GET", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage?chat_id=1003&text=Status%20check`)
-    assert.strictEqual(getSent.status, 200)
-    assert.strictEqual(rec(rec(getSent.json).result).text, "Status check")
+    try Effect.try(() => assert.strictEqual(getSent.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(rec(getSent.json).result).text, "Status check"))
 
     try req("POST", `${root}/__control/clock`, { body: { advance: 1000 } })
     const repliedOut = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 1002, text: "Code expires in 10 minutes", reply_to_message_id: formMsgId },
     })
-    assert.strictEqual(repliedOut.status, 200)
-    assert.strictEqual(rec(rec(rec(repliedOut.json).result).reply_to_message).message_id, formMsgId)
+    try Effect.try(() => assert.strictEqual(repliedOut.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(rec(rec(repliedOut.json).result).reply_to_message).message_id, formMsgId))
 
     const edited = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/editMessageText`, {
       body: {
@@ -321,9 +322,9 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         reply_markup: { inline_keyboard: [] },
       },
     })
-    assert.strictEqual(edited.status, 200)
-    assert.strictEqual(rec(rec(edited.json).result).text, "Declined by builder.")
-    assert.strictEqual(typeof rec(rec(edited.json).result).edit_date, "number")
+    try Effect.try(() => assert.strictEqual(edited.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(rec(edited.json).result).text, "Declined by builder."))
+    try Effect.try(() => assert.strictEqual(typeof rec(rec(edited.json).result).edit_date, "number"))
 
     const notModified = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/editMessageText`, {
       body: {
@@ -333,7 +334,7 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         reply_markup: { inline_keyboard: [] },
       },
     })
-    assert.strictEqual(notModified.status, 400)
+    try Effect.try(() => assert.strictEqual(notModified.status, 400))
 
     const inboundStart = try req("POST", `${root}/__control/telegram/inbound`, {
       body: {
@@ -342,8 +343,8 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         from: { id: 1001, first_name: "Ada", username: "ada" },
       },
     })
-    assert.strictEqual(inboundStart.status, 200)
-    assert.strictEqual(rec(inboundStart.json).delivered, true)
+    try Effect.try(() => assert.strictEqual(inboundStart.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(inboundStart.json).delivered, true))
 
     const inboundReply = try req("POST", `${root}/__control/telegram/inbound`, {
       body: {
@@ -352,8 +353,8 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         reply_to_message_id: firstMsgId,
       },
     })
-    assert.strictEqual(inboundReply.status, 200)
-    assert.strictEqual(rec(inboundReply.json).delivered, true)
+    try Effect.try(() => assert.strictEqual(inboundReply.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(inboundReply.json).delivered, true))
 
     const inboundStatus = try req("POST", `${root}/__control/telegram/inbound`, {
       body: {
@@ -361,8 +362,8 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         text: "/status",
       },
     })
-    assert.strictEqual(inboundStatus.status, 200)
-    assert.strictEqual(rec(inboundStatus.json).delivered, true)
+    try Effect.try(() => assert.strictEqual(inboundStatus.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(inboundStatus.json).delivered, true))
 
     const inboundClick = try req("POST", `${root}/__control/telegram/inbound`, {
       body: {
@@ -373,108 +374,108 @@ it.effect("Answer from anywhere: the telegram twin enforces Bot API auth, webhoo
         from: { id: 1001, first_name: "Ada", username: "ada" },
       },
     })
-    assert.strictEqual(inboundClick.status, 200)
-    assert.strictEqual(rec(inboundClick.json).delivered, true)
+    try Effect.try(() => assert.strictEqual(inboundClick.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(inboundClick.json).delivered, true))
 
-    assert.strictEqual(hook.deliveries.length, 4)
+    try Effect.try(() => assert.strictEqual(hook.deliveries.length, 4))
     for (const d of hook.deliveries) {
-      assert.strictEqual(d.headers["x-telegram-bot-api-secret-token"], secretToken)
+      try Effect.try(() => assert.strictEqual(d.headers["x-telegram-bot-api-secret-token"], secretToken))
     }
     const startUpdate = rec(hook.deliveries[0]?.json)
-    assert.strictEqual(rec(startUpdate.message).text, "/start PAIR-9912")
-    assert.strictEqual(rec(arr(rec(startUpdate.message).entities)[0]).type, "bot_command")
+    try Effect.try(() => assert.strictEqual(rec(startUpdate.message).text, "/start PAIR-9912"))
+    try Effect.try(() => assert.strictEqual(rec(arr(rec(startUpdate.message).entities)[0]).type, "bot_command"))
 
     const replyUpdate = rec(hook.deliveries[1]?.json)
-    assert.strictEqual(rec(rec(replyUpdate.message).reply_to_message).message_id, firstMsgId)
+    try Effect.try(() => assert.strictEqual(rec(rec(replyUpdate.message).reply_to_message).message_id, firstMsgId))
 
     const statusUpdate = rec(hook.deliveries[2]?.json)
-    assert.strictEqual(rec(statusUpdate.message).text, "/status")
+    try Effect.try(() => assert.strictEqual(rec(statusUpdate.message).text, "/status"))
 
     const cbUpdate = rec(hook.deliveries[3]?.json)
     const cbQuery = rec(cbUpdate.callback_query)
     const cbId = String(cbQuery.id)
-    assert.strictEqual(cbQuery.data, "decline:req_1")
-    assert.strictEqual(rec(cbQuery.message).message_id, firstMsgId)
+    try Effect.try(() => assert.strictEqual(cbQuery.data, "decline:req_1"))
+    try Effect.try(() => assert.strictEqual(rec(cbQuery.message).message_id, firstMsgId))
 
     const answerCb = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/answerCallbackQuery`, {
       body: { callback_query_id: cbId, text: "Request declined", show_alert: true },
     })
-    assert.strictEqual(answerCb.status, 200)
-    assert.strictEqual(rec(answerCb.json).result, true)
+    try Effect.try(() => assert.strictEqual(answerCb.status, 200))
+    try Effect.try(() => assert.strictEqual(rec(answerCb.json).result, true))
 
     const cbInspect = try req("GET", `${root}/__control/telegram/callbacks`)
-    assert.strictEqual(cbInspect.status, 200)
+    try Effect.try(() => assert.strictEqual(cbInspect.status, 200))
     const cbs = arr(rec(cbInspect.json).callbacks)
-    assert.strictEqual(cbs.length, 1)
-    assert.strictEqual(rec(cbs[0]).answered, true)
-    assert.strictEqual(rec(cbs[0]).answer_text, "Request declined")
+    try Effect.try(() => assert.strictEqual(cbs.length, 1))
+    try Effect.try(() => assert.strictEqual(rec(cbs[0]).answered, true))
+    try Effect.try(() => assert.strictEqual(rec(cbs[0]).answer_text, "Request declined"))
 
     const delHook = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/deleteWebhook`, { body: {} })
-    assert.strictEqual(delHook.status, 200)
+    try Effect.try(() => assert.strictEqual(delHook.status, 200))
     const queuedInbound = try req("POST", `${root}/__control/telegram/inbound`, {
       body: { chat_id: 1001, text: "Queued update after deleteWebhook" },
     })
-    assert.strictEqual(rec(queuedInbound.json).queued, true)
+    try Effect.try(() => assert.strictEqual(rec(queuedInbound.json).queued, true))
     const polled = try req("GET", `${endpoints.telegram}/bot${telegramDefaultBotToken}/getUpdates`)
-    assert.strictEqual(polled.status, 200)
+    try Effect.try(() => assert.strictEqual(polled.status, 200))
     const updates = arr(rec(polled.json).result)
-    assert.strictEqual(updates.length, 1)
+    try Effect.try(() => assert.strictEqual(updates.length, 1))
     const updateId = Number(rec(updates[0]).update_id)
-    assert.strictEqual(rec(rec(updates[0]).message).text, "Queued update after deleteWebhook")
+    try Effect.try(() => assert.strictEqual(rec(rec(updates[0]).message).text, "Queued update after deleteWebhook"))
     const confirmed = try req("GET", `${endpoints.telegram}/bot${telegramDefaultBotToken}/getUpdates?offset=${updateId + 1}`)
-    assert.strictEqual(arr(rec(confirmed.json).result).length, 0)
+    try Effect.try(() => assert.strictEqual(arr(rec(confirmed.json).result).length, 0))
 
     const inspected = try req("GET", `${root}/__control/telegram/messages?chat_id=1001`)
-    assert.strictEqual(inspected.status, 200)
+    try Effect.try(() => assert.strictEqual(inspected.status, 200))
     const outMsgs = arr(rec(inspected.json).messages)
-    assert.strictEqual(outMsgs.length, 1)
-    assert.strictEqual(rec(outMsgs[0]).text, "Declined by builder.")
+    try Effect.try(() => assert.strictEqual(outMsgs.length, 1))
+    try Effect.try(() => assert.strictEqual(rec(outMsgs[0]).text, "Declined by builder."))
 
     const block = try req("POST", `${root}/__control/telegram/block-chat`, { body: { chat_id: 5001 } })
-    assert.strictEqual(block.status, 200)
+    try Effect.try(() => assert.strictEqual(block.status, 200))
     const blockedSend = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 5001, text: "Should fail with 403" },
     })
-    assert.strictEqual(blockedSend.status, 403)
-    assert.strictEqual(rec(blockedSend.json).description, "Forbidden: bot was blocked by the user")
+    try Effect.try(() => assert.strictEqual(blockedSend.status, 403))
+    try Effect.try(() => assert.strictEqual(rec(blockedSend.json).description, "Forbidden: bot was blocked by the user"))
 
     try req("POST", `${root}/__control/clock`, { body: { advance: 2000 } })
     const rate1 = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 7001, text: "First in window" },
     })
-    assert.strictEqual(rate1.status, 200)
+    try Effect.try(() => assert.strictEqual(rate1.status, 200))
     const rate2 = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 7001, text: "Second within 1s" },
     })
-    assert.strictEqual(rate2.status, 429)
-    assert.strictEqual(rec(rate2.json).error_code, 429)
-    assert.isAtLeast(Number(rec(rec(rate2.json).parameters).retry_after), 1)
-    assert.isAtLeast(Number(rate2.headers["retry-after"]), 1)
+    try Effect.try(() => assert.strictEqual(rate2.status, 429))
+    try Effect.try(() => assert.strictEqual(rec(rate2.json).error_code, 429))
+    try Effect.try(() => assert.isAtLeast(Number(rec(rec(rate2.json).parameters).retry_after), 1))
+    try Effect.try(() => assert.isAtLeast(Number(rate2.headers["retry-after"]), 1))
 
     try req("POST", `${root}/__control/clock`, { body: { advance: 1000 } })
     const rate3 = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 7001, text: "Allowed after 1s clock advance" },
     })
-    assert.strictEqual(rate3.status, 200)
+    try Effect.try(() => assert.strictEqual(rate3.status, 200))
 
     try req("POST", `${root}/__control/clock`, { body: { advance: 2000 } })
     for (let i = 0; i < 30; i += 1) {
       const bulkOk = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
         body: { chat_id: 8000 + i, text: `Bulk msg ${i}` },
       })
-      assert.strictEqual(bulkOk.status, 200)
+      try Effect.try(() => assert.strictEqual(bulkOk.status, 200))
     }
     const bulk31 = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 8030, text: "31st msg within 1s" },
     })
-    assert.strictEqual(bulk31.status, 429)
-    assert.isAtLeast(Number(rec(rec(bulk31.json).parameters).retry_after), 1)
+    try Effect.try(() => assert.strictEqual(bulk31.status, 429))
+    try Effect.try(() => assert.isAtLeast(Number(rec(rec(bulk31.json).parameters).retry_after), 1))
 
     try req("POST", `${root}/__control/clock`, { body: { advance: 1000 } })
     const bulkAfter = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 8030, text: "Allowed after 1s window" },
     })
-    assert.strictEqual(bulkAfter.status, 200)
+    try Effect.try(() => assert.strictEqual(bulkAfter.status, 200))
   }
 })
 
@@ -487,7 +488,7 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
     const nowSec = Math.floor(Number(rec(clockRes.json).now) / 1000)
 
     const created = try req("POST", `${root}/__control/webpush/subscriptions`, { body: {} })
-    assert.strictEqual(created.status, 201)
+    try Effect.try(() => assert.strictEqual(created.status, 201))
     const subId = String(rec(created.json).id)
     const pushUrl = String(rec(created.json).endpoint)
     const keys = rec(rec(created.json).keys)
@@ -496,10 +497,10 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
 
     const pubBytes = base64urlBytes(p256dh)
     const authBytes = base64urlBytes(auth)
-    assert.strictEqual(pubBytes.byteLength, 65)
-    assert.strictEqual(pubBytes[0], 0x04)
-    assert.strictEqual(authBytes.byteLength, 16)
-    assert.strictEqual(pushUrl, `${root}/webpush/push/${subId}`)
+    try Effect.try(() => assert.strictEqual(pubBytes.byteLength, 65))
+    try Effect.try(() => assert.strictEqual(pubBytes[0], 0x04))
+    try Effect.try(() => assert.strictEqual(authBytes.byteLength, 16))
+    try Effect.try(() => assert.strictEqual(pushUrl, `${root}/webpush/push/${subId}`))
 
     const vapid = makeVapidKeyPair()
     const validAuthHeader = (expOffsetSec = 3600, aud = root, sub = "mailto:ops@vibecloud.test") => {
@@ -513,7 +514,7 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
       url: "https://vibecloud.test/approvals/apr_42",
       urgent: true,
     }
-    const encrypted = encryptAes128Gcm(JSON.stringify(notification), p256dh, auth)
+    const encrypted = encryptAes128Gcm(jsonText(notification), p256dh, auth)
     const pushed = try req("POST", pushUrl, {
       raw: encrypted,
       headers: {
@@ -525,10 +526,10 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
         "content-type": "application/octet-stream",
       },
     })
-    assert.strictEqual(pushed.status, 201)
-    assert.isTrue((pushed.headers["location"] ?? "").startsWith(`${root}/webpush/messages/`))
+    try Effect.try(() => assert.strictEqual(pushed.status, 201))
+    try Effect.try(() => assert.isTrue((pushed.headers["location"] ?? "").startsWith(`${root}/webpush/messages/`)))
 
-    const multiRecordEncrypted = encryptAes128Gcm(JSON.stringify({ msg: "multi-record payload verifying RFC 8188 record chunking and nonce XOR across multiple records" }), p256dh, auth, 48)
+    const multiRecordEncrypted = encryptAes128Gcm(jsonText({ msg: "multi-record payload verifying RFC 8188 record chunking and nonce XOR across multiple records" }), p256dh, auth, 48)
     const pushedMulti = try req("POST", pushUrl, {
       raw: multiRecordEncrypted,
       headers: {
@@ -538,7 +539,7 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
         "content-type": "application/octet-stream",
       },
     })
-    assert.strictEqual(pushedMulti.status, 201)
+    try Effect.try(() => assert.strictEqual(pushedMulti.status, 201))
 
     const emptyPush = try req("POST", pushUrl, {
       headers: {
@@ -546,7 +547,7 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
         ttl: "0",
       },
     })
-    assert.strictEqual(emptyPush.status, 201)
+    try Effect.try(() => assert.strictEqual(emptyPush.status, 201))
 
     const plainPush = try req("POST", pushUrl, {
       raw: "Plaintext wake signal",
@@ -555,51 +556,51 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
         ttl: "30",
       },
     })
-    assert.strictEqual(plainPush.status, 201)
+    try Effect.try(() => assert.strictEqual(plainPush.status, 201))
 
     const deliveriesRes = try req("GET", `${root}/__control/webpush/deliveries?subscription_id=${subId}`)
-    assert.strictEqual(deliveriesRes.status, 200)
+    try Effect.try(() => assert.strictEqual(deliveriesRes.status, 200))
     const deliveries = arr(rec(deliveriesRes.json).deliveries)
-    assert.strictEqual(deliveries.length, 4)
-    assert.deepStrictEqual(rec(deliveries[0]).json, notification)
-    assert.strictEqual(rec(deliveries[0]).ttl, 300)
-    assert.strictEqual(rec(deliveries[0]).urgency, "high")
-    assert.strictEqual(rec(deliveries[0]).topic, "approval-apr_42")
-    assert.strictEqual(rec(rec(deliveries[0]).vapid).sub, "mailto:ops@vibecloud.test")
-    assert.strictEqual(rec(rec(deliveries[1]).json).msg, "multi-record payload verifying RFC 8188 record chunking and nonce XOR across multiple records")
-    assert.strictEqual(rec(deliveries[2]).plaintext, null)
-    assert.strictEqual(rec(deliveries[3]).plaintext, "Plaintext wake signal")
+    try Effect.try(() => assert.strictEqual(deliveries.length, 4))
+    try Effect.try(() => assert.deepStrictEqual(rec(deliveries[0]).json, notification))
+    try Effect.try(() => assert.strictEqual(rec(deliveries[0]).ttl, 300))
+    try Effect.try(() => assert.strictEqual(rec(deliveries[0]).urgency, "high"))
+    try Effect.try(() => assert.strictEqual(rec(deliveries[0]).topic, "approval-apr_42"))
+    try Effect.try(() => assert.strictEqual(rec(rec(deliveries[0]).vapid).sub, "mailto:ops@vibecloud.test"))
+    try Effect.try(() => assert.strictEqual(rec(rec(deliveries[1]).json).msg, "multi-record payload verifying RFC 8188 record chunking and nonce XOR across multiple records"))
+    try Effect.try(() => assert.strictEqual(rec(deliveries[2]).plaintext, null))
+    try Effect.try(() => assert.strictEqual(rec(deliveries[3]).plaintext, "Plaintext wake signal"))
 
     const noAuth = try req("POST", pushUrl, { headers: { ttl: "60" } })
-    assert.strictEqual(noAuth.status, 401)
+    try Effect.try(() => assert.strictEqual(noAuth.status, 401))
 
     const otherVapid = makeVapidKeyPair()
     const wrongSigJwt = signVapidJwt(otherVapid, { aud: root, exp: nowSec + 3600, sub: "mailto:ops@vibecloud.test" })
     const badSig = try req("POST", pushUrl, {
       headers: { authorization: `vapid t=${wrongSigJwt}, k=${vapid.publicKeyBase64url}`, ttl: "60" },
     })
-    assert.strictEqual(badSig.status, 401)
+    try Effect.try(() => assert.strictEqual(badSig.status, 401))
 
     const wrongAud = try req("POST", pushUrl, {
       headers: { authorization: validAuthHeader(3600, "https://wrong.example.com"), ttl: "60" },
     })
-    assert.strictEqual(wrongAud.status, 403)
+    try Effect.try(() => assert.strictEqual(wrongAud.status, 403))
 
     const tooFarExp = try req("POST", pushUrl, {
       headers: { authorization: validAuthHeader(90_000), ttl: "60" },
     })
-    assert.strictEqual(tooFarExp.status, 403)
+    try Effect.try(() => assert.strictEqual(tooFarExp.status, 403))
 
     const missingSubJwt = signVapidJwt(vapid, { aud: root, exp: nowSec + 3600 })
     const missingSub = try req("POST", pushUrl, {
       headers: { authorization: `vapid t=${missingSubJwt}, k=${vapid.publicKeyBase64url}`, ttl: "60" },
     })
-    assert.strictEqual(missingSub.status, 403)
+    try Effect.try(() => assert.strictEqual(missingSub.status, 403))
 
     const missingTtl = try req("POST", pushUrl, {
       headers: { authorization: validAuthHeader() },
     })
-    assert.strictEqual(missingTtl.status, 400)
+    try Effect.try(() => assert.strictEqual(missingTtl.status, 400))
 
     const oversized = try req("POST", pushUrl, {
       raw: bytesOf(4097),
@@ -609,7 +610,7 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
         "content-type": "application/octet-stream",
       },
     })
-    assert.strictEqual(oversized.status, 413)
+    try Effect.try(() => assert.strictEqual(oversized.status, 413))
 
     const tampered = corruptLastByte(encrypted)
     const badCipher = try req("POST", pushUrl, {
@@ -621,34 +622,34 @@ it.live("Step up for anything risky: the webpush twin verifies ES256 VAPID, decr
         "content-type": "application/octet-stream",
       },
     })
-    assert.strictEqual(badCipher.status, 400)
+    try Effect.try(() => assert.strictEqual(badCipher.status, 400))
 
     try req("POST", `${root}/__control/clock`, { body: { advance: 4000 * 1000 } })
     const expiredJwt = try req("POST", pushUrl, {
       headers: { authorization: validAuthHeader(3600), ttl: "60" },
     })
-    assert.strictEqual(expiredJwt.status, 401)
+    try Effect.try(() => assert.strictEqual(expiredJwt.status, 401))
 
     const laterClock = try req("GET", `${root}/__control/clock`)
     const laterNowSec = Math.floor(Number(rec(laterClock.json).now) / 1000)
     const freshAuth = () => `vapid t=${signVapidJwt(vapid, { aud: root, exp: laterNowSec + 3600, sub: "mailto:ops@vibecloud.test" })}, k=${vapid.publicKeyBase64url}`
 
     const expireRes = try req("POST", `${root}/__control/webpush/subscriptions/${subId}/expire`, { body: {} })
-    assert.strictEqual(expireRes.status, 200)
+    try Effect.try(() => assert.strictEqual(expireRes.status, 200))
     const goneExpired = try req("POST", pushUrl, {
       headers: { authorization: freshAuth(), ttl: "60" },
     })
-    assert.strictEqual(goneExpired.status, 410)
+    try Effect.try(() => assert.strictEqual(goneExpired.status, 410))
 
     const created2 = try req("POST", `${root}/__control/webpush/subscriptions`, { body: {} })
     const sub2Id = String(rec(created2.json).id)
     const push2Url = String(rec(created2.json).endpoint)
     const delRes = try req("DELETE", `${root}/__control/webpush/subscriptions/${sub2Id}`)
-    assert.strictEqual(delRes.status, 200)
+    try Effect.try(() => assert.strictEqual(delRes.status, 200))
     const goneDeleted = try req("POST", push2Url, {
       headers: { authorization: freshAuth(), ttl: "60" },
     })
-    assert.strictEqual(goneDeleted.status, 410)
+    try Effect.try(() => assert.strictEqual(goneDeleted.status, 410))
   }
 })
 
@@ -664,21 +665,21 @@ it.live("Answer from anywhere: telegram and webpush isolate state per namespace 
       headers: alpha,
     })
     const alphaMe = try req("GET", `${endpoints.telegram}/bot555:ALPHA_ONLY/getMe`, { headers: alpha })
-    assert.strictEqual(alphaMe.status, 200)
+    try Effect.try(() => assert.strictEqual(alphaMe.status, 200))
     const betaMe = try req("GET", `${endpoints.telegram}/bot555:ALPHA_ONLY/getMe`, { headers: beta })
-    assert.strictEqual(betaMe.status, 401)
+    try Effect.try(() => assert.strictEqual(betaMe.status, 401))
 
     try req("POST", `${root}/__control/telegram/block-chat`, { body: { chat_id: 9001 }, headers: alpha })
     const alphaBlocked = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 9001, text: "blocked in alpha" },
       headers: alpha,
     })
-    assert.strictEqual(alphaBlocked.status, 403)
+    try Effect.try(() => assert.strictEqual(alphaBlocked.status, 403))
     const betaAllowed = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 9001, text: "allowed in beta" },
       headers: beta,
     })
-    assert.strictEqual(betaAllowed.status, 200)
+    try Effect.try(() => assert.strictEqual(betaAllowed.status, 200))
 
     const subAlpha = try req("POST", `${root}/__control/webpush/subscriptions`, { body: {}, headers: alpha })
     const subAlphaId = String(rec(subAlpha.json).id)
@@ -693,29 +694,29 @@ it.live("Answer from anywhere: telegram and webpush isolate state per namespace 
     const crossNsPush = try req("POST", subAlphaUrl, {
       headers: { authorization: authHeader, ttl: "60", ...beta },
     })
-    assert.strictEqual(crossNsPush.status, 410)
+    try Effect.try(() => assert.strictEqual(crossNsPush.status, 410))
 
     const faultTg = try req("POST", `${root}/__control/fault`, {
       body: { method: "POST", path: "/telegram/bot*/sendMessage", status: 502, remaining: 1 },
       headers: alpha,
     })
-    assert.strictEqual(faultTg.status, 200)
+    try Effect.try(() => assert.strictEqual(faultTg.status, 200))
     const alphaFaulted = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 9002, text: "should hit 502 fault" },
       headers: alpha,
     })
-    assert.strictEqual(alphaFaulted.status, 502)
+    try Effect.try(() => assert.strictEqual(alphaFaulted.status, 502))
     const alphaRecovered = try req("POST", `${endpoints.telegram}/bot${telegramDefaultBotToken}/sendMessage`, {
       body: { chat_id: 9002, text: "recovers after fault consumed" },
       headers: alpha,
     })
-    assert.strictEqual(alphaRecovered.status, 200)
+    try Effect.try(() => assert.strictEqual(alphaRecovered.status, 200))
 
     const faultWp = try req("POST", `${root}/__control/fault`, {
       body: { method: "POST", path: "/webpush/push/*", status: 429, retryAfter: 30, remaining: 1 },
       headers: alpha,
     })
-    assert.strictEqual(faultWp.status, 200)
+    try Effect.try(() => assert.strictEqual(faultWp.status, 200))
     const wpFaulted = try req("POST", subAlphaUrl, {
       raw: encryptAes128Gcm("{\"alert\":\"retry me\"}", String(subAlphaKeys.p256dh), String(subAlphaKeys.auth)),
       headers: {
@@ -726,8 +727,8 @@ it.live("Answer from anywhere: telegram and webpush isolate state per namespace 
         ...alpha,
       },
     })
-    assert.strictEqual(wpFaulted.status, 429)
-    assert.strictEqual(wpFaulted.headers["retry-after"], "30")
+    try Effect.try(() => assert.strictEqual(wpFaulted.status, 429))
+    try Effect.try(() => assert.strictEqual(wpFaulted.headers["retry-after"], "30"))
 
     const wpRecovered = try req("POST", subAlphaUrl, {
       raw: encryptAes128Gcm("{\"alert\":\"delivered\"}", String(subAlphaKeys.p256dh), String(subAlphaKeys.auth)),
@@ -739,29 +740,29 @@ it.live("Answer from anywhere: telegram and webpush isolate state per namespace 
         ...alpha,
       },
     })
-    assert.strictEqual(wpRecovered.status, 201)
+    try Effect.try(() => assert.strictEqual(wpRecovered.status, 201))
 
     const betaDeliveries = try req("GET", `${root}/__control/webpush/deliveries`, { headers: beta })
-    assert.strictEqual(arr(rec(betaDeliveries.json).deliveries).length, 0)
+    try Effect.try(() => assert.strictEqual(arr(rec(betaDeliveries.json).deliveries).length, 0))
     const alphaDeliveries = try req("GET", `${root}/__control/webpush/deliveries`, { headers: alpha })
-    assert.strictEqual(arr(rec(alphaDeliveries.json).deliveries).length, 1)
-    assert.strictEqual(rec(rec(arr(rec(alphaDeliveries.json).deliveries)[0]).json).alert, "delivered")
+    try Effect.try(() => assert.strictEqual(arr(rec(alphaDeliveries.json).deliveries).length, 1))
+    try Effect.try(() => assert.strictEqual(rec(rec(arr(rec(alphaDeliveries.json).deliveries)[0]).json).alert, "delivered"))
 
     const stateSnap = try req("GET", `${root}/__control/state`, { headers: alpha })
-    assert.strictEqual(stateSnap.status, 200)
+    try Effect.try(() => assert.strictEqual(stateSnap.status, 200))
     const twinStates = rec(rec(rec(stateSnap.json).state).twins)
-    assert.isDefined(twinStates.telegram)
-    assert.isDefined(twinStates.webpush)
+    try Effect.try(() => assert.isDefined(twinStates.telegram))
+    try Effect.try(() => assert.isDefined(twinStates.webpush))
 
     const resetAlpha = try req("POST", `${root}/__control/reset`, { body: {}, headers: alpha })
-    assert.strictEqual(resetAlpha.status, 200)
+    try Effect.try(() => assert.strictEqual(resetAlpha.status, 200))
     const alphaAfterReset = try req("GET", `${root}/__control/webpush/deliveries`, { headers: alpha })
-    assert.strictEqual(arr(rec(alphaAfterReset.json).deliveries).length, 0)
+    try Effect.try(() => assert.strictEqual(arr(rec(alphaAfterReset.json).deliveries).length, 0))
     const alphaSubAfterReset = try req("POST", `${root}/webpush/push/${subAlphaId}`, {
       headers: { authorization: authHeader, ttl: "60", ...alpha },
     })
-    assert.strictEqual(alphaSubAfterReset.status, 410)
+    try Effect.try(() => assert.strictEqual(alphaSubAfterReset.status, 410))
     const betaMsgsIntact = try req("GET", `${root}/__control/telegram/messages?chat_id=9001`, { headers: beta })
-    assert.strictEqual(arr(rec(betaMsgsIntact.json).messages).length, 1)
+    try Effect.try(() => assert.strictEqual(arr(rec(betaMsgsIntact.json).messages).length, 1))
   }
 })

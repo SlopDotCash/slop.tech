@@ -1,7 +1,7 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
-import { Clock, ProviderInputs, ids, ownerOfSpace } from "@vc/kit"
+import { Clock, ProviderInputs, ids, ownerOfSpace, jsonText } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { defaultPolicy, fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import { Twins } from "@vc/twins"
@@ -248,7 +248,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       try Effect.try(() => assert.strictEqual(tasks.find((s) => s.labels?.container === secondTask)?.id, poolAfterTask.spare))
       const started = try cells.clock.now
       try cells.advance(51_000)
-      const sandbox = tasks.find((task) => task.labels?.container === firstTask)?.id ?? assert.fail("Missing task sandbox")
+      const sandbox = tasks.find((task) => task.labels?.container === firstTask)?.id ?? try Effect.try(() => assert.fail("Missing task sandbox"))
       const measured = try (BoatProvider.use((boat) => boat.getUsage(sandbox, new Date(started).toISOString(), new Date(started + 51_000).toISOString())) |> Effect.provide(%, boatLayer))
       try Effect.try(() => assert.deepStrictEqual([measured.seconds, measured.buyerMicro], [51, 510]))
       const fromImage = try Effect.forEach(tasks, (task) => inImage(task.id))
@@ -381,7 +381,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         try cells.advance(2_000)
         const resumed = try readPool(cells, projectRef, project)
         const running = try sandboxesOf("task")
-        const machine = running[0] ?? assert.fail("The held task was not resumed")
+        const machine = running[0] ?? try Effect.try(() => assert.fail("The held task was not resumed"))
         const charges = (try accountNow).usages.filter((entry) => entry.id.includes(`/task:${secondTask}/g1/1`))
         const open = charges.filter((entry) => !entry.final)
         try Effect.try(() => {
@@ -399,10 +399,10 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       try Effect.try(() => assert.strictEqual(new Set([poolAfterTask.spare, resumedId, replacementId]).size, 3))
       const restart = (task: number) => effect {
         try fromSwarm("swarmStartPool", { container: secondTask, goal: "g2", task })
-        return (try sandboxesOf("task")).find((s) => s.labels?.container === secondTask)?.id ?? assert.fail("Missing replacement task sandbox")
+        return (try sandboxesOf("task")).find((s) => s.labels?.container === secondTask)?.id ?? try Effect.try(() => assert.fail("Missing replacement task sandbox"))
       }
 
-      const body = JSON.stringify({
+      const body = jsonText({
         type: "sandbox.ready",
         sandboxId: containerId,
         sandbox: { id: containerId, state: "ready", labels: { org, project, container: containerId } },
@@ -455,8 +455,8 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         assert.strictEqual(signedRes.accepted, 1)
       })
 
-      const lostTask = tasks.find((s) => s.labels?.container === secondTask) ?? assert.fail("Missing original task sandbox")
-      const lostBody = JSON.stringify({
+      const lostTask = tasks.find((s) => s.labels?.container === secondTask) ?? try Effect.try(() => assert.fail("Missing original task sandbox"))
+      const lostBody = jsonText({
         type: "sandbox.archived",
         sandboxId: lostTask.id,
         sandbox: { id: lostTask.id, state: "archived", labels: lostTask.labels },
@@ -479,7 +479,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         const poolAfterLoss = try readPool(cells, projectRef, project)
         const afterLoss = try sandboxesOf("task")
         try Effect.try(() => assert.deepStrictEqual([lostRes.status, poolAfterLoss.held, afterLoss], [200, [], []]))
-        return cells.webhookDeliveries().find((d) => d.vendor === "boat" && d.accepted === 1 && d.body.includes(sandboxId)) ?? assert.fail("Missing signed Boat delivery")
+        return cells.webhookDeliveries().find((d) => d.vendor === "boat" && d.accepted === 1 && d.body.includes(sandboxId)) ?? try Effect.try(() => assert.fail("Missing signed Boat delivery"))
       }
       const archive = try failSandbox("sandbox.archived", replacementId)
       const retriedId = try restart(1)

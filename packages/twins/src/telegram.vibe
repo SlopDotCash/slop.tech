@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, bodyText, deliver, header, parseJson, query, randomToken, reply, segments } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   /** @throws {never} */
@@ -438,7 +439,7 @@ effect function handleBotMethod(controls: Controls, bot: BotState, rawMethod: st
     if (existing === undefined) return try apiError(400, "Bad Request: message to edit not found")
     const replyMarkup = asObject(params.reply_markup)
     const nextMarkup = replyMarkup ?? existing.message.reply_markup
-    if (existing.message.text === text && JSON.stringify(existing.message.reply_markup) === JSON.stringify(nextMarkup)) {
+    if (existing.message.text === text && jsonText(existing.message.reply_markup) === jsonText(nextMarkup)) {
       return try apiError(400, "Bad Request: message is not modified")
     }
     const updated: TelegramMessage = {
@@ -599,7 +600,7 @@ effect function handleInbound(controls: Controls, bot: BotState, params: Json) {
     const extraHeaders: Record<string, string> = bot.webhook.secretToken === undefined
       ? {}
       : { "X-Telegram-Bot-Api-Secret-Token": bot.webhook.secretToken }
-    const result = try deliver(targetWebhook, JSON.stringify(pending.payload), extraHeaders)
+    const result = try deliver(targetWebhook, jsonText(pending.payload), extraHeaders)
     if (!result.delivered) {
       bot.webhook.lastErrorDate = nowSec
       bot.webhook.lastErrorMessage = result.status === 0 ? "Connection refused" : `Wrong response from the webhook: ${result.status}`

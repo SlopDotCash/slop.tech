@@ -1,3 +1,4 @@
+import { uriPart } from "./text.ts"
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/review/index.md, "Story: Share a prototype with a client"
 export schema CloudflareEmailReply {
   readonly success: true
@@ -11,7 +12,7 @@ export schema CloudflareEmailReply {
 }
 
 export function cloudflareEmailUrl(endpoint: string, accountId: string): string {
-  return `${endpoint.replace(/\/+$/, "")}/client/v4/accounts/${encodeURIComponent(accountId)}/email/sending/send`
+  return `${endpoint.replace(/\/+$/, "")}/client/v4/accounts/${uriPart(accountId)}/email/sending/send`
 }
 
 export function cloudflareEmailAddress(configured: string): string {

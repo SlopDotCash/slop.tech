@@ -53,8 +53,9 @@ const migrationsAfter = (bundle: TenantBundle, current: string | undefined) => {
   const at = current === undefined ? 0 : bundle.migrations.findIndex((migration) => migration.tag === current) + 1;
   if (at === 0 && current !== undefined) throw new CloudflareRefused("migrations", 409, [{ code: 0, message: `the script is at migration ${current}, which this bundle does not list` }]);
   const pending = bundle.migrations.slice(at);
-  if (pending.length === 0) return undefined;
-  return { ...(current === undefined ? {} : { old_tag: current }), new_tag: pending.at(-1)!.tag, steps: pending.map(({ tag: _tag, ...step }) => step) };
+  const last = pending.at(-1);
+  if (!last) return undefined;
+  return { ...(current === undefined ? {} : { old_tag: current }), new_tag: last.tag, steps: pending.map(({ tag: _tag, ...step }) => step) };
 };
 
 export async function uploadPreview(target: PreviewTarget, script: string, bundle: TenantBundle, tags: ReadonlyArray<string>) {

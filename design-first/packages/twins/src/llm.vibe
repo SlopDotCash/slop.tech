@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { bearer, bodyJson, header, iso, randomToken, reply, segments } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import {
@@ -482,7 +483,7 @@ function computeUsage(
   override?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cachedTokens?: number },
 ) {
   const inputTokens = override?.inputTokens ?? estimateTokens(inputText)
-  const outputText = blocks.map((b) => b.type === "text" ? b.text : `${b.name} ${JSON.stringify(b.input)}`).join(" ")
+  const outputText = blocks.map((b) => b.type === "text" ? b.text : `${b.name} ${jsonText(b.input)}`).join(" ")
   const outputTokens = override?.outputTokens ?? estimateTokens(outputText)
   const cachedTokens = override?.cachedTokens ?? 0
   return { inputTokens, outputTokens, cachedTokens }
@@ -511,7 +512,7 @@ function openaiChatSse(completionId: string, model: string, created: number, tur
         chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] } })
       }
     } else {
-      const serialized = JSON.stringify(block.input)
+      const serialized = jsonText(block.input)
       chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [{ index: toolIndex, id: block.id, type: "function", function: { name: block.name, arguments: "" } }] }, finish_reason: null }] } })
       for (const piece of chunkText(serialized, 32)) {
         chunks.push({ data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [{ index: toolIndex, function: { arguments: piece } }] }, finish_reason: null }] } })
@@ -595,7 +596,7 @@ effect function handleChat(world: LlmWorld, request: HttpServerRequest.HttpServe
   const textParts = blocks.filter((b): b is { readonly type: "text"; readonly text: string } => b.type === "text").map((b) => b.text)
   const toolCalls = blocks
     .filter((b): b is { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> } => b.type === "tool_use")
-    .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input) } }))
+    .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: jsonText(b.input) } }))
   const finishReason = stopReason === "tool_use" ? "tool_calls" : stopReason === "max_tokens" ? "length" : "stop"
   return try reply({
     id,

@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Record every model call"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/billing/index.md, "A Stripe event is taken once"
 import { assert, it } from "@effect/vitest"
-import { cellName, creditsFor, ids, makeOneOff, sendS3, surplusAttempt } from "@vc/kit"
+import { cellName, creditsFor, ids, makeOneOff, sendS3, surplusAttempt, jsonText, repeatText, uriPart } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { commands, runCli } from "@repo/cli"
 import { inCells, openDatabase, scratchDir, sendHttp, startWorkerHttpServer } from "@vc/harness"
@@ -35,7 +35,7 @@ effect function ask(handler: Handler, path: string, init: Asked = {}) {
   const received = try promise(() => sendTo(handler, `${base}${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers,
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.body === undefined ? {} : { body: jsonText(init.body) }),
   }, init.events))
   const body = Effect.try(() => JSON.parse(received.text) as unknown) catch () => received.text
   return { status: received.status, body, headers: received.headers }
@@ -56,7 +56,7 @@ const note = (text: string) => ({ org, project, text })
 
 const subOf = (cell: CellRef, area = "notes") => `${cellName(cell)}/${area}/notes`
 
-const watchOf = (...subs: ReadonlyArray<string>) => `/api/v1/watch?${subs.map((sub) => `sub=${encodeURIComponent(sub)}`).join("&")}`
+const watchOf = (...subs: ReadonlyArray<string>) => `/api/v1/watch?${subs.map((sub) => `sub=${uriPart(sub)}`).join("&")}`
 
 const otherOrg = "org_01JDW000000000000000000009"
 const otherProject = "prj_01JDW000000000000000000002"
@@ -245,7 +245,7 @@ it.live(`Work as a team: a vendor's delivery is verified before any of its event
     const refused = try Effect.flip(served([...stubAreas, ...stripeTwice]))
     const { handler } = try served([...stubAreas, ledger])
     const paid = { paid: ["first", "second"] }
-    const signed = { [ledgerSignature]: try promise(() => hmacOf(ledgerSecret, JSON.stringify(paid))) }
+    const signed = { [ledgerSignature]: try promise(() => hmacOf(ledgerSecret, jsonText(paid))) }
     const hook = `/hooks/${ledgerVendor}`
     const ledgerWatch = watchOf(`${cellName({ kind: "project", org, project })}/ledger/`)
     const stateOf = (answered: { readonly body: unknown }) => Effect.map(eventsOf(answered), (events) => events.map(([name, data]) => [name, data.frame?.state]))
@@ -432,8 +432,8 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const active = cellDb(dir, workspace)
     const pool = poolMachine()
     const store = "insert into machine (area, key, state, seq) values (?, ?, ?, 1)"
-    active.run(store, pool.module, project, JSON.stringify(holding))
-    active.run(store, buildsMachine.module, buildsKey, JSON.stringify({ ...buildsMachine.initial, next: 2, current: { ...buildsMachine.initial.current, stage: "Building", number: 1, held: true, revision: 0, who: owner } }))
+    active.run(store, pool.module, project, jsonText(holding))
+    active.run(store, buildsMachine.module, buildsKey, jsonText({ ...buildsMachine.initial, next: 2, current: { ...buildsMachine.initial.current, stage: "Building", number: 1, held: true, revision: 0, who: owner } }))
     active.close()
     effect function building(number: number) {
       const db = cellDb(dir, workspace)
@@ -467,7 +467,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
 
     try building(3)
     try script({ kind: "text", text: "read it all" })
-    const lengthy = try ask(handler, gateway, completion(long, "Normal", `${"a".repeat(300000)} ${cards}`, false, "build-3"))
+    const lengthy = try ask(handler, gateway, completion(long, "Normal", `${repeatText("a", 300000)} ${cards}`, false, "build-3"))
     const longShown = try show(long)
     try script({ kind: "error", status: 503, message: "no trusted seller can serve this now", inBody: true, usage: { buyerCostMicro: 0 } })
     const bodyError = try ask(handler, gateway, completion(refused, "Normal", "plan it", true, "build-3"))
@@ -485,7 +485,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try promise(() => sendHttp("DELETE", faults))
     try cells.advance(61_000)
     const answered = try show(failing)
-    const listingOfFailing = `${endpoints.r2}/vc-calls?prefix=${encodeURIComponent(`calls/${org}/${project}/${failing}/`)}`
+    const listingOfFailing = `${endpoints.r2}/vc-calls?prefix=${uriPart(`calls/${org}/${project}/${failing}/`)}`
     const storedOfFailing = () => Effect.map(promise(async () => (await sendS3({ bucket: `${endpoints.r2}/vc-calls`, keys: r2TwinKeys }, "GET", listingOfFailing)).text()), (listed) => Array.from(listed.matchAll(/<Key>[^<]*\/(\d+\/\w+\.json)<\/Key>/g), (found) => found[1]).sort())
     const failingStored = try storedOfFailing()
     const unsignedRead = try promise(() => sendHttp("GET", listingOfFailing))
@@ -509,7 +509,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try building(5)
     try script({ kind: "text", text: "nobody reads this" })
     const hanging = completion(hungUp, "Normal", "hang up", true, "build-5")
-    const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${hanging.as}`, ...hanging.headers }, body: JSON.stringify(hanging.body) }))
+    const unread = try promise(() => openEvents(handler, `${base}${gateway}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${hanging.as}`, ...hanging.headers }, body: jsonText(hanging.body) }))
     try promise(() => unread.close())
     const hungShown = try show(hungUp)
     try script({ kind: "tool_use", name: "ping", input: {} })

@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, base64, bodyBytes, bodyJson, deliver, header, hmacHex, iso, origin, query, randomToken, reply, segments, sha256Hex } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { createPublicKey, verify } from "node:crypto"
@@ -414,7 +415,7 @@ effect function emitAscWebhook(world: AppStoreWorld, type: string, payload: Json
   const target = overrideUrl ?? (try world.controls.webhookUrl("appstore"))
   const now = try world.controls.now
   const sec = Math.floor(now / 1000)
-  const body = JSON.stringify({ id: `evt_${randomToken(8)}`, type, createdAt: iso(now), data: payload })
+  const body = jsonText({ id: `evt_${randomToken(8)}`, type, createdAt: iso(now), data: payload })
   return try deliver(target, body, {
     "x-appstore-signature": `t=${sec},v1=${hmacHex(appstoreWebhookSecret, `${sec}.${body}`)}`,
     "x-appstore-event": type,

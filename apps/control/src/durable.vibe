@@ -11,7 +11,7 @@ import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { hostingWithPublication } from "@vc/hosting"
 import { swarmWithAdmission } from "@vc/swarm"
 import type { AreaModule, CellDef, CellKind, CellRef, CellReply, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Signal, SqlDriver } from "@vc/kit"
-import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
+import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, jsonText } from "@vc/kit"
 import { activeBuilds } from "./active-builds.vibe"
 import { drainSurplus } from "./surplus-meter.vibe"
 import { drainCache } from "./cache-meter.vibe"
@@ -206,7 +206,7 @@ function courierOver(reach: Reach): CourierShape {
 
 effect function forward(runtime: CellRuntime, socket: RawWebSocket, watch: Watching) {
   const frames = runtime.watch(watch.area, watch.key, watch.viewer)
-  const ended = Stream.runForEach(frames, (frame) => sure(() => say(socket, JSON.stringify(frame)))) catch () => "forbidden" as const
+  const ended = Stream.runForEach(frames, (frame) => sure(() => say(socket, jsonText(frame)))) catch () => "forbidden" as const
   hangUp(socket, ended === "forbidden" ? refusedWatch : 1000, ended === "forbidden" ? "forbidden" : "ended")
 }
 
@@ -314,7 +314,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
           const head = Option.getOrUndefined(opened.value)
           const active = running?.runtime
           if (active !== undefined) try follow(active, socket.ws, watch)
-          else if (head !== undefined) try sure(() => say(socket.ws, JSON.stringify(head)))
+          else if (head !== undefined) try sure(() => say(socket.ws, jsonText(head)))
           return response
         },
         alarm: () => effect {
@@ -535,7 +535,7 @@ export function controlWorker(
       },
       watch: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => Stream.unwrap(effect {
         const { name, stub } = try stubOf(namespaces, ref)
-        const header = try sure(() => JSON.stringify({ area, key, viewer: viewerJson(viewer) }))
+        const header = try sure(() => jsonText({ area, key, viewer: viewerJson(viewer) }))
         const response = stub.fetch(watchRequest(name, header)) catch () => undefined
         const socket = response === undefined ? undefined : socketOf(response)
         if (socket === undefined) return Stream.fail({ kind: "Forbidden" as const })

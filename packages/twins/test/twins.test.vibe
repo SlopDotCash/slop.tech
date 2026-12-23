@@ -1,5 +1,6 @@
 // spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Start working in seconds"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/agents/index.md, "Story: Keep working when a limit hits"
 import { assert, it } from "@effect/vitest"
+import { jsonText, repeatText, uriPart } from "@vc/kit"
 import { NAMESPACE_COOKIE, NAMESPACE_HEADER, Twins, startTwins, twinNames, type Twin } from "../src/index.ts"
 import { serveTwins } from "../src/server.vibe"
 import { boatWebhookSecret } from "../src/boat.vibe"
@@ -299,7 +300,7 @@ function bodyOf(walked: ReadonlyArray<Exchange>, label: string): any {
 }
 
 effect function call(url: string, body?: unknown) {
-  const request = body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  const request = body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   const response = try HttpClient.execute(request)
   const json: unknown = try response.json
   return { status: response.status, json }
@@ -670,9 +671,9 @@ it.live(`Start a project from a prompt: the artifacts twin keeps real git reposi
     )
 
     const planted = `${work}/pwned-by-log`
-    const loggedOption = try call("GET", `/vc-projects/repos/prj_1/log?ref=${encodeURIComponent(`--output=${planted}`)}`)
-    const readOption = try call("GET", `/vc-projects/repos/prj_1/file?ref=${encodeURIComponent(`--output=${planted}`)}&path=README.md`)
-    const climb = encodeURIComponent(`${"../".repeat(16)}${work.slice(1)}/outside`)
+    const loggedOption = try call("GET", `/vc-projects/repos/prj_1/log?ref=${uriPart(`--output=${planted}`)}`)
+    const readOption = try call("GET", `/vc-projects/repos/prj_1/file?ref=${uriPart(`--output=${planted}`)}&path=README.md`)
+    const climb = uriPart(`${repeatText("../", 16)}${work.slice(1)}/outside`)
     const climbed = try promise(() => http("POST", `${accounts}/${climb}/artifacts/namespaces/default/repos`, { body: { name: "victim" }, headers: { authorization: `Bearer ${cloudflareTwinToken}` } }))
     try same(
       { loggedOption: [loggedOption.status, loggedOption.json.result], readOption: readOption.status, planted: exists(planted), climbed: [climbed.status, climbed.json.errors[0].code], outside: exists(`${work}/outside`) },
@@ -750,7 +751,7 @@ effect function previewsServed() {
         assets: { jwt: uploaded.json.result.jwt, config: { html_handling: "auto-trailing-slash" } },
       }
       const script = try promise(() => multipart("PUT", `${account}/dispatch/namespaces/vc-previews/scripts/prj-1-t-1`, [
-        { name: "metadata", content: JSON.stringify(metadata), type: "application/json" },
+        { name: "metadata", content: jsonText(metadata), type: "application/json" },
         { name: "worker.js", content: previewWorker, type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same(
@@ -759,19 +760,19 @@ effect function previewsServed() {
       )
 
       const escaping = try promise(() => multipart("PUT", `${account}/dispatch/namespaces/vc-previews/scripts/..%2F..%2Fescape`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
         { name: "worker.js", content: previewWorker, type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       const climbing = try promise(() => multipart("PUT", `${account}/dispatch/namespaces/vc-previews/scripts/prj-1-t-2`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "../../worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "../../worker.js" }), type: "application/json" },
         { name: "worker.js", content: previewWorker, type: "application/javascript+module", filename: "../../worker.js" },
       ], auth))
       try same([escaping.status, escaping.json.errors[0].code, climbing.status, climbing.json.errors[0].code], [400, 10021, 400, 10021])
       const outsideAccount = try scoped(effect {
         const work = try workdir("cloudflare-test")
-        const climb = encodeURIComponent(`${"../".repeat(16)}${work.slice(1)}/outside`)
+        const climb = uriPart(`${repeatText("../", 16)}${work.slice(1)}/outside`)
         const put = try promise(() => multipart("PUT", `${endpoints.cloudflare}/client/v4/accounts/${climb}/workers/scripts/hello`, [
-          { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+          { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
           { name: "worker.js", content: previewWorker, type: "application/javascript+module", filename: "worker.js" },
         ], auth))
         const served = try promise(() => http("GET", `${endpoints.cloudflare}/__twin/serve/${climb}/_/hello/`))
@@ -813,7 +814,7 @@ effect function previewsServed() {
         { allowed: 1191, limited: 9, refused: [429, 971, true], recovered: 200 },
       )
       try promise(() => multipart("PUT", `${account}/dispatch/namespaces/vc-previews/scripts/prj-1-t-3`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
         { name: "worker.js", content: previewWorker, type: "application/javascript+module", filename: "worker.js" },
         { name: "lib", content: "export const a = 1", type: "application/javascript+module", filename: "lib" },
         { name: "lib/util.js", content: "export const b = 2", type: "application/javascript+module", filename: "lib/util.js" },
@@ -840,7 +841,7 @@ effect function previewsServed() {
       const firstAfterReset = try waitFor(() => promise(() => answers(firstPort)), (up) => !up)
       try call("POST", `${account}/dispatch/namespaces`, { name: "vc-previews" })
       try promise(() => multipart("PUT", `${account}/dispatch/namespaces/vc-previews/scripts/prj-1-t-1`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "plain_text", name: "GREETING", text: "hello again" }] }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "plain_text", name: "GREETING", text: "hello again" }] }), type: "application/json" },
         { name: "worker.js", content: previewWorker, type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       const again = try promise(() => http("GET", `${serve}/again`))
@@ -881,7 +882,7 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
     const discovery = try get(`${oauth}/google/.well-known/openid-configuration`)
     const googleSecret = oauthTwinClients.google.secret
     const verifier = "a-long-random-verifier-for-the-pkce-check-0123456789"
-    const authorize = (state: string, extra = "&access_type=offline") => get(`${discovery.json.authorization_endpoint}?client_id=vc-web&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid%20email%20profile&state=${state}&nonce=n-1&code_challenge=${pkce(verifier)}&code_challenge_method=S256${extra}`)
+    const authorize = (state: string, extra = "&access_type=offline") => get(`${discovery.json.authorization_endpoint}?client_id=vc-web&redirect_uri=${uriPart(back)}&response_type=code&scope=openid%20email%20profile&state=${state}&nonce=n-1&code_challenge=${pkce(verifier)}&code_challenge_method=S256${extra}`)
     const wrong = try authorize("s-0")
     const badVerifier = try form(discovery.json.token_endpoint, { grant_type: "authorization_code", code: codeOf(wrong.headers.location), client_id: "vc-web", client_secret: googleSecret, redirect_uri: back, code_verifier: "not-it" })
     const signedIn = try authorize("s-1")
@@ -899,15 +900,15 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
     const wrongSecretCode = codeOf((try authorize("s-6")).headers.location)
     const wrongSecret = try form(discovery.json.token_endpoint, { grant_type: "authorization_code", code: wrongSecretCode, client_id: "vc-web", client_secret: "GOCSPX-misconfigured", redirect_uri: back, code_verifier: verifier })
     const afterWrongSecret = try form(discovery.json.token_endpoint, { grant_type: "authorization_code", code: wrongSecretCode, client_id: "vc-web", client_secret: googleSecret, redirect_uri: back, code_verifier: verifier })
-    const unknownClient = try get(`${discovery.json.authorization_endpoint}?client_id=vc-unregistered&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid`)
-    const unregisteredRedirect = try get(`${discovery.json.authorization_endpoint}?client_id=vc-web&redirect_uri=${encodeURIComponent(elsewhere)}&response_type=code&scope=openid`)
-    const implicit = try get(`${discovery.json.authorization_endpoint}?client_id=vc-web&redirect_uri=${encodeURIComponent(back)}&response_type=token&scope=openid`)
+    const unknownClient = try get(`${discovery.json.authorization_endpoint}?client_id=vc-unregistered&redirect_uri=${uriPart(back)}&response_type=code&scope=openid`)
+    const unregisteredRedirect = try get(`${discovery.json.authorization_endpoint}?client_id=vc-web&redirect_uri=${uriPart(elsewhere)}&response_type=code&scope=openid`)
+    const implicit = try get(`${discovery.json.authorization_endpoint}?client_id=vc-web&redirect_uri=${uriPart(back)}&response_type=token&scope=openid`)
     const googleFragment = new URL((try authorize("s-7", "&response_mode=fragment")).headers.location)
     const googleFormPost = try authorize("s-8", "&response_mode=form_post")
     const googleUnknownMode = try authorize("s-9", "&response_mode=web_message")
     const registered = try register({ provider: "google", client_id: "vc-mobile", client_secret: "GOCSPX-mobile", redirect_uris: [back] })
     const plainHttp = try register({ provider: "google", client_id: "vc-plain", client_secret: "GOCSPX-plain", redirect_uris: ["http://vibecloud.test/auth/callback"] })
-    const mobileCode = codeOf((try get(`${discovery.json.authorization_endpoint}?client_id=vc-mobile&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid`)).headers.location)
+    const mobileCode = codeOf((try get(`${discovery.json.authorization_endpoint}?client_id=vc-mobile&redirect_uri=${uriPart(back)}&response_type=code&scope=openid`)).headers.location)
     const mobileWithWebSecret = try form(discovery.json.token_endpoint, { grant_type: "authorization_code", code: mobileCode, client_id: "vc-mobile", client_secret: googleSecret, redirect_uri: back })
     const mobile = try form(discovery.json.token_endpoint, { grant_type: "authorization_code", code: mobileCode, client_id: "vc-mobile", client_secret: "GOCSPX-mobile", redirect_uri: back })
     const posted = (page: string, name: string) => page.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1]?.replace(/&quot;/g, '"').replace(/&amp;/g, "&")
@@ -997,7 +998,7 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
 
     const githubUser = { id: "2002", login: "grace", email: "grace@example.com", name: "Grace Hopper" }
     try promise(() => http("POST", `${oauth}/__twin/script`, { body: { provider: "github", user: { ...githubUser, privateEmail: true } } }))
-    const github = try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(back)}&scope=read:user%20user:email&state=g-1`)
+    const github = try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${uriPart(back)}&scope=read:user%20user:email&state=g-1`)
     const githubCode = codeOf(github.headers.location)
     const githubToken = try form(`${oauth}/github/login/oauth/access_token`, { client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: githubCode, redirect_uri: back })
     const reused = try form(`${oauth}/github/login/oauth/access_token`, { client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: githubCode })
@@ -1006,9 +1007,9 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
     const emailList = (token: string) => promise(() => http("GET", `${oauth}/github/user/emails`, { headers: { authorization: `Bearer ${token}` } }))
     const emails = try emailList(githubToken.json.access_token)
     const stranger = try promise(() => http("GET", `${oauth}/github/user`, { headers: { authorization: "Bearer gho_nope" } }))
-    const githubElsewhere = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(elsewhere)}&state=g-2`)).headers.location)
+    const githubElsewhere = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${uriPart(elsewhere)}&state=g-2`)).headers.location)
     try promise(() => http("POST", `${oauth}/__twin/script`, { body: { provider: "github", user: { ...githubUser, emailVerified: false } } }))
-    const githubBelow = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(`${back}/github`)}&state=g-3&scope=user:email&code_challenge=${pkce(verifier)}&code_challenge_method=S256`)).headers.location)
+    const githubBelow = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${uriPart(`${back}/github`)}&state=g-3&scope=user:email&code_challenge=${pkce(verifier)}&code_challenge_method=S256`)).headers.location)
     const returning = try form(`${oauth}/github/login/oauth/access_token`, { client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: codeOf(githubBelow.href), redirect_uri: `${back}/github`, code_verifier: verifier })
     const unverifiedEmails = try emailList(returning.json.access_token)
     const githubDefault = new URL((try get(`${oauth}/github/login/oauth/authorize?client_id=Iv1.vc&state=g-4&scope=read:user`)).headers.location)
@@ -1030,7 +1031,7 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
     const appleClient = oauthTwinClients.apple
     const seconds = Math.floor((try get(`${oauth.replace(/\/oauth$/, "/__twin")}/clock`)).json.now / 1000)
     const appleSecret = (claims: Readonly<Record<string, unknown>> = {}, privateKey = appleClient.privateKey, keyId = appleClient.keyId) => appleClientSecret(privateKey, keyId, { iss: appleClient.teamId, iat: seconds, exp: seconds + 3600, aud: "https://appleid.apple.com", sub: appleClient.id, ...claims })
-    const apple = try get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${encodeURIComponent(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=a-1`)
+    const apple = try get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${uriPart(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=a-1`)
     const field = (name: string) => apple.text.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1]?.replace(/&quot;/g, '"') ?? ""
     const appleToken = (secret: string) => form(`${oauth}/apple/auth/token`, { grant_type: "authorization_code", code: field("code"), client_id: "app.vibecloud", client_secret: secret, redirect_uri: back })
     const strangerKey = p256Keys()
@@ -1050,8 +1051,8 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
     const appleStillRefreshes = try appleRefresh(appleSecret())
     const appleRevoke = try form(`${oauth}/apple/auth/revoke`, { client_id: "app.vibecloud", client_secret: appleSecret(), token: appleTokens.json.refresh_token, token_type_hint: "refresh_token" })
     const appleAfterRevoke = try appleRefresh(appleSecret())
-    const appleElsewhere = try get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${encodeURIComponent(elsewhere)}&response_type=code&state=a-2`)
-    const appleAuthorize = (extra: string) => get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${encodeURIComponent(back)}${extra}`)
+    const appleElsewhere = try get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${uriPart(elsewhere)}&response_type=code&state=a-2`)
+    const appleAuthorize = (extra: string) => get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${uriPart(back)}${extra}`)
     const appleDiscovery = try get(`${oauth}/apple/.well-known/openid-configuration`)
     const appleFragment = new URL((try appleAuthorize("&response_type=code&response_mode=fragment&state=a-4")).headers.location)
     const appleQuery = new URL((try appleAuthorize("&response_type=code&response_mode=query&state=a-5")).headers.location)
@@ -1084,7 +1085,7 @@ it.live(`Work as a team: the oauth twin handles GitHub and Google sign-in, legac
     const onLocalhost = try register({ provider: "apple", client_id: "app.vibecloud.web", team_id: "OWNTEAM001", key_id: "OWNKEY0001", public_key: teamKey.publicKey, redirect_uris: ["http://localhost:5173/auth/callback"] })
     const withoutKey = try register({ provider: "apple", client_id: "app.vibecloud.web", team_id: "OWNTEAM001", key_id: "OWNKEY0001", public_key: "not a key", redirect_uris: [back] })
     const ownApple = try register({ provider: "apple", client_id: "app.vibecloud.web", team_id: "OWNTEAM001", key_id: "OWNKEY0001", public_key: teamKey.publicKey, redirect_uris: [back] })
-    const ownCode = codeOf((try get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud.web&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid&state=a-3`)).headers.location)
+    const ownCode = codeOf((try get(`${oauth}/apple/auth/authorize?client_id=app.vibecloud.web&redirect_uri=${uriPart(back)}&response_type=code&scope=openid&state=a-3`)).headers.location)
     const ownSecret = appleClientSecret(teamKey.privateKey, "OWNKEY0001", { iss: "OWNTEAM001", iat: seconds, exp: seconds + 600, aud: "https://appleid.apple.com", sub: "app.vibecloud.web" })
     const ownTokens = try form(`${oauth}/apple/auth/token`, { grant_type: "authorization_code", code: ownCode, client_id: "app.vibecloud.web", client_secret: ownSecret, redirect_uri: back })
     try same(

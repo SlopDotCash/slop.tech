@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Wire and tool bindings for projects"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, artifactsRepoName, cellName, ids } from "@vc/kit"
+import { Clock, ProviderInputs, artifactsRepoName, cellName, ids, jsonText, repeatText } from "@vc/kit"
 import type { AskId, CellRef, Instant, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { fullTwinLayer, inCells, openDatabase, scratchDir, sendHttp, toWebHeaders } from "@vc/harness"
 import {
@@ -254,13 +254,13 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         const cancel = () => pCells.transport(dev).tool("projects_stopMirror", { org, project: p2 }, ids.make("IdemKey"))
         const absent = cancel() |> Effect.map(%, () => "ok") catch (err) => err.kind
         try Effect.try(() => assert.strictEqual(absent, "Rejected"))
-        try reserve("NewRepository", "0".repeat(64))
+        try reserve("NewRepository", repeatText("0", 64))
         try cancel()
         const duplicate = cancel() |> Effect.map(%, () => "ok") catch (err) => err.kind
         try Effect.try(() => assert.strictEqual(duplicate, "Rejected"))
-        const initial = try reserve("NewRepository", "1".repeat(64))
-        const refreshed = try reserve("EmptyRepository", "2".repeat(64))
-        const resume = try reserve("HasHistory", "3".repeat(64))
+        const initial = try reserve("NewRepository", repeatText("1", 64))
+        const refreshed = try reserve("EmptyRepository", repeatText("2", 64))
+        const resume = try reserve("HasHistory", repeatText("3", 64))
         const connect = (ticket: string) => pCells.transport(dev).tool("projects_startMirror", { ...destination, target: "EmptyRepository", ticket }, ids.make("IdemKey"))
         const stale = connect(initial.ticket) |> Effect.map(%, () => "ok") catch (err) => err.kind
         try Effect.try(() => {
@@ -338,8 +338,8 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         const file = `${dir}/${cellName(ref2).replace(/[^A-Za-z0-9]/g, "_")}.db`
         const old = openDatabase(file)
         old.run("delete from row where area = '~kit' and kind = 'erased'")
-        old.run("update machine set state = ? where area = 'projects' and key = ?", JSON.stringify({ ...purged, name: "Recipe box", exported: exported.exported }), p2)
-        old.run("insert into row (area, kind, id, body) values ('projects', 'meta', ?, ?)", p2, JSON.stringify({ name: "Recipe box", prompt: "Private recipe" }))
+        old.run("update machine set state = ? where area = 'projects' and key = ?", jsonText({ ...purged, name: "Recipe box", exported: exported.exported }), p2)
+        old.run("insert into row (area, kind, id, body) values ('projects', 'meta', ?, ?)", p2, jsonText({ name: "Recipe box", prompt: "Private recipe" }))
         old.run("insert into commands (key, result, at) values ('old-response', 'Private recipe', ?)", pCells.clockNow())
         old.close()
         try pCells.crash(ref2)
@@ -373,7 +373,7 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts and GitHub HMAC w
       const project: ProjectId = ids.make("ProjectId")
       const ref: CellRef = { kind: "project", org, project }
 
-      const artBody = JSON.stringify({ org, project, repository: { name: "demo" }, data: { ref: "refs/heads/main", after: "abc123" } })
+      const artBody = jsonText({ org, project, repository: { name: "demo" }, data: { ref: "refs/heads/main", after: "abc123" } })
       const nowSec = Math.floor((try cells.clock.now) / 1000)
       const artTs = String(nowSec)
       const staleTs = String(nowSec - 301)
@@ -399,7 +399,7 @@ it.live(`Keep my work mine & Wire bindings: verifies Artifacts and GitHub HMAC w
           |> Effect.provideService(%, Clock, cells.clock)
       )
 
-      const ghBody = JSON.stringify({ org, project, ref: "refs/heads/main", repository: { full_name: "tidewater/demo" } })
+      const ghBody = jsonText({ org, project, ref: "refs/heads/main", repository: { full_name: "tidewater/demo" } })
       const ghSig = try Effect.tryPromise(() => hmacSha256Hex(ghSecret, ghBody))
       const ghBad = try (
         cells.receiveWebhook("github", try Effect.try(() => toWebHeaders({ "x-github-event": "push", "x-hub-signature-256": "sha256=deadbeef" })), ghBody)

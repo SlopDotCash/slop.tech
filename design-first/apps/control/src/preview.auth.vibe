@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/review/index.md, "Story: Share the design"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors"
 import type { CellRef, InstanceKey, OrgId, ProjectId } from "@vc/kit"
-import { Clock, ProviderInputs } from "@vc/kit"
+import { Clock, ProviderInputs, uriPart } from "@vc/kit"
 import { appOfDomain, appOfName, isMaker, servingOf } from "@vc/hosting"
 import { makerTicketPath, mintPass, parseDispatchHost, passLifeMs, pathBack, refusalResponse, ticketPath } from "@vc/dispatch"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -81,7 +81,7 @@ effect function makerTicket(request: Request, url: URL) {
   const back = new URL(`https://${at.host}${makerTicketPath}`)
   back.searchParams.set("back", pathBack(url.searchParams.get("back")))
   const evidence = try (try Credentials).evidence(request)
-  if (evidence?.kind !== "session") return url.searchParams.get("quiet") === "1" ? away(back.toString()) : away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+  if (evidence?.kind !== "session") return url.searchParams.get("quiet") === "1" ? away(back.toString()) : away(`/signin?next=${uriPart(`${url.pathname}${url.search}`)}`)
   const who = try Effect.option(acting(evidence, at.cell, "write", "hosting"))
   if (Option.isSome(who) && who.value.role !== undefined && isMaker(who.value.role)) {
     const now = try (try Clock).now
@@ -102,7 +102,7 @@ export effect function previewTicket(request: Request, url: URL) {
   const app = try servingAt(cell)
   if (app === undefined || !app.preview) return page(request, url, notAnswering)
   const visitor = app.anyone ? anyone : try visitorOf(request, cell)
-  if (visitor.kind === "signedOut") return away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+  if (visitor.kind === "signedOut") return away(`/signin?next=${uriPart(`${url.pathname}${url.search}`)}`)
   if (visitor.kind === "uninvited") return page(request, url, privatePreview)
   const now = try (try Clock).now
   const pass = try promise(() => mintPass(secret, { app: `${cell.org}/${cell.project}`, host: host.host, person: visitor.person, epoch: app.epoch, exp: now + passLifeMs, nonce }))

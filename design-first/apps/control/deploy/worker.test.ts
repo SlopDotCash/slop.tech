@@ -72,8 +72,10 @@ interface Event { readonly event: string; readonly sub: string; readonly frame?:
 const openWatch = (watched: URL, headers: Record<string, string>) => Effect.gen(function* () {
   const sse = yield* Effect.promise((signal) => fetch(watched, { headers, signal }));
   expect([sse.status, sse.headers.get("content-type")]).toEqual([200, "text/event-stream"]);
+  const { body } = sse;
+  if (!body) throw new Error("Missing event stream");
   const reader = yield* Effect.acquireRelease(
-    Effect.sync(() => sse.body!.getReader()),
+    Effect.sync(() => body.getReader()),
     (stream) => Effect.promise(async () => {
       try {
         await stream.cancel();

@@ -11,7 +11,7 @@
         "packages/twins/src/appstore.vibe"
       ],
       "status": "unverified",
-      "contractHash": "33a8de2749d22f76d173d80f9b3e256c54d57a5eba9c3267ab5528c1543ed3e8",
+      "contractHash": "121d93e1a02ba49a396b1d43904724ce681a4759348a8459bbd3947bb2846a5b",
       "notes": "App Store Connect / TestFlight API emulator (mounted at /appstore; pnpm cli twin up --port 8787; health /clock/now)."
     },
     {
@@ -24,7 +24,7 @@
         "packages/twins/src/artifacts.vibe"
       ],
       "status": "unverified",
-      "contractHash": "2e91dfec22a120bc573d1439ef617c0fdf464beb2e1d12ad65584ce0855df5e1",
+      "contractHash": "4f11728731d9bec072d3e8167b1b1a4e9cf5f3f406251618ddc14aa3a61bb32f",
       "notes": "Cloudflare Artifacts git hosting & scoped token emulator backed by real bare git repositories (mounted at /artifacts)."
     },
     {
@@ -37,8 +37,8 @@
         "packages/twins/src/boat.vibe"
       ],
       "status": "verified",
-      "contractHash": "4912b49d2a0b1caadcf44f0f9cab7b7cb3234ad26cad71ebe18cd59cebbc0a01",
-      "verifiedAt": "2026-12-06T11:42:26.278Z",
+      "contractHash": "7900fe5d3a046bad4488403c30f0557f51e1ecf1112c214bbbfd96b92e322383",
+      "verifiedAt": "2026-12-23T07:27:26.429Z",
       "verifiedEndpoints": [
         "GET /api/v1/sandboxes"
       ],
@@ -69,7 +69,7 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "151cfeccfd22f352c8d8259dc4ac23076c6193c77670b0a97cb8b42a33d5e9a4",
+      "contractHash": "2765e9c3cbe40fb19f801bdba461cd1c6b6b92b30c1f96a22400dc36e465f6ff",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, Registrar sandbox and extension metadata, GraphQL metering, isolated PostgreSQL via Hyperdrive, and workerd previews with shared D1 and R2 storage across revisions (mounted at /cloudflare)."
     },
     {
@@ -82,7 +82,7 @@
         "packages/twins/src/devices.vibe"
       ],
       "status": "unverified",
-      "contractHash": "28cff599fea28d7d105958329e662a5d8d869ad5f0ec71c375f454c791bffbe7",
+      "contractHash": "07ce229bc630697276e66aeafd33e6fb10abd916c1fa4f591f671d7c79764979",
       "notes": "Hosted iOS/Android/browser/desktop simulator sessions with PNG screenshots, clock-driven idle auto-end, and MP4 recordings (mounted at /devices)."
     },
     {
@@ -95,7 +95,7 @@
         "packages/twins/src/email.vibe"
       ],
       "status": "unverified",
-      "contractHash": "b78ef235d2ee8efa453b9bdc617768288a09d1f4e51e5032c94152edfacd7be1",
+      "contractHash": "eb9572f52776b1f80e47e70815ac6f36d3872ac282542ea60a973d849e90c9b8",
       "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
     },
     {
@@ -108,7 +108,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "1f268ba4fc599264d8f43a230698cf8e30ffbb719a19566e9596766dff822c6c",
+      "contractHash": "7fa3c4434cc52fb3f88db06440ffa08c3eac4c7c60e307d7584769b850f5d925",
       "capturesDir": "emulators/captures/github",
       "notes": "Real smart HTTP Git and RS256 App authentication at /github. OAuth App-user installation discovery and state-preserving setup redirect via setup_installation in the OAuth control fixture; selected repositories and permission narrowing; signed push and replay. Actions workflows are registered with /__control/github/workflow and must exist in real Git on the default and selected refs. Dispatch snapshots the workflow ref SHA, independent of inputs.sha/request/branch; 2026-03-10 returns 200 with workflow_run_id, legacy returns 204. /__control/github/workflow-run completes an exact run_attempt; /__control/github/artifact builds immutable ZIP bytes from files for that attempt. Artifact downloads use authenticated 302 redirects valid for 60 seconds and return 410 on expiry. Releases require contents permission. The two historical GitHub captures remain in capturesDir; expanded behavior is not live-provider verified. pnpm cli twin parity github executes @emulators/github@0.15.0 as an independent REST oracle. Vercel implements legacy 204 dispatch and does not replace the real smart Git backend."
     },
@@ -122,7 +122,7 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "1f268ba4fc599264d8f43a230698cf8e30ffbb719a19566e9596766dff822c6c",
+      "contractHash": "7fa3c4434cc52fb3f88db06440ffa08c3eac4c7c60e307d7584769b850f5d925",
       "notes": "GitHub Actions OIDC signing keys at /.well-known/jwks with isolated RSA key pairs per namespace. The control endpoint issues signed test claims. No live runner attestation."
     },
     {
@@ -135,7 +135,7 @@
         "packages/twins/src/harness.vibe"
       ],
       "status": "unverified",
-      "contractHash": "d484f6dbee854cb6a980237e2b49756737e3fe245111be30d4599f382f4b5948",
+      "contractHash": "a93b136c2cec2639bc4e68772d9a5bb0d0d069a42bb812a462477f18c298a900",
       "notes": "Coding agent harness emulator covering device-code auth, Streamable HTTP MCP pairing, git push, and usage limits (mounted at /harness)."
     },
     {
@@ -148,7 +148,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "cd5b45a04bac43d924e1726da774b05c586c586808e2c6c5be6537a5c636073c",
+      "contractHash": "79547331f32d8d7fa2e76ad9772eec5ed5cc53979430a04aab32a0061651a757",
       "notes": "Surplus Intelligence Messages at /anthropic/v1/messages, plus OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
@@ -161,8 +161,8 @@
         "packages/twins/src/oauth.vibe"
       ],
       "status": "verified",
-      "contractHash": "35953facbc58564dde1324d1c7df6ed4f3e25c00ed5f49ef7033527d65784d91",
-      "verifiedAt": "2026-12-06T11:42:25.288Z",
+      "contractHash": "95dd980d451f762b87774100d880925db3c89b99b1ac11a3634059504466c8f7",
+      "verifiedAt": "2026-12-23T07:28:05.652Z",
       "verifiedEndpoints": [
         "GET /.well-known/openid-configuration",
         "GET /auth/keys",
@@ -183,7 +183,7 @@
         "packages/twins/src/play.vibe"
       ],
       "status": "unverified",
-      "contractHash": "7115803e5c20fb7af30fd699fc1a85b2522f9cbcc612f601fb8c3b734ee5788f",
+      "contractHash": "8538cb01c1d2bb7a6d45b67b448759155f343096109d3bd98125edd74c796c5b",
       "notes": "Google Play Developer Publishing API emulator for app bundles, tracks, and release rollouts (mounted at /play)."
     },
     {
@@ -196,7 +196,7 @@
         "packages/twins/src/r2.vibe"
       ],
       "status": "unverified",
-      "contractHash": "0ede71884028b54dfaa5f6dd5cb4813cf6da7e30dad1d0e800c36fc6bab5e286",
+      "contractHash": "e37635ce6fcf5f1d145590048955a4ee55431d86c0e15bfc06fb35901c2fc9a9",
       "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts (mounted at /r2)."
     },
     {
@@ -209,8 +209,8 @@
         "packages/twins/src/railway.vibe"
       ],
       "status": "verified",
-      "contractHash": "792a437022700290b2df7396b1b8cfac6e8d31e8e4c194cd2b8086b0dcfcc952",
-      "verifiedAt": "2026-12-06T11:42:25.836Z",
+      "contractHash": "12c1625674a94a49980f7f7111d2a996c284ca932a2a99a39704863755d876a1",
+      "verifiedAt": "2026-12-23T07:28:10.753Z",
       "verifiedEndpoints": [
         "POST /graphql/v2"
       ],
@@ -227,7 +227,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "fee5921e31cb53c3ab825b78d056ef2d58751f4da31faf5d35fb1d6f6592ab39",
+      "contractHash": "c901068a7cca7661fb1bdedcd75f1d4f7b8a3365b92ddb5613bd4a1b10026c51",
       "notes": "Native packaging jobs, release receipts, and retained artifacts at /runners."
     },
     {
@@ -240,7 +240,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "500a5e45682e7fec4dc6f2d50260d9d1c9a6709de81563402082acc505c5045e",
+      "contractHash": "7b05e86a99e9668b5db500152adb87128e4500b97661c167457963e98e62e252",
       "notes": "Stripe Billing, tiered prices, Checkout Sessions, Subscription Schedules, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -253,7 +253,7 @@
         "packages/twins/src/telegram.vibe"
       ],
       "status": "unverified",
-      "contractHash": "8442bf760ef668224dc7c9a596b576bdd8fc0a3258df51520fa3b782367354aa",
+      "contractHash": "6e115a74ae0780e15be1e1ad568951d81c3da288a7d8d9981238caae65d313d3",
       "notes": "Telegram Bot API emulator for outbound messages, inline keyboards, webhook delivery, and inbound user updates (mounted at /telegram)."
     },
     {

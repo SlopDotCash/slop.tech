@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"; spec/review/index.md, "Story: Wire and tool bindings for prototype and client review"
 import { assert, it } from "@effect/vitest"
-import { builderPerson, ids } from "@vc/kit"
+import { builderPerson, ids, jsonText, repeatText } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -51,7 +51,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
       bindHosts: (ref, db, hosts) => {
         if (ref.kind === "project" && legacySubscribers) {
           db.run(`UPDATE outbox SET target = json_set(target, '$.input', json(coalesce(json_extract(target, '$.input.builders'), ?)))
-            WHERE kind = 'job' AND json_extract(target, '$.job') = 'notify'`, JSON.stringify(legacySubscribers))
+            WHERE kind = 'job' AND json_extract(target, '$.job') = 'notify'`, jsonText(legacySubscribers))
         }
         return hosts
       },
@@ -186,7 +186,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     try same((try recipients()).slice(beforeUpgrade.length), builders.map((email) => [email]))
 
     const publication = { org, project, review: "checked" }
-    const selected = { threadId: ids.make("ThreadId"), sha: "a".repeat(40), registration: "b".repeat(32) }
+    const selected = { threadId: ids.make("ThreadId"), sha: repeatText("a", 40), registration: repeatText("b", 32) }
     const share = (checked: typeof selected) => effect {
       const reply = try builder.tool("review_share", { ...publication, checked }, ids.make("IdemKey"))
       return try done<ReviewSnapshot & { binding: { link: string } }>(reply, "share checked preview")
@@ -207,7 +207,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     try same(sentSource, { thread, reviewSource: { threadId: selected.threadId, sha: selected.sha } })
     const projectRuntime = try cells.at(projectCell)
     const checkedKey = publication.review as InstanceKey
-    const fix = { threadId: thread, sha: "c".repeat(40), registration: "d".repeat(32) }
+    const fix = { threadId: thread, sha: repeatText("c", 40), registration: repeatText("d", 32) }
     try projectRuntime.command({ kind: "signal", signal: wireSignal({ ...threadCell, thread }, projectCell, checkedKey,
       "chatMergeReview", { merged: 1, reviewedSha: fix.sha }, 2) })
     const unchanged = try done<ReviewSnapshot>(try builder.tool("review_readReview", publication, ids.make("IdemKey")), "still showing original")
@@ -215,7 +215,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     try builder.tool("review_stopSharing", { ...publication, link: guest.link }, ids.make("IdemKey"))
     const published = try share(fix)
     try same([published.state.version, published.state.sentComments, published.state.resolvedComments], [2, 0, 1])
-    const large = { ...pin, link: published.binding.link, version: 2, text: "\u0000".repeat(4000) }
+    const large = { ...pin, link: published.binding.link, version: 2, text: repeatText("\u0000", 4000) }
     for (let n = 0; n < 10; n += 1) try client.tool("review_comment", large, ids.make("IdemKey"))
     const over = try Effect.result(client.tool("review_comment", large, ids.make("IdemKey")))
     try same(over._tag, "Failure")

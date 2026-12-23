@@ -1,6 +1,6 @@
 // spec/design/index.md, "Story: Change the design and its stories together"; spec/design/index.md, "Story: Edit the design by hand"; spec/design/index.md, "Story: Delete an element and its story follows"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Undo, redo and restore"; spec/design/index.md, "Story: Comment on an element"
 import { assert, it } from "@effect/vitest"
-import { defineArea, ids } from "@vc/kit"
+import { defineArea, ids, repeatText } from "@vc/kit"
 import type { CellRef, Reply, Signal, WireInstance } from "@vc/kit"
 import { inCells } from "@vc/harness"
 import { startTwins } from "@vc/twins"
@@ -251,7 +251,7 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
       const outcome = visitor.tool("design_comment", { ...base, element: 3, text }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind as string) catch (error) => error.kind
       return outcome
     }
-    const tooLong = try visitorSays("x".repeat(2001))
+    const tooLong = try visitorSays(repeatText("x", 2001))
     for (let n = 1; n <= 99; n += 1) try same(try visitorSays(`Idea ${n}`), "done")
     const oneTooMany = try visitorSays("One too many")
     try done<DocumentView>(try act("design_dismissComment", { comment: 3 }), "an editor dismisses a visitor's comment")

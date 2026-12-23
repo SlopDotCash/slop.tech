@@ -38,3 +38,4 @@ export { s3KeySecrets, s3KeysOf, s3Signature, sha256Hex, signS3 } from "./s3.ts"
 export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";
 export { PuzzleGiven, RecordSent, SignInAsked, appDataErrors, asksOnlyWithPuzzle, callsAppData, appDataRoot, appDataRoutes, appGuide, collectionPattern, leadingZeros, networkOf, placeOf, puzzleSolver, recordIdPattern, shelfNames, shelfWords, solvePuzzle } from "./appPlatform.ts";
 export type { AppDataError, AppDataRoute, ShelfName } from "./appPlatform.ts";
+export { fixed, jsonResponse, jsonText, repeatText, uriPart, decoded } from "./text.ts";

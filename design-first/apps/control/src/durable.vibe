@@ -1,7 +1,7 @@
 // spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Use GitHub as the source of truth"
 import { DisconnectedSource, SourceControl } from "./source.vibe"
 import { GitHubSource } from "./github.platform.ts"
-import { ids, openRepo } from "@vc/kit"
+import { ids, openRepo, jsonText } from "@vc/kit"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
@@ -200,7 +200,7 @@ function courierOver(reach: Reach): CourierShape {
 
 effect function forward(runtime: CellRuntime, socket: RawWebSocket, watch: Watching) {
   const frames = runtime.watch(watch.area, watch.key, watch.viewer)
-  const ended = Stream.runForEach(frames, (frame) => sure(() => say(socket, JSON.stringify(frame)))) catch () => "forbidden" as const
+  const ended = Stream.runForEach(frames, (frame) => sure(() => say(socket, jsonText(frame)))) catch () => "forbidden" as const
   hangUp(socket, ended === "forbidden" ? refusedWatch : 1000, ended === "forbidden" ? "forbidden" : "ended")
 }
 
@@ -285,7 +285,7 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach) {
           remember(socket.ws, watch)
           const head = opened === undefined ? undefined : Option.getOrUndefined(opened.value)
           if (live) try follow(runtime, socket.ws, watch)
-          else if (head !== undefined) try sure(() => say(socket.ws, JSON.stringify(head)))
+          else if (head !== undefined) try sure(() => say(socket.ws, jsonText(head)))
           return response
         },
         alarm: () => effect {
@@ -386,7 +386,7 @@ export function controlWorker(
       },
       watch: (ref: CellRef, area: string, key: InstanceKey, viewer: Acting) => Stream.unwrap(effect {
         const { name, stub } = try stubOf(namespaces, ref)
-        const header = try sure(() => JSON.stringify({ area, key, viewer }))
+        const header = try sure(() => jsonText({ area, key, viewer }))
         const response = stub.fetch(watchRequest(name, header)) catch () => undefined
         const socket = response === undefined ? undefined : socketOf(response)
         if (socket === undefined) return Stream.fail({ kind: "Forbidden" as const })

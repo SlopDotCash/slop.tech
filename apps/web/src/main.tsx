@@ -18,4 +18,6 @@ if (typeof navigator !== "undefined" && "serviceWorker" in navigator && !import.
   void navigator.serviceWorker.register("/sw.js").catch(() => undefined)
 }
 
-createRoot(document.getElementById("root")!).render(<StrictMode><App runtime={runtime} /></StrictMode>)
+const root = document.getElementById("root")
+if (!root) throw new Error("Missing root element")
+createRoot(root).render(<StrictMode><App runtime={runtime} /></StrictMode>)

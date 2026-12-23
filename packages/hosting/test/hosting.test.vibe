@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
 import { assert, it } from "@effect/vitest"
-import { cellName, checksRunKey, ids, threadNumberOf } from "@vc/kit"
+import { cellName, checksRunKey, ids, threadNumberOf, jsonText, repeatText } from "@vc/kit"
 import type { Acting, AskId, CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, ToolError } from "@vc/kit"
 import { inCells, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -78,7 +78,7 @@ effect function sendJobEvent(
   db.run(
     "insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, '{}', 0, 0)",
     jobId,
-    JSON.stringify({ module: "hosting", key, job: "direct" }),
+    jsonText({ module: "hosting", key, job: "direct" }),
   )
   db.close()
   try runtime.command({ kind: "jobDone", job: jobId, events })
@@ -202,13 +202,13 @@ it.live(`${storyShip} — upload distinct built content as immutable revision Wo
         token: "cf_twin_token", namespace,
       }
       try promise(() => ensureDispatchNamespace(config))
-      const revision = { id: "push-1", org: "org_repo_owner", project: "prj_repo", ref: "refs/heads/main", sha: "1".repeat(40) }
+      const revision = { id: "push-1", org: "org_repo_owner", project: "prj_repo", ref: "refs/heads/main", sha: repeatText("1", 40) }
       const index = "<!doctype html><h1>From this commit</h1>"
       const bytes = new TextEncoder().encode(index)
       const build = { revision, assets: [{ path: "/index.html", content: bytes }, { path: "/same.txt", content: bytes }] }
       const first = try uploadRevision(config, build)
       const repeated = try uploadRevision(config, build)
-      const next = try uploadRevision(config, { ...build, revision: { ...revision, sha: "2".repeat(40) } })
+      const next = try uploadRevision(config, { ...build, revision: { ...revision, sha: repeatText("2", 40) } })
       try same(first.scriptName, repeated.scriptName)
       try same(try promise(() => verifyDispatchWorker(config, repeated)), true)
       try same(try promise(() => verifyDispatchWorker(config, { ...repeated, etag: "different" })), false)
@@ -334,7 +334,7 @@ it.live(`${storySecrets} and ${storyDomain} — write-only per-env secrets with 
       const setPrev = try runWithPasskey(cells, "hosting_setPreviewSecret", org, "Owner", {
         org, project, key, name: "API_URL", value: "super-secret-preview-value",
       })
-      try check(!JSON.stringify(setPrev.value).includes("super-secret-preview-value"), "secret value must never appear in reply")
+      try check(!jsonText(setPrev.value).includes("super-secret-preview-value"), "secret value must never appear in reply")
 
       try runWithPasskey(cells, "hosting_setProductionSecret", org, "Admin", {
         org, project, key, name: "LIVE_KEY", value: "super-secret-live-value",
@@ -642,7 +642,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
         apiUrl: endpoints.cloudflare, accountId, dispatchNamespace: "vc-wfp-prev-ns", token: "cf_twin_token", namespace,
       }
       try promise(() => ensureDispatchNamespace(config))
-      const revision = { id: "push-thread", org, project, ref: `refs/heads/thread/${threadId}`, sha: "d".repeat(40) }
+      const revision = { id: "push-thread", org, project, ref: `refs/heads/thread/${threadId}`, sha: repeatText("d", 40) }
       const html = "<!doctype html><html><body><h1>Todo App</h1></body></html>"
       const uploaded = try uploadRevision(config, { revision, assets: [{ path: "/index.html", content: new TextEncoder().encode(html) }] })
       const artifact = { scriptName: uploaded.scriptName, etag: uploaded.etag }
@@ -660,7 +660,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
         },
       })
       try sendThread("checksReceiveThreadPush", 1, {})
-      const stalePush = { ...revision, sha: "c".repeat(40) }
+      const stalePush = { ...revision, sha: repeatText("c", 40) }
       try sendThread("checksPassHosting", 2, { previewHtml: html })
       try sendThread("checksPassHosting", 3, { sha: stalePush.sha, checked: { source: stalePush, outcome } }, checksRunKey(stalePush.ref, stalePush.sha))
       try sendThread("checksPassHosting", 4, { checked: { source: { ...revision, project: ids.make("ProjectId") }, outcome } })
@@ -686,7 +686,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       try same(detail?.previews[0]?.thread, threadNum)
       try same(detail?.previews[0]?.threadId, threadId)
       try same(detail?.previews[0]?.scriptName, expectedScript)
-      try same(detail?.previews[0]?.sha, "d".repeat(40))
+      try same(detail?.previews[0]?.sha, repeatText("d", 40))
       try same(detail?.previews[0]?.state, "Live")
       try check(detail?.previews[0]?.previewUrl.endsWith(".preview-staging.slop.tech") === true, `expected staging preview domain, got ${detail?.previews[0]?.previewUrl}`)
       const pass = (seq: number, sha: string) => effect {
@@ -705,20 +705,20 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
         try same([latest?.state, latest?.sha, latest?.lastGood?.sha, latest?.lastGood?.previewUrl],
           [state, sha, working, detail?.previews[0]?.previewUrl])
       }
-      const updatedSha = "e".repeat(40)
+      const updatedSha = repeatText("e", 40)
       try push(12, updatedSha)
       const branch = `feature-${threadNum}`
       try sendThread("checksReceiveThreadPush", 13, { threadId: branch }, checksRunKey(`refs/heads/${branch}`, revision.sha))
       lostRegistration = true
       try pass(14, updatedSha)
-      const pendingSha = "f".repeat(40)
+      const pendingSha = repeatText("f", 40)
       try push(15, pendingSha)
       try cells.settle()
       try recover("Building", pendingSha, updatedSha)
       lostRegistration = true
       try pass(16, pendingSha)
       try cells.settle()
-      refusedSha = "1".repeat(40)
+      refusedSha = repeatText("1", 40)
       try push(17, refusedSha)
       try pass(18, refusedSha)
       try cells.settle()
@@ -740,7 +740,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
         })
         return { org, project, branch: 0, revisionId: source.id, sha }
       }
-      const release = try checked("a".repeat(40), 21)
+      const release = try checked(repeatText("a", 40), 21)
       const approved = (try readApp(cells, org, project)).checked[0]
       const requestMain = (candidate: typeof release) => effect {
         const asked = try callTool(cells, memberOf(org, "Developer"), "hosting_requestApproval", candidate)
@@ -767,7 +767,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       const queue = { kind: "tool" as const, tool: "hosting_promote", acting: owner, input: renewed, idem: ids.make("IdemKey") }
       const queued = try runtime.command(queue)
       try same(queued.kind, "done")
-      const newer = try checked("b".repeat(40), 22)
+      const newer = try checked(repeatText("b", 40), 22)
       try cells.settle()
       const live = try readApp(cells, org, project)
       try same([live.production, live.checked[0], live.requests], [approved, live.newest[0], []])

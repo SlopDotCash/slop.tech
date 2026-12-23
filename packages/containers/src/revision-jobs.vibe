@@ -1,5 +1,5 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds, jsonText, uriPart } from "@vc/kit"
 import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
 import { activeRevisionStep } from "../gen/containers.ts"
@@ -85,7 +85,7 @@ export function revisionCommand(request: BoatRequest) {
   const invalid = { retryable: false } as const
   return (input: Step): (Finished | RevisionProgress)!{ readonly retryable: boolean } => effect {
     const { sandboxId, sha, command, seconds } = input
-    const route = `/sandboxes/${encodeURIComponent(sandboxId)}`
+    const route = `/sandboxes/${uriPart(sandboxId)}`
     const label = `slop-${sha}-${seconds.length}-`
     const prefix = `: ${label}${fingerprint([command])}`
     let processId = input.processId
@@ -200,7 +200,7 @@ export effect function writeContainerDetail(
   store.run(
     "INSERT INTO row (area, kind, id, body) VALUES ('containers', 'detail', ?, ?) ON CONFLICT (area, kind, id) DO UPDATE SET body = excluded.body",
     key,
-    JSON.stringify(next),
+    jsonText(next),
   )
 }
 
@@ -229,7 +229,7 @@ effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWit
   const store = try CellStore
   store.run("DELETE FROM row WHERE area = 'containers' AND kind = 'pendingRevision' AND id = ?", key)
   store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
-    key, JSON.stringify(checks))
+    key, jsonText(checks))
   const { outcome } = checks
   try writeContainerDetail(key, {
     ...(runKey ? { activity: { runKey, step: "Report" as const } } : {}),
@@ -254,7 +254,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         }
         const store = try CellStore
         store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'pendingRevision', ?, ?)",
-          key, JSON.stringify(source.value))
+          key, jsonText(source.value))
         return { kind: "run" as const, input: source.value }
       },
       perform: (_key, _accepted, idem, { input, lastAttempt }) => effect {
@@ -276,7 +276,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const { runKey, owner, ...baseSource } = source.value
         const store = try CellStore
         store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
-          key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, owner, runKey }))
+          key, jsonText({ source: baseSource, sandbox: sandbox.value, owner, runKey }))
         try writeContainerDetail(key, {
           ...(runKey ? { activity: { runKey, step: "Checkout" as const } } : {}),
           sandboxId: sandbox.value.sandboxId,

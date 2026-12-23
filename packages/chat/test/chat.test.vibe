@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId, jsonText, repeatText, decoded } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -85,7 +85,7 @@ function appReply(title: string, changes?: {
 }) {
   return {
     kind: "text",
-    text: JSON.stringify({
+    text: jsonText({
       summary: `Implemented ${title}.`,
       requirements: changes?.requirements ?? null,
       listing: changes?.listing,
@@ -282,7 +282,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     }, ids.make("IdemKey")), "start a fresh plan")
     const fresh = try done<ThreadSnapshot>(try current.tool("chat_readThread", another, ids.make("IdemKey")), "read fresh plan")
     try same(fresh.buildState.phase, "waiting")
-    try check(!JSON.stringify(fresh).includes(tenure), "membership tenure stays out of the thread snapshot")
+    try check(!jsonText(fresh).includes(tenure), "membership tenure stays out of the thread snapshot")
     const consumed = (try orders()).length
     try same(consumed, afterAnswers + 2)
 
@@ -294,7 +294,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
       const frames = try (viewer.watch(targetBuild, "chat", buildKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
       const meta = frames[0]?.rows?.[0] as ChatMetaRow | undefined
       if (meta?.kind !== "chat_meta") throw new UnexpectedReply({ label: "read the saved build" })
-      try check(!JSON.stringify(frames).includes("Buy bread"), "the waiting files stay out of the conversation")
+      try check(!jsonText(frames).includes("Buy bread"), "the waiting files stay out of the conversation")
       return meta
     }
     const refuse = (input: unknown, viewer = current) => effect {
@@ -319,7 +319,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same((try view(teammate)).savedBuild, {})
     const shared = try done<ThreadSnapshot>(try teammate.tool("chat_readThread", build, ids.make("IdemKey")), "another builder reads the thread")
     try same([shared.state.stage, shared.state.need, shared.savedBuild], ["Waiting", "Question", {}])
-    try check(!JSON.stringify(shared).includes("Buy bread"), "reading the thread does not expose the saved files")
+    try check(!jsonText(shared).includes("Buy bread"), "reading the thread does not expose the saved files")
     const resume = { ...build, resumeBuild: turnId }
     access = "ready"
     try cells.advance(1000)
@@ -382,7 +382,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same((try view()).savedBuild, undefined)
     try same(try head(empty, `thread/${build.thread}`), undefined)
     const submitted = (try orders()).slice(consumed)
-    try same(submitted.map((order) => JSON.stringify(order).includes(ingredients.name)), [true, false, false])
+    try same(submitted.map((order) => jsonText(order).includes(ingredients.name)), [true, false, false])
   }
 })
 
@@ -424,13 +424,13 @@ it.live(`See what is running and decide what waits on me: accept wires for swarm
     try cells.deliverAll()
     const active = try readAssigned()
     try same([active.group, active.workerGoal, active.buildState.branch, active.turns, active.messages.map((m) => m.role)], ["Working", "recipes", handoff.branch, [], ["system"]])
-    try check(!JSON.stringify(active).includes(handoff.id), "Provider receipt is private")
+    try check(!jsonText(active).includes(handoff.id), "Provider receipt is private")
     const stop = transport.tool("chat_stopAgent", assigned, ids.make("IdemKey")) catch (failure) => failure
     const steer = transport.tool("chat_steer", { ...assigned, note: "Start over" }, ids.make("IdemKey")) catch (failure) => failure
     try same([stop.kind, steer.kind], ["NotAnInput", "NotAnInput"])
     try same(try readAssigned(), active)
     const ref = `refs/heads/${handoff.branch}`
-    const sha = "a".repeat(40)
+    const sha = repeatText("a", 40)
     const revision = { source: { org, project, ref, sha, id: pushId(assigned, ref, sha) }, runKey: checksRunKey(ref, sha) }
     const report = (seq: number, state: string, change?: typeof revision, goal = "recipes") => effect {
       const update = signal(seq, { ...handoff, task: `${goal}-t2` }, target, goal, { state, ...change })
@@ -443,7 +443,7 @@ it.live(`See what is running and decide what waits on me: accept wires for swarm
     try cells.crash(target)
     try same((try report(6, "Working")).running.agents, 0)
     try same((try report(8, "Working")).running.agents, 1)
-    try same((try report(9, "Passed", { ...revision, runKey: checksRunKey(ref, "b".repeat(40)) })).group, "Working")
+    try same((try report(9, "Passed", { ...revision, runKey: checksRunKey(ref, repeatText("b", 40)) })).group, "Working")
     try same((try report(10, "Review", revision)).buildState.sha, sha)
     try same((try report(11, "Passed", revision)).checks, { passed: true, failed: false })
     const conflicted = try report(12, "Conflicted", revision)
@@ -469,13 +469,13 @@ it.live(`See what is running and decide what waits on me: accept wires for swarm
     try same([latest.group, latest.workerGoal, latest.messages.length], ["Ready for review", "", 1])
     const frames = try (transport.watch(other, "chat", delayed.thread as unknown as InstanceKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
     try same((frames[0]?.rows?.[0] as ChatMetaRow | undefined)?.workerGoal, "")
-    try check(!JSON.stringify(frames).includes(late.id), "the stream keeps the worker receipt private")
-    const main = { org, project, ref: "refs/heads/main", sha: "b".repeat(40), id: pushId(delayed, "refs/heads/main", "b".repeat(40)) }
+    try check(!jsonText(frames).includes(late.id), "the stream keeps the worker receipt private")
+    const main = { org, project, ref: "refs/heads/main", sha: repeatText("b", 40), id: pushId(delayed, "refs/heads/main", repeatText("b", 40)) }
     const confirm = (expected: string) => pending.command({
       kind: "outside", type: "chat.githubMerged", key: delayed.thread as unknown as InstanceKey, id: main.id + expected,
       body: { thread: delayed.thread, expected, source: main },
     })
-    try confirm("c".repeat(40))
+    try confirm(repeatText("c", 40))
     try same(try readAssigned(delayed), latest)
     try confirm(sha)
     try confirm(sha)
@@ -636,7 +636,7 @@ it.live(`Attach files to a prompt or message: images, HTML, PDFs, Markdown, and 
       bindHosts: (ref, db, hosts) => {
         if (ref.kind === "thread") threadStore = db
         if (upgrade && ref.kind === "thread") {
-          const rows = JSON.stringify([{ id: "legacy", name: "unclaimed.txt", mimeType: "text/plain", kind: "Text", bytes: 3, content: "old" }])
+          const rows = jsonText([{ id: "legacy", name: "unclaimed.txt", mimeType: "text/plain", kind: "Text", bytes: 3, content: "old" }])
           db.run("insert into row (area,kind,id,body) values ('chat','draft_attachments',?,?)", ref.thread, rows)
           db.run("update machine set state = json_set(state, '$.draftAttachments', 1, '$.draftBytes', 3) where area = 'chat'")
           db.run(`update commands set result = json_set(result, '$.reply.value.draftAttachments', json(?),
@@ -893,7 +893,7 @@ it.live(`Talk to one chat per project: building a todo app streams immediate ack
         listing: { title: "Task list", description: "Organize your errands." },
         component: { path: "src/components/Badge.tsx", content: "export function Badge() { return <span>Task</span> }" },
       }),
-      { kind: "text", text: JSON.stringify({
+      { kind: "text", text: jsonText({
         summary: "Each task now shows its due date.",
         requirements: "## Tasks\n### See a due date\nEach task shows its deadline.",
         listing: { title: 'Planner <Today>', description: 'Organize "today" & tomorrow', image: "https://example.org/cover.png" },
@@ -1132,11 +1132,11 @@ export default function App({ state }: AppProps) {
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
     try check(recorded.length >= 2, "LLM twin received both initial build and follow-up steer requests")
-    try check(JSON.stringify(recorded.at(-1)).includes("Buy bread"), "the coordinator sees the existing source on follow-up")
+    try check(jsonText(recorded.at(-1)).includes("Buy bread"), "the coordinator sees the existing source on follow-up")
 
     const follow = { ...base, thread: ids.make("ThreadId") }
     const nextSession = (try inCells([chat], { secrets: buildSecrets })).transport(acting)
-    try scriptReplies(endpoints.llm, { kind: "text", text: JSON.stringify({
+    try scriptReplies(endpoints.llm, { kind: "text", text: jsonText({
       summary: "Updated sharing details.",
       listing: { title: "Weekly Planner", description: "Tasks for the week" },
       files: [],
@@ -1153,7 +1153,7 @@ export default function App({ state }: AppProps) {
     try same((try revised("src/App.tsx")).text, source.text)
     try same(try head(repo, "main"), updatedHead)
     const history = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const last = JSON.stringify(Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json).messages.at(-1))
+    const last = jsonText(decoded(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }), history.json).messages.at(-1))
     try check(last.includes("Each task shows its deadline.") && last.includes("Buy bread"), "a new thread sees the merged requirements and application")
 
     try scriptReplies(endpoints.llm, appReply("Groceries"))
@@ -1165,7 +1165,7 @@ export default function App({ state }: AppProps) {
     try cells.deliverAll()
     const followUp = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(followUp.json)
-    const recoveredPrompt = JSON.stringify(messages.at(-1))
+    const recoveredPrompt = jsonText(messages.at(-1))
     try check(recoveredPrompt.includes("Buy bread") && !recoveredPrompt.includes("const dueDate"), "follow-up edits receive the restored files")
 
     const queued = try done<ThreadSnapshot>(try issue("chat_mergeThread", recovery), "queue a local merge")
@@ -1242,7 +1242,7 @@ it.live(`Send client feedback to an agent on the exact unmerged version, refusin
       return { buildState, head: try tip(repo, `thread/${address.thread}`) }
     }
     const before = cells.usageReadings().length
-    const old = try respond("a".repeat(40), 1)
+    const old = try respond(repeatText("a", 40), 1)
     try same([old.buildState.phase, old.head, cells.usageReadings().length], ["failed", undefined, before])
     const fix = try respond(reviewed, 2)
     try same([fix.head?.parents, fix.buildState.requirements, try head(repo, branch), try head(repo, "main")], [[reviewed], requirements, reviewed, undefined])
@@ -1256,7 +1256,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
       localPlan("Track a daily goal and mark each completion."),
       { kind: "tool_use", name: "write", input: { files: ["earlier", "latest"].map(period => ({
         path: "src/history-" + period + ".json",
-        content: JSON.stringify(Array.from({ length: 5000 }, (_, goal) => ({ goal, count: goal % 7 }))),
+        content: jsonText(Array.from({ length: 5000 }, (_, goal) => ({ goal, count: goal % 7 }))),
       })) } },
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
@@ -1465,13 +1465,13 @@ export default function App() {
         sourceCode: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
         initialSql: migration,
         files: [
-          { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
+          { path: "server/plants.json", content: jsonText(["server-catalog", "fern", repeatText("sage", 23000)]) },
         ],
       } },
       { kind: "tool_use", name: "write", input: {
         declarations: repeatedScreen, sourceCode: repeatedScreen,
         files: [
-          { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
+          { path: "src/names.json", content: jsonText({ fern: "Fern", others: "plant-labels" + repeatText("moss", 23000) }) },
         ],
       } },
       { kind: "tool_use", name: "inspect", input: { paths: ["server/plants.json", "server/index.mjs"] } },
@@ -1482,7 +1482,7 @@ export default function App() {
       { kind: "tool_use", name: "write", input: { files: [{ path: "server/resources.json", content: '{"readOnly":true}' }] } },
       { kind: "tool_use", name: "write", input: { files: [
         { path: catalogCheck.path, content: 'export default async function check(request, site) {\n' +
-          '  await site.page.getByText("Fern").waitFor();\n\n'.repeat(6) + '}' },
+          repeatText('  await site.page.getByText("Fern").waitFor();\n\n', 6) + '}' },
         { path: "server/repeated.mjs", content: "export const repeated = true" },
       ] } },
       { kind: "tool_use", name: "write", input: { files: [
@@ -1720,7 +1720,7 @@ export default function App() {
       assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, scoped).map(group => group[0].path), [nestedScreen, bookWorker])
       assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, { ...scoped, [checkPath]: journey }), [])
     })
-    try same([100, 101].map(size => sourcePath.test("apps/" + "a".repeat(size) + "/src/App.tsx")), [true, false])
+    try same([100, 101].map(size => sourcePath.test("apps/" + repeatText("a", size) + "/src/App.tsx")), [true, false])
     const pending = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "check the form on refresh")
     const pendingKey = pending.buildState.runKey as InstanceKey
     const reload = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
@@ -1949,7 +1949,7 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     try same(guide.apiChecks, guideChecks)
     const skipped = { ...review, thread: ids.make("ThreadId") }
     try scriptReplies(garden.endpoints.llm, outline, add, appReply("Never publish an incomplete registry"))
-    try done(try garden.transport.tool("chat_startThread", { ...skipped, mode: "Plan", prompt: request + " Add different records for each county.".repeat(85) }, ids.make("IdemKey")),
+    try done(try garden.transport.tool("chat_startThread", { ...skipped, mode: "Plan", prompt: request + repeatText(" Add different records for each county.", 85) }, ids.make("IdemKey")),
       "start with an outline for a large project")
     try garden.cells.deliverAll()
     const stalled = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", skipped, ids.make("IdemKey")), "reject a skipped section and an attempted write")
@@ -2064,7 +2064,7 @@ export default async function check(request, site) {
     try check(sessions.includes("crypto.getRandomValues"), "session storage is part of the revision")
     try check(tables.endsWith(initialSql), "keep the complete schema")
     try Effect.tryPromise(() => verifySessionWorker(serviceRoutes, sessions, sessionTables + "\n" + tables))
-    try same((try serviceFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session" }))
+    try same((try serviceFile("server/resources.json")).text, jsonText({ sessionCookie: "__Host-app-session" }))
     const named = { ...review, thread: ids.make("ThreadId") }
     const actions = [
       { title: "Public catalog", requirements: "Anyone can see the latest plants.",
@@ -2349,7 +2349,7 @@ return empty(await one("SELECT id FROM plants WHERE id = ?", params.id) ? 403 : 
   assert.equal((await first(drawing, { method: "DELETE" })).status, 204)
   assert.equal((await third("/api/leave", join)).status, 204)
   const remove =`)
-    const verifyReads = verifyClaims.replace("  const page = site.page", "  for (const path of " + JSON.stringify(collectionChecks.map(check => check.path)) +
+    const verifyReads = verifyClaims.replace("  const page = site.page", "  for (const path of " + jsonText(collectionChecks.map(check => check.path)) +
       ") assert.equal((await request(path)).status, 200)\n  const page = site.page")
     const deletion = handlers["DELETE /api/plants/:id"]
     const changes = {
@@ -2417,14 +2417,14 @@ return signIn(result.rows[0].id, result.rows[0])` }
     const pendingGroup = {
       files: {
         [worker]: largeService, "server/session.mjs": sessions, "server/migrations/0000_session.sql": sessionTables,
-        "server/resources.json": JSON.stringify({ sessionCookie: "__Host-app-session" }), "server/routes/group-1.mjs": firstGroup,
+        "server/resources.json": jsonText({ sessionCookie: "__Host-app-session" }), "server/routes/group-1.mjs": firstGroup,
       },
       paths: ["server/routes/group-2.mjs"],
     }
     try same([linked?.entry, sessionRoutes(true, true, recordedChecks, pendingGroup)?.index], [largeService, 1])
     try same(sessionRoutes(true, true, [...recordedChecks, { ...recordedChecks[0], status: 403 }], pendingGroup), undefined)
     const longRoutes = Array.from({ length: 1023 }, (_, index) => ({
-      story: "Report " + index, method: "GET" as const, path: "/api/projects/" + "m".repeat(132) + "/members/" + index, status: 200,
+      story: "Report " + index, method: "GET" as const, path: "/api/projects/" + repeatText("m", 132) + "/members/" + index, status: 200,
     }))
     const many = sessionRoutes(true, true, [...longRoutes, { ...longRoutes[0], status: 401 }])
     try same([many?.modules.length, many?.whole?.routes.length], [128, 1023])
@@ -2433,7 +2433,7 @@ return signIn(result.rows[0].id, result.rows[0])` }
     const largeTables = (try largeFile("server/migrations/0001_schema.sql")).text
     try check(largeTables.endsWith(largeSql), "keep volunteers separate from owners")
     const storage = (try largeFile("server/personal.mjs")).text
-    try same((try largeFile("server/resources.json")).text, JSON.stringify({ sessionCookie: "__Host-app-session", buckets: ["UPLOADS"] }))
+    try same((try largeFile("server/resources.json")).text, jsonText({ sessionCookie: "__Host-app-session", buckets: ["UPLOADS"] }))
     try same(storage, storageFiles(true).find(file => file.path === "server/personal.mjs")?.content)
     try check(storage.includes("bucket.put"), "write each drawing to its member's private storage")
     try Effect.tryPromise(() => verifySessionWorker(largeService, sessions, sessionTables + "\n" + largeTables, [firstGroup, lastGroup], storage))
@@ -3289,7 +3289,7 @@ it.live(`Review a shared catalog board and enforce who may finish assigned work 
     const covered = (try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", cedarThread, ids.make("IdemKey")), "confirm each distinct change")).buildState
     try same([covered.error, covered.phase, covered.apiChecks], [undefined, "waiting", withUndo.flatMap(item => item.apiChecks.map(row => ({ story: item.title, ...row })))])
     const partBoard = { ...review, thread: ids.make("ThreadId") }
-    const askBoard = boardBrief + " Keep the same members and requests across every section.".repeat(55)
+    const askBoard = boardBrief + repeatText(" Keep the same members and requests across every section.", 55)
     const publicPart = { heading: "Public board", stories: [{ title: "Member", services: ["membership"] },
       ...interactions.slice(1, 3).map(({ title, services }) => ({ title, services }))] }
     const helpPart = { heading: "Feedback and work", stories: [
@@ -3422,7 +3422,7 @@ export default function App() {
       const address = { org: garden.org, project: garden.project, thread: ids.make("ThreadId") }
       const plants = Array.from({ length: inspect ? 7200 : 1 }, (_, index) => "Plant" + index)
       const schema = claim ? migration : migration + "\nINSERT INTO plants(name) VALUES " + plants.map(name => "('" + name + "')").join(",") + ";"
-      const source = `const known = new Set(${JSON.stringify(plants)})
+      const source = `const known = new Set(${jsonText(plants)})
 export default { async fetch(request, env) {
   if (request.method === "GET") return Response.json((await env.DB.prepare("SELECT name FROM plants").all()).results)
   const name = await request.text()
@@ -3597,7 +3597,7 @@ export default function App() {
           { kind: "tool_use", name: "inspect", input: { paths: [schemaPath] } },
           { kind: "tool_use", name: "write", input: { returning: ["id", "name"] } },
           submitReview,
-        ] : [{ kind: "text", text: JSON.stringify({ summary: "Confirm without a correction.", files: [] }) }]),
+        ] : [{ kind: "text", text: jsonText({ summary: "Confirm without a correction.", files: [] }) }]),
       )
       try done(try garden.transport.tool("chat_startThread", { ...address, prompt: story, mode: "Plan" }, ids.make("IdemKey")), "plan a shared catalog")
       try garden.cells.deliverAll()
@@ -3646,7 +3646,7 @@ export default function App() {
               "display the winner on conflict, permit a retry after validation and guard the pending request without silencing exceptions")
             try same([(try latest(worker)).text, (try latest(checkPath)).text], [saved.text, checked.text])
           } else {
-            try check(checked.text.includes(JSON.stringify(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
+            try check(checked.text.includes(jsonText(['Fern "Lady"', "Water Lily"])) && checked.text.includes("await page.reload()") &&
               checked.text.includes("await site.open()") && checked.text.includes("await visible(other)") &&
               checked.text.includes("await records(), before") && checked.text.includes("assert.equal(lists.length, 1)") &&
               checked.text.includes("response.status(), 201") &&
@@ -3860,7 +3860,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     const before = try head(repo, branch)
     const batch = (offset: number) => Array.from({ length: 20 }, (_, index) => ({
       path: `packages/feed/src/filters/topic${offset + index}.ts`,
-      content: `export const topic = ${offset + index}\nexport const words = "${"discussion ".repeat(92)}${offset + index}🟠"`,
+      content: `export const topic = ${offset + index}\nexport const words = "${repeatText("discussion ", 92)}${offset + index}🟠"`,
     }))
     const batches = Array.from({ length: 10 }, (_, index) => batch(20 * index))
     const broken = batches[9][19]
@@ -3976,7 +3976,7 @@ it.live(`Edit an imported application across packages without replacing the fron
       diagnostic: "Check the result of the GET in server/check.mjs.",
     }, 34)
     try scriptReplies(endpoints.llm,
-      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: "check".repeat(21) } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: repeatText("check", 21) } },
       { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"] } },
       { kind: "tool_use", name: "build", input: {
         summary: "Check the feed response.", files: [{ path: "server/check.mjs", content:
@@ -4001,7 +4001,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try check(history.messages.every(message => !message.prompt.includes("spec/product/private.md") && !message.prompt.includes("spec/gen/limits.md")),
       "omit symlinks and generated references from both paths and content")
     try check(history.messages.some(message => message.prompt.includes("Retry inspect with up to 12 relative paths") &&
-      !message.prompt.includes("check".repeat(21))), "reject an invalid query and ask for one corrected read")
+      !message.prompt.includes(repeatText("check", 21))), "reject an invalid query and ask for one corrected read")
     const excerpt = history.messages.find(message => message.prompt.includes("Read-only test excerpt"))?.prompt ?? ""
     try check(excerpt.includes(testPath + " at line 4") && excerpt.includes("allow a full page") &&
       !excerpt.includes("far from the failing test"), "locate the test in its own package without treating a partial read as editable")
@@ -4070,7 +4070,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     try check(location.includes(component) && location.includes("server/check.mjs") &&
       !location.includes("limit=-1"), "lead with the matched component and keep other paths available to inspect")
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
-    try check(location.includes(JSON.stringify({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
+    try check(location.includes(jsonText({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
     const refresh = "const refresh = async () => { await fetch('/api/messages') };"
     const save = "  const save = async () => { await fetch('/api/messages', { method: 'POST' }); await refresh() }"
@@ -4458,10 +4458,10 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       { kind: "text", text: "  " },
       { ...appReply("Partial forecast"), stopReason: "max_tokens" },
       { kind: "text", text: "I made a dashboard without returning files." },
-      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }], unexpected: true }) },
-      { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
-      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
-      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "spec/product/prd.md", content: "Changed requirements" }] }) },
+      { kind: "text", text: jsonText({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }], unexpected: true }) },
+      { kind: "text", text: jsonText({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
+      { kind: "text", text: jsonText({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
+      { kind: "text", text: jsonText({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "spec/product/prd.md", content: "Changed requirements" }] }) },
     ]
     try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
     for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write", "requirements write"]) {
@@ -4559,7 +4559,7 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       try same((try editors()).length, beforeRejected.length + 1)
       for (const files of [
         Array.from({ length: 100 }, (_, n) => ({ path: `src/components/Widget${n}.tsx`, content: "export default 1" })),
-        [{ path: "src/styles.css", content: " ".repeat(192 * 1024 - 128) + "main{}" }],
+        [{ path: "src/styles.css", content: repeatText(" ", 192 * 1024 - 128) + "main{}" }],
       ]) {
         const limited = try providers.executeWorkspace({
           ...write, files, operationId: ids.make("IdemKey"), sandboxId: firstWrite.sandboxId, baseSha: firstWrite.sha,
@@ -4651,7 +4651,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
       return (try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(history.json)).messages
     }
     const history = try prompts()
-    const last = JSON.stringify(history.at(-1))
+    const last = jsonText(history.at(-1))
     try check(last.includes("Pick weekdays in the calendar.") && last.includes("src/components/Calendar.tsx"), "the next edit uses the PRD and component from the rebased commit")
     try same(try head(repo, "main"), reverted.buildState.sha)
 
@@ -4693,7 +4693,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     const resumed = try submit("chat_readThread", toRebase)
     try same([resumed.state.stage, resumed.buildState.requirements, resumed.buildState.sha], ["Review", requirements, try head(repo, branch)])
     try check(resumed.buildState.sha !== external, "a new instruction publishes from the updated branch")
-    const prompt = JSON.stringify((try prompts()).at(-1))
+    const prompt = jsonText((try prompts()).at(-1))
     try check(prompt.includes("src/components/Holidays.tsx") && prompt.includes(requirements), "the next prompt reads the latest files and requirements")
 
     effect function pass(address: typeof competing, snapshot: ThreadSnapshot, seq: number, checkReservation = false) {
@@ -4785,7 +4785,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try check(fresh.buildState.sha !== newHead, "fresh feedback updates the independently changed branch")
     const following = try prompts()
     try same(following.length, beforeMark.length + 1)
-    const freshPrompt = JSON.stringify(following.at(-1))
+    const freshPrompt = jsonText(following.at(-1))
     try check(freshPrompt.includes(instruction) && freshPrompt.includes("Bank holidays") && freshPrompt.includes(requirements), "the coordinator sees the newest files and direction")
     try check(!freshPrompt.includes(note) && !freshPrompt.includes(markedFile.name) && !freshPrompt.includes(markedFile.content), "neither the retired annotation nor its file can steer the new revision")
     const beforePush = `${endpoints.artifacts}/__twin/before-push?account=${buildSecrets.CF_ACCOUNT_ID}&repo=${artifactsRepoName({ org, project })}`

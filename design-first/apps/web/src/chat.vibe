@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"
-import { type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
+import { type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId, Transport, jsonText } from "@vc/kit"
 import { Schemas as ChatSchemas, toolCancel, toolReadConversation, toolSend, toolStop } from "../gen/chat.effect.vibe"
 import { type Conversation, initial, type Turn } from "../gen/chat.effect.vibe"
 import type { Doc } from "../gen/design.effect.vibe"
@@ -91,7 +91,7 @@ effect function sending(org: OrgId, project: ProjectId, asking: Asking, chipCoun
   const transport = try Transport
   try Effect.mapError(machine.send({ type: "startSend", project, asking, chipCount }), () => new Refused({ reason: "Wait for your last send to go out." }))
   const body = { org, project, text: said.text, cause: said.cause, story: said.story, ...input }
-  const key = JSON.stringify(body)
+  const key = jsonText(body)
   const idem = views.pending.get(key) ?? ids.make("IdemKey")
   views.pending.set(key, idem)
   const outcome = try Effect.result(effect {

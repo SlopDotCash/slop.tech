@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/cache/index.md, "Story: Never install twice"; spec/identity/index.md, "Story: Sign in and stay signed in"
 import { assert, it } from "@effect/vitest"
-import { signS3 } from "@vc/kit"
+import { signS3, jsonText } from "@vc/kit"
 import { NAMESPACE_HEADER, Twins, r2TwinKeys, startTwins } from "../src/index.ts"
 import { artifactsWebhookSecret } from "../src/artifacts.vibe"
 import { base64, discard, run, scratch, utf8 } from "../src/boat.vibe"
@@ -171,7 +171,7 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       try same(nsRes.status, 200)
 
       const unexported = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "MissingClass" }], migrations: { new_tag: "v1", new_sqlite_classes: ["MissingClass"] } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "MissingClass" }], migrations: { new_tag: "v1", new_sqlite_classes: ["MissingClass"] } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v1"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same([unexported.status, asObj(asArr(asObj(unexported.json).errors)[0]).code], [400, 10074])
@@ -183,24 +183,24 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       const assetJwt = String(asObj(asObj(up.json).result).jwt)
 
       const missingAssetsBinding = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "single-page-application" } } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "single-page-application" } } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v1"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same([missingAssetsBinding.status, asObj(asArr(asObj(missingAssetsBinding.json).errors)[0]).code], [400, 10021])
 
       const v1Put = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }, { type: "assets", name: "ASSETS" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "none" } } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }, { type: "assets", name: "ASSETS" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "none" } } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v1"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       const fetched = try call("GET", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`)
       try same([v1Put.status, asObj(asObj(asObj(fetched.json).result).script).migration_tag], [200, "v1"])
 
       const badOldTag = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v0", new_tag: "v2", new_sqlite_classes: ["Extra"] } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v0", new_tag: "v2", new_sqlite_classes: ["Extra"] } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v2"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       const dupClass = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["Counter"] } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["Counter"] } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v2"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same(
@@ -214,7 +214,7 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       try same([count1.text, ver1.text], ["1", "v1"])
 
       const v2Put = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }] }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }] }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v2"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same(v2Put.status, 200)
@@ -282,11 +282,11 @@ it.live(`Publish and go back & Use a domain I own: cloudflare enforces DO migrat
       try call("POST", `${api}/accounts/acc_1/workers/dispatch/namespaces`, { name: "iso" }, nsA)
       try call("POST", `${api}/accounts/acc_1/workers/dispatch/namespaces`, { name: "iso" }, nsB)
       try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/iso/scripts/w`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("from-a"), type: "application/javascript+module", filename: "worker.js" },
       ], { ...auth, ...nsA }))
       try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/iso/scripts/w`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("from-b"), type: "application/javascript+module", filename: "worker.js" },
       ], { ...auth, ...nsB }))
       const a1 = try promise(() => http("GET", `${cf}/__control/serve/acc_1/iso/w/version`, { headers: nsA }))

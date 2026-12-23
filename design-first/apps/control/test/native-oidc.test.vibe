@@ -3,6 +3,15 @@ import { assert, it } from "@effect/vitest"
 import { verifyNativeWorkflow } from "../src/native-oidc.vibe"
 
 import { startTwins, Twins } from "@vc/twins"
+import { repeatText } from "@vc/kit"
+
+effect function isFalse(value: unknown) {
+  try Effect.try(() => assert.isFalse(value))
+}
+
+effect function isTrue(value: unknown) {
+  try Effect.try(() => assert.isTrue(value))
+}
 
 module issuer {
   export function actions(endpoint: string) {
@@ -28,7 +37,7 @@ it.live(`spec/builds/index.md, "GitHub native execution keeps its authority and 
     const { issue, keys } = try Effect.try(() => actions(endpoints.githubusercontent))
     const identity = {
       audience: "https://slop.tech/native/approve", repository: "publisher/studio", repositoryId: 74, runId: 25,
-      workflowSha: "b".repeat(40), environment: "Release:prod",
+      workflowSha: repeatText("b", 40), environment: "Release:prod",
     }
     const now = Math.floor(Date.now() / 1000)
     const claims = {
@@ -39,21 +48,21 @@ it.live(`spec/builds/index.md, "GitHub native execution keeps its authority and 
       sha: identity.workflowSha, workflow_sha: identity.workflowSha, workflow_ref: "Publisher/Studio/.github/workflows/slop-native.yml@refs/heads/main",
     }
     const verify = (patch: object, header?: object) => Effect.tryPromise(async () => verifyNativeWorkflow(await issue({ ...claims, ...patch }, header), identity, keys))
-    assert.isTrue(try verify({}))
-    assert.isTrue(try verify({ sub: "repo:Publisher/Studio:environment:Release%3Aprod" }))
+    try isTrue(try verify({}))
+    try isTrue(try verify({ sub: "repo:Publisher/Studio:environment:Release%3Aprod" }))
     for (const changed of [
       { iss: "https://example.invalid" }, { aud: "another approval" }, { sub: "repo:Publisher/Studio:ref:refs/heads/main" },
       { run_id: "26" }, { run_attempt: "2" }, { ref: "refs/heads/release" }, { event_name: "push" },
-      { sha: "a".repeat(40) }, { workflow_sha: "a".repeat(40) }, { workflow_ref: claims.workflow_ref.replace("native", "other") },
+      { sha: repeatText("a", 40) }, { workflow_sha: repeatText("a", 40) }, { workflow_ref: claims.workflow_ref.replace("native", "other") },
       { job_workflow_ref: "other/action@main" }, { repository_id: "75" }, { environment: "dev" }, { repository_visibility: "public" },
       { runner_environment: "self-hosted" }, { exp: now }, { nbf: now + 120 }, { iat: now + 120 },
-    ]) assert.isFalse(try verify(changed))
-    assert.isFalse(try verify({}, { alg: "HS256" }))
-    assert.isFalse(try verify({}, { kid: "not-listed", jku: "https://example.invalid" }))
+    ]) try isFalse(try verify(changed))
+    try isFalse(try verify({}, { alg: "HS256" }))
+    try isFalse(try verify({}, { kid: "not-listed", jku: "https://example.invalid" }))
     provide startTwins(["githubusercontent"]) {
       const second = try Twins
-      assert.isFalse(try Effect.tryPromise(async () => verifyNativeWorkflow(await issue(claims, {}, second.endpoints.githubusercontent), identity, keys)))
+      try isFalse(try Effect.tryPromise(async () => verifyNativeWorkflow(await issue(claims, {}, second.endpoints.githubusercontent), identity, keys)))
     }
-    assert.isFalse(try Effect.tryPromise(() => verifyNativeWorkflow("invalid", identity, keys)))
+    try isFalse(try Effect.tryPromise(() => verifyNativeWorkflow("invalid", identity, keys)))
   }
 })

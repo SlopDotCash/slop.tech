@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
-import { NativeBudget, nativePrices, NativeJob, NativeTrack, type NativeSession } from "@vc/kit"
+import { NativeBudget, nativePrices, NativeJob, NativeTrack, type NativeSession, jsonText } from "@vc/kit"
 import type { Twin } from "./twin.vibe"
 import { bearer, bodyJson, header, origin, query, reply, sameText, segments, sha256Hex } from "./boat.vibe"
 
@@ -35,7 +35,7 @@ export const runners: Twin = {
     const metering = new Map<string, NativeBudget>()
     let lostFor = ""
     const releases = (id: string) => [...receipts.values()].filter((item) => item.jobId === id).reverse()
-    const bytes = (job: NativeJob, name: string) => new TextEncoder().encode(JSON.stringify([job.id, job.ref, job.appId, name]))
+    const bytes = (job: NativeJob, name: string) => new TextEncoder().encode(jsonText([job.id, job.ref, job.appId, name]))
     const missing = () => reply({ error: "Not found" }, 404)
     const conflict = () => reply({ error: "Conflicting native request" }, 409)
     return {
@@ -96,11 +96,11 @@ export const runners: Twin = {
         if (request.method !== "POST" || !key) return try missing()
         const body = try bodyJson(request)
         const attempt = action === "releases"
-          ? sha256Hex(JSON.stringify([id, body.sha256, body.track, key]))
+          ? sha256Hex(jsonText([id, body.sha256, body.track, key]))
           : sha256Hex(path + "\n" + key)
         const paidAction = resource === "jobs" && !id ? "build" : resource === "sessions" && !id ? "preview" : action === "releases" ? "submit" : undefined
         const budget = Schema.decodeUnknownOption(NativeBudget)(body.budget)
-        if (paidAction && (Option.isNone(budget) || budget.value.action !== paidAction || budget.value.operation !== JSON.stringify([nativePrices.tariff, paidAction, key]))) return try conflict()
+        if (paidAction && (Option.isNone(budget) || budget.value.action !== paidAction || budget.value.operation !== jsonText([nativePrices.tariff, paidAction, key]))) return try conflict()
         const accepted = (result: unknown, status: number) => effect {
           if (Option.isNone(budget)) return try conflict()
           metering.set(attempt, budget.value)
@@ -115,7 +115,7 @@ export const runners: Twin = {
           if (Option.isNone(parsed) || !Array.isArray(body.files) || body.files.length === 0) return try conflict()
           const job = parsed.value
           if (job.unsigned || job.platform !== targets[job.target][0]) return try conflict()
-          const fingerprint = sha256Hex(JSON.stringify(body))
+          const fingerprint = sha256Hex(jsonText(body))
           if (jobs.has(attempt)) return fingerprints.get(attempt) === fingerprint ? try reply(jobs.get(attempt)) : try conflict()
           jobs.set(attempt, job)
           fingerprints.set(attempt, fingerprint)
@@ -134,7 +134,7 @@ export const runners: Twin = {
         if (!job || job.status !== "succeeded" || job.clientReference !== body.clientReference) return try conflict()
         const [, device, preview, store] = targets[job.target]
         if (resource === "sessions" && !id) {
-          const fingerprint = sha256Hex(JSON.stringify(body))
+          const fingerprint = sha256Hex(jsonText(body))
           const previous = sessions.get(attempt)
           if (previous) return fingerprints.get(attempt) === fingerprint ? try reply(previous.session) : try conflict()
           const file = job.artifacts.find((item) => item.name === preview)

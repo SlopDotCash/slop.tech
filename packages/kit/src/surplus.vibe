@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/agents/index.md, "Story: Bring my own subscriptions"
 import type { IdemKey, SurplusEntry, UsageReading, UsageSink } from "./kit.ts"
 import { fingerprint } from "./store.ts"
+import { jsonText, uriPart } from "./text.ts"
 
 export schema SurplusTier = "Normal" | "High"
 export const surplusModels = {
@@ -98,7 +99,7 @@ function settleSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKe
     const { org, project, key, requestId, receipt, model, inputTokens, outputTokens } = entry
     let buyerCostMicro = entry.buyerCostMicro
     if (buyerCostMicro === undefined) {
-      const lookup = HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(requestId)}`)
+      const lookup = HttpClientRequest.get(`${base}/v1/requests/${uriPart(requestId)}`)
       const { result } = try readSurplus(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`), "8 seconds")
       if (result?.status !== 200 || !Schema.is(Charge)(result.body)) throw unresolvedCharge
       const detail = result.body
@@ -156,7 +157,7 @@ export function generateSurplus(
     const quote = surplusQuote(tier, base) catch effect (failure) => {
       throw { ...failure, message: `No eligible price is available for ${surplusModels[tier].name}. Try again later or choose another model.` }
     }
-    const body = JSON.stringify({
+    const body = jsonText({
       model, max_tokens: maxTokens, system,
       ...(tools?.length ? { tools, tool_choice: { type: "any", disable_parallel_tool_use: true } } : {}),
       messages: [{ role: "user", content }],

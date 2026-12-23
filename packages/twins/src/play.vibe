@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, bodyBytes, bodyJson, deliver, header, hmacHex, iso, query, randomToken, reply, sameText, segments, sha256Hex } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { createHash } from "node:crypto"
@@ -196,7 +197,7 @@ effect function emitPlayWebhook(world: PlayWorld, type: string, payload: Json, o
   const target = overrideUrl ?? (try world.controls.webhookUrl("play"))
   const now = try world.controls.now
   const sec = Math.floor(now / 1000)
-  const body = JSON.stringify({ id: `evt_${randomToken(8)}`, type, createdAt: iso(now), data: payload })
+  const body = jsonText({ id: `evt_${randomToken(8)}`, type, createdAt: iso(now), data: payload })
   return try deliver(target, body, {
     "x-play-signature": `t=${sec},v1=${hmacHex(playWebhookSecret, `${sec}.${body}`)}`,
     "x-play-event": type,

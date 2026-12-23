@@ -1,13 +1,21 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"
 import { assert, it } from "@effect/vitest"
 import { inCells, sendHttp } from "@vc/harness"
-import { ids, type Acting, type CellRef, type IdemKey, type InstanceKey } from "@vc/kit"
+import { ids, type Acting, type CellRef, type IdemKey, type InstanceKey, repeatText } from "@vc/kit"
 import { startTwins } from "@vc/twins"
 import { initial, instances } from "../gen/handoff.effect.vibe"
 import { handoff, HandoffProvider, makeHandoffProviderLayer } from "../src/index.ts"
 import type { Work } from "../src/index.ts"
 import { cliActing, personActing } from "./acting.auth.vibe"
 import { driver } from "./drivers/handoff.ts"
+
+effect function isTrue(value: unknown) {
+  try Effect.try(() => assert.isTrue(value))
+}
+
+effect function strictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.strictEqual(actual, expected))
+}
 
 const twins = startTwins(["clock", "harness", "boat"])
 
@@ -35,8 +43,8 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     const ownerTx = world.transport(owner)
     const cliTx = world.transport(cli)
 
-    assert.strictEqual(handoff.tools.length, instances.Tool.length)
-    assert.strictEqual(handoff.emits.length + handoff.accepts.length, instances.Wire.length)
+    try Effect.try(() => assert.strictEqual(handoff.tools.length, instances.Tool.length))
+    try Effect.try(() => assert.strictEqual(handoff.emits.length + handoff.accepts.length, instances.Wire.length))
 
     const sbRes = try tryPromise(() =>
       sendHttp("POST", `${world.endpoints.boat}/sandboxes`, {
@@ -44,7 +52,7 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
         body: { size: "small" },
       }),
     )
-    assert.isTrue(sbRes.status === 201 || sbRes.status === 202)
+    try Effect.try(() => assert.isTrue(sbRes.status === 201 || sbRes.status === 202))
     const { sandbox: { id: sandboxId } } = try Schema.decodeUnknownEffect(Schema.Struct({
       sandbox: Schema.Struct({ id: Schema.NonEmptyString }),
     }))(sbRes.json)
@@ -56,25 +64,25 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     const request = try cliTx.tool("handoff_requestCode", terminal, idem())
     const receipt = Schema.Struct({ value: Schema.Struct({ computerId: Schema.NonEmptyString }) })
     const expired = (try Schema.decodeUnknownEffect(receipt)(request)).value
-    assert.strictEqual((try readState(world, cell, owner)).access, "CodeShown")
+    try strictEqual((try readState(world, cell, owner)).access, "CodeShown")
 
     try world.advance(15 * 60_000 + 1000)
-    assert.strictEqual((try readState(world, cell, owner)).access, "SignedOut")
+    try strictEqual((try readState(world, cell, owner)).access, "SignedOut")
 
     const second = try cliTx.tool("handoff_requestCode", terminal, idem())
     const { computerId } = (try Schema.decodeUnknownEffect(receipt)(second)).value
     const confirm = { ...target, computerId, code: terminal.code }
-    assert.notStrictEqual(computerId, expired.computerId)
+    try Effect.try(() => assert.notStrictEqual(computerId, expired.computerId))
     for (const input of [{ ...confirm, ...expired }, { ...confirm, code: "wrong" }]) {
       const failed = try Effect.result(ownerTx.tool("handoff_confirmCode", input, idem()))
-      assert.isTrue(Result.isFailure(failed) || failed.success.kind === "refused")
+      try Effect.try(() => assert.isTrue(Result.isFailure(failed) || failed.success.kind === "refused"))
     }
     const other = world.transport(personActing(org, ids.make("PersonId")))
     const stranger = try Effect.result(other.tool("handoff_confirmCode", confirm, idem()))
-    assert.isTrue(Result.isFailure(stranger) || stranger.success.kind === "refused")
-    assert.strictEqual((try readState(world, cell, owner)).access, "CodeShown")
+    try Effect.try(() => assert.isTrue(Result.isFailure(stranger) || stranger.success.kind === "refused"))
+    try strictEqual((try readState(world, cell, owner)).access, "CodeShown")
     try ownerTx.tool("handoff_confirmCode", confirm, idem())
-    assert.strictEqual((try readState(world, cell, owner)).access, "SignedIn")
+    try strictEqual((try readState(world, cell, owner)).access, "SignedIn")
 
     try ownerTx.tool("handoff_signInVendor", { org, project, thread, place: "Local" }, idem())
     try ownerTx.tool("handoff_startDriving", { org, project, thread, place: "Local" }, idem())
@@ -85,23 +93,23 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     provide makeHandoffProviderLayer(secrets, world.endpoints) {
       const provider = try HandoffProvider
       const output = try provider.runContainerCommand({ sandboxId, command: "cat result.txt" }, idem())
-      assert.strictEqual(output.stdout, "heavy-check-ok")
+      try Effect.try(() => assert.strictEqual(output.stdout, "heavy-check-ok"))
       const failed = try Effect.result(provider.runContainerCommand({ sandboxId, command: "exit 7" }, idem()))
-      assert.isTrue(Result.isFailure(failed))
+      try Effect.try(() => assert.isTrue(Result.isFailure(failed)))
       const path = "/harness/grok/v1/agents"
       const armed = try tryPromise(() => sendHttp("POST", `${new URL(world.endpoints.harness).origin}/__control/fault`, {
         body: { method: "POST", path, status: 307, headers: { location: path } },
       }))
-      assert.strictEqual(armed.status, 200)
+      try Effect.try(() => assert.strictEqual(armed.status, 200))
       const redirected = try Effect.result(provider.dispatchVendorCloud({ ...destination, prompt: "Continue" }, idem()))
-      assert.isTrue(Result.isFailure(redirected) && !redirected.failure.retryable)
+      try Effect.try(() => assert.isTrue(Result.isFailure(redirected) && !redirected.failure.retryable))
     }
     provide makeHandoffProviderLayer({}, world.endpoints) {
       const provider = try HandoffProvider
-      assert.isTrue(Result.isFailure(try Effect.result(provider.runContainerCommand(command, idem()))))
-      assert.isTrue(Result.isFailure(try Effect.result(provider.dispatchVendorCloud({ ...destination, prompt: "Continue" }, idem()))))
+      try isTrue(Result.isFailure(try Effect.result(provider.runContainerCommand(command, idem()))))
+      try isTrue(Result.isFailure(try Effect.result(provider.dispatchVendorCloud({ ...destination, prompt: "Continue" }, idem()))))
     }
-    assert.strictEqual((try readState(world, cell, owner)).machineRuns, 1)
+    try strictEqual((try readState(world, cell, owner)).machineRuns, 1)
 
     const rt = try world.at(cell)
     try rt.command({ kind: "outside", type: "handoff.localTurn", body: { action: "offerVendorHandoff" }, id: "ev-vendor-1" })
@@ -110,47 +118,47 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     try world.settle()
 
     try world.advance(2 * 60_000 + 1000)
-    assert.strictEqual((try readState(world, cell, owner)).machineAway, true)
+    try strictEqual((try readState(world, cell, owner)).machineAway, true)
 
     const missing = try Effect.result(ownerTx.tool("handoff_handOff", { ...target, target: "Cloud" }, idem()))
-    assert.isTrue(Result.isFailure(missing) || missing.success.kind === "refused")
-    assert.strictEqual((try readState(world, cell, owner)).driver, "Local")
+    try Effect.try(() => assert.isTrue(Result.isFailure(missing) || missing.success.kind === "refused"))
+    try strictEqual((try readState(world, cell, owner)).driver, "Local")
     try ownerTx.tool("handoff_handOff", { ...target, target: "Cloud", ...destination }, idem())
     try world.settle()
     const handed = try readState(world, cell, owner)
-    assert.strictEqual(handed.driver, "Cloud")
-    assert.strictEqual(handed.vendorCloud, true)
-    assert.strictEqual(handed.carried, 2)
+    try Effect.try(() => assert.strictEqual(handed.driver, "Cloud"))
+    try Effect.try(() => assert.strictEqual(handed.vendorCloud, true))
+    try Effect.try(() => assert.strictEqual(handed.carried, 2))
 
     const readReply = try ownerTx.tool("handoff_readHandoff", { org, project, thread }, idem())
-    assert.strictEqual(readReply.kind, "done")
+    try Effect.try(() => assert.strictEqual(readReply.kind, "done"))
     const readVal = (readReply as { readonly value: { readonly state: Work } }).value
-    assert.strictEqual(readVal.state.driver, "Cloud")
-    assert.strictEqual(readVal.state.everPaired, true)
+    try Effect.try(() => assert.strictEqual(readVal.state.driver, "Cloud"))
+    try Effect.try(() => assert.strictEqual(readVal.state.everPaired, true))
 
     try ownerTx.tool("handoff_handOff", { ...target, target: "Local" }, idem())
     try rt.command({ kind: "outside", type: "handoff.localTurn", body: { action: "startTurn" }, id: "next-turn" })
     const queued = { ...destination, branch: "feat/resumed" }
     try ownerTx.tool("handoff_handOff", { ...target, target: "Cloud", ...queued }, idem())
-    assert.strictEqual((try readState(world, cell, owner)).pending, "Cloud")
+    try strictEqual((try readState(world, cell, owner)).pending, "Cloud")
     try world.crash(cell)
     const resumed = try world.at(cell)
     try resumed.command({ kind: "outside", type: "handoff.localTurn", body: { action: "endTurn", edits: 1 }, id: "next-end" })
     try resumed.command({ kind: "outside", type: "handoff.turn", body: { action: "finishHandOff" }, id: "next-finish" })
     try world.crash(cell)
     try world.settle()
-    assert.strictEqual((try readState(world, cell, owner)).driver, "Cloud")
+    try strictEqual((try readState(world, cell, owner)).driver, "Cloud")
 
     const grokAgents = try tryPromise(() =>
       sendHttp("GET", `${world.endpoints.harness}/grok/v1/agents`, {
         headers: { authorization: "Bearer grok_twin_key" },
       }),
     )
-    assert.strictEqual(grokAgents.status, 200)
+    try Effect.try(() => assert.strictEqual(grokAgents.status, 200))
     const { agents } = try Schema.decodeUnknownEffect(Schema.Struct({
       agents: Schema.Array(Schema.Struct({ source: Schema.Struct({ repository: Schema.String, ref: Schema.String }) })),
     }))(grokAgents.json)
-    assert.deepStrictEqual(agents, [destination, queued].map(({ repository, branch }) => ({ source: { repository, ref: branch } })))
+    try Effect.try(() => assert.deepStrictEqual(agents, [destination, queued].map(({ repository, branch }) => ({ source: { repository, ref: branch } }))))
 
     const address = { org, project, thread: ids.make("ThreadId") }
     if (cli.principal.kind !== "agent") return try Effect.die("Missing agent grant")
@@ -161,33 +169,33 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
     const browser = { ...owner, owner: membership, computerAdmission }
     const laptop = { ...cli, owner: membership, computerAdmission }
     const file = { path: "src/App.tsx", content: "export default function App() { return null }" }
-    const offer = { ...address, ...pair, proof: terminal.proof, replaces: null, baseSha: "a".repeat(40), note: "A private edit", files: [file] }
+    const offer = { ...address, ...pair, proof: terminal.proof, replaces: null, baseSha: repeatText("a", 40), note: "A private edit", files: [file] }
     const refusal = (viewer: Acting, change: Record<string, unknown> = {}) => effect {
       const result = try Effect.result(world.transport(viewer).tool("handoff_offerCheckpoint", { ...offer, ...change }, idem()))
       if (Result.isSuccess(result)) return try Effect.die("An unchecked transfer was accepted")
       return result.failure.kind
     }
-    assert.strictEqual(try refusal(laptop), "NotPermitted")
+    try strictEqual(try refusal(laptop), "NotPermitted")
     try world.transport(browser).tool("handoff_confirmCode", { ...address, ...pair, code: terminal.code }, idem())
     try world.crash({ kind: "thread", ...address })
     const connected = try world.transport(laptop).tool("handoff_readHandoff", { ...address, proof: terminal.proof }, idem())
     try Schema.decodeUnknownEffect(Schema.Struct({ value: Schema.Struct({
       pairing: Schema.Struct({ checkpointVersion: Schema.Literal(1), status: Schema.Literal("paired") }),
     }) }))(connected)
-    assert.strictEqual(try refusal(laptop), "Rejected")
-    assert.strictEqual(try refusal(browser), "NotPermitted")
-    assert.strictEqual(try refusal(laptop, { proof: "other" }), "NotPermitted")
-    assert.strictEqual(try refusal({ ...laptop, owner: { person, tenure: "new" } }), "NotPermitted")
-    assert.strictEqual(try refusal({ ...laptop, principal: cliActing(org, person).principal }), "NotPermitted")
-    assert.strictEqual(try refusal({ ...laptop, computerAdmission: undefined }), "NotPermitted")
+    try strictEqual(try refusal(laptop), "Rejected")
+    try strictEqual(try refusal(browser), "NotPermitted")
+    try strictEqual(try refusal(laptop, { proof: "other" }), "NotPermitted")
+    try strictEqual(try refusal({ ...laptop, owner: { person, tenure: "new" } }), "NotPermitted")
+    try strictEqual(try refusal({ ...laptop, principal: cliActing(org, person).principal }), "NotPermitted")
+    try strictEqual(try refusal({ ...laptop, computerAdmission: undefined }), "NotPermitted")
     for (const change of [
       { files: [] }, { files: [file, file] }, { files: [{ ...file, path: "src/../App.tsx" }] },
-      { files: [{ ...file, content: "a\0b" }] }, { files: [{ ...file, content: "é".repeat(65_536) }] },
-      { note: "\u202e" }, { note: "n".repeat(501) }, { baseSha: "F".repeat(40) },
+      { files: [{ ...file, content: "a\0b" }] }, { files: [{ ...file, content: repeatText("é", 65_536) }] },
+      { note: "\u202e" }, { note: repeatText("n", 501) }, { baseSha: repeatText("F", 40) },
       { replaces: undefined }, { replaces: "previous" },
-    ]) assert.strictEqual(try refusal(laptop, change), "NotAnInput")
+    ]) try strictEqual(try refusal(laptop, change), "NotAnInput")
     try world.transport(browser).tool("handoff_forgetComputer", { ...address, ...pair }, idem())
-    assert.strictEqual(try refusal(laptop), "NotPermitted")
+    try strictEqual(try refusal(laptop), "NotPermitted")
 
     try tryPromise(async () => {
       await driver.reset()

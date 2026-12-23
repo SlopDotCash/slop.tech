@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, bearer, bodyJson, deliver, header, hmacHex, iso, query, randomToken, reply, segments } from "./boat.vibe"
+import { jsonText } from "@vc/kit"
 
 export const emailWebhookSecret = "whsec_email_twin"
 export const emailTwinToken = "cf_twin_token"
@@ -197,7 +198,7 @@ effect function sendEmail(world: EmailWorld, request: HttpServerRequest.HttpServ
   if (retryAfter !== undefined) return try cfError(429, 971, "Rate limit exceeded", { "retry-after": String(retryAfter) })
 
   const input = try bodyJson(request)
-  const fingerprint = JSON.stringify({ account, input })
+  const fingerprint = jsonText({ account, input })
   const idemKey = header(request, "idempotency-key")
   if (idemKey !== undefined) {
     const seen = world.remembered.get(idemKey)
@@ -271,7 +272,7 @@ effect function sendEmail(world: EmailWorld, request: HttpServerRequest.HttpServ
   world.byId.set(id, stored)
 
   if (permanentBounces.length > 0) {
-    const bounceBody = JSON.stringify({ type: "email.bounced", id, account, from, subject, permanent_bounces: permanentBounces, timestamp: sentAt })
+    const bounceBody = jsonText({ type: "email.bounced", id, account, from, subject, permanent_bounces: permanentBounces, timestamp: sentAt })
     try emitEmailWebhook(world, bounceBody, { "x-cloudflare-email-event": "email.bounced" })
   }
 
@@ -332,7 +333,7 @@ effect function handleInbound(world: EmailWorld, request: HttpServerRequest.Http
   const payload = { id, from, to, subject, text, html, replyTo, inReplyTo, raw, headers: allHeaders, auth: { dmarc, spf, dkim }, receivedAt }
   const delivery = try emitEmailWebhook(
     world,
-    JSON.stringify(payload),
+    jsonText(payload),
     {
       "x-cloudflare-email-event": "email.inbound",
       "x-cloudflare-email-dmarc": dmarc,

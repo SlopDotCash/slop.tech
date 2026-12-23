@@ -3,6 +3,7 @@ import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, startTwins, Twins } from "../src/i
 import { emailTwinToken, emailWebhookSecret } from "../src/email.vibe"
 import { oauthTwinCallback, oauthTwinClients } from "../src/oauth.vibe"
 import { stripeTestCards, stripeWebhookSecret } from "../src/stripe.vibe"
+import { uriPart } from "@vc/kit"
 
 module node {
   import { createHmac, createPublicKey, sign as signWith, verify as verifyWith } from "node:crypto"
@@ -562,7 +563,7 @@ it.live(`Work as a team: oauth emulator supports GitHub trial-abuse fields, Appl
         },
       }))
 
-      const ghAuthA = try promise(() => http("GET", `${endpoints.oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(back)}&scope=read:user%20user:email&state=a1`, { headers: nsA }))
+      const ghAuthA = try promise(() => http("GET", `${endpoints.oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${uriPart(back)}&scope=read:user%20user:email&state=a1`, { headers: nsA }))
       const ghCodeA = new URL(ghAuthA.headers.location).searchParams.get("code") ?? ""
       const ghTokA = try promise(() => http("POST", `${endpoints.oauth}/github/login/oauth/access_token`, {
         raw: formBody({ client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: ghCodeA, redirect_uri: back }),
@@ -571,7 +572,7 @@ it.live(`Work as a team: oauth emulator supports GitHub trial-abuse fields, Appl
       const ghUserA = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsA, authorization: `Bearer ${String(ghTokA.json.access_token)}` } }))
       const crossNsToken = try promise(() => http("GET", `${endpoints.oauth}/github/user`, { headers: { ...nsB, authorization: `Bearer ${String(ghTokA.json.access_token)}` } }))
 
-      const ghAuthB = try promise(() => http("GET", `${endpoints.oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${encodeURIComponent(back)}&scope=read:user%20user:email&state=b1`, { headers: nsB }))
+      const ghAuthB = try promise(() => http("GET", `${endpoints.oauth}/github/login/oauth/authorize?client_id=Iv1.vc&redirect_uri=${uriPart(back)}&scope=read:user%20user:email&state=b1`, { headers: nsB }))
       const ghCodeB = new URL(ghAuthB.headers.location).searchParams.get("code") ?? ""
       const ghTokB = try promise(() => http("POST", `${endpoints.oauth}/github/login/oauth/access_token`, {
         raw: formBody({ client_id: "Iv1.vc", client_secret: oauthTwinClients.github.secret, code: ghCodeB, redirect_uri: back }),
@@ -602,7 +603,7 @@ it.live(`Work as a team: oauth emulator supports GitHub trial-abuse fields, Appl
         aud: "https://appleid.apple.com",
         sub: appleClient.id,
       })
-      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${encodeURIComponent(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
+      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=app.vibecloud&redirect_uri=${uriPart(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
       const appleCode = appleAuth.text.match(/name="code" value="([^"]*)"/)?.[1] ?? ""
       const appleTok = try promise(() => http("POST", `${endpoints.oauth}/apple/auth/token`, {
         raw: formBody({ grant_type: "authorization_code", code: appleCode, client_id: "app.vibecloud", client_secret: secret, redirect_uri: back }),

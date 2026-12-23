@@ -4,6 +4,7 @@ import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import {
   accept, defineArea, host, ids,
   type Acting, type AreaModule, type CellRef, type GenMachine, type IdemKey, type InstanceKey, type ProjectId, type ThreadId, type WireInstance,
+  jsonText,
 } from "@vc/kit"
 import { startTwins } from "@vc/twins"
 import { initial, instances } from "../gen/approvals.effect.vibe"
@@ -19,6 +20,10 @@ import {
 import type { Ask } from "../src/index.ts"
 import { agentActing, personActing } from "./acting.auth.vibe"
 import { driver } from "./drivers/approvals.ts"
+
+effect function strictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.strictEqual(actual, expected))
+}
 
 const twins = startTwins(["clock", "telegram", "webpush", "email"])
 
@@ -144,13 +149,13 @@ it.live('Answer from anywhere: approvals pairs Telegram, WebPush, and Email chan
     const root = world.endpoints.clock.replace(/\/clock$/, "")
 
     const tgBot = try tryPromise(() => sendHttp("POST", `${root}/__control/telegram/bot`, { namespace: world.namespace, body: { token: botToken } }))
-    assert.isTrue(tgBot.status === 200 || tgBot.status === 201)
+    try Effect.try(() => assert.isTrue(tgBot.status === 200 || tgBot.status === 201))
 
-    assert.strictEqual(approvals.tools.length, instances.Tool.length)
-    assert.strictEqual(approvals.emits.length + approvals.accepts.length, instances.Wire.length)
+    try Effect.try(() => assert.strictEqual(approvals.tools.length, instances.Tool.length))
+    try Effect.try(() => assert.strictEqual(approvals.emits.length + approvals.accepts.length, instances.Wire.length))
 
     const wpSub = try tryPromise(() => sendHttp("POST", `${root}/__control/webpush/subscriptions`, { namespace: world.namespace, body: {} }))
-    assert.strictEqual(wpSub.status, 201)
+    try Effect.try(() => assert.strictEqual(wpSub.status, 201))
     const wpEndpoint = String((wpSub.json as Record<string, unknown>).endpoint)
 
     configureChannelTarget(org, {
@@ -169,56 +174,56 @@ it.live('Answer from anywhere: approvals pairs Telegram, WebPush, and Email chan
     try ownerTx.tool("approvals_pairChannel", { org, channel: "Email", emailAddress: "ada@acme.test" }, idem())
 
     const readPendingReply = try ownerTx.tool("approvals_readPending", { org }, idem())
-    assert.strictEqual(readPendingReply.kind, "done")
+    try Effect.try(() => assert.strictEqual(readPendingReply.kind, "done"))
     const readVal = (readPendingReply as { readonly value: { readonly state: Ask } }).value
-    assert.includeMembers(readVal.state.paired, ["Telegram", "Push", "Email"])
+    try Effect.try(() => assert.includeMembers(readVal.state.paired, ["Telegram", "Push", "Email"]))
 
     const tgMsgs = try tryPromise(() => sendHttp("GET", `${root}/__control/telegram/messages?chat_id=1001&token=${encodeURIComponent(botToken)}`, { namespace: world.namespace }))
-    assert.isAtLeast(((tgMsgs.json as Record<string, unknown>).messages as unknown[]).length, 1)
+    try Effect.try(() => assert.isAtLeast(((tgMsgs.json as Record<string, unknown>).messages as unknown[]).length, 1))
 
     const wpDeliveries = try tryPromise(() => sendHttp("GET", `${root}/__control/webpush/deliveries`, { namespace: world.namespace }))
-    assert.isAtLeast(((wpDeliveries.json as Record<string, unknown>).deliveries as unknown[]).length, 1)
+    try Effect.try(() => assert.isAtLeast(((wpDeliveries.json as Record<string, unknown>).deliveries as unknown[]).length, 1))
 
     const emailOut = try tryPromise(() => sendHttp("GET", `${root}/__control/email/messages`, { namespace: world.namespace }))
-    assert.isAtLeast(((emailOut.json as Record<string, unknown>).messages as unknown[]).length, 1)
+    try Effect.try(() => assert.isAtLeast(((emailOut.json as Record<string, unknown>).messages as unknown[]).length, 1))
 
     const badTgHook = try world.receiveWebhook(
       "telegram",
       toWebHeaders({ "x-telegram-bot-api-secret-token": "wrong-secret" }),
-      JSON.stringify({ update_id: 1, message: { text: `/status ${org}`, chat: { id: 1001 } } }),
+      jsonText({ update_id: 1, message: { text: `/status ${org}`, chat: { id: 1001 } } }),
     )
-    assert.strictEqual(badTgHook.status, 401)
+    try Effect.try(() => assert.strictEqual(badTgHook.status, 401))
 
     const unpairedTgHook = try world.receiveWebhook(
       "telegram",
       toWebHeaders({ "x-telegram-bot-api-secret-token": tgSecret }),
-      JSON.stringify({ update_id: 2, message: { text: `/start_thread ${org}`, chat: { id: 9999 } } }),
+      jsonText({ update_id: 2, message: { text: `/start_thread ${org}`, chat: { id: 9999 } } }),
     )
-    assert.strictEqual(unpairedTgHook.status, 401)
+    try Effect.try(() => assert.strictEqual(unpairedTgHook.status, 401))
 
     recordAskContext(org, "", { project: project as ProjectId, thread: thread as ThreadId, branch: 7 })
 
     const goodTgHook = try world.receiveWebhook(
       "telegram",
       toWebHeaders({ "x-telegram-bot-api-secret-token": tgSecret }),
-      JSON.stringify({ update_id: 3, message: { text: `/start_thread ${org}`, chat: { id: 1001 } } }),
+      jsonText({ update_id: 3, message: { text: `/start_thread ${org}`, chat: { id: 1001 } } }),
     )
-    assert.strictEqual(goodTgHook.status, 200)
+    try Effect.try(() => assert.strictEqual(goodTgHook.status, 200))
     const afterStart = try readState(world, cell, owner)
-    assert.strictEqual(afterStart.channelStarts, 1)
+    try Effect.try(() => assert.strictEqual(afterStart.channelStarts, 1))
 
     const chatRt = try world.at(threadCell)
     const chatFrames1 = try (chatRt.watch("chat", thread as unknown as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-    assert.strictEqual((chatFrames1[0]?.state as StubChatState).starts, 1)
+    try Effect.try(() => assert.strictEqual((chatFrames1[0]?.state as StubChatState).starts, 1))
 
     const unsignedEmail = try world.receiveWebhook(
       "email",
       toWebHeaders({ "x-cloudflare-email-dmarc": "pass" }),
-      JSON.stringify({ to: `reply+${org}@slop.test`, from: "ada@acme.test", text: "stop thread", auth: { dmarc: "pass" } }),
+      jsonText({ to: `reply+${org}@slop.test`, from: "ada@acme.test", text: "stop thread", auth: { dmarc: "pass" } }),
     )
-    assert.strictEqual(unsignedEmail.status, 401)
+    try Effect.try(() => assert.strictEqual(unsignedEmail.status, 401))
 
-    const forgedSenderBody = JSON.stringify({ to: `reply+${org}@slop.test`, from: "attacker@evil.test", text: "stop thread" })
+    const forgedSenderBody = jsonText({ to: `reply+${org}@slop.test`, from: "attacker@evil.test", text: "stop thread" })
     const nowSec = Math.floor(world.clockNow() / 1000)
     const forgedSig = try tryPromise(() => signEmailWebhook(emailSecret, forgedSenderBody, nowSec))
     const forgedSenderEmail = try world.receiveWebhook(
@@ -226,41 +231,41 @@ it.live('Answer from anywhere: approvals pairs Telegram, WebPush, and Email chan
       toWebHeaders({ "x-cloudflare-email-dmarc": "pass", "x-email-routing-signature": forgedSig }),
       forgedSenderBody,
     )
-    assert.strictEqual(forgedSenderEmail.status, 401)
+    try Effect.try(() => assert.strictEqual(forgedSenderEmail.status, 401))
 
-    const stopBody = JSON.stringify({ to: `reply+${org}@slop.test`, from: "Ada <ada@acme.test>", text: "stop thread" })
+    const stopBody = jsonText({ to: `reply+${org}@slop.test`, from: "Ada <ada@acme.test>", text: "stop thread" })
     const stopSig = try tryPromise(() => signEmailWebhook(emailSecret, stopBody, nowSec))
     const goodEmail = try world.receiveWebhook(
       "email",
       toWebHeaders({ "x-cloudflare-email-dmarc": "pass", "x-email-routing-signature": stopSig }),
       stopBody,
     )
-    assert.strictEqual(goodEmail.status, 200)
+    try Effect.try(() => assert.strictEqual(goodEmail.status, 200))
     const afterStop = try readState(world, cell, owner)
-    assert.strictEqual(afterStop.channelStops, 1)
+    try Effect.try(() => assert.strictEqual(afterStop.channelStops, 1))
 
     const chatFrames2 = try (chatRt.watch("chat", thread as unknown as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-    assert.strictEqual((chatFrames2[0]?.state as StubChatState).stops, 1)
+    try Effect.try(() => assert.strictEqual((chatFrames2[0]?.state as StubChatState).stops, 1))
 
     try ownerTx.tool("approvals_requestApproval", { org, project, branch: 7, change: "ProductionDeploy", cents: 0 }, idem())
-    const refuseBody = JSON.stringify({ to: `reply+${org}@slop.test`, from: "ada@acme.test", text: "decline" })
+    const refuseBody = jsonText({ to: `reply+${org}@slop.test`, from: "ada@acme.test", text: "decline" })
     const refuseSig = try tryPromise(() => signEmailWebhook(emailSecret, refuseBody, nowSec))
     const refuseHook = try world.receiveWebhook(
       "email",
       toWebHeaders({ "x-cloudflare-email-dmarc": "pass", "x-email-routing-signature": refuseSig }),
       refuseBody,
     )
-    assert.strictEqual(refuseHook.status, 200)
+    try Effect.try(() => assert.strictEqual(refuseHook.status, 200))
     const projRt = try world.at(projCell)
     const hostingFrames = try (projRt.watch("hosting", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-    assert.deepStrictEqual((hostingFrames[0]?.state as StubHostingState).refusedBranches, [7])
+    try Effect.try(() => assert.deepStrictEqual((hostingFrames[0]?.state as StubHostingState).refusedBranches, [7]))
 
     try ownerTx.tool("approvals_startQuietHours", { org }, idem())
     const quietState = try readState(world, cell, owner)
-    assert.strictEqual(quietState.quiet, true)
+    try Effect.try(() => assert.strictEqual(quietState.quiet, true))
     try ownerTx.tool("approvals_endQuietHours", { org }, idem())
     const awakeState = try readState(world, cell, owner)
-    assert.strictEqual(awakeState.quiet, false)
+    try Effect.try(() => assert.strictEqual(awakeState.quiet, false))
   }
 })
 
@@ -277,14 +282,14 @@ it.live('Step up for anything risky: approvals enforces passkey step-up for risk
     try agentTx.tool("approvals_requestApproval", { org, change: "ProductionDeploy", cents: 0 }, idem())
     const requestedAt = world.clockNow()
     const pending = try readState(world, cell, owner)
-    assert.strictEqual(pending.status, "Pending")
-    assert.strictEqual(pending.kind, "Approval")
+    try Effect.try(() => assert.strictEqual(pending.status, "Pending"))
+    try Effect.try(() => assert.strictEqual(pending.kind, "Approval"))
 
     const noPasskey = try Effect.exit(ownerTx.tool("approvals_approve", { org, channel: "Session" }, idem()))
-    assert.isTrue(Exit.isFailure(noPasskey))
+    try Effect.try(() => assert.isTrue(Exit.isFailure(noPasskey)))
 
     const stepUpRefusal = try Effect.exit(ownerTx.tool("approvals_presentPasskey", { org }, idem()))
-    assert.isTrue(Exit.isFailure(stepUpRefusal))
+    try Effect.try(() => assert.isTrue(Exit.isFailure(stepUpRefusal)))
 
     try world.advance(30 * 60_000)
     try ownerTx.tool("approvals_sendPairingCode", { org, channel: "Telegram" }, idem())
@@ -292,16 +297,16 @@ it.live('Step up for anything risky: approvals enforces passkey step-up for risk
     try ownerTx.tool("approvals_sendPairingCode", { org, channel: "Telegram" }, idem())
     try world.advance(9 * 60_000 + 30_000)
     const replaced = try readState(world, cell, owner)
-    assert.deepStrictEqual([replaced.pairing, replaced.codeMinutes, replaced.waited], ["Telegram", 9, 0])
+    try Effect.try(() => assert.deepStrictEqual([replaced.pairing, replaced.codeMinutes, replaced.waited], ["Telegram", 9, 0]))
     try world.crash(cell)
     try world.advance(30_000)
-    assert.strictEqual((try readState(world, cell, owner)).pairing, "NoChannel")
+    try strictEqual((try readState(world, cell, owner)).pairing, "NoChannel")
     try world.setClock(requestedAt + 3_600_000 + 1000)
-    assert.strictEqual((try readState(world, cell, owner)).waited, 1)
+    try strictEqual((try readState(world, cell, owner)).waited, 1)
     try world.setClock(requestedAt + 24 * 3_600_000 + 1000)
     const expired = try readState(world, cell, owner)
-    assert.strictEqual(expired.status, "Expired")
-    assert.strictEqual(expired.recorded, 1)
+    try Effect.try(() => assert.strictEqual(expired.status, "Expired"))
+    try Effect.try(() => assert.strictEqual(expired.recorded, 1))
 
     try tryPromise(async () => {
       await driver.reset()

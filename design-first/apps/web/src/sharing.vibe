@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once"
-import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, PuzzleGiven, solvePuzzle, Transport } from "@vc/kit"
+import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, PuzzleGiven, solvePuzzle, Transport, uriPart } from "@vc/kit"
 import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vibe"
 import { partsNeeded } from "../gen/projects.ts"
 import { type Access } from "../gen/web.effect.vibe"
@@ -48,7 +48,7 @@ const granteeOf = (row: unknown): ReadonlyArray<Grantee> => {
 }
 
 export const granteesOf = (org: OrgId, project: ProjectId) =>
-  listed(`/api/v1/lists/grantees?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`, { areas: ["review", "identity"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(granteeOf))
+  listed(`/api/v1/lists/grantees?org=${uriPart(org)}&project=${uriPart(project)}`, { areas: ["review", "identity"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(granteeOf))
 
 export interface SharedCard {
   readonly card: Omit<ProjectCard, "access">
@@ -126,12 +126,12 @@ const pageCard = (host: string) => Schema.Struct({
 export type PageCard = ReturnType<typeof pageCard>["Type"]
 
 export const pageCardOf = (host: string) =>
-  listed(`/api/v1/page?host=${encodeURIComponent(host)}`, { areas: [] }) |> Stream.mapEffect(%, (payload) => Schema.decodeUnknownEffect(pageCard(host))(payload) |> Effect.mapError(%, () => ({ kind: "Unavailable" as const, status: 502 })))
+  listed(`/api/v1/page?host=${uriPart(host)}`, { areas: [] }) |> Stream.mapEffect(%, (payload) => Schema.decodeUnknownEffect(pageCard(host))(payload) |> Effect.mapError(%, () => ({ kind: "Unavailable" as const, status: 502 })))
 
 const reported = Schema.is(Schema.Struct({ reported: Schema.Literal(true) }))
 
 effect function workedPuzzleFor(card: PageCard) {
-  const given = try Stream.runHead(listed(`/api/v1/page/puzzle?host=${encodeURIComponent(card.address)}`, { areas: [] }))
+  const given = try Stream.runHead(listed(`/api/v1/page/puzzle?host=${uriPart(card.address)}`, { areas: [] }))
   const puzzle = try Effect.mapError(Schema.decodeUnknownEffect(PuzzleGiven)(Option.getOrUndefined(given)), () => ({ kind: "Unavailable" as const, status: 502 }))
   return try Effect.tryPromise({ try: () => solvePuzzle(puzzle), catch: () => ({ kind: "Unavailable" as const, status: 502 }) })
 }

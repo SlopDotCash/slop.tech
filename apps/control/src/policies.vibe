@@ -2,7 +2,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made"
 import type { ProjectAdmission } from "@vc/chat"
-import { SourceRevisionSchema, pushId } from "@vc/kit"
+import { SourceRevisionSchema, pushId, jsonText } from "@vc/kit"
 import { BuilderGrants } from "@vc/billing"
 import { Clock, ids, type ProviderInputsShape, type UsageSink, type SurplusJournal, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
 import { parsePersonId } from "./lists.vibe"
@@ -105,7 +105,7 @@ export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
     if (!org || !ids.parse("ProjectId", reading.project)) throw { retryable: false }
     const value = reading.kind === "surplus" ? [reading.model, reading.buyerCostMicro, reading.inputTokens, reading.outputTokens]
       : reading.kind === "cache" ? [reading.hour, reading.bytes] : [reading.platform, reading.seconds]
-    const id = "usage/v1/" + JSON.stringify([reading.kind, reading.receipt, reading.project, value])
+    const id = "usage/v1/" + jsonText([reading.kind, reading.receipt, reading.project, value])
     const result = try Effect.exit(command({ kind: "org", org }, {
       kind: "outside", type: "billing.internal_usage", body: reading, id, receipt: id,
     }))

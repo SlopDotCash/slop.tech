@@ -2,6 +2,7 @@
 import { generationReserveUnits } from "../gen/delivery.effect.vibe"
 import { Credits, surplusAttempt, type CreditOperation } from "./credits.vibe"
 import type { Endpoints } from "./kit.ts"
+import { jsonText, uriPart } from "./text.ts"
 
 export interface Usage {
   readonly input: number
@@ -69,7 +70,7 @@ export function gatewayBody(model: string, body: Readonly<Record<string, unknown
 
 export function gatewayRequest(base: string, key: string, attempt: string, body: Readonly<Record<string, unknown>>) {
   return HttpClientRequest.post(`${base}/v1/chat/completions`)
-    |> HttpClientRequest.bodyText(%, JSON.stringify(body), "application/json")
+    |> HttpClientRequest.bodyText(%, jsonText(body), "application/json")
     |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)
     |> HttpClientRequest.setHeader(%, "idempotency-key", attempt)
     |> HttpClientRequest.setHeader(%, "x-si-support-hint", "off")
@@ -99,7 +100,7 @@ export function buyerCost(raw: unknown): number | undefined {
 export effect function settledCost(base: string, key: string, requestId: string, attempt?: string): (number | undefined)!never {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,254}$/.test(requestId)) return undefined
   provide FetchHttpClient.layer {
-    const response = HttpClient.execute(HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(requestId)}`)
+    const response = HttpClient.execute(HttpClientRequest.get(`${base}/v1/requests/${uriPart(requestId)}`)
       |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)) catch () => undefined
     if (response === undefined || response.status !== 200) return undefined
     const body = response.json catch () => undefined
@@ -134,7 +135,7 @@ export effect function generationQuote(base: string, key: string, model: string,
     const output = body.max_completion_tokens ?? body.max_tokens
     if (!Number.isSafeInteger(inputNano) || inputNano < 0 || !Number.isSafeInteger(outputNano) || outputNano < 0 || typeof output !== "number" || !Number.isSafeInteger(output) || output <= 0 || output > 32000) throw { retryable: false }
     if (body.n !== undefined && body.n !== 1) throw { retryable: false }
-    const reserved = generationReserveUnits(new TextEncoder().encode(JSON.stringify(body)).length, output, inputNano, outputNano)
+    const reserved = generationReserveUnits(new TextEncoder().encode(jsonText(body)).length, output, inputNano, outputNano)
     if (!Number.isSafeInteger(reserved) || reserved <= 0) throw { retryable: false }
     const market = HttpClient.execute(HttpClientRequest.get(`${base}/api/markets`)) catch () => undefined
     const marketBody = market === undefined ? undefined : (market.json catch () => undefined)

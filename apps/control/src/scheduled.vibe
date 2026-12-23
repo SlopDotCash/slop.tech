@@ -50,7 +50,7 @@ function scheduleForCron(cron: string): CronScheduleSpec | undefined {
 }
 
 function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
-  return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]!
+  return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]
 }
 
 function targetsForSweep(sweep: SweepKind, targets: ScheduledTargets): ReadonlyArray<CellRef> {

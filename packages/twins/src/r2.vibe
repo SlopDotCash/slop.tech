@@ -137,8 +137,8 @@ function checkCredScope(cred: TempCredential, bucketName: string, objectKey: str
     const hasObjectRule = cred.objects !== undefined && cred.objects.length > 0
     const hasPrefixRule = cred.prefixes !== undefined && cred.prefixes.length > 0
     if (hasObjectRule || hasPrefixRule) {
-      const allowedByObject = hasObjectRule && cred.objects!.includes(objectKey)
-      const allowedByPrefix = hasPrefixRule && cred.prefixes!.some((p) => objectKey.startsWith(p))
+      const allowedByObject = hasObjectRule && cred.objects.includes(objectKey)
+      const allowedByPrefix = hasPrefixRule && cred.prefixes.some((p) => objectKey.startsWith(p))
       if (!allowedByObject && !allowedByPrefix) return s3Error(403, "AccessDenied", "Credentials do not allow access to this object key.", resource)
     }
   }

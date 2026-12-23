@@ -1,5 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Use my own domain"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/cache/index.md, "Story: Never install twice"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/billing/index.md, "Story: Know what everything costs"
 import { assert, it } from "@effect/vitest"
+import { jsonText, uriPart } from "@vc/kit"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 import { artifactsWebhookSecret } from "../src/artifacts.vibe"
 import { base64, discard, run, scratch, utf8 } from "../src/boat.vibe"
@@ -171,7 +172,7 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       try same(nsRes.status, 200)
 
       const unexported = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "MissingClass" }], migrations: { new_tag: "v1", new_sqlite_classes: ["MissingClass"] } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "MissingClass" }], migrations: { new_tag: "v1", new_sqlite_classes: ["MissingClass"] } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v1"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same([unexported.status, asObj(asArr(asObj(unexported.json).errors)[0]).code], [400, 10074])
@@ -183,24 +184,24 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       const assetJwt = String(asObj(asObj(up.json).result).jwt)
 
       const missingAssetsBinding = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "single-page-application" } } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "single-page-application" } } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v1"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same([missingAssetsBinding.status, asObj(asArr(asObj(missingAssetsBinding.json).errors)[0]).code], [400, 10021])
 
       const v1Put = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }, { type: "assets", name: "ASSETS" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "none" } } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }, { type: "assets", name: "ASSETS" }], migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] }, assets: { jwt: assetJwt, config: { not_found_handling: "none" } } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v1"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       const fetched = try call("GET", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`)
       try same([v1Put.status, asObj(asObj(asObj(fetched.json).result).script).migration_tag], [200, "v1"])
 
       const badOldTag = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v0", new_tag: "v2", new_sqlite_classes: ["Extra"] } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v0", new_tag: "v2", new_sqlite_classes: ["Extra"] } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v2"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       const dupClass = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["Counter"] } }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }], migrations: { old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["Counter"] } }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v2"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same(
@@ -227,7 +228,7 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       try same(secretV2.text, "super-secret-v2")
 
       const v2Put = try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/app`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }] }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }] }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("v2"), type: "application/javascript+module", filename: "worker.js" },
       ], auth))
       try same(v2Put.status, 200)
@@ -256,7 +257,7 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       const hd2 = try call("POST", hdBase, { name: "pg-two", origin: { scheme: "postgres", host: "db2.internal", port: 5432, database: "app2", user: "vc", password: "p2" } })
       const hd3 = try call("POST", hdBase, { name: "pg-three", origin: { scheme: "postgres", host: "db3.internal", port: 5432, database: "app3", user: "vc", password: "p3" } })
       const deployPg = (id: string, version: number) => promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/posts`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "hyperdrive", name: "POSTS", id }] }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "hyperdrive", name: "POSTS", id }] }), type: "application/json" },
         { name: "worker.js", content: `export default { fetch(request, env) {
           const url = new URL(env.POSTS.connectionString)
           return new Response(url.hostname.endsWith(".hyperdrive.local") ? url.pathname : "unexpected", { headers: { "x-version": "${version}" } })
@@ -311,7 +312,7 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       for (const revision of ["first", "next", "other"]) {
         const bindings = [{ type: "d1", name: "DB", database_id: revision === "other" ? otherId : dbId }]
         const deployed = try promise(() => multipart("PUT", `${scripts}/${revision}`, [
-          { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings }), type: "application/json" },
+          { name: "metadata", content: jsonText({ main_module: "worker.js", bindings }), type: "application/json" },
           { name: "worker.js", content: `export default { async fetch(request, { DB }) {
             await DB.prepare("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY)").run()
             if (request.method === "POST") {
@@ -335,7 +336,7 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       const bm2 = try promise(() => http("POST", `${origin}/__control/cloudflare/d1`, { body: { uuid: dbId, sql: "CREATE TABLE items (id INT);\nINSERT INTO items VALUES (1);" } }))
       const bm2Id = String(asObj(bm2.json).bookmark)
       try promise(() => http("POST", `${origin}/__control/cloudflare/d1`, { body: { uuid: dbId, sql: "DROP TABLE items;" } }))
-      const restored = try call("POST", `${d1Base}/${dbId}/time_travel/restore?bookmark=${encodeURIComponent(bm2Id)}`)
+      const restored = try call("POST", `${d1Base}/${dbId}/time_travel/restore?bookmark=${uriPart(bm2Id)}`)
       const exported = try call("POST", `${d1Base}/${dbId}/export`, { output_format: "polling" })
       const dumpUrl = String(asObj(asObj(asObj(exported.json).result).result).signed_url)
       const dumpSql = try promise(() => http("GET", dumpUrl))
@@ -369,11 +370,11 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       try call("POST", `${api}/accounts/acc_1/workers/dispatch/namespaces`, { name: "iso" }, nsA)
       try call("POST", `${api}/accounts/acc_1/workers/dispatch/namespaces`, { name: "iso" }, nsB)
       try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/iso/scripts/w`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("from-a"), type: "application/javascript+module", filename: "worker.js" },
       ], { ...auth, ...nsA }))
       try promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/iso/scripts/w`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js" }), type: "application/json" },
+        { name: "metadata", content: jsonText({ main_module: "worker.js" }), type: "application/json" },
         { name: "worker.js", content: versionedWorker("from-b"), type: "application/javascript+module", filename: "worker.js" },
       ], { ...auth, ...nsB }))
       const a1 = try promise(() => http("GET", `${cf}/__control/serve/acc_1/iso/w/version`, { headers: nsA }))

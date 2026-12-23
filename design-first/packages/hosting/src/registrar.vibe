@@ -1,6 +1,7 @@
 // spec/hosting/domains.md, "Story: Buy a domain"
 import type { Endpoints } from "@vc/kit"
 import type { Registrant } from "../gen/hosting__domains.effect.vibe"
+import { jsonText, uriPart } from "@vc/kit"
 
 export error RegistrarError { retryable: boolean; reached: boolean; message: string }
 
@@ -87,7 +88,7 @@ export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoi
           ? HttpClientRequest.get(`${base}${path}`) |> HttpClientRequest.setHeaders(%, headers)
           : HttpClientRequest.post(`${base}${path}`)
             |> HttpClientRequest.setHeaders(%, headers)
-            |> HttpClientRequest.bodyText(%, JSON.stringify(body ?? {}), "application/json")
+            |> HttpClientRequest.bodyText(%, jsonText(body ?? {}), "application/json")
         const response = http.execute(request) catch effect () => {
           throw new RegistrarError({ retryable: true, reached: false, message: `the registrar is unreachable at ${path}` })
         }
@@ -108,7 +109,7 @@ export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoi
       }
 
       effect function held(name: string): (NameComDomain | undefined)!RegistrarError {
-        const path = `/v4/domains/${encodeURIComponent(name)}`
+        const path = `/v4/domains/${uriPart(name)}`
         const said = try answered("GET", path)
         if (said.status === 404) return undefined
         if (said.status >= 400) throw refused(path, said)
@@ -147,7 +148,7 @@ export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoi
           return try expiryOf(made)
         },
         effect pointAt(name, target) {
-          const path = `/v4/domains/${encodeURIComponent(name)}/records`
+          const path = `/v4/domains/${uriPart(name)}/records`
           const said = try answered("GET", path)
           if (said.status === 404) return false
           if (said.status >= 400) throw refused(path, said)
@@ -171,12 +172,12 @@ export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoi
           if (already === undefined) throw new RegistrarError({ retryable: false, reached: true, message: `${input.name} is not on the registrar account` })
           const ends = try expiryOf(already)
           if (ends > input.ends) return ends
-          const renewed = try call<NameComDomain>("POST", `/v4/domains/${encodeURIComponent(input.name)}:renew`, { purchasePrice: input.price / 100, years: 1 })
+          const renewed = try call<NameComDomain>("POST", `/v4/domains/${uriPart(input.name)}:renew`, { purchasePrice: input.price / 100, years: 1 })
           return try expiryOf(renewed)
         },
         effect transferCode(name) {
-          try call<unknown>("POST", `/v4/domains/${encodeURIComponent(name)}:unlock`, {})
-          const code = try call<{ readonly authCode?: string }>("GET", `/v4/domains/${encodeURIComponent(name)}:getAuthCode`)
+          try call<unknown>("POST", `/v4/domains/${uriPart(name)}:unlock`, {})
+          const code = try call<{ readonly authCode?: string }>("GET", `/v4/domains/${uriPart(name)}:getAuthCode`)
           if (code.authCode === undefined || code.authCode === "") throw new RegistrarError({ retryable: true, reached: true, message: "the registrar gave no transfer code" })
           return code.authCode
         },

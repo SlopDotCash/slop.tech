@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Preview every change"
-import { CellStore, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
+import { CellStore, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, jsonText } from "@vc/kit"
 import type { CellRef, InstanceKey, RevisionChecks, SourceRevision, ToolError } from "@vc/kit"
 import { isPending, parseState, type App } from "../gen/hosting.ts"
 
@@ -98,7 +98,7 @@ effect function keep(key: InstanceKey, kind: ReleaseKind, value: unknown) {
   const store = try CellStore
   store.run(
     "insert into row (area,kind,id,body) values ('hosting',?,?,?) on conflict (area,kind,id) do update set body = excluded.body",
-    kind, key, JSON.stringify(value),
+    kind, key, jsonText(value),
   )
 }
 
@@ -133,7 +133,7 @@ export effect function checkedSource(key: InstanceKey) {
 }
 
 function archiveId(key: InstanceKey, version: number) {
-  return JSON.stringify([key, version]) as InstanceKey
+  return jsonText([key, version]) as InstanceKey
 }
 
 export effect function retainedRelease(key: InstanceKey, version: number) {
@@ -182,7 +182,7 @@ effect function requestIdentity(key: InstanceKey) {
        FROM log l JOIN row t ON t.area = '~kit' AND t.kind = 'timers' AND t.id = ?
        WHERE l.area = 'hosting' AND l.key = ? AND json_extract(l.event, '$.type') = 'requestApproval'
          AND json_extract(l.event, '$.branch') = 0 ORDER BY l.seq DESC LIMIT 1`,
-    JSON.stringify(["hosting", key]), key,
+    jsonText(["hosting", key]), key,
   )
   const stamp = Option.getOrUndefined(Schema.decodeUnknownOption(RequestLog)(row))
   if (!stamp) return undefined
@@ -315,7 +315,7 @@ export effect function readRelease(key: InstanceKey, app: App, work?: Publicatio
   const versions = app.shipped.filter((version) => version !== app.production)
   const archives = versions.length === 0 ? [] : (try CellStore).rows<{ readonly id: string; readonly body: string }>(
     "SELECT id, body FROM row WHERE area = 'hosting' AND kind = 'shipped' AND id IN (SELECT value FROM json_each(?))",
-    JSON.stringify(versions.map((version) => archiveId(key, version))))
+    jsonText(versions.map((version) => archiveId(key, version))))
   const history = archives.flatMap(({ id, body }) => {
     const storedRelease = Schema.decodeUnknownOption(StoredCandidate)(body)
     if (Option.isNone(storedRelease) || archiveId(key, storedRelease.value.version) !== id) return []

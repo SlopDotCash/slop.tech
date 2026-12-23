@@ -5,7 +5,7 @@ import { getMigrations } from "better-auth/db/migration"
 import { genericOAuth, magicLink, type GenericOAuthConfig } from "better-auth/plugins"
 import { passkey } from "@better-auth/passkey"
 import { linkLifeMinutes } from "@vc/identity"
-import { emailConfigFrom, ids, sendTransactionalEmail } from "@vc/kit"
+import { emailConfigFrom, ids, sendTransactionalEmail, jsonText } from "@vc/kit"
 import type { ClockShape, Endpoints, PersonId } from "@vc/kit"
 import { readiedOnce } from "./db.vibe"
 
@@ -139,7 +139,7 @@ export const authPaths = {
 } as const
 
 effect function postJson(url: string, body: unknown, headers: Record<string, string>) {
-  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const response = try HttpClient.execute(req)
   const parsed = response.json catch () => undefined

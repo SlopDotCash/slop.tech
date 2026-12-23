@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { lookupReviewPublication, storeReviewPublication, type PreviewHost } from "@vc/dispatch"
-import { ids, previewAddress, ReviewComment, ReviewGrant, ReviewSource, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
+import { ids, previewAddress, ReviewComment, ReviewGrant, ReviewSource, type CellRef, type Evidence, type IdemKey, type InstanceKey, jsonResponse } from "@vc/kit"
 import { parseProject } from "@vc/projects"
 import { cookieValue, hmacSign, timingSafeEqual, toBase64Url } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
@@ -92,7 +92,7 @@ export function reviewWebInput(tool: string, raw: unknown) {
   return { kind: "visitor", valid: true, body: { ...body, name, text } } as const
 }
 
-const respond = (status: number | "reviewGrantExpired", value?: unknown, cookie?: string) => HttpServerResponse.jsonUnsafe(
+const respond = (status: number | "reviewGrantExpired", value?: unknown, cookie?: string) => jsonResponse(
   status === 200 ? { kind: "done", value, seq: 0 } : {
     kind: "refused", why: { kind: "Rejected", event: status === "reviewGrantExpired" ? status : status >= 500 ? "reviewUnavailable" : "review" },
   },
