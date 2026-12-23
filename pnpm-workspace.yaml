@@ -60,8 +60,8 @@ catalog:
   vibelang: 0.0.16
   vibelang-runtime: 0.0.16
   vibelang-vite: 0.0.16
-  vibestack-studio: https://github.com/SlopDotCash/vibestack/releases/download/v0.7.1/vibestack-studio-0.7.1.tgz
-  vite: 8.3.5
+  vibestack-studio: https://github.com/SlopDotCash/vibestack/releases/download/v0.7.2/vibestack-studio-0.7.2.tgz
+  vite: 8.3.8
   vitest: 5.1.0
 
 ignoredBuiltDependencies:
@@ -85,4 +85,4 @@ overrides:
 patchedDependencies:
   vibelang-vite@0.0.16: patches/vibelang-vite@0.0.16.patch
   vibelang@0.0.16: patches/vibelang@0.0.16.patch
-  vibestack@0.7.1: patches/vibestack@0.7.1.patch
+  vibestack@0.7.2: patches/vibestack@0.7.2.patch

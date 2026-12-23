@@ -1,5 +1,5 @@
 {
-  "version": "0.7.1",
+  "version": "0.7.2",
   "files": {
     ".agents/claude-settings.json": "fe80c496f6ec5bc3c3233a4b6a83113a754271cd7adc61df670f6d3ea927b09b",
     ".agents/skills/alchemy/SKILL.md": "1b490799cadb637d8b63bde43a1ac4db9186b22789dd180f430e0aef1d9bd553",
