@@ -75,3 +75,6 @@ overrides:
   typescript: ^6.0.3
   unenv: 2.0.0-rc.24
   workerd: 1.20261113.1
+
+patchedDependencies:
+  vibestack@0.7.1: patches/vibestack@0.7.1.patch

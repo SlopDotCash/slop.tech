@@ -85,3 +85,4 @@ overrides:
 patchedDependencies:
   vibelang-vite@0.0.16: patches/vibelang-vite@0.0.16.patch
   vibelang@0.0.16: patches/vibelang@0.0.16.patch
+  vibestack@0.7.1: patches/vibestack@0.7.1.patch
