@@ -36,12 +36,11 @@ export const githubNativeArchive = {
     return JSON.parse(content.toString("utf8"));
   },
   async stream(response: Response, file: NativeArtifact) {
-    const reader = response.body?.getReader();
-    if (!reader) return invalid();
+    const reader = (response.body ?? invalid()).getReader();
     let buffered = new Uint8Array();
     async function take(size: number) {
       while (buffered.length < size) {
-        const chunk = await reader!.read();
+        const chunk = await reader.read();
         if (chunk.done) return invalid();
         const joined = new Uint8Array(buffered.length + chunk.value.length);
         joined.set(buffered); joined.set(chunk.value, buffered.length); buffered = joined;

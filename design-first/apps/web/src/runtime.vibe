@@ -9,7 +9,7 @@ import { makeHttpLists } from "./lists.vibe"
 import { sourceTransport } from "./source.vibe"
 import { nativeTransport } from "./native.vibe"
 import { type HttpSessionOptions, makeHttpSession } from "./session.vibe"
-import { Transport } from "@vc/kit"
+import { Transport, jsonText } from "@vc/kit"
 import { linkVisited, supportHere } from "./location.ts"
 import { type HttpOptions, httpTransport } from "./transport.vibe"
 
@@ -36,7 +36,7 @@ export const workspaceMachine = Layer.effect(Machine, effect {
   }
   const keep = (next: Web) => effect {
     tab = next
-    try orDie(store.set(machineKey, JSON.stringify({ kept: next.kept, making: next.making, switched: next.switched, ...(next.visitor === "" ? {} : { visitor: next.visitor }) })))
+    try orDie(store.set(machineKey, jsonText({ kept: next.kept, making: next.making, switched: next.switched, ...(next.visitor === "" ? {} : { visitor: next.visitor }) })))
   }
   return try machineOver(load, keep)
 })

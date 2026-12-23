@@ -1,4 +1,5 @@
 import type { Controls, Twin } from "./twin.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { spawn } from "node:child_process"
@@ -838,7 +839,7 @@ effect function boatWorld(controls: Controls) {
     const delivery = `evt_${randomToken(12)}`
     const now = try controls.now
     const timestamp = String(Math.floor(now / 1000))
-    const body = JSON.stringify({ id: delivery, type, createdAt: iso(now), data: { sandbox: { id: sandbox.id, name: sandbox.name }, ...data } })
+    const body = jsonText({ id: delivery, type, createdAt: iso(now), data: { sandbox: { id: sandbox.id, name: sandbox.name }, ...data } })
     const sent = try deliver(target, body, {
       "x-ascii-event": type,
       "x-ascii-delivery": delivery,
@@ -1002,7 +1003,7 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
   effect function create(request: HttpServerRequest.HttpServerRequest, base: string) {
     const input = try bodyJson(request)
     const key = header(request, "idempotency-key")
-    const body = JSON.stringify(input)
+    const body = jsonText(input)
     if (key !== undefined) {
       const seen = remembered.get(key)
       if (seen !== undefined && seen.body !== body) return try fail(409, "idempotency_key_reused", "This Idempotency-Key was used with a different body")
@@ -1061,7 +1062,7 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
     const input = try bodyJson(request)
     const key = header(request, "idempotency-key")
     const idemKey = key === undefined ? undefined : `fork:${source.id}:${key}`
-    const body = JSON.stringify(input)
+    const body = jsonText(input)
     if (idemKey !== undefined) {
       const seen = remembered.get(idemKey)
       if (seen !== undefined && seen.body !== body) return try fail(409, "idempotency_key_reused", "This Idempotency-Key was used with a different body")
@@ -1237,9 +1238,9 @@ function boatExecOps(controls: Controls, world: BoatWorld) {
         const message = `[boat-egress] blocked outbound connection to ${decision.host}: ${decision.reason}\n`
         if (input.stream === true) {
           const payload = [
-            JSON.stringify({ type: "started", commandId }),
-            JSON.stringify({ type: "stderr", data: message }),
-            JSON.stringify({ type: "exit", exitCode: 7, success: false, timedOut: false, egressBlocked: true, blockedHost: decision.host, refusalReason: decision.reason }),
+            jsonText({ type: "started", commandId }),
+            jsonText({ type: "stderr", data: message }),
+            jsonText({ type: "exit", exitCode: 7, success: false, timedOut: false, egressBlocked: true, blockedHost: decision.host, refusalReason: decision.reason }),
           ].join("\n") + "\n"
           return HttpServerResponse.text(payload, { status: 200, contentType: "application/x-ndjson" })
         }

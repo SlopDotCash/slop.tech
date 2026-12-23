@@ -1,6 +1,7 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
   CellStore, ReviewComment, ReviewSource, accept, bindTools, builderPerson, defineArea, emit, fingerprint, host, ids, randomKey, wholeState, type BuildOwner,
+  jsonText,
 } from "@vc/kit"
 import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
@@ -71,7 +72,7 @@ effect function saveBoard(key: InstanceKey, board: Board) {
   const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
   store?.run(
     "insert into row (area, kind, id, body) values ('review', 'board', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-    key, JSON.stringify(board),
+    key, jsonText(board),
   )
 }
 
@@ -136,7 +137,7 @@ effect function saveContacts(key: InstanceKey, contacts: typeof Contacts.Type) {
   const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
   store?.run(
     "insert into row (area, kind, id, body) values ('review', 'contacts', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-    key, JSON.stringify(contacts),
+    key, jsonText(contacts),
   )
 }
 
@@ -422,7 +423,7 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
     comments = comments.map((pin) => pin.n === comment ? { ...pin, replies: [...pin.replies, { n: state.replies, by, text }] } : pin)
   }
   if (names !== board.names || comments !== board.comments) {
-    if (utf8.encode(JSON.stringify({ names, comments })).byteLength > discussionBytes) throw rejectedReview
+    if (utf8.encode(jsonText({ names, comments })).byteLength > discussionBytes) throw rejectedReview
     try saveBoard(key, { ...board, names, comments })
   }
   const verdict = state.approvedBy.includes(who) ? "approved" : state.changesBy.includes(who) ? "changes" : undefined

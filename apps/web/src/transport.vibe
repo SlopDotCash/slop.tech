@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/projects/index.md, "Story: Keep my work mine"
-import { SourceResult, type SourceRequest, type PersonId, type OrgId, type ProjectId, type AskId, type CellRef, type CellTarget, type WatchUpdate, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { SourceResult, type SourceRequest, type PersonId, type OrgId, type ProjectId, type AskId, type CellRef, type CellTarget, type WatchUpdate, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport, uriPart } from "@vc/kit"
 import { refreshViewer, streamActor } from "./session.vibe"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
@@ -129,7 +129,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
   const maxAttempts = options.maxAttempts ?? Number.POSITIVE_INFINITY
   const channels = new Map<string, T>(targets.map((target) => [`${cellName(target.cell)}/${target.area}/${target.key}`, target] as const))
   const single = channels.size === 1 ? channels.keys().next().value : undefined
-  const url = `${baseUrl}/api/v1/watch?${[...channels.keys()].map((sub) => "sub=" + encodeURIComponent(sub)).join("&")}`
+  const url = `${baseUrl}/api/v1/watch?${[...channels.keys()].map((sub) => "sub=" + uriPart(sub)).join("&")}`
   return Stream.callback<WatchUpdate<T>, { readonly kind: "Forbidden" }>((queue) => effect {
     const actor = try streamActor()
     let closed = false

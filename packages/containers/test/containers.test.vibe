@@ -1,6 +1,6 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, cellName, ids } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, jsonText, repeatText } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId, SqlDriver } from "@vc/kit"
 import { fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
 import {
@@ -86,7 +86,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
       provide boatLayer {
         const boat = try BoatProvider
         const step = {
-          sandboxId: created.id, sha: "a".repeat(40), seconds: [1],
+          sandboxId: created.id, sha: repeatText("a", 40), seconds: [1],
           command: "printf x >> receipt; until test -e ready; do sleep 0.05; done; cat receipt",
         }
         const launched = try boat.revisionCommand(step)
@@ -112,7 +112,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
         if (failed.kind !== "finished") return try Effect.die("The provider did not confirm the failed command")
         const rejected = failed.outcome
         try Effect.try(() => assert.deepStrictEqual([rejected.success, rejected.exitCode, rejected.stdout], [false, 1, "failed"]))
-        const stale = try Effect.result(boat.revisionCommand({ ...current, sha: "b".repeat(40) }))
+        const stale = try Effect.result(boat.revisionCommand({ ...current, sha: repeatText("b", 40) }))
         try Effect.try(() => assert.isTrue(Result.isFailure(stale)))
       }
 
@@ -346,7 +346,7 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
       const poolStopped = try readPool(cells, projectRef, project)
       try Effect.try(() => assert.strictEqual(poolStopped.stopped, true))
 
-      const body = JSON.stringify({
+      const body = jsonText({
         type: "sandbox.ready",
         sandboxId: containerId,
         sandbox: { id: containerId, state: "ready", labels: { org, project, container: containerId } },

@@ -121,7 +121,11 @@ export function href(pattern: Pattern, params: Params = {}, query: Record<string
   return `/${path}${search.size ? `?${search}` : ""}`
 }
 
-export const placePattern = (place: Place): Pattern => (Object.keys(routes) as Pattern[]).find((pattern) => routes[pattern].place === place)!
+export function placePattern(place: Place): Pattern {
+  const found = (Object.keys(routes) as Pattern[]).find((pattern) => routes[pattern].place === place)
+  if (!found) throw new Error(`No route shows ${place}`)
+  return found
+}
 
 export interface SectionLinks {
   readonly id: string

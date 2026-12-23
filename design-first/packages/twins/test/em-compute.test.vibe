@@ -1,6 +1,6 @@
 // spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"
 import { assert, it } from "@effect/vitest"
-import { cellName, ids, nativeBudget, nativeKey, nativePrices, nativeSettlement } from "@vc/kit"
+import { cellName, ids, nativeBudget, nativeKey, nativePrices, nativeSettlement, jsonText, repeatText } from "@vc/kit"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 
 module node {
@@ -330,7 +330,7 @@ it.live(`Recover a lost native build receipt only for its payer and project (spe
     const namespace = "runner-recovery"
     const token = "runner-recovery-token"
     const headers = { [NAMESPACE_HEADER]: namespace }
-    const secrets = { RUNNERS_URL: JSON.stringify({ linux: endpoints.runners }), RUNNERS_API_TOKEN: token, TWIN_NAMESPACE: namespace }
+    const secrets = { RUNNERS_URL: jsonText({ linux: endpoints.runners }), RUNNERS_API_TOKEN: token, TWIN_NAMESPACE: namespace }
     const settings = { endpoints, secrets }
     const control = (action: string, body: unknown) => promise(() => http("POST", endpoints.runners + "/__control/" + action, { headers, body }))
     try same((try control("tokens", { token })).status, 201)
@@ -339,11 +339,11 @@ it.live(`Recover a lost native build receipt only for its payer and project (spe
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const source = cellName({ kind: "project", org, project })
-    const ref = "a".repeat(40)
+    const ref = repeatText("a", 40)
     const appId = "tech.slop.recovery"
-    const clientReference = JSON.stringify([org, project, "android", appId, 1, ref])
+    const clientReference = jsonText([org, project, "android", appId, 1, ref])
     const key = nativeKey({ person, clientReference, action: "build", retry: "" })
-    const identity = JSON.stringify([nativePrices.tariff, "build", key])
+    const identity = jsonText([nativePrices.tariff, "build", key])
     const budget = nativeBudget("build", identity)
     const request = identity + "/attempt/1"
     const hold = { source, id: source + "/" + request, kind: "Compute", final: false, reserved: nativePrices.build.reserveUnits, request: "" }

@@ -1,17 +1,18 @@
 diff --git a/binary.d.mts b/binary.d.mts
-index adcd0353d2e44c1a14094ff4c63a372bcb4a2436..79f47c0456e3a2bb3638eb824b62f8c8d9217850 100644
+index e9b3310..e188363 100644
 --- a/binary.d.mts
 +++ b/binary.d.mts
-@@ -1,2 +1,3 @@
+@@ -1,3 +1,4 @@
  /** Absolute path of the selected native compiler. Exits if none is installed. */
  export function findBinary(): string
+ export function resolveNativeBinary(binary?: string): string
 +export function parseProcess(executable: string, args: readonly string[], input: string): import("node:child_process").SpawnSyncReturns<string>
 diff --git a/binary.mjs b/binary.mjs
-index 2186868f7a3b68a3b8cb2fe7f14940ecab055eba..efb33a3e25f9a3674c44cfab47bffd9e0d926995 100644
+index 345b4c2..c9b7ce8 100644
 --- a/binary.mjs
 +++ b/binary.mjs
 @@ -1,5 +1,7 @@
- import { checkedOverride } from "./compiler-override.mjs"
+ import { checkedOverride, executablePath } from "./compiler-override.mjs"
 -import { existsSync } from "node:fs"
 +import { spawnSync } from "node:child_process"
 +import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs"
@@ -19,9 +20,9 @@ index 2186868f7a3b68a3b8cb2fe7f14940ecab055eba..efb33a3e25f9a3674c44cfab47bffd9e
  import { createRequire } from "node:module"
  import { dirname, join } from "node:path"
  import { fileURLToPath } from "node:url"
-@@ -29,3 +31,23 @@ export function findBinary() {
-     process.exit(1)
-   }
+@@ -48,3 +50,23 @@ export function findBinary() {
+   lines.push("In a VibeLang checkout, run sh scripts/build-vibelang.sh, or set VIBELANG_BINARY.")
+   throw Object.assign(new Error(lines.join("\n")), { code: "ERR_VIBELANG_BINARY" })
  }
 +
 +export function parseProcess(executable, args, input) {
@@ -44,10 +45,10 @@ index 2186868f7a3b68a3b8cb2fe7f14940ecab055eba..efb33a3e25f9a3674c44cfab47bffd9e
 +  }
 +}
 diff --git a/eslint.mjs b/eslint.mjs
-index 8ba0de5c934b70cd6f6c8ae5f171684c7a95afed..3b85ba8b80f7b260e9aecb693210d8e7cf5e2cf4 100644
+index c4b2e01..b3c3f4e 100644
 --- a/eslint.mjs
 +++ b/eslint.mjs
-@@ -15,6 +15,7 @@
+@@ -16,6 +16,7 @@ import { resolveNativeBinary } from "./binary.mjs"
  // typedProgram gives typed lint of a project's .ts files the types of the
  // .vibe modules they import.
  import { spawnSync } from "node:child_process"
@@ -55,7 +56,7 @@ index 8ba0de5c934b70cd6f6c8ae5f171684c7a95afed..3b85ba8b80f7b260e9aecb693210d8e7
  import { existsSync, readFileSync, realpathSync } from "node:fs"
  import { createRequire } from "node:module"
  import { basename, dirname, join, resolve } from "node:path"
-@@ -141,9 +142,7 @@ function tryLoad(require) {
+@@ -133,9 +134,7 @@ function tryLoad(require) {
   * @param {string} filePath Its path, for the compiler's messages.
   */
  export function parseESTree(code, filePath) {

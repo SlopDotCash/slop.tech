@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Work as a team"
 // spec/identity/index.md, "Story: Sign in and stay signed in"
-import { type Frame, ids, type OrgId, type PersonId } from "@vc/kit"
+import { type Frame, ids, type OrgId, type PersonId, jsonText, uriPart } from "@vc/kit"
 import { type ListFailure, type ListRef, Lists, type ProjectRow, ProjectsFrame, WaitingRelease, type WaitRow } from "./frames.vibe"
 import { streamActor } from "./session.vibe"
 import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
@@ -12,7 +12,7 @@ export interface HttpListsOptions {
 }
 
 const seededProjects = new Map<string, ReadonlyArray<ProjectRow>>()
-const seedKey = (person: PersonId, org: OrgId) => `seed:projects:${JSON.stringify([person, org])}`
+const seedKey = (person: PersonId, org: OrgId) => `seed:projects:${jsonText([person, org])}`
 
 export function seedProject(person: PersonId, org: OrgId, project: ProjectRow) {
   const key = seedKey(person, org)
@@ -87,7 +87,7 @@ const waitingAddress = (row: Record<string, unknown>): WaitingAddress => {
   return { id: str(row.ask_id ?? row.id), ...(project ? { project } : {}) }
 }
 
-export const waitingKey = ({ project, id }: WaitingAddress) => JSON.stringify([project, id])
+export const waitingKey = ({ project, id }: WaitingAddress) => jsonText([project, id])
 
 const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Record<string, unknown> => {
   if (kind === "deleted") return { deleted: items }
@@ -198,7 +198,7 @@ export function listUrl(baseUrl: string, list: ListRef): string {
       params.set("person", list.person)
       break
   }
-  return `${root}/api/v1/lists/${encodeURIComponent(list.kind)}?${params.toString()}`
+  return `${root}/api/v1/lists/${uriPart(list.kind)}?${params.toString()}`
 }
 
 export function normalizeListEnvelope(kind: ListRef["kind"], raw: unknown, seq: number): Frame {
@@ -390,7 +390,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         const sseFiber = sseSub === undefined
           ? undefined
           : try Effect.forkDetach(effect {
-            const sseUrl = `${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sseSub)}`
+            const sseUrl = `${baseUrl}/api/v1/watch?sub=${uriPart(sseSub)}`
             let attempt = 0
             while (!closed) {
               sseController = new AbortController()

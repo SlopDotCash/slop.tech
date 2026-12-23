@@ -1,6 +1,6 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import type { Endpoints } from "@vc/kit"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, publicGitHubRepo, pushId, SourceRevisionSchema } from "@vc/kit"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, publicGitHubRepo, pushId, SourceRevisionSchema, jsonText, uriPart } from "@vc/kit"
 import { ProjectsProvider, projectOperations, type RepositoryOperations } from "./providers.ts"
 
 const cacheHealth = Schema.is(Schema.Struct({ ok: Schema.Literal(true), service: Schema.Literal("cache-gateway") }))
@@ -23,14 +23,14 @@ function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoin
   const namespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
   const token = secrets.ARTIFACTS_TOKEN ?? ""
   const unavailable = hosted && !(endpoint && secrets.CF_ACCOUNT_ID && secrets.ARTIFACTS_NAMESPACE && token)
-  const namespaces = `${endpoint.replace(/\/+$/, "")}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces`
-  const base = `${namespaces}/${encodeURIComponent(namespace)}`
+  const namespaces = `${endpoint.replace(/\/+$/, "")}/client/v4/accounts/${uriPart(account)}/artifacts/namespaces`
+  const base = `${namespaces}/${uriPart(namespace)}`
   const retry = { retryable: true }
   const conflict = { retryable: false, importError: "The project repository does not match this GitHub import." }
   const inaccessible = { retryable: false, importError: "Check that the GitHub repository is public and has at least one commit." }
 
   effect function request(url: string, method: "GET" | "POST" | "DELETE", body?: unknown, bearer = token) {
-    const req = method === "POST" ? HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+    const req = method === "POST" ? HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
       : method === "DELETE" ? HttpClientRequest.delete(url) : HttpClientRequest.get(url)
     const authorized = bearer === "" ? req : HttpClientRequest.setHeader(req, "authorization", `Bearer ${bearer}`)
     return (HttpClient.execute(authorized)
@@ -54,7 +54,7 @@ function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoin
       if (unavailable) throw retry
       if (importRepo !== undefined && (endpoint === "" || publicGitHubRepo(importRepo) !== importRepo)) throw inaccessible
       if (endpoint === "") return { id: `local-${name}`, name, cloneUrl: "", defaultBranch: "main" }
-      const destination = `${base}/repos/${encodeURIComponent(name)}`
+      const destination = `${base}/repos/${uriPart(name)}`
       const create = () => importRepo === undefined
         ? request(`${base}/repos`, "POST", { name, default_branch: "main" })
         : request(`${destination}/import`, "POST", { url: importRepo, read_only: false })
@@ -99,7 +99,7 @@ function repositoryOperations(secrets: Readonly<Record<string, string>>, endpoin
     deleteArtifactsRepo: (repo) => Effect.provide(effect {
       if (unavailable) throw retry
       if (endpoint === "") return
-      const destination = `${base}/repos/${encodeURIComponent(artifactsRepoName(repo))}`
+      const destination = `${base}/repos/${uriPart(artifactsRepoName(repo))}`
       const response = try request(destination, "DELETE")
       if (response.status === 404) return
       if (response.status < 200 || response.status >= 300 || (try request(destination, "GET")).status !== 404) throw retry
@@ -118,7 +118,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
     || ![configured("VC_ORIGIN"), endpoints.artifacts, endpoints.boat, endpoints.cloudflare].every(local)
   const account = configured("WFP_ACCOUNT_ID") || configured("CLOUDFLARE_ACCOUNT_ID") || configured("CF_ACCOUNT_ID")
   const token = configured("WFP_RUNTIME_TOKEN") || configured("CLOUDFLARE_API_TOKEN")
-  const scripts = `/client/v4/accounts/${encodeURIComponent(account)}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts?tags=slop-provision:yes`
+  const scripts = `/client/v4/accounts/${uriPart(account)}/workers/dispatch/namespaces/${uriPart(namespace)}/scripts?tags=slop-provision:yes`
 
   function check(service: string, base: string, path: string, valid: (body: unknown) => boolean, bearer?: string) {
     if (!hosted) return Effect.void
@@ -135,7 +135,7 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
         |> Effect.timeout(%, "8 seconds")) catch effect () => { throw try unavailable("no answer") }
       const body: unknown = response.json catch () => undefined
       if (response.status !== 200 || !valid(body)) {
-        throw try unavailable(`HTTP ${response.status} ${JSON.stringify(Option.getOrUndefined(readAnswer(body)) ?? "in an unexpected form")}`)
+        throw try unavailable(`HTTP ${response.status} ${jsonText(Option.getOrUndefined(readAnswer(body)) ?? "in an unexpected form")}`)
       }
     }, FetchHttpClient.layer)
   }

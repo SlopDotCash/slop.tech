@@ -3,7 +3,7 @@
 import { assert, it } from "@effect/vitest"
 import { inCells, openDatabase, sendHttp } from "@vc/harness"
 import { initial } from "@vc/identity"
-import { ids } from "@vc/kit"
+import { ids, jsonText, repeatText } from "@vc/kit"
 import { projects } from "@vc/projects"
 import { Twins, startTwins } from "@vc/twins"
 import { d1ListsStore } from "../src/lists.vibe"
@@ -144,7 +144,7 @@ it.live(`spec/billing/index.md, "A domain order reserves the entire price from p
         ])
         const stored = try Effect.promise(() => db.prepare("SELECT digest AS value FROM registrar_live_quotes UNION ALL SELECT fingerprint FROM registrar_live_orders").bind().all())
         try compareRegistration([registrant.email, registrant.phone, registrant.postal_info.name, registrant.postal_info.address.street, config.token]
-          .some((secret) => JSON.stringify(stored).includes(secret)), false)
+          .some((secret) => jsonText(stored).includes(secret)), false)
       }, effect {
         try cells.close()
         pilot.close()
@@ -318,7 +318,7 @@ it.live(`spec/hosting/index.md, "Story: Use my own domain" — competing claims,
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const store = try Effect.tryPromise(() => d1ReleaseRouteStore(db))
-      const sha = "a".repeat(40)
+      const sha = repeatText("a", 40)
       try Effect.tryPromise(() => storeProductionPolicy(db, org, 1, null, false))
       const successor = ids.make("ProjectId")
       for (const owner of [project, successor]) {

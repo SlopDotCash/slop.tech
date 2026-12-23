@@ -26,8 +26,9 @@ export class Authenticator {
   constructor(readonly origin: string) {
     const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const jwk = pair.publicKey.export({ format: "jwk" });
+    if (!jwk.x || !jwk.y) throw new Error("Missing public key coordinates");
     this.#key = pair.privateKey;
-    this.#publicKey = { x: Buffer.from(jwk.x!, "base64url"), y: Buffer.from(jwk.y!, "base64url") };
+    this.#publicKey = { x: Buffer.from(jwk.x, "base64url"), y: Buffer.from(jwk.y, "base64url") };
   }
 
   #authData(flags: number, attested?: Buffer) {

@@ -8,7 +8,7 @@
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
 import { BuilderGrants, BuilderPlanSchema, DomainOrderSchema, InviteAction, StripeBilling, SupportUsage, WalletCheckoutIntent, canQuoteDomain, cashBasisWallet, liveRegistrationLimitCents, liveRegistrationUsed, staffMargin, stripeBillingLayer, stripePlanMode, supportUsageKey } from "@vc/billing"
-import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, StaffLogQuery, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo } from "@vc/kit"
+import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, StaffLogQuery, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo, jsonResponse, jsonText } from "@vc/kit"
 import { Schemas as BillingSchemas, generationIncluded, legacyPaidSeats, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
@@ -79,7 +79,7 @@ const statusOf = (why: ToolError): number => match (why) {
 
 const refused = (why: ToolError): Reply => ({ kind: "refused", why })
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => jsonResponse(body, { status, headers })
 
 const originOf = (url: URL) => `${url.protocol}//${url.host}`
 
@@ -419,7 +419,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
     activity,
     ...(page && through !== undefined && history.length > limit ? { older: { through, offset: page.offset + limit } } : {}),
   }
-  const fingerprint = try promise(() => digest("support", JSON.stringify([viewer.principal, value])))
+  const fingerprint = try promise(() => digest("support", jsonText([viewer.principal, value])))
   const recorded = try recordStaffSupportAccess(audit, {
     fingerprint,
     id: eventId, person: viewer.principal.person, org, cell: cellName(cell), area: tool, mode: "read", at: openedAt, summary,
@@ -509,7 +509,7 @@ effect function pairingCommand(name: string, cell: CellRef, viewer: Acting, inpu
       (proof !== undefined && (typeof proof !== "string" || !/^[a-f0-9]{64}$/.test(proof)))) {
     throw { kind: "NotAnInput" as const, issues: "Invalid computer credentials." }
   }
-  const hash = (value: string) => digest("pair", JSON.stringify([org, project, thread, value]))
+  const hash = (value: string) => digest("pair", jsonText([org, project, thread, value]))
   return {
     acting: try checkComputer(cell, viewer, name),
     input: {
@@ -852,7 +852,7 @@ effect function answerRpc(edge: Edge, evidence: Evidence, session: string, rpc: 
   if (rpc.method === "tools/call") {
     const idem = `mcp/${toolSubject(evidence)}/${session}/${typeof rpc.id}:${String(rpc.id)}` as IdemKey
     const called = try call(tools, rpc.params?.name ?? "", rpc.params?.arguments ?? {}, evidence, idem)
-    const text = try sure(() => JSON.stringify(called.reply))
+    const text = try sure(() => jsonText(called.reply))
     return answer({ content: [{ type: "text", text }], structuredContent: called.reply, isError: called.reply.kind === "refused" })
   }
   return rpcMessage(rpc.id, -32601, `no method ${rpc.method}`)
@@ -933,7 +933,7 @@ function subscriptionOf(sub: string): WatchSubscription | undefined {
   return undefined
 }
 
-const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+const sse = (event: string, data: unknown) => sure(() => `event: ${event}\ndata: ${jsonText(data)}\n\n`)
 
 const refusedWatch = (sub: string) => Stream.fromEffect(sse("forbidden", { sub }))
 
@@ -1154,7 +1154,7 @@ export effect function edge(areas: ReadonlyArray<AreaModule<string>>) {
   const tools = areas.flatMap((area) => area.tools)
   const misnamed = misnamedNeeds(tools)
   if (misnamed.length > 0) {
-    throw new MisnamedNeeds({ tools: `a tool must need a permission of identity's table or ${JSON.stringify(needsNothing)}: ${misnamed.join("; ")}` })
+    throw new MisnamedNeeds({ tools: `a tool must need a permission of identity's table or ${jsonText(needsNothing)}: ${misnamed.join("; ")}` })
   }
   const shared = sharedVendors(areas)
   if (shared.length > 0) {

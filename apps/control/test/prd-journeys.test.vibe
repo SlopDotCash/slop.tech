@@ -14,7 +14,7 @@ import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import { applicationSession, grantStorage, previewApi, publicationFixture, publishedRoute } from "./application.vibe"
-import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, fingerprint, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, fingerprint, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf, repeatText, decoded, jsonText, uriPart } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -51,6 +51,22 @@ import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
 import { checkApiFailures, checkBrowserControls, checkBrowserDownloads, checkBrowserFailures, checkBrowserSharing, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
+
+effect function isNotNull(value: unknown) {
+  try Effect.try(() => assert.isNotNull(value))
+}
+
+effect function isNull(value: unknown) {
+  try Effect.try(() => assert.isNull(value))
+}
+
+effect function isTrue(value: unknown) {
+  try Effect.try(() => assert.isTrue(value))
+}
+
+effect function strictEqual<T>(actual: T, expected: T) {
+  try Effect.try(() => assert.strictEqual(actual, expected))
+}
 
 module node {
   import { createHash, createHmac } from "node:crypto"
@@ -260,7 +276,7 @@ effect function expectStatus(
   expected: number,
   label: string,
 ) {
-  try check(res.status === expected, `${label}: expected ${expected}, got ${res.status} (${JSON.stringify(res.json ?? res.text)})`)
+  try check(res.status === expected, `${label}: expected ${expected}, got ${res.status} (${jsonText(res.json ?? res.text)})`)
 }
 
 function wireSignal(from: CellRef, to: CellRef, key: InstanceKey, wire: string, msg: unknown, seq: number): Signal {
@@ -293,9 +309,9 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   const runnerToken = "local-runner-token"
   const native = buildsWithSource({
     deviceConfigured: (target) => deviceHostConfigured(endpoints, runnerToken, target),
-    checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: "c".repeat(40), scriptName: "harbor" }),
+    checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: repeatText("c", 40), scriptName: "harbor" }),
     checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
-    vault: signingVault("a0".repeat(32)),
+    vault: signingVault(repeatText("a0", 32)),
   })
   let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
   let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
@@ -438,7 +454,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     db.run(
       "insert into outbox (id, kind, target, body, due, attempts) values (?, 'job', ?, '{}', 0, 0)",
       jobId,
-      JSON.stringify({ module: moduleName, key, job: "e2e" }),
+      jsonText({ module: moduleName, key, job: "e2e" }),
     )
     db.close()
     try rt.command({ kind: "jobDone", job: jobId, events })
@@ -465,14 +481,14 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     db.run(
       "insert into machine (area, key, state, seq) values ('identity', ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
       person,
-      JSON.stringify(seated),
+      jsonText(seated),
     )
     db.close()
   }
 
   effect function apiTool(name: string, asToken: string, body: unknown, idem?: string) {
     return try stack.fetchControl<{ readonly kind?: string; readonly value?: unknown; readonly why?: { readonly kind?: string; readonly url?: string } }>(
-      `/api/v1/tools/${encodeURIComponent(name)}`,
+      `/api/v1/tools/${uriPart(name)}`,
       {
         method: "POST",
         body,
@@ -485,7 +501,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   }
 
   function cellWatch(ref: CellRef, area: string, asToken: string, key: string) {
-    const sub = encodeURIComponent(`${cellName(ref)}/${area}/${key}`)
+    const sub = uriPart(`${cellName(ref)}/${area}/${key}`)
     return [handler, `https://slop.tech/api/v1/watch?sub=${sub}`, {
       method: "GET", headers: { authorization: `Bearer ${asToken}` },
     }] as const
@@ -513,13 +529,13 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     try check(ask !== "", `${name} step-up URL must contain ask id`)
     const at = try clock.now
     const second = try apiTool(name, `passkey:${ask}:${at}:${person}`, body, idem)
-    try check(second.status === 200 && second.json?.kind === "done", `${name} with passkey must succeed (got ${second.status}: ${JSON.stringify(second.json)})`)
+    try check(second.status === 200 && second.json?.kind === "done", `${name} with passkey must succeed (got ${second.status}: ${jsonText(second.json)})`)
     return second
   }
 
   effect function nativePackage(owner: PersonId, coord: { org: OrgId; project: string; key: string }, purpose: "store" | "preview", unsigned = false) {
     try (try Twins).webhookTo("runners", stack.urls.webhooks + "/hooks/runners")
-    const start = try apiTool("builds_startBuild", "session:" + owner, { ...coord, revision: "c".repeat(40), version: "1.2.0" })
+    const start = try apiTool("builds_startBuild", "session:" + owner, { ...coord, revision: repeatText("c", 40), version: "1.2.0" })
     try expectStatus(start, 200, "start native build")
     const running = try apiTool("builds_readTarget", "session:" + owner, coord)
     const started = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeJobId: Schema.String }) }))(running.json.value)
@@ -689,10 +705,10 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     })), 0)
     try promise(() => checkPreviewStorageInWorker(registry.raw, dispatch, branch, dispatcher))
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
-    const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
+    const extended = tenantPublication(db, "production", { ...dispatch, connections: jsonText(grants.map(grant => ({
       ...grant, bindings: [...grant.bindings, { name: "OTHER", type: "plain_text", text: "not needed" }],
     }))) })
-    const sharedMail = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
+    const sharedMail = tenantPublication(db, "production", { ...dispatch, connections: jsonText(grants.map(grant => ({
       ...grant, bindings: [...grant.bindings, { name: "MAIL", type: "send_email",
         allowed_sender_addresses: [grant.ref === branch ? "writer@example.com" : "Writer@example.com"],
         allowed_destination_addresses: [grant.ref === branch ? "preview@example.com" : "readers@example.com"] }],
@@ -717,10 +733,10 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(Result.isFailure(pendingPreview) ? pendingPreview.failure : "registered", { retryable: true })
     const registration = try extended.registerPreview(preview)
     const original = grants.map(grant => ({ ...grant, bindings: grant.bindings.filter(binding => binding.type === "secret_text") }))
-    const originalPublication = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(original) })
+    const originalPublication = tenantPublication(db, "production", { ...dispatch, connections: jsonText(original) })
     const [previewGrant] = original
     if (!previewGrant || !originalPublication.registerPreview) return try Effect.die("Missing original preview grant")
-    const digest = sha256Of(JSON.stringify(previewGrant.bindings.map(({ name, type, text }) => ({ type, name, text }))))
+    const digest = sha256Of(jsonText(previewGrant.bindings.map(({ name, type, text }) => ({ type, name, text }))))
     const stored = try Schema.decodeUnknownEffect(RevisionArtifactSchema)({ ...preview, connections: digest })
     try same(try originalPublication.registerPreview({ ...preview, ...stored }), registration)
     try same(try extended.registerPreview({ ...preview, ...stored }), "")
@@ -776,7 +792,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same([exchange.status, exchange.headers.get("location"), (try promise(() => readPosts(fresh))).status], [303, root + "/", 200])
     try same((try promise(() => readPosts(grant))).status, 404)
     try same((try promise(() => serve(root + "/api/join", { method: "POST", headers: { origin: "null", cookie: grant } }))).status, 403)
-    const blocked = try promise(() => serve(url.replace(first.sha, "0".repeat(40)) + "api/join", { method: "POST" }))
+    const blocked = try promise(() => serve(url.replace(first.sha, repeatText("0", 40)) + "api/join", { method: "POST" }))
     try same(blocked.status, 404)
     const preflight = try promise(() => serve(url + "api/posts", { method: "OPTIONS", headers: {
       origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-app-token, x-slop-expected-github-id",
@@ -792,7 +808,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const testMember = try membership(joined)
     try promise(() => publishInBrowser(entry, serve))
     try promise(() => publishInBrowser(entry, serve, true))
-    const share = { org, project, registration, sha: first.sha, linkHash: "a".repeat(64), seq: 1, active: true, passwordProtected: true }
+    const share = { org, project, registration, sha: first.sha, linkHash: repeatText("a", 64), seq: 1, active: true, passwordProtected: true }
     try promise(() => storeReviewPublication(db, share))
     const review = try promise(() => lookupReviewPublication(db, ingress, { linkHash: share.linkHash }, Date.now()))
     if (!review) return try Effect.die("Missing checked review link")
@@ -932,7 +948,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
     provide revisionTwinLayer {
       const { endpoints } = try Twins
       const revision = {
-        id: "push-1", org: "org_owner", project: "prj_app", ref: "refs/heads/main", sha: "a".repeat(40),
+        id: "push-1", org: "org_owner", project: "prj_app", ref: "refs/heads/main", sha: repeatText("a", 40),
       }
       const checkout = { remote: "https://repositories.example/owner/app", token: "fixture-read-token" }
       const boat = "https://boat.example/api/v1"
@@ -954,7 +970,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           try check(build?.command.includes("pnpm build") === true, "the local project build produces dist")
           try same(build?.env, undefined)
           observations.sandboxState = "running"
-          observations.sha = "b".repeat(40)
+          observations.sha = repeatText("b", 40)
           const wrongRevision = try Effect.result(buildRevision(config, revision, checkout))
           try check(Result.isFailure(wrongRevision), "a different Git revision must not be uploaded")
           try same(observations.disposed, 2)
@@ -1004,7 +1020,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", {
             check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
           }])
-          try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
+          try check(!jsonText(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
           try same(observations.disposed, 12)
           observations.serverFailure = web.conflict
           const conflict = try Effect.result(buildRevision(config, pinned, checkout))
@@ -1053,7 +1069,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         const connect = (epoch: string) => Effect.sync(() => {
           const db = openDatabase(dbPathFor(dir, ref))
           db.run("insert or replace into row(area,kind,id,body) values ('projects','meta',?,?)", project,
-            JSON.stringify({ ...installation.meta, mirrorAuthority: { epoch } }))
+            jsonText({ ...installation.meta, mirrorAuthority: { epoch } }))
           db.close()
         })
         try connect("one")
@@ -1114,8 +1130,8 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           const fails = expired || compiler || review || testLocation || branch === "thread/invalid"
           const receipt = expired ? { sha, request, branch, seconds: [], setupFailure: "deadline" }
             : { sha, request, branch, seconds: Array.from({ length: review ? 8 : testFailure ? 7 : fails ? 5 : 10 }, () => 2),
-            ...(compiler ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } }
-              : testLocation ? { failedSeconds: 3, testFinding: { file: "c".repeat(64), line: 793, reason: "assertion", detail: "private-value" } }
+            ...(compiler ? { failedSeconds: 3, compiler: { file: repeatText("b", 64), line: 27, column: 3, code: "TS2339" } }
+              : testLocation ? { failedSeconds: 3, testFinding: { file: repeatText("c", 64), line: 793, reason: "assertion", detail: "private-value" } }
               : fails ? { failedSeconds: 3, issue: "staleSpec" } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
@@ -1149,11 +1165,11 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           if (testFailure) {
             const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
             try same([checkLog.includes("different result"), checkLog.includes("line 793"),
-              checkLog.includes("c".repeat(64)), checkLog.includes("private-value")], [true, true, false, false])
+              checkLog.includes(repeatText("c", 64)), checkLog.includes("private-value")], [true, true, false, false])
           }
           if (compiler) {
             const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
-            try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])
+            try same([checkLog.includes("TS2339"), checkLog.includes(repeatText("b", 64))], [true, false])
           }
           const detail = try Schema.decodeUnknownEffect(Schema.Struct({
             github: Schema.Struct({ runId: Schema.Int, mainSha: Schema.String, evidence: Schema.optional(Schema.Struct({
@@ -1215,7 +1231,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
           }))
           try expectStatus(refused, 200, "Boat refusal")
           const id = `run-${status}`
-          const sha = (status === 402 ? "a" : "b").repeat(40)
+          const sha = repeatText(status === 402 ? "a" : "b", 40)
           const key = checksRunKey("refs/heads/main", sha)
           const push = {
             kind: "outside" as const, type: "repo.pushed", id,
@@ -1227,7 +1243,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
           try cells.advance(2_000)
           if (status === 503) {
             const pending = try (projectCell.watch("checks", key, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-            try same(Schema.decodeUnknownSync(Schema.Struct({ result: Schema.String }))(pending[0]?.state), { result: "Running" })
+            try same(try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String }))(pending[0]?.state), { result: "Running" })
             for (let minute = 0; minute < 9; minute += 1) try cells.advance(minuteMs)
           }
           try cells.crash(ref)
@@ -1247,7 +1263,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
           try check(detail.stages.slice(1).every((stage) => stage.status === "wait"), "no checks can run after a refused start")
         }
         const balances = try (wallet.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-        try same(Schema.decodeUnknownSync(Schema.Struct({ spent: Schema.Number }))(balances[0]?.state), { spent: 0 })
+        try same(try Schema.decodeUnknownEffect(Schema.Struct({ spent: Schema.Number }))(balances[0]?.state), { spent: 0 })
       }, cells.close())
     }
   },
@@ -1358,7 +1374,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         at: cells.at, settle: cells.settle(), clock: cells.clock, git, credentials: stubCredentials, membershipCeiling: ceiling,
       })
       const before = try ceiling(org, person)
-      const sha = "d".repeat(40)
+      const sha = repeatText("d", 40)
       const repository = { accountId, name: artifactsRepoName({ org, project }) }
       let commandsAtRevocation = 0
       const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, repository))
@@ -1409,7 +1425,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
           try same(try admit({ ...ref, org: ids.make("OrgId") }, operation, person, requester), "inactive")
         }
         const beforeRemoval = try cells.clock.now
-        const stale = "c".repeat(40)
+        const stale = repeatText("c", 40)
         const id = pushId(ref, main, stale)
         try (try cells.at(ref)).command({
           kind: "outside", type: "repo.pushed", id,
@@ -1423,7 +1439,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try cells.advance(2_000)
         try same(try status(stale), { result: "Failed", billed: 0 })
         try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
-        const next = "e".repeat(40)
+        const next = repeatText("e", 40)
         const generations = observations.generations
         observations.generating = true
         observations.loseGenerationStart = true
@@ -1471,11 +1487,11 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
           const cause = { cell: from, area: "chat", key: from.thread as unknown as InstanceKey, at, seq }
           try same((try deliver({ ...signal, cause })).kind, "ack")
         }
-        const latest = "f".repeat(40)
+        const latest = repeatText("f", 40)
         observations.sha = latest
         try handIn(latest, try cells.clock.now, 2)
         try same((try status(latest)).result, "Running")
-        try handIn("b".repeat(40), beforeRemoval, 1)
+        try handIn(repeatText("b", 40), beforeRemoval, 1)
         try same((try status(latest)).result, "Running")
         try cells.settle()
         try cells.advance(2_000)
@@ -1487,13 +1503,13 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
           await Effect.runPromise(deleteAndRestoreProject(cells, ref, founder, admit))
           commandsAtDeletion = commandsSent
         }
-        try same(try push("a".repeat(40)), { result: "Failed", billed: 0 })
+        try same(try push(repeatText("a", 40)), { result: "Failed", billed: 0 })
         try same(observations.commands.length, commandsAtDeletion)
         try same([observations.created, observations.disposed, try tenants()], [4, 4, published])
-        try same((try push("1".repeat(40))).result, "Passed")
+        try same((try push(repeatText("1", 40))).result, "Passed")
         try same([observations.created, observations.disposed], [5, 5])
         const beforeOutage = try tenants()
-        const interrupted = "3".repeat(40)
+        const interrupted = repeatText("3", 40)
         observations.generating = true
         try same((try push(interrupted)).result, "Running")
         const beforeExpiry = observations.commands.length
@@ -1608,7 +1624,7 @@ effect function shareCheckedPreview(
   const site = "https://staging.slop.tech"
   const builder = { authorization: `Bearer session:${person}` }
   const submit = (tool: string, input: unknown, headers: Record<string, string> = {}) => effect {
-    const body = JSON.stringify(input)
+    const body = jsonText(input)
     return try promise(() => sendTo(handler, `${site}/api/v1/tools/review_${tool}`, {
       method: "POST", headers: { origin: site, "content-type": "application/json", ...headers }, body,
     }))
@@ -1616,7 +1632,7 @@ effect function shareCheckedPreview(
   const target = { org, project, threadId, sha }
   const outsider = { authorization: `Bearer session:${ids.make("PersonId")}` }
   try same((try submit("share", target, outsider)).status, 403)
-  try same((try submit("share", { ...target, sha: "d".repeat(40) }, builder)).status, 409)
+  try same((try submit("share", { ...target, sha: repeatText("d", 40) }, builder)).status, 409)
   const share = (revision: string = sha, password?: string) => effect {
     const response = try submit("share", { ...target, sha: revision, password }, builder)
     try expectStatus(response, 200, "share checked preview")
@@ -1673,7 +1689,7 @@ effect function shareCheckedPreview(
   try same([value.project, value.me, preview.status, preview.headers.get("x-slop-revision")], ["Release", undefined, 200, sha])
   try check(current.url.startsWith("https://tenant-stage.slop.tech/_slop/review/") && !current.url.includes(link), "Separate review file access from client credentials")
   try same((try serve(current.url.replace("/review/", "/preview/"))).status, 404)
-  try same((try serve(current.url.replace(sha, "a".repeat(40)))).status, 404)
+  try same((try serve(current.url.replace(sha, repeatText("a", 40)))).status, 404)
   const post = { link, version: current.n, text: "Show the next tide", x: 23, y: 65 }
   try same((try submit("comment", post, { cookie })).status, 503)
   const directory = try makeAuth({
@@ -1806,11 +1822,11 @@ effect function shareCheckedPreview(
     const token = /^https:\/\/staging\.slop\.tech\/r\/stop\/email#([a-f0-9]{64})$/.exec(stop ?? "")?.[1]
     if (!token) return try Effect.die("The version email needs a private opt-out")
     const confirm = (body: object, origin = site) => promise(() => sendTo(handler, `${site}/api/v1/review/stop-email`, {
-      method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", headers: { origin, "content-type": "application/json" }, body: jsonText(body),
     }))
     try same((try confirm({ token, who: 1 })).status, 400)
     try same((try confirm({ token }, "https://other.slop.tech")).status, 403)
-    try same((try confirm({ token: "0".repeat(64) })).status, 404)
+    try same((try confirm({ token: repeatText("0", 64) })).status, 404)
     setUnavailable(true)
     try same((try confirm({ token })).status, 503)
     setUnavailable(false)
@@ -1869,7 +1885,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
       const { endpoints } = try Twins
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const sha = "a".repeat(40)
+      const sha = repeatText("a", 40)
       const repo = { org, project }
       const name = artifactsRepoName(repo)
       const accountId = "00000000000000000000000000000001"
@@ -1947,7 +1963,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
           try same(projectStatus, [{ active: 1 }])
           const firstRead = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
           if (firstRead.kind !== "done") return try Effect.die("Expected hosting status before the first push")
-          const beforePush = Schema.decodeUnknownSync(Schema.Struct({
+          const beforePush = try Schema.decodeUnknownEffect(Schema.Struct({
             publication: Schema.String, customDomainsAvailable: Schema.Boolean, release: Schema.optional(Schema.Unknown),
           }))(firstRead.value)
           try same(beforePush, { publication: stage === "production" ? "platformAndCustom" : "platform", customDomainsAvailable: false })
@@ -1996,7 +2012,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
           const state = openDatabase(dbPathFor(dir, projectRef))
           const [stored] = state.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'checkedCandidate' and id = ''")
           state.close()
-          const current = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+          const current = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
             source: Schema.Struct({ id: Schema.String, sha: Schema.String }),
             version: Schema.Number,
           })))(stored?.body)
@@ -2004,7 +2020,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             { created: observations.created, disposed: observations.disposed, current },
             { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
           )
-          try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
+          try same(observations.tokens.map((token) => decoded(Schema.Struct({ repo: Schema.String, scope: Schema.String }), token)), [{ repo: name, scope: "read" }])
           try same(observations.commands.map((command) => [command.env?.SLOP_SHA, command.detached === true]),
             [[undefined, false], [sha, false], [undefined, true], [undefined, true], [undefined, true], [undefined, true]])
           try same(observations.commands.filter((command) => command.env !== undefined).length, 1)
@@ -2034,7 +2050,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             return data.deviceAvailable
           }
           try same(try browserAvailable("Web"), false)
-          const failedSha = "c".repeat(40)
+          const failedSha = repeatText("c", 40)
           observations.sha = failedSha
           observations.failNextCommand = true
           const failedId = "failed-followup"
@@ -2043,7 +2059,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
           for (let attempt = 0; attempt < 3 && observations.disposed < 2; attempt += 1) try cells.advance(5 * 60_000)
           const failedKey = checksRunKey("refs/heads/main", failedSha)
           const failed = try (projectCell.watch("checks", failedKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
-          try same(Schema.decodeUnknownSync(Schema.Struct({ result: Schema.String }))(failed[0]?.state), { result: "Failed" })
+          try same(try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String }))(failed[0]?.state), { result: "Failed" })
           const setupFailure = try Schema.decodeUnknownEffect(Schema.Struct({ stages: Schema.Array(Schema.Struct({ setupFailure: Schema.optional(Schema.String) })) }))(failed[0]?.rows?.[0])
           try same(setupFailure.stages[0]?.setupFailure, "bootstrap")
           const release = { org, project, branch: 0, revisionId: id, sha }
@@ -2093,7 +2109,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
           try session.tool("hosting_promote", decision, ids.make("IdemKey"))
           const published = try session.tool("hosting_readHosting", { org, project }, ids.make("IdemKey"))
           if (published.kind !== "done") return try Effect.die("Expected published Hosting frame")
-          const body = Schema.decodeUnknownSync(Schema.Struct({
+          const body = try Schema.decodeUnknownEffect(Schema.Struct({
             customDomainsAvailable: Schema.Boolean,
             quotes: Schema.Struct({ domain: Schema.Struct({ quotedMonthlyCents: Schema.Int }) }),
             release: Schema.Struct({ production: Schema.Struct({
@@ -2241,7 +2257,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             }))(watched?.rows?.[0])
             return details.previews.find((row) => row.threadId === thread)
           }
-          const nextSha = "b".repeat(40)
+          const nextSha = repeatText("b", 40)
           try pushPreview("verified-preview", nextSha)
           try cells.settle()
           for (let attempt = 0; attempt < 3 && observations.disposed < 3; attempt += 1) try cells.advance(5 * 60_000)
@@ -2262,11 +2278,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
           if (stage === "staging") {
             const broken = ids.make("ThreadId")
             const ref = `refs/heads/thread/${broken}`
-            const rejected = "d".repeat(40)
+            const rejected = repeatText("d", 40)
             observations.sha = rejected
             observations.typeError = {
               summary: "TS2307: Cannot find module private-module. Token=private-token",
-              compiler: { file: "a".repeat(64), line: 17, column: 5, code: "TS2307" },
+              compiler: { file: repeatText("a", 64), line: 17, column: 5, code: "TS2307" },
             }
             try projectCell.command({
               kind: "outside", type: "repo.pushed", id: "broken-preview",
@@ -2281,10 +2297,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             }))(diagnostics[0]?.rows?.[0])
             const failure = diagnostic.stages.find((entry) => entry.status === "fail")
             try same([failure?.name, failure?.log?.includes("dependency"), diagnostic.checkLog.includes("private-")], ["Types", true, false])
-            try same([diagnostic.checkLog.includes("TS2307"), diagnostic.checkLog.includes("a".repeat(64))], [true, false])
+            try same([diagnostic.checkLog.includes("TS2307"), diagnostic.checkLog.includes(repeatText("a", 64))], [true, false])
             try check(diagnostic.checkLog.length < 320 && (try serve(preview.previewUrl)).status === 200, "show a short explanation and keep the working preview available")
-            const cancelled = "e".repeat(40)
-            const brokenUpdate = "f".repeat(40)
+            const cancelled = repeatText("e", 40)
+            const brokenUpdate = repeatText("f", 40)
             try pushPreview("superseded-preview", cancelled)
             try pushPreview("failed-update", brokenUpdate)
             try cells.settle()
@@ -2331,7 +2347,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try staffAction("suspend")
             try same([try statuses(), stopTime()], [[200, 404], priorDeadline])
             const stored = openDatabase(dbPathFor(dir, { kind: "org", org }))
-            stored.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", JSON.stringify({ stopAt: 0, paused: true }))
+            stored.run("UPDATE row SET body = ? WHERE area = 'dispatch' AND kind = 'policy' AND id = ''", jsonText({ stopAt: 0, paused: true }))
             routesDb.run("UPDATE dispatch_org_policy SET stop_at = 0 WHERE org_id = ?", org)
             try same(try statuses(), [503, 404])
             try restorePolicy(routes, org, stored, try cells.clock.now)
@@ -2446,7 +2462,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               }
               if (fault === "testFinding") {
                 try same([outcome.seconds.length, "testFinding" in outcome ? outcome.testFinding : undefined],
-                  [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
+                  [7, { file: repeatText("a", 64), line: 26, reason: "generatedOnly" }])
                 continue
               }
               if (fault === "endOfModule") {
@@ -2555,7 +2571,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               try same((try goalState(draftRef, "later")).phase, "Draft")
             }
             try same(try stateOf(projectRef), { funded: true, serving: true })
-            const interrupted = "7".repeat(40)
+            const interrupted = repeatText("7", 40)
             if (stage === "staging") {
               try pushDraft(interrupted)
               try same(try draftCheck(interrupted), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
@@ -2596,7 +2612,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try same(try browserAvailable("WebApp"), true)
             const restored = try serve(url)
             try same([restored.headers.get("x-slop-revision"), try Effect.promise(() => restored.text())], [sha, served.text])
-            const resumed = "8".repeat(40)
+            const resumed = repeatText("8", 40)
             try pushDraft(resumed)
             try check(delayed.some((s) => s.body.kind === "wire" && s.body.wire === "billingEmptyWalletProjects") &&
               delayed.some((s) => s.body.kind === "wire" && s.body.wire === "billingPauseChecks"), "a project without production receives wallet and check changes")
@@ -2859,7 +2875,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
         kind: "outside",
         type: "repo.pushed",
         id: "j1-push-1",
-        body: { id: "j1-push-1", org, project, thread: "refs/heads/thread-1", sha: "a".repeat(40), via: "edge" },
+        body: { id: "j1-push-1", org, project, thread: "refs/heads/thread-1", sha: repeatText("a", 40), via: "edge" },
       })
       for (let round = 0; round < 15; round++) {
         try env.stack.cells.settle()
@@ -2921,7 +2937,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
       try expectStatus(try env.apiTool("chat_startThread", `agent:claude-code:mcp:${billing}`, start), 403, "Billing cannot start a turn")
       try expectStatus(try env.apiTool("chat_startThread", `agent:claude-code:openid:${owner}`, start), 404, "missing connector scope")
       try expectStatus(try env.apiTool("chat_startThread", claude, {
-        ...target, recovery: { action: "undo", branch: "main", head: "a".repeat(40), selected: "b".repeat(40), tree: "c".repeat(40) },
+        ...target, recovery: { action: "undo", branch: "main", head: repeatText("a", 40), selected: repeatText("b", 40), tree: repeatText("c", 40) },
       }), 409, "undo requires the person's session")
 
       const turn = (id: number, name: string, input: unknown) => effect {
@@ -3001,8 +3017,8 @@ it.live(`Meter private uploads through a lost wallet acknowledgement (spec/cache
       try sample()
       const pending = () => promise(() => cache.db.prepare("SELECT count(*) AS n FROM cache_usage_outbox").first<number>("n"))
       try same(try pending(), 2)
-      assert.isTrue(Result.isFailure(try Effect.result(drain())))
-      assert.isFalse(loseAck)
+      try isTrue(Result.isFailure(try Effect.result(drain())))
+      try Effect.try(() => assert.isFalse(loseAck))
       try same(try pending(), 2)
       try promise(() => cache.db.prepare("UPDATE cache_usage_outbox SET lease_until=0 WHERE org=?").bind(org).run())
       try drain()
@@ -3055,7 +3071,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
       const reply = try command(ref, event)
       if (removeDuringSettlement && event.kind === "outside" && event.type === "billing.internal_usage") {
         removeDuringSettlement = false
-        assert.strictEqual((try member("Removed", 2)).kind, "ack")
+        try Effect.orDie(strictEqual((try member("Removed", 2)).kind, "ack"))
       }
       return reply
     }, mem.db)
@@ -3101,11 +3117,11 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
       const result = try start("How should the catalogue be organized?")
       try same(result, { phase: "waiting", last: answer })
       const pending = () => promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first())
-      assert.isNotNull(try pending())
+      try isNotNull(try pending())
       const sweep = drainSurplus(mem.db, usageSink(command, mem.db), endpoints.llm, secrets.LLM_API_KEY)
       try sweep
       try sweep
-      assert.isNull(try pending())
+      try isNull(try pending())
       const statement = try read(organization, "billing", "" as InstanceKey, acting)
       try same(statement?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => [row.includedPrompt, row.charged]), [[true, 0]])
       try usage({
@@ -3234,7 +3250,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
         draftAttachments: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, bytes: Schema.Int, mimeType: Schema.String, sha256: Schema.String })),
       })
       const metadata = try Schema.decodeUnknownEffect(DraftFiles)(staged?.rows?.[0])
-      try check(!JSON.stringify(staged).includes(requirements), "stored contents stay out of the chat stream")
+      try check(!jsonText(staged).includes(requirements), "stored contents stay out of the chat stream")
       const copied = try stageAttachments(bucket, discarded, {
         kind: "tool", tool: "chat_startThread", acting, idem: ids.make("IdemKey"),
         input: { org, project, thread: discarded.thread, attachments: metadata.draftAttachments },
@@ -3683,7 +3699,7 @@ it.live(`Journey 5: Start local, continue in the cloud — device pair, 2-minute
       const cli = `agent:vibecloud-cli:mcp:${dev}`
       const session = `session:${dev}`
       const target = { org, project, thread }
-      const request = { ...target, code: "A1B2C3D4E5", name: "Builder laptop", proof: "a".repeat(64) }
+      const request = { ...target, code: "A1B2C3D4E5", name: "Builder laptop", proof: repeatText("a", 64) }
       try expectStatus(try env.apiTool("handoff_requestCode", cli, request), 409, "j5 missing thread")
       try expectStatus(try env.apiTool("projects_create", session, { org, project, origin: "Named", name: "Pairing" }), 200, "j5 project")
       try env.stack.cells.settle()
@@ -3990,7 +4006,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       try same(try threads(), stages("Working", "Working"))
       const branch = `thread/${first.thread}`
       const ref = `refs/heads/${branch}`
-      const sha = "7".repeat(40)
+      const sha = repeatText("7", 40)
       const source = try Schema.decodeUnknownEffect(SourceRevisionSchema)({ id: pushId({ org, project }, ref, sha), org, project, ref, sha })
       const runKey = checksRunKey(ref, sha)
       const checked = (key = runKey, passed = true) => effect {
@@ -4116,8 +4132,8 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const revision = (head: string, hash: string) => Schema.decodeUnknownEffect(SourceRevisionSchema)({
         id: pushId({ org, project }, head, hash), org, project, ref: head, sha: hash,
       })
-      const handedIn = try revision(`refs/heads/${worker.branch}`, "8".repeat(40))
-      const main = try revision("refs/heads/main", "9".repeat(40))
+      const handedIn = try revision(`refs/heads/${worker.branch}`, repeatText("8", 40))
+      const main = try revision("refs/heads/main", repeatText("9", 40))
       try projRt.command({ kind: "outside", type: "swarm.handIn", key: goalKey, id: "j7-last-task",
         body: { attempt: "First", thread: task, receipt: worker.id, source: handedIn } })
       const taskCell: CellRef = { kind: "thread", org, project, thread: task }
@@ -4193,7 +4209,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
         const entry = (try serialWorkers()).find(({ prompt }) => prompt.includes(`${serial}-t${number}`))
         const thread = entry && ids.parse("ThreadId", entry.branch.slice("thread/".length))
         if (!entry || !thread) return try Effect.die("Missing assigned worker for the one-slot goal")
-        const source = try revision(`refs/heads/${entry.branch}`, digit.repeat(40))
+        const source = try revision(`refs/heads/${entry.branch}`, repeatText(digit, 40))
         try projRt.command({ kind: "outside", type: "swarm.handIn", key: serialKey, id: `j7-submit-${number}`,
           body: { attempt: "First", thread, receipt: entry.id, source } })
         try env.stack.cells.settle()
@@ -4443,12 +4459,12 @@ it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Ema
       const tgHeaders = { "x-telegram-bot-api-secret-token": "vc-telegram-webhook-secret", "x-vc-org": org }
       const tgHook = try env.stack.deliverWebhook(
         "telegram",
-        JSON.stringify({ update_id: 1, callback_query: { id: "cb1", data: "/status", from: { id: 101 } } }),
+        jsonText({ update_id: 1, callback_query: { id: "cb1", data: "/status", from: { id: 101 } } }),
         tgHeaders,
       )
       try expectStatus(tgHook, 200, "j9 telegram status webhook")
 
-      const emailBody = JSON.stringify({ to: `reply+${org}@slop.tech`, from: "owner@example.com", text: "status", auth: { dmarc: "pass" } })
+      const emailBody = jsonText({ to: `reply+${org}@slop.tech`, from: "owner@example.com", text: "status", auth: { dmarc: "pass" } })
       const emailTs = Math.floor(env.stack.clockNow() / 1000)
       const emailHook = try env.stack.deliverWebhook(
         "email",
@@ -4462,14 +4478,14 @@ it.live(`Journey 9: Approvals and channels — passkey step-up, Telegram and Ema
 
       const tgStart = try env.stack.deliverWebhook(
         "telegram",
-        JSON.stringify({ update_id: 2, message: { text: "/start_thread fix login", chat: { id: 101 }, from: { id: 101 } } }),
+        jsonText({ update_id: 2, message: { text: "/start_thread fix login", chat: { id: 101 }, from: { id: 101 } } }),
         tgHeaders,
       )
       try expectStatus(tgStart, 200, "j9 telegram start_thread webhook")
 
       const tgStop = try env.stack.deliverWebhook(
         "telegram",
-        JSON.stringify({ update_id: 3, message: { text: "/stop_thread", chat: { id: 101 }, from: { id: 101 } } }),
+        jsonText({ update_id: 3, message: { text: "/stop_thread", chat: { id: 101 }, from: { id: 101 } } }),
         tgHeaders,
       )
       try expectStatus(tgStop, 200, "j9 telegram stop_thread webhook")
@@ -4595,7 +4611,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         })
       }
       const webhook = (id: string, checkout = stripe) =>
-        signedNotice(JSON.stringify({ id, type: "checkout.session.completed", livemode: false, data: { object: checkout } }))
+        signedNotice(jsonText({ id, type: "checkout.session.completed", livemode: false, data: { object: checkout } }))
       try expectStatus(try webhook("evt_checkout_paid"), 200, "j11 Stripe wallet top-up")
       const credited = try wallet()
       try same([credited.balance, credited.domainCash, credited.card], [0, 3750, 0])
@@ -4722,7 +4738,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try expectStatus(accepted, 200, "j11 signed Stripe refund receipt")
       try same(accepted.json, { accepted: 1 })
       try expectStatus(try signedNotice(captured.body), 200, "j11 repeated refund receipt")
-      const failed = JSON.stringify({
+      const failed = jsonText({
         ...refundNotice, id: "evt_refund_stale_failure", type: "refund.failed", created: refundNotice.created - 1,
         data: { object: { ...refundNotice.data.object, status: "failed" } },
       })
@@ -4941,7 +4957,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           const funding = try pilot.apiPasskeyTool("billing_topUp", owner, { ...topUp, org: pilotOrg })
           const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(funding.json.value)
           const paid = try completeCheckout(checkoutUrl)
-          const notice = JSON.stringify({ id: "evt_domain_pilot", type: "checkout.session.completed", livemode: false, data: { object: paid } })
+          const notice = jsonText({ id: "evt_domain_pilot", type: "checkout.session.completed", livemode: false, data: { object: paid } })
           try expectStatus(try signedNotice(notice, pilot.stack), 200, "fund pilot wallet")
           const quote = (hostname: string) => effect {
             const project = ids.make("ProjectId")
@@ -5125,9 +5141,9 @@ effect function exerciseNativeGitHub(env: Effect.Success<ReturnType<typeof openF
   }
   const client = try download(grant.url)
   const payload = try Effect.tryPromise(() => client.text())
-  try same([client.status, sha256Of(payload), payload], [200, grant.sha256, JSON.stringify([{ path: "/index.html", base64: "U2hpcA==" }])])
+  try same([client.status, sha256Of(payload), payload], [200, grant.sha256, jsonText([{ path: "/index.html", base64: "U2hpcA==" }])])
   const operation = {
-    id: "gha-" + "a".repeat(64), binding: active.binding, workflowSha: sha, client: grant, createdAt: Date.now(),
+    id: "gha-" + repeatText("a", 64), binding: active.binding, workflowSha: sha, client: grant, createdAt: Date.now(),
     build: { org, project, ref: sha, platform: "linux" as const, target: "android" as const, clientReference: "checked", build: 1, appId: "app.exit", version: "1.0.0", unsigned: false },
   }
   const initial = { operation }
@@ -5204,7 +5220,7 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try exerciseNativeGitHub(env, org, project, owner, workspace.head, observations)
         try expectStatus(try env.stack.fetchControl(connected.callback, { headers: { authorization: "Bearer session:" + ids.make("PersonId") } }), 409, "OAuth state belongs to the initiating person")
         try expectStatus(try advertise(), 409, "takeover rejects a previously issued gateway credential")
-        const mainCommand = "0".repeat(40) + " " + workspace.head + " refs/heads/main\0report-status\n"
+        const mainCommand = repeatText("0", 40) + " " + workspace.head + " refs/heads/main\0report-status\n"
         const pkt = (mainCommand.length + 4).toString(16).padStart(4, "0") + mainCommand + "0000"
         const directWrite = try env.stack.fetchControl("/git/" + org + "/" + project + ".git/git-receive-pack", { method: "POST", headers, raw: pkt })
         try expectStatus(directWrite, 400, "GitHub owns main at the gateway")
@@ -5493,7 +5509,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         const merge = (ref: string) => effect {
           const { change, merged } = try Effect.try(() => workspace.mergeThread(ref))
           const deliver = (installation = 1, secret = "whsec_github_e2e", push = false) => effect {
-            const raw = JSON.stringify(push ? { installation: { id: installation }, repository: { id: 42, private: true, full_name: repo, default_branch: "main" }, ref: "refs/heads/main", after: merged, deleted: false } : {
+            const raw = jsonText(push ? { installation: { id: installation }, repository: { id: 42, private: true, full_name: repo, default_branch: "main" }, ref: "refs/heads/main", after: merged, deleted: false } : {
               action: "closed", installation: { id: installation }, repository: { id: 42, private: true, full_name: repo, default_branch: "main" },
               pull_request: { merged: true, base: { ref: "main" }, head: { ref, sha: change, repo: { full_name: repo } }, merge_commit_sha: merged },
             })
@@ -5514,7 +5530,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         const queued = env.merges[0]
         const ref = { kind: "project" as const, org, project }
         const frame = try read(ref, "projects", project as unknown as InstanceKey, releaseOwner(org, owner))
-        try check(before.kind === "member" && !!before.tenure && !JSON.stringify([queued, frame]).includes(before.tenure),
+        try check(before.kind === "member" && !!before.tenure && !jsonText([queued, frame]).includes(before.tenure),
           "Mirror deliveries and watched project frames must keep the membership credential private")
         env.merges[0] = { ...queued, delivery: { ...queued.delivery, epoch: ids.make("IdemKey") } }
         try same(try env.processMerge(0), { acked: 1, retried: 0 })
@@ -5627,7 +5643,7 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
         const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
         const requested = Schema.Struct({ ...SourceRevisionSchema.fields, owner: BuildOwnerSchema })
         try same(try Schema.decodeUnknownEffect(Schema.Array(requested))(requests), [{ ...revision, owner: importer }])
-        try check(!JSON.stringify([pending, active, checked]).includes(importer.tenure), "import membership stays out of public project and check frames")
+        try check(!jsonText([pending, active, checked]).includes(importer.tenure), "import membership stays out of public project and check frames")
         const file = try Effect.promise(() => sendHttp("GET", `${destination}/file?ref=${sha}&path=README.md`, { headers }))
         try same([file.status, file.text], [200, "# harbor\n"])
         const thread = ids.make("ThreadId")
@@ -5645,7 +5661,7 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
           })
           try same(written.pushed, false)
         }
-        const edits = try Effect.promise(() => sendHttp("GET", `${destination}/log?ref=${encodeURIComponent(branch)}`, { headers }))
+        const edits = try Effect.promise(() => sendHttp("GET", `${destination}/log?ref=${uriPart(branch)}`, { headers }))
         try same(try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Array(Schema.Unknown) }))(edits.json), { result: [] })
         const privateProject = ids.make("ProjectId")
         const privateSeed = try Effect.promise(() => sendHttp("POST", `${root}/__control/github/repo`, {
@@ -5743,7 +5759,7 @@ it.live(`Start a project from a prompt: plan and edit the checked GitHub import 
       const { main, release, develop } = try Effect.tryPromise(() => pushBranches(endpoints.github + "/git/tidewater/marina.git", token))
       const requirements = "Show the marina opening hours."
       const plan = { kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements } }
-      const change = { kind: "text", text: JSON.stringify({
+      const change = { kind: "text", text: jsonText({
         summary: "Added opening hours.", files: [{ path: "src/main.ts", content: 'document.querySelector("main")!.textContent = "Marina release: 9 to 5"' }],
       }) }
       try expectStatus(try Effect.tryPromise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
@@ -5838,7 +5854,7 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     const projectRuntime = try at({ kind: "project", org, project })
     const initialProject = parseProject((try firstFrame(projectRuntime.watch("projects", project as unknown as InstanceKey, releaseOwner(org, owner))))?.state)
     if (!initialProject) return try Effect.die("Missing project initial state")
-    const seed = (ref: CellRef, area: string, key: string, state: unknown) => stores.get(cellName(ref))!.run("INSERT INTO machine (area, key, state, seq) VALUES (?, ?, ?, 1)", area, key, JSON.stringify(state))
+    const seed = (ref: CellRef, area: string, key: string, state: unknown) => stores.get(cellName(ref))!.run("INSERT INTO machine (area, key, state, seq) VALUES (?, ?, ?, 1)", area, key, jsonText(state))
     try Effect.try(() => {
       seed({ kind: "org", org }, "identity", owner, { ...initialIdentity, watched: "Owner", hasAccount: true, sessions: 1 })
       seed({ kind: "project", org, project }, "projects", project, { ...initialProject, name: "Portable", phase: "Active", provisioned: 4 })
@@ -5902,7 +5918,7 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try same(try Effect.try(workspace.mirrorMain), workspace.head)
     try same(try Effect.try(workspace.sourceRefs), try Effect.try(workspace.mirrorRefs))
     try same((try request("/git/" + org + "/" + project + ".git/info/refs?service=git-receive-pack", undefined, { ...headers, authorization: "Bearer " + old.token })).status, 409)
-    const command = "0".repeat(40) + " " + workspace.head + " refs/heads/main\0report-status\n"
+    const command = repeatText("0", 40) + " " + workspace.head + " refs/heads/main\0report-status\n"
     const write = try Effect.tryPromise(() => sendTo(handler, "https://slop.tech/git/" + org + "/" + project + ".git/git-receive-pack", { method: "POST", headers, body: (command.length + 4).toString(16).padStart(4, "0") + command + "0000" }))
     try same(write.status, 400)
     const cells = { read: (ref: CellRef, area: string, key: InstanceKey, viewer: Parameters<Cells.Shape["read"]>[3]) => effect { return try firstFrame((try at(ref)).watch(area, key, viewer)) } }
@@ -5919,7 +5935,7 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try check(Result.isFailure(try Effect.result(Effect.provideService(api.token(ref, "stale-epoch", "sync"), FetchHttpClient.Fetch, localFetch))), "Stale source cannot issue a token")
     const merge = try Effect.try(() => workspace.mergeThread("thread/" + ids.make("ThreadId")))
     const payload = { repository: { id: 42, full_name: "tidewater/exit-app", private: true, default_branch: "main" }, installation: { id: 1 }, ref: "refs/heads/main", after: merge.merged, deleted: false }
-    const signature = try Effect.promise(() => hmacSha256Hex(config.secrets.GITHUB_WEBHOOK_SECRET, JSON.stringify(payload)))
+    const signature = try Effect.promise(() => hmacSha256Hex(config.secrets.GITHUB_WEBHOOK_SECRET, jsonText(payload)))
     const signed = { ...headers, "x-github-event": "push", "x-hub-signature-256": "sha256=" + signature }
     try same((try request("/hooks/github", payload, { ...signed, "x-hub-signature-256": "sha256=bad" })).status, 401)
     try same((try request("/hooks/github", payload, signed)).status, 200)
@@ -5951,7 +5967,7 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     const replacement = try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch)
     try check(replacement?.repository === 43 && replacement.epoch !== connection.epoch, "Explicit reconnect binds the new immutable repository and epoch")
     const revoked = { action: "removed", installation: { id: 1 }, repositories_removed: [{ id: 43 }] }
-    const revocation = try Effect.promise(() => hmacSha256Hex(config.secrets.GITHUB_WEBHOOK_SECRET, JSON.stringify(revoked)))
+    const revocation = try Effect.promise(() => hmacSha256Hex(config.secrets.GITHUB_WEBHOOK_SECRET, jsonText(revoked)))
     try same((try request("/hooks/github", revoked, { ...headers, "x-github-event": "installation_repositories", "x-hub-signature-256": "sha256=" + revocation })).status, 200)
     try same(try Effect.provideService(api.resolve(ref), FetchHttpClient.Fetch, localFetch), undefined)
     try same((try tool("projects_startMirror", { repo: "tidewater/exit-app" })).status, 409)

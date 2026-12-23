@@ -2,6 +2,7 @@
 import { cellName, ids, verifiedFrom } from "./kit.ts"
 import { nativeDigest } from "@repo/native"
 import type { CellRef, Command, IdemKey, InstanceKey, Reply } from "./kit.ts"
+import { jsonText } from "./text.ts"
 
 export type CreditKind = "SurplusChat" | "SurplusBuild" | "Compute"
 export interface CreditOperation {
@@ -48,5 +49,5 @@ export function creditsFor(command: ((cell: CellRef, command: Command) => Reply!
 }
 
 export function surplusAttempt(person: string, fullOperation: string) {
-  return Effect.promise(() => nativeDigest(JSON.stringify([person, fullOperation])))
+  return Effect.promise(() => nativeDigest(jsonText([person, fullOperation])))
 }

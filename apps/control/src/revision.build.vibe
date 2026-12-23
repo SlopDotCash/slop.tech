@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
 import { BoatProvider, makeBoatProviderLayer, type BoatCommandResult } from "@vc/containers"
-import { boatAcceptsCommands, downloadPinnedTool, RevisionServerIssue, ServerProbe, type Endpoints, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, downloadPinnedTool, RevisionServerIssue, ServerProbe, type Endpoints, type SourceRevision, jsonText } from "@vc/kit"
 import type { BuiltRevision } from "@vc/hosting"
 import { applicationPackSource, applicationToolSource, applicationWorkspaceSource } from "@vc/checks"
 import { downloadManifest, InvalidManifest } from "./revision.platform.ts"
@@ -129,8 +129,8 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 ${applicationPackSource}
 const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const parts = await packageApplication(process.env.SLOP_DIST, sha, ${JSON.stringify(tools)});
-const output = fs.openSync(${JSON.stringify(outputPath)}, "wx");
+const parts = await packageApplication(process.env.SLOP_DIST, sha, ${jsonText(tools)});
+const output = fs.openSync(${jsonText(outputPath)}, "wx");
 for (const part of parts) fs.writeFileSync(output, part);
 fs.closeSync(output);
 SLOP_PACK`
@@ -185,7 +185,7 @@ export effect function collectRevision(
   sandboxId: string,
   revision: SourceRevision,
   built: BoatCommandResult,
-): BuiltRevision!RevisionBuildFailed! {
+): BuiltRevision!RevisionBuildFailed {
   const issue = commandIssue(built)
   if (issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "build", issue })
   if (!built.success) {

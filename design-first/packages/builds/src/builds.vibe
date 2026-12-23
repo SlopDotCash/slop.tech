@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/builds/index.md, "Story: Wire and tool bindings for builds"
-import { CellStore, Clock, Peers, Progress, Projector, accept, appGuide, ask, attemptOf, bindTools, bundleStoreSecrets, cardMoved, defineArea, emit, endedLog, functionTool, gatewayBase, host, ids, replyOf, s3KeysOf, shownBy } from "@vc/kit"
+import { CellStore, Clock, Peers, Progress, Projector, accept, appGuide, ask, attemptOf, bindTools, bundleStoreSecrets, cardMoved, defineArea, emit, endedLog, functionTool, gatewayBase, host, ids, replyOf, s3KeysOf, shownBy, jsonText } from "@vc/kit"
 import type { Acting, BuildRow, CellRef, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Builds from "../gen/builds.effect.vibe"
@@ -60,7 +60,7 @@ const buildsLens: Lens<State, Proof, Detail | undefined> = {
     const store = try CellStore
     store.run(
       "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
-      area, buildsKey, JSON.stringify(proof.state),
+      area, buildsKey, jsonText(proof.state),
     )
     const event = proof.event
     if (event.type === "planStep") keep(store, "brief", briefId(event.number, proof.state.current.count - 1), event.brief)
@@ -116,12 +116,12 @@ export function marksOf(shown: Shown): ReadonlyArray<Mark> {
     const linked = new Set(story.steps.flatMap((step) => step.links))
     const screens = new Set(shown.doc.elements.filter((element) => linked.has(element.id)).map((element) => element.screen))
     const pages = shown.screens.filter((screen) => screens.has(screen.id)).map((screen) => [screen.id, screen.html])
-    return { story: story.id, title: story.title, mark: digest(JSON.stringify([story.purpose, story.steps.map((step) => [step.text, step.links]), pages])) }
+    return { story: story.id, title: story.title, mark: digest(jsonText([story.purpose, story.steps.map((step) => [step.text, step.links]), pages])) }
   })
 }
 
 function documentOf(shown: Shown): string {
-  return JSON.stringify({
+  return jsonText({
     screens: shown.screens,
     elements: shown.doc.elements,
     stories: shown.doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, steps: s.steps.map((p) => ({ text: p.text, elements: p.links })) })),
@@ -216,7 +216,7 @@ effect function opening(number: number, body: Readonly<Record<string, unknown>>)
   const store = try CellStore
   if (!Builds.planning(liveIn(store), number)) return undefined
   const call = ids.make("Call")
-  try (try Progress).report([{ type: "open", number, call, request: JSON.stringify(body), began: try (try Clock).now } satisfies Event])
+  try (try Progress).report([{ type: "open", number, call, request: jsonText(body), began: try (try Clock).now } satisfies Event])
   return liveIn(store).current.call === call ? call : undefined
 }
 
@@ -276,7 +276,7 @@ const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Cl
         number: build.number,
         call,
         ending: !stillPlanning ? "Stopped" : answered ? "Answered" : "Failed",
-        response: tally === undefined ? "{}" : JSON.stringify(replyOf(tally)),
+        response: tally === undefined ? "{}" : jsonText(replyOf(tally)),
         input: tally?.usage.input ?? 0,
         output: tally?.usage.output ?? 0,
         cached: tally?.usage.cached ?? 0,

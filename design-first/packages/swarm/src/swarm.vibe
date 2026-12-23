@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
-import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, emit, host, ids, openPaidMachine, closePaidMachine, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState } from "@vc/kit"
+import { BoatRefused, CellStore, RepoRefused, accept, bindTools, boatOf, defineArea, emit, host, ids, openPaidMachine, closePaidMachine, openRepo, readied, repoStoreOf, repoStoreSecrets, runIn, taskBranch, wholeState, jsonText } from "@vc/kit"
 import type { Acting, BoatAt, CellRef, Endpoints, GenMachine, InstanceKey, Job, OpenedRepo, OrgId, ProjectId, RepoAt, ToolError } from "@vc/kit"
 import * as Swarm from "../gen/swarm.effect.vibe"
 import type { Activity, Actor, Event, Goal, ReportedActivity, Stage, Task } from "../gen/swarm.effect.vibe"
@@ -308,7 +308,7 @@ function progressOf(task: Task): "Waiting" | "Working" | "Repairing" | "Done" | 
 }
 
 function movedTask(after: Goal, before: Goal): number | undefined {
-  return after.numbers.find((task) => JSON.stringify(Swarm.taskAt(after, task)) !== JSON.stringify(Swarm.taskAt(before, task)) || !before.numbers.includes(task))
+  return after.numbers.find((task) => jsonText(Swarm.taskAt(after, task)) !== jsonText(Swarm.taskAt(before, task)) || !before.numbers.includes(task))
 }
 
 const closeOf: Readonly<Partial<Record<Goal["phase"], "GoalDone" | "GoalFailed" | "GoalStopped">>> = { Done: "GoalDone", Failed: "GoalFailed", Stopped: "GoalStopped" }

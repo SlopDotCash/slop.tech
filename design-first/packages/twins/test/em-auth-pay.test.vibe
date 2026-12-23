@@ -3,6 +3,7 @@ import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, startTwins, Twins } from "../src/i
 import { emailTwinToken, emailWebhookSecret } from "../src/email.vibe"
 import { oauthTwinCallback, oauthTwinClients } from "../src/oauth.vibe"
 import { stripeTestCards, stripeWebhookSecret } from "../src/stripe.vibe"
+import { uriPart } from "@vc/kit"
 
 module node {
   import { createHmac, createPublicKey, sign as signWith, verify as verifyWith } from "node:crypto"
@@ -534,7 +535,7 @@ it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins a
       }))
 
       const googleSignIn = (ns: Readonly<Record<string, string>>, state: string) => effect {
-        const authorized = try promise(() => http("GET", `${endpoints.oauth}/google/o/oauth2/v2/auth?client_id=vc-web&redirect_uri=${encodeURIComponent(back)}&response_type=code&scope=openid%20email&state=${state}`, { headers: ns }))
+        const authorized = try promise(() => http("GET", `${endpoints.oauth}/google/o/oauth2/v2/auth?client_id=vc-web&redirect_uri=${uriPart(back)}&response_type=code&scope=openid%20email&state=${state}`, { headers: ns }))
         const code = new URL(authorized.headers.location).searchParams.get("code") ?? ""
         const token = try promise(() => http("POST", `${endpoints.oauth}/google/token`, {
           raw: formBody({ grant_type: "authorization_code", code, client_id: "vc-web", client_secret: oauthTwinClients.google.secret, redirect_uri: back }),
@@ -572,7 +573,7 @@ it.live(`Work as a team: oauth emulator keeps each namespace's Google sign-ins a
         aud: "https://appleid.apple.com",
         sub: appleClient.id,
       })
-      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=tech.slop&redirect_uri=${encodeURIComponent(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
+      const appleAuth = try promise(() => http("GET", `${endpoints.oauth}/apple/auth/authorize?client_id=tech.slop&redirect_uri=${uriPart(back)}&response_type=code&response_mode=form_post&scope=name%20email&state=ap1`, { headers: nsA }))
       const appleCode = appleAuth.text.match(/name="code" value="([^"]*)"/)?.[1] ?? ""
       const appleTok = try promise(() => http("POST", `${endpoints.oauth}/apple/auth/token`, {
         raw: formBody({ grant_type: "authorization_code", code: appleCode, client_id: "tech.slop", client_secret: secret, redirect_uri: back }),

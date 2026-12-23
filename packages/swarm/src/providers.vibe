@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-import { generateSurplus, type Generation, type Endpoints, type IdemKey } from "@vc/kit"
+import { generateSurplus, type Generation, type Endpoints, type IdemKey, jsonText, uriPart } from "@vc/kit"
 
 export interface PlannedDecomposition {
   readonly summary: string
@@ -49,7 +49,7 @@ function serviceEndpoint(address: string, credential: string | undefined) {
 }
 
 effect function postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown): unknown!{ readonly retryable: boolean }!HttpClient.HttpClient {
-  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  let req = HttpClientRequest.bodyText(HttpClientRequest.post(url), jsonText(body), "application/json")
   for (const [k, v] of Object.entries(headers)) req = HttpClientRequest.setHeader(req, k, v)
   const exchange = effect {
     const response = HttpClient.execute(req) catch effect () => { throw retryable }
@@ -109,7 +109,7 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
       if (!artifacts) throw terminal
       const raw = try getJson(
-        `${artifacts.base}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repo)}/refs`,
+        `${artifacts.base}/client/v4/accounts/${uriPart(account)}/artifacts/namespaces/${uriPart(namespace)}/repos/${uriPart(repo)}/refs`,
         { authorization: `Bearer ${artifacts.token}` },
       )
       const parsed = Schema.decodeUnknownEffect(RefsResponse)(raw) catch effect () => { throw retryable }

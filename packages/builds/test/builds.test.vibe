@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import {
   accept, bindTools, cellName, defineArea, emit, host, ids,
   type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type SqlDriver, type WireInstance, type UsageReading, type UsageSink,
+  jsonText, repeatText,
 } from "@vc/kit"
 import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import { makeP8Key, playServiceAccount, startTwins, Twins } from "@vc/twins"
@@ -255,7 +256,7 @@ it.live(`Build for every screen: builds conformance driver matches spec oracle o
   try same(malformed, "refused")
 })
 
-const source = { revision: "a".repeat(40), version: "1.0.0" }
+const source = { revision: repeatText("a", 40), version: "1.0.0" }
 const native: NativeBuildConfig = {
   checked: (org, project) => Effect.succeed({ id: "checked-main", org, project, ref: "refs/heads/main", sha: source.revision, scriptName: "app" }),
   checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
@@ -314,7 +315,7 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
       try transport.tool("builds_completeItem", { org, project }, ids.make("IdemKey"))
     }
     const readBeforeBuild = try transport.tool("builds_readTarget", { org, project }, ids.make("IdemKey"))
-    try same(JSON.stringify(readBeforeBuild).includes(p8.privateKey), false)
+    try same(jsonText(readBeforeBuild).includes(p8.privateKey), false)
 
     try transport.tool("builds_startBuild", { ...source, org, project }, ids.make("IdemKey"))
     const meta = buildsVault.view(org, project, "")
@@ -507,7 +508,7 @@ it.live(`Build for every screen: Windows unsigned desktop passkey release publis
     const notary = try providers.submitNotary({
       key: { platform: "MacOs", kind: "apple_developer_id", secret: p8.privateKey, kid: p8.kid, iss: p8.iss, updatedAt: cells.clockNow() },
       submissionName: "Acme-1.0.0.dmg",
-      sha256: "a".repeat(64),
+      sha256: repeatText("a", 64),
       nowSec: Math.floor(cells.clockNow() / 1000),
     })
 
@@ -567,7 +568,7 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const unchanged = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same([unchanged.device, unchanged.opened, unchanged.billed], ["NoDevice", 0, 0])
 
-    hosts = { runners: JSON.stringify({ windows: cells.endpoints.runners, linux: cells.endpoints.runners }), devices: "" }
+    hosts = { runners: jsonText({ windows: cells.endpoints.runners, linux: cells.endpoints.runners }), devices: "" }
     try same([
       deviceHostConfigured(hosts, token, "Windows"), deviceHostConfigured(hosts, token, "Ios"),
       deviceHostConfigured(hosts, token, "Web"), deviceHostConfigured(hosts, token, "WebApp"),
@@ -633,7 +634,7 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     }
     const notify = (id: string, current: string, recordingUrl: string | null, clientReference: string) => effect {
       const ts = Math.floor(cells.clockNow() / 1000)
-      const payload = JSON.stringify({ id, type: "session.ended", session: {
+      const payload = jsonText({ id, type: "session.ended", session: {
         id: current, status: "ended", billedSeconds: 15, clientReference, recordingUrl,
       } })
       const signature = try promise(() => hmacSha256Hex(twinWebhookSecrets.DEVICES_WEBHOOK_SECRET, `${ts}.${payload}`))
@@ -803,7 +804,7 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
       },
     })
     clearBuildsWebhookSecrets()
-    const unsignedPayload = JSON.stringify({ type: "job.succeeded", job: { id: "job_forged", status: "succeeded" } })
+    const unsignedPayload = jsonText({ type: "job.succeeded", job: { id: "job_forged", status: "succeeded" } })
     const nowSec = Math.floor(cellsNoSecrets.clockNow() / 1000)
     const forgedMac = try promise(() => hmacSha256Hex("whsec_runners_twin", `${nowSec}.${unsignedPayload}`))
     const noSecretRes = try cellsNoSecrets.receiveWebhook(
@@ -836,7 +837,7 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
     try same(jobA !== jobB, true)
 
     const staleTs = nowSec - 600
-    const stalePayload = JSON.stringify({ type: "job.succeeded", job: { id: jobA, status: "succeeded" } })
+    const stalePayload = jsonText({ type: "job.succeeded", job: { id: jobA, status: "succeeded" } })
     const staleMac = try promise(() => hmacSha256Hex("whsec_runners_twin", `${staleTs}.${stalePayload}`))
     const staleRes = try cells.receiveWebhook(
       "runners",
@@ -875,7 +876,7 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       const secret = platform === "MacOs" ? makeP8Key("key", "issuer").privateKey : "credential-" + key
       try transport.tool("builds_addKey", { ...coord, platform, secret, azureTenantId: "tenant", azureClientId: "client", kid: "key", iss: "issuer" }, ids.make("IdemKey"))
       try transport.tool("builds_completeItem", coord, ids.make("IdemKey"))
-      const stale = try Effect.result(transport.tool("builds_startBuild", { ...coord, ...source, revision: "f".repeat(40) }, ids.make("IdemKey")))
+      const stale = try Effect.result(transport.tool("builds_startBuild", { ...coord, ...source, revision: repeatText("f", 40) }, ids.make("IdemKey")))
       try same(Result.isFailure(stale), true)
       try transport.tool("builds_startBuild", { ...coord, ...source }, ids.make("IdemKey"))
       const job = buildsVault.view(org, project, key).activeJobId
@@ -889,7 +890,7 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       const installer = fileFor(org, project, "preview", key)
       const read = try transport.tool("builds_readTarget", coord, ids.make("IdemKey"))
       const status = buildsVault.view(org, project, key)
-      try same([status.latestArtifactName?.endsWith(ext), storeFile.revision, storeFile.sha256 !== installer.sha256, JSON.stringify(read).includes(secret)], [true, source.revision, true, false])
+      try same([status.latestArtifactName?.endsWith(ext), storeFile.revision, storeFile.sha256 !== installer.sha256, jsonText(read).includes(secret)], [true, source.revision, true, false])
       try transport.tool("builds_openDevice", { ...coord, device: "desktop", target: platform }, ids.make("IdemKey"))
       const device = buildsVault.view(org, project, key)
       try same([Boolean(device.streamUrl), Boolean(device.activeDeviceSessionId)], [true, true])

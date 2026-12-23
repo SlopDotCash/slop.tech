@@ -1,4 +1,4 @@
-import { CellStore, Credits, boatReserveUnits, startPaidMachine, Clock as CellClock, Permits, ProviderInputs, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import { CellStore, Credits, boatReserveUnits, startPaidMachine, Clock as CellClock, Permits, ProviderInputs, accept, bindTools, defineArea, emit, host, ids, wholeState, jsonText } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SqlDriver, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe"
@@ -121,7 +121,7 @@ const poolLens: Lens<Pool, Pool, StartTaskPoolMsg | undefined> = {
         id, id, key,
       )
     } else {
-      store.run("delete from row where area = 'containers__pool' and kind in ('session', 'stopping') and id not in (select value from json_each(?))", JSON.stringify(pool.held.map(taskKey)))
+      store.run("delete from row where area = 'containers__pool' and kind in ('session', 'stopping') and id not in (select value from json_each(?))", jsonText(pool.held.map(taskKey)))
     }
   },
 }

@@ -1,6 +1,6 @@
 // spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
-import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart } from "@vc/kit"
+import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart, jsonResponse } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
 import { CallRecords, callsStoreOf, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
 import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
@@ -31,7 +31,7 @@ interface Answering extends Proxied {
   readonly settled: Ref.Ref<boolean>
 }
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => HttpServerResponse.jsonUnsafe(body, { status, headers })
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => jsonResponse(body, { status, headers })
 
 const gatewayError = (status: number, code: string, message: string) =>
   json({ error: { message, type: "invalid_request_error", code } }, status)
@@ -200,7 +200,7 @@ export effect function readCall(request: Request, raw: string) {
   if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a call's record" }, 403)
   const call = ids.parse("Call", raw)
   if (call === undefined) return json({ error: "not a call id" }, 400)
-  const url = new URL(request.url, "http://control")
+  const url = new URL(request.url, "http://control.invalid")
   const reason = evidence.opening === undefined ? (url.searchParams.get("reason") ?? "").trim() : undefined
   if (reason !== undefined && (!mayReadRecord("Staff", reason) || reason.length > 500)) return json({ error: "name the reason for reading this record (reason, up to 500 characters)" }, 400)
   const lists = try Effect.serviceOption(ListsService)
@@ -230,7 +230,7 @@ export effect function readCall(request: Request, raw: string) {
 export effect function readTrace(request: Request, trace: string) {
   const evidence = try (try Credentials).evidence(request)
   if (evidence === undefined || evidence.kind !== "access") return json({ error: "only staff read a build's logs" }, 403)
-  const url = new URL(request.url, "http://control")
+  const url = new URL(request.url, "http://control.invalid")
   const org = ids.parse("OrgId", url.searchParams.get("org") ?? "")
   const project = ids.parse("ProjectId", url.searchParams.get("project") ?? "")
   if (org === undefined || project === undefined || trace === "") return json({ error: "name the trace's org and project" }, 400)

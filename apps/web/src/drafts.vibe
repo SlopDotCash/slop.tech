@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/builds/index.md, "Story: Build for every screen"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
-import { ids, type OrgId, type PersonId, type ProjectId, type SurplusTier } from "@vc/kit"
+import { ids, type OrgId, type PersonId, type ProjectId, type SurplusTier, jsonText } from "@vc/kit"
 import { checkStoredDraft, homeFileRead, loadHomeDraft, type PromptAttachment } from "./attachments.ts"
 import { draftDigest, draftFile, draftStorage } from "./shell/browser.ts"
 
@@ -63,7 +63,7 @@ export effect function beginLaunch(person: PersonId, org: OrgId, submission: str
     if (content === undefined) throw storageWarning
     descriptors.push([file.id, file.name, file.mimeType, file.bytes, file.encoding, try digest(content)])
   }
-  const fingerprint = try digest(JSON.stringify([person, org, submission, descriptors]))
+  const fingerprint = try digest(jsonText([person, org, submission, descriptors]))
   const key = `slop.project-launch.${fingerprint}`
   const saved = try Effect.try({ try: () => draftStorage().getItem(key), catch: () => storageFailure })
   if (saved !== null) {
@@ -92,7 +92,7 @@ schema PwaBuild {
 const pwaRecord = Schema.decodeUnknownOption(Schema.fromJsonString(PwaBuild))
 
 export effect function beginPwaBuild(person: PersonId, org: OrgId, project: ProjectId, prompt: string, tier: SurplusTier = "Normal") {
-  const fingerprint = try digest(JSON.stringify([person, org, project, prompt, tier]))
+  const fingerprint = try digest(jsonText([person, org, project, prompt, tier]))
   const key = `slop.pwa-build.${fingerprint}`
   const saved = try Effect.try({ try: () => draftStorage().getItem(key), catch: () => storageFailure })
   if (saved !== null) {
@@ -105,7 +105,7 @@ export effect function beginPwaBuild(person: PersonId, org: OrgId, project: Proj
   }
   const thread = ids.make("ThreadId")
   const clientId = ids.make("IdemKey")
-  const value = JSON.stringify({ thread, clientId, expires: Date.now() + lifetime })
+  const value = jsonText({ thread, clientId, expires: Date.now() + lifetime })
   try Effect.try({ try: () => draftStorage().setItem(key, value), catch: () => storageFailure })
   return { key, saved: value, thread, clientId }
 }

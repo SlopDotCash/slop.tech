@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Use GitHub as the source of truth"
 import type { Controls, Twin } from "./twin.vibe"
 import { type Json, base64, bodyBytes, bodyJson, deliver, discard, fromBase64, header, hmacHex, iso, lifetimeOf, origin, parseJson, query, randomToken, reply, run, sameText, scratchDir, segments, sha256Hex, utf8 } from "./boat.vibe"
+import { jsonText, uriPart } from "@vc/kit"
 
 module node {
   import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto"
@@ -567,7 +568,7 @@ effect function emitWebhook(state: GithubState, event: string, payload: unknown,
   const { secret, appUrl } = webhookSecretFor(state, appId)
   const target = appUrl ?? (try state.controls.webhookUrl("github"))
   const deliveryId = replayId ?? `ghd_${randomToken(12)}`
-  const body = JSON.stringify(payload)
+  const body = jsonText(payload)
   const signature = `sha256=${hmacHex(secret, body)}`
   const delivered = try deliver(target, body, {
     "x-github-event": event,
@@ -1000,7 +1001,7 @@ function environmentView(base: string, repo: Repo, environment: DeploymentEnviro
   const { id, name, reviewers, preventSelfReview } = environment
   const root = base + "/github/repos/" + repo.owner.login + "/" + repo.name
   return {
-    id, node_id: "ENV_" + id, name, url: root + "/environments/" + encodeURIComponent(name),
+    id, node_id: "ENV_" + id, name, url: root + "/environments/" + uriPart(name),
     created_at: iso(environment.createdAt), updated_at: iso(environment.updatedAt),
     protection_rules: reviewers.length ? [{
       id, node_id: "PR_" + id, type: "required_reviewers", prevent_self_review: preventSelfReview,

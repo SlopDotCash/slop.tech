@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"
-import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, serveCell } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, serveCell, jsonText } from "@vc/kit"
 import type { Acting, AreaModule, BoatMeter, BoundTool, CellRef, CellRuntime, ClockShape, IdemKey, Instant, Policies, ProviderInputsShape, Reply, Signal, ToolError, TransportShape, UsageReading, UsageSink } from "@vc/kit"
 import { DEFAULT_NAMESPACE, NAMESPACE_HEADER, Twins } from "@vc/twins"
 import { openDatabase, scratchDir } from "./sqlite.ts"
@@ -121,7 +121,7 @@ function collectUsage(sink: UsageSink | undefined) {
   const readings = new Map<string, UsageReading>()
   const usage: UsageSink = (reading) => effect {
     if (sink) try sink(reading)
-    readings.set(JSON.stringify([reading.org, reading.kind, reading.receipt]), reading)
+    readings.set(jsonText([reading.org, reading.kind, reading.receipt]), reading)
   }
   return { usage: Object.assign(usage, { surplus: sink?.surplus }), readings }
 }

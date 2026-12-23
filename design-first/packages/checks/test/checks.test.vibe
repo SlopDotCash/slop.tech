@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/hosting/index.md, "Story: Keep what my app's users save"
 import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
-import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, ownerOfSpace, puzzleSolver, runBundle, runIn, sendS3, taskBranch } from "@vc/kit"
+import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, ownerOfSpace, puzzleSolver, runBundle, runIn, sendS3, taskBranch, jsonText, repeatText } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
 import { inCells, makeRepo, openDatabase, pushBranch, scratchDir, sendHttp } from "@vc/harness"
@@ -193,7 +193,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       try same([missing.run.result, missing.run.position, missing.run.opened, missing.run.shows, missing.run.openedIn, missing.found?.stage], ["Failed", 0, true, "ErrorOutput", "ItsTask", "Set up"])
       try check(missing.found?.output.includes(`refs/heads/${taskBranch("build-1", 1)} is not in the app's repository`) === true, `a missing branch says so, got ${missing.found?.output}`)
 
-      try pushBranch(repos, { org, project }, taskBranch("build-1", 2), { "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { test: "node -e 0" } }), "index.html": "<h1>Kayaks</h1>" }, false)
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 2), { "package.json": jsonText({ name: "kayaks", private: true, scripts: { test: "node -e 0" } }), "index.html": "<h1>Kayaks</h1>" }, false)
       try handIn(cells, ref, "build-1/task-2-0", "Push")
       const unbuilt = try callReadChecks(cells, org, project, "build-1/task-2-0")
       try same([unbuilt.run.result, unbuilt.nextStage, unbuilt.run.opened, unbuilt.run.shows, unbuilt.run.openedIn, unbuilt.found?.stage], ["Failed", "Preview", true, "ErrorOutput", "ItsTask", "Deploy preview"])
@@ -238,7 +238,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       const refused = try creditsOf(cells, org)
       try same([refused.used, refused.held, refused.usages.slice(account.usages.length).map((entry) => [entry.final, entry.pending])], [account.used, 0, [[true, false]]])
 
-      try pushBranch(repos, { org, project }, taskBranch("build-1", 4), { "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p dist && cp index.html dist/index.html" } }), "index.html": "<h1>Kayaks</h1>", "film.txt": "kayak ".repeat(4_500_000) }, false)
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 4), { "package.json": jsonText({ name: "kayaks", private: true, scripts: { build: "mkdir -p dist && cp index.html dist/index.html" } }), "index.html": "<h1>Kayaks</h1>", "film.txt": repeatText("kayak ", 4_500_000) }, false)
       try handIn(cells, ref, "build-1/task-4-0", "Push")
       const huge = try callReadChecks(cells, org, project, "build-1/task-4-0")
       try same([huge.run.result, huge.nextStage, huge.run.openedIn, huge.found?.stage], ["Failed", "Preview", "ItsTask", "Deploy preview"])
@@ -278,7 +278,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const ref = { kind: "project" as const, org, project }
-      const packageJson = JSON.stringify({
+      const packageJson = jsonText({
         name: "kayaks",
         private: true,
         scripts: {
@@ -372,7 +372,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
 
       const paused = "build-1/main-1"
       const preview = "echo building > ../entered && cat ../finish && mkdir -p dist && cp index.html dist/index.html"
-      try pushBranch(repos, ref, "main", { "package.json": JSON.stringify({ name: "kayaks", scripts: { build: preview } }) }, true)
+      try pushBranch(repos, ref, "main", { "package.json": jsonText({ name: "kayaks", scripts: { build: preview } }) }, true)
       const before = try Effect.tryPromise(() => headOf(repos, ref, "refs/heads/main"))
       try startRun(cells, ref, paused, "Merge")
       const runtime = try cells.at(ref)
@@ -405,7 +405,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
         ["build-1/main-2", "mkdir -p dist", "contains no files"],
         ["build-1/main-3", "mkdir -p other && cp index.html other/", "the build wrote no dist folder"],
       ] as const) {
-        try pushBranch(repos, ref, "main", { "package.json": JSON.stringify({ name: "kayaks", scripts: { build } }) }, true)
+        try pushBranch(repos, ref, "main", { "package.json": jsonText({ name: "kayaks", scripts: { build } }) }, true)
         try handIn(cells, ref, key, "Merge")
         const failed = try callReadChecks(cells, org, project, key)
         try same([failed.run.result, failed.run.position, failed.found?.stage, try bundleOf(key)], ["Failed", 9, "Deploy preview", undefined])
@@ -434,7 +434,7 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       const dir = scratchDir()
       const active = try inCells([checks, billing], { dir, namespace, webhooks: false, secrets: secretsFor(namespace) })
       const scripts = { ...Object.fromEntries(Object.values(stageScripts).map((name) => [name, "node -e 0"])), generate: "test ! -e generated.html && cp index.html generated.html", model: "test -s generated.html", build: "mkdir -p dist && cp generated.html dist/index.html" }
-      const manifest = JSON.stringify({ name: "kayaks", private: true, scripts })
+      const manifest = jsonText({ name: "kayaks", private: true, scripts })
       const files = { "package.json": manifest, "index.html": "<h1>Kayaks</h1>" }
       try makeRepo(repos, ref)
       try pushBranch(repos, ref, branch, files, false, "main")
@@ -534,11 +534,11 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
 it.live(`${storyWires} — a version alone cannot pass checks and the driver accepts a run only through its real events`, () =>
   effect {
     try same([checks.emits.length, checks.accepts.length, checks.tools.length, checks.listens.length], [9, 4, 1, 0])
-    const declared = appOf(JSON.stringify({ scripts: { test: "vitest run", build: "vite build" } }))
+    const declared = appOf(jsonText({ scripts: { test: "vitest run", build: "vite build" } }))
     try same(orderedStages.map((stage) => stageCommand(stage, { kind: "files" }) !== undefined), [false, false, false, false, false, false, false, false, false, true])
     try same(orderedStages.map((stage) => stageCommand(stage, declared) !== undefined), [true, false, false, false, false, false, false, true, false, true])
 
-    const full = appOf(JSON.stringify({ scripts: Object.fromEntries(Object.values(stageScripts).map((name) => [name, "node -e 0"])) }))
+    const full = appOf(jsonText({ scripts: Object.fromEntries(Object.values(stageScripts).map((name) => [name, "node -e 0"])) }))
     for (const stage of orderedStages) {
       const command = stageCommand(stage, full)
       try check(command !== undefined && command.includes("pnpm ") && !command.startsWith("echo "), `stage ${stage} must run a real check`)

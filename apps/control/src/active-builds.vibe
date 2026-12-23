@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"; spec/identity/index.md, "Story: Answer a support question"
 import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
-import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, boatAcceptsCommands, ids, SourceRevisionSchema } from "@vc/kit"
+import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, boatAcceptsCommands, ids, SourceRevisionSchema, jsonText } from "@vc/kit"
 import type { D1DatabaseLike, D1StatementLike } from "./db.vibe"
 import { digest } from "./edge.web.ts"
 import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
@@ -71,7 +71,7 @@ const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({
 }))
 
 const fingerprint = (publication: EditorPublication) => query(() =>
-  digest("editor", JSON.stringify([publication.project, publication.ref, publication.request])))
+  digest("editor", jsonText([publication.project, publication.ref, publication.request])))
 
 const Meter = Schema.Struct({
   sandbox: SandboxId, org: Schema.NonEmptyString, project: Schema.NonEmptyString,

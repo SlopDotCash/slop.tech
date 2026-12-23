@@ -7,7 +7,7 @@ import { issuePrivatePreview, storeProductionPolicy, storeProjectPolicy } from "
 import { inCells, sendHttp } from "@vc/harness"
 import { ensureDispatchNamespace, hostingWithPublication, uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, checkedApiKey, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type RevisionServer, type ThreadId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, checkedApiKey, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type RevisionServer, type ThreadId, jsonText, repeatText, uriPart } from "@vc/kit"
 import { projects } from "@vc/projects"
 import { Twins, startTwins } from "@vc/twins"
 import { activeBuilds } from "../src/active-builds.vibe"
@@ -161,7 +161,7 @@ export effect function publicationFixture(db: D1DatabaseLike, org: OrgId, projec
   }))
   const dispatch = {
     apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace,
-    storageToken: ids.make("IdemKey"), invoke, connections: JSON.stringify(grants), signingKey: ids.make("IdemKey"),
+    storageToken: ids.make("IdemKey"), invoke, connections: jsonText(grants), signingKey: ids.make("IdemKey"),
   }
   try grantStorage(endpoints.cloudflare, dispatch)
   try grantStorage(endpoints.r2, dispatch)
@@ -275,7 +275,7 @@ export effect function replayApplication(directory: string, seed: string, data: 
       { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks } },
       { kind: "tool_use", name: "inspect", input: { paths } },
       { kind: "tool_use", name: "write", input: { edits, files: [
-        { path: "server/resources.json", content: JSON.stringify(resources, null, 2) + "\n" },
+        { path: "server/resources.json", content: jsonText(resources, null, 2) + "\n" },
       ], next: "Check the imported app in the browser and exercise its API." } },
       { kind: "tool_use", name: "build", input: { summary: "Ported the app and added its checks.", files: [
         { path: "server/check.mjs", content: check },
@@ -290,7 +290,7 @@ export effect function replayApplication(directory: string, seed: string, data: 
       messages: Schema.Array(Schema.Struct({ prompt: Schema.String })),
     }))(log.json)
     const review = messages.at(-1)?.prompt
-    if (!review?.includes(JSON.stringify(check)) || !review.includes("server/check.mjs"))
+    if (!review?.includes(jsonText(check)) || !review.includes("server/check.mjs"))
       throw "The final review did not include the staged application checks."
     return { ...submission, expectations: apiChecks.length }
   }
@@ -505,7 +505,7 @@ export effect function previewApi(serve: ReturnType<typeof publishedRoute>, orig
     try Schema.decodeUnknownEffect(Schema.Struct({ people: Schema.Array(Schema.Unknown) }))(try json(try send("/api/v1/points/people", 200)))
     try send("/api/v1/points/wallet-sign-in/setting", 401)
     const challenge = () => effect {
-      const response = try send("/api/v1/points/wallet-sign-in/challenge", 200, { address: "0x" + "42".repeat(20) })
+      const response = try send("/api/v1/points/wallet-sign-in/challenge", 200, { address: "0x" + repeatText("42", 20) })
       return (try Schema.decodeUnknownEffect(PreviewChallenge)(try json(response))).challengeId
     }
     if ((try challenge()) === (try challenge())) throw "Reused sign-in challenge"
@@ -515,7 +515,7 @@ export effect function previewApi(serve: ReturnType<typeof publishedRoute>, orig
   try send("/api/posts", 401, { content })
   const email = "preview@example.org"
   const start = try Schema.decodeUnknownEffect(PreviewStart)(try json(try send("/api/auth/email/start", 200, { email })))
-  const token = start.devToken ?? (try Schema.decodeUnknownEffect(PreviewLink)(try json(try send("/api/auth/dev/loopback-email-link?email=" + encodeURIComponent(email), 200)))).token
+  const token = start.devToken ?? (try Schema.decodeUnknownEffect(PreviewLink)(try json(try send("/api/auth/dev/loopback-email-link?email=" + uriPart(email), 200)))).token
   const { pendingToken } = try Schema.decodeUnknownEffect(PreviewPending)(try json(try send("/api/auth/email/verify", 200, { token })))
   const onBoarded = try send("/api/auth/email/onboard", 201, { pendingToken, username: "preview725", accepted18Plus: true, acceptedTerms: true })
   const cookie = onBoarded.headers.get("set-cookie")?.split(";")[0]
@@ -574,7 +574,7 @@ export effect function verifyApplicationPreview(checked: Extract<Checked, { kind
     for (const secret of server?.secrets ?? []) bindings.push({ type: "secret_text", name: secret, text: fingerprint([ids.make("IdemKey")]) })
     for (const service of server?.services ?? []) bindings.push({ type: "service", ...service, service: "offline" })
     if (server?.email) bindings.push({ type: "send_email", name: server.email, allowed_sender_addresses: ["from@example.org"], allowed_destination_addresses: ["to@example.org"] })
-    const connections = JSON.stringify([{ accountId, namespace: dispatchNamespace, org, project, ref, bindings }])
+    const connections = jsonText([{ accountId, namespace: dispatchNamespace, org, project, ref, bindings }])
     const config = { ...dispatch, connections }
     const artifact = try Effect.mapError(uploadRevision(trackedDispatch(db, config), build), error =>
       error.issue === "serverPreviewRead" ? "previewApi" : error.issue === "serverPreviewPage" ? "previewAccess" : "previewUpload")
@@ -589,7 +589,7 @@ export effect function verifyApplicationPreview(checked: Extract<Checked, { kind
     const registration = try Effect.mapError(publication.registerPreview(preview), () => "previewRegistration")
     if (!registration) throw "previewRegistration"
     const entry = try Effect.mapError(Effect.tryPromise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now())), () => "previewRegistration")
-    const { grant, origin, request } = try Effect.mapError(openPrivatePreview(serve, entry, sha, "0".repeat(40)), () => "previewAccess")
+    const { grant, origin, request } = try Effect.mapError(openPrivatePreview(serve, entry, sha, repeatText("0", 40)), () => "previewAccess")
     const path = name === "feed" ? "/api/feed" : name === "cash" ? "/api/v1/projects" : server ? "/api" : "/"
     const expired = publishedRoute(db, "production", ingress, prefix, namespace, () => Date.now() + 3_600_001)
     if ((try request(origin + path)).status !== 404 ||
@@ -626,7 +626,7 @@ effect function checkPreview(session: Session, serve: ReturnType<typeof publishe
   if (joined.status !== 200 || !cookie?.startsWith("__Host-app-")) throw "No app session"
   const text = ids.make("IdemKey")
   const post = try request(origin + "/api/posts", {
-    method: "POST", headers: { cookie: grant + "; " + cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ text }),
+    method: "POST", headers: { cookie: grant + "; " + cookie, origin, "content-type": "application/json" }, body: jsonText({ text }),
   })
   const read = try request(origin + "/api/posts?limit=1", { headers: { cookie: grant } })
   const posts = try Schema.decodeUnknownEffect(Schema.Array(Schema.String))(try Effect.tryPromise(() => read.json()))

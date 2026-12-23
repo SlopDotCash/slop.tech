@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
-import { ids, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport } from "@vc/kit"
+import { ids, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport, uriPart } from "@vc/kit"
 import { Schemas as BillingSchemas, toolTopUp, toolCancelPlan, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
 import { toolDownload } from "../gen/design.effect.vibe"
 import type { PaidPlan } from "../gen/billing__prices.ts"
@@ -119,7 +119,7 @@ const memberOf = (item: unknown): ReadonlyArray<Member> => {
 }
 
 export const membersOf = (org: string) =>
-  listed(`/api/v1/lists/members?org=${encodeURIComponent(org)}&limit=200`, { sub: `list:${org}:members`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
+  listed(`/api/v1/lists/members?org=${uriPart(org)}&limit=200`, { sub: `list:${org}:members`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
 
 export effect function makeTeam(name: string) {
   const org = ids.make("OrgId")
@@ -261,7 +261,7 @@ const staffReadOf = (item: unknown): ReadonlyArray<StaffRead> => {
 
 const staffPage = 200
 
-const staffReadsAt = (org: string, offset: number) => `/api/v1/lists/record?org=${encodeURIComponent(org)}&area=Staff&limit=${staffPage}&offset=${offset}`
+const staffReadsAt = (org: string, offset: number) => `/api/v1/lists/record?org=${uriPart(org)}&area=Staff&limit=${staffPage}&offset=${offset}`
 
 effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
   const all = [...first]

@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
-import { defineArea, host, ids } from "@vc/kit"
+import { defineArea, host, ids, jsonText, uriPart } from "@vc/kit"
 import type { CellRef, GenMachine, InstanceKey, OrgId } from "@vc/kit"
 import { bindWorker, fullTwinLayer, inStack } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
@@ -186,15 +186,15 @@ it.live(`Nothing is lost and nothing is taken twice: signed webhooks from twins 
 
     const stripePi = try stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_intents", {
       method: "POST",
-      raw: `amount=1000&currency=usd&confirm=true&payment_method=pm_card_visa&metadata[orgId]=${encodeURIComponent(org)}`,
+      raw: `amount=1000&currency=usd&confirm=true&payment_method=pm_card_visa&metadata[orgId]=${uriPart(org)}`,
       headers: { authorization: "Bearer sk_test_hooks", "content-type": "application/x-www-form-urlencoded" },
     })
 
-    const unsigned = try stack.deliverWebhook("github", JSON.stringify({ orgId: org }), {
+    const unsigned = try stack.deliverWebhook("github", jsonText({ orgId: org }), {
       "x-github-event": "push",
       "x-hub-signature-256": "sha256=deadbeef",
     })
-    const unknownVendor = try stack.deliverWebhook("unknown-vendor", JSON.stringify({ orgId: org }))
+    const unknownVendor = try stack.deliverWebhook("unknown-vendor", jsonText({ orgId: org }))
 
     const firstGhDelivery = stack.cells.webhookDeliveries().find((d) => d.vendor === "github" && d.status === 200)
     const replayed = try stack.deliverWebhook("github", firstGhDelivery?.body ?? "", {

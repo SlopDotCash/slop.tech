@@ -8,8 +8,8 @@ catalog:
   '@antithesishq/bombadil': 0.7.10
   '@better-auth/passkey': 1.7.29
   '@cloudflare/workers-types': ^4.20260429.1
-  '@effect/platform-node': 4.1.1
-  '@effect/vitest': 4.1.1
+  '@effect/platform-node': 4.1.6
+  '@effect/vitest': 4.1.6
   '@eslint-react/eslint-plugin': ^5.30.8
   '@eslint/js': ^10.0.1
   '@radix-ui/react-checkbox': ^1.4.1
@@ -31,7 +31,7 @@ catalog:
   better-auth: 1.7.29
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
-  effect: 4.1.1
+  effect: 4.1.6
   eslint: ^10.16.0
   eslint-plugin-better-tailwindcss: ^4.11.0
   eslint-plugin-boundaries: ^7.4.5
@@ -51,10 +51,10 @@ catalog:
   typescript: ^6.0.3
   typescript-eslint: ^8.74.0
   uqr: ^0.1.3
-  vibelang: 0.0.13
-  vibelang-runtime: 0.0.13
-  vibelang-vite: 0.0.13
-  vibestack-studio: https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-studio-0.3.5.tgz
+  vibelang: 0.0.16
+  vibelang-runtime: 0.0.16
+  vibelang-vite: 0.0.16
+  vibestack-studio: https://github.com/SlopDotCash/vibestack/releases/download/v0.7.1/vibestack-studio-0.7.1.tgz
   vite: 8.3.5
   vitest: 5.1.0
 
@@ -67,10 +67,10 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
-  '@effect/platform-bun': 4.1.1
-  '@effect/platform-node': 4.1.1
-  '@effect/platform-node-shared': 4.1.1
-  '@effect/sql-d1': 4.1.1
+  '@effect/platform-bun': 4.1.6
+  '@effect/platform-node': 4.1.6
+  '@effect/platform-node-shared': 4.1.6
+  '@effect/sql-d1': 4.1.6
   rolldown: ^1.2.19
   typescript: ^6.0.3
   unenv: 2.0.0-rc.24

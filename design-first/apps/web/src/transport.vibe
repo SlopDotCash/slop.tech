@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Keep my work mine"
-import { type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport, uriPart } from "@vc/kit"
 import { defaultFetch, isBrowserOffline, openBodyReader, parseJson, readCsrfCookie } from "./shell/browser.ts"
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -166,7 +166,7 @@ const frameOf = (item: SseEvent): Frame | undefined => {
 }
 
 const visitorHeaders = (visiting: Visiting | undefined): Readonly<Record<string, string>> =>
-  visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": encodeURIComponent(visiting.name) }) }
+  visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": uriPart(visiting.name) }) }
 
 export const supportHeaders = (supporting: Supporting | undefined): Readonly<Record<string, string>> =>
   supporting === undefined ? {} : { "x-slop-support": "1", ...(supporting.opening === "" ? {} : { "x-slop-opening": supporting.opening }) }
@@ -195,7 +195,7 @@ export function httpTransport(options: HttpOptions = {}) {
     },
     watch: (cell: CellRef, area: string, key: InstanceKey) => {
       const sub = `${cellName(cell)}/${area}/${key}`
-      const events = Stream.unwrap(Effect.all([visiting, supporting]) |> Effect.map(%, ([visitor, support]) => sseEvents(`${baseUrl}/api/v1/watch?sub=${encodeURIComponent(sub)}`, options, { ...visitorHeaders(visitor), ...supportHeaders(support) })))
+      const events = Stream.unwrap(Effect.all([visiting, supporting]) |> Effect.map(%, ([visitor, support]) => sseEvents(`${baseUrl}/api/v1/watch?sub=${uriPart(sub)}`, options, { ...visitorHeaders(visitor), ...supportHeaders(support) })))
       return Stream.filterMap(events, (item) => {
         const frame = frameOf(item)
         return frame === undefined ? Result.failVoid : Result.succeed(frame)

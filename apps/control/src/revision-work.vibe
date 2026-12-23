@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type BuildOwner, type OrgId, type ProjectId, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type BuildOwner, type OrgId, type ProjectId, type SourceRevision, uriPart } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
 import { advertisedShaOf, mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
@@ -11,7 +11,7 @@ import { checkRevisionInSandbox } from "./revision.check.vibe"
 import { encodeManifest, nativeAssets } from "./revision.platform.ts"
 
 export function packageKey(source: SourceRevision, scriptName: string) {
-  return `${projectFiles(source, "native")}${source.sha}/${encodeURIComponent(scriptName)}.bin`
+  return `${projectFiles(source, "native")}${source.sha}/${uriPart(scriptName)}.bin`
 }
 
 export async function checkedFiles(storage: unknown, source: SourceRevision) {

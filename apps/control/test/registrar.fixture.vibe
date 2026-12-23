@@ -2,6 +2,7 @@ import type { CellRef, CellRuntime, SqlDriver } from "@vc/kit"
 import { firstFrame, type Cells } from "../src/cells.vibe"
 import type { D1DatabaseLike } from "../src/db.vibe"
 import { serverRegistrar } from "../src/registration.vibe"
+import { jsonText } from "@vc/kit"
 
 module node {
   import { vi } from "vitest"
@@ -49,7 +50,7 @@ export function pilotFixture({ db, org, endpoint, namespace, store }: Pilot) {
     },
   }
   const config = {
-    accountId, testOrg: org, token: "cf_twin_token", contact: JSON.stringify(registrant), sandboxToken: undefined,
+    accountId, testOrg: org, token: "cf_twin_token", contact: jsonText(registrant), sandboxToken: undefined,
     origin: "https://slop.tech", stripeApi: "https://api.stripe.com", stripeKey: "rk_live_twin", stripeWebhook: "whsec_twin",
   }
   let runtime: ProjectCells | undefined

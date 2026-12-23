@@ -25,8 +25,8 @@ export const client = (origin: string, address = clientAddress()) => async (path
   const response = await fetch(new URL(pathOrUrl, origin), { ...rest, method: rest.method ?? (body ? "POST" : "GET"), headers, body, redirect: "manual" });
   for (const cookie of response.headers.getSetCookie()) {
     const [pair] = cookie.split(";");
-    const name = pair!.slice(0, pair!.indexOf("="));
-    const value = pair!.slice(pair!.indexOf("=") + 1);
+    const name = pair.slice(0, pair.indexOf("="));
+    const value = pair.slice(pair.indexOf("=") + 1);
     if (value === "" || /max-age=0/i.test(cookie)) jar?.delete(name);
     else jar?.set(name, value);
   }

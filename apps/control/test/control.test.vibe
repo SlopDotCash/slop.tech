@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
 import { assert, it } from "@effect/vitest"
-import { cellName } from "@vc/kit"
+import { cellName, uriPart, jsonText } from "@vc/kit"
 import { projects } from "@vc/projects"
 import type { CellRef } from "@vc/kit"
 import { inCells, openDatabase, scratchDir } from "@vc/harness"
@@ -26,7 +26,7 @@ effect function ask(handler: Handler, path: string, init: Asked = {}) {
   const received = try promise(() => sendTo(handler, `${base}${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers,
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.body === undefined ? {} : { body: jsonText(init.body) }),
   }, init.events))
   const body = Effect.try(() => JSON.parse(received.text) as unknown) catch () => received.text
   return { status: received.status, body, headers: received.headers }
@@ -56,7 +56,7 @@ const note = (text: string) => ({ org, project, text })
 
 const subOf = (cell: CellRef, area = "notes") => `${cellName(cell)}/${area}/notes`
 
-const watchOf = (...subs: ReadonlyArray<string>) => `/api/v1/watch?${subs.map((sub) => `sub=${encodeURIComponent(sub)}`).join("&")}`
+const watchOf = (...subs: ReadonlyArray<string>) => `/api/v1/watch?${subs.map((sub) => `sub=${uriPart(sub)}`).join("&")}`
 
 const otherOrg = "org_01JDW000000000000000000009"
 
@@ -365,7 +365,7 @@ it.live(`Pay once for what was used: a vendor's delivery is verified before any 
     const refused = try Effect.flip(served([...stubAreas, ...stripeTwice]))
     const { handler } = try served([...stubAreas, ledger])
     const paid = { paid: ["first", "second"] }
-    const signed = { [ledgerSignature]: try promise(() => hmacOf(ledgerSecret, JSON.stringify(paid))) }
+    const signed = { [ledgerSignature]: try promise(() => hmacOf(ledgerSecret, jsonText(paid))) }
     const hook = `/hooks/${ledgerVendor}`
     const ledgerWatch = watchOf(`${cellName({ kind: "project", org, project })}/ledger/`)
     const stateOf = (answered: { readonly body: unknown }) => Effect.map(eventsOf(answered), (events) => events.map(([name, data]) => [name, data.frame?.state]))

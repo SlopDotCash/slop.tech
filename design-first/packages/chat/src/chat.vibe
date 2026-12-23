@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, migrateSizes, HelperChange, Peers, Progress, WholeChange, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, s3KeySecrets, s3KeysOf, samePage, sendTrace, shownBy } from "@vc/kit"
+import { CellStore, Clock, migrateSizes, HelperChange, Peers, Progress, WholeChange, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, s3KeySecrets, s3KeysOf, samePage, sendTrace, shownBy, jsonText } from "@vc/kit"
 import type { Acting, CellRef, ChangeStep, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
@@ -72,16 +72,16 @@ const chatLens: Lens<Conversation, Proof, ChatDetail | undefined> = {
     const store = try CellStore
     store.run(
       "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
-      area, key, JSON.stringify({ ...proof.state, done: [] }),
+      area, key, jsonText({ ...proof.state, done: [] }),
     )
     const [kept] = store.rows<{ readonly n: number }>("select count(*) as n from row where area = ? and kind = 'turn'", area)
     for (const [i, turn] of proof.state.done.entries()) {
-      if (i >= (kept?.n ?? 0)) store.run("insert into row (area, kind, id, body) values (?, 'turn', ?, ?)", area, String(i), JSON.stringify(turn))
+      if (i >= (kept?.n ?? 0)) store.run("insert into row (area, kind, id, body) values (?, 'turn', ?, ?)", area, String(i), jsonText(turn))
     }
     if (detail?.draft === undefined) return
     store.run(
       "insert into row (area, kind, id, body) values (?, 'draft', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
-      area, String(proof.state.next - 1), JSON.stringify(detail.draft),
+      area, String(proof.state.next - 1), jsonText(detail.draft),
     )
   },
 }
@@ -137,7 +137,7 @@ const instructions = [
 ].join("\n")
 
 function documentOf(shown: Shown): string {
-  return JSON.stringify({
+  return jsonText({
     screens: shown.screens,
     stories: shown.doc.stories.map((s) => ({ id: s.id, title: s.title, purpose: s.purpose, behind: s.behind, steps: s.steps.map((p) => ({ id: p.id, text: p.text, elements: p.links.map(String) })) })),
   })
@@ -152,8 +152,8 @@ function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): stri
   const lines = [
     turn.text,
     comments.length === 0 ? "" : `Comments to carry out:\n${comments.join("\n")}`,
-    turn.cause === "StoryEdit" && draft !== undefined && turn.story >= 1 ? `Save story ${turn.story} as this and change the design to match it, in the same change:\n${JSON.stringify(draft)}` : "",
-    turn.cause === "StoryEdit" && draft !== undefined && turn.story < 1 ? `Add this new story, given no id, and change the design to match it, in the same change:\n${JSON.stringify(draft)}` : "",
+    turn.cause === "StoryEdit" && draft !== undefined && turn.story >= 1 ? `Save story ${turn.story} as this and change the design to match it, in the same change:\n${jsonText(draft)}` : "",
+    turn.cause === "StoryEdit" && draft !== undefined && turn.story < 1 ? `Add this new story, given no id, and change the design to match it, in the same change:\n${jsonText(draft)}` : "",
     turn.cause === "StoryEdit" && draft !== undefined ? "A step's links are the ids of the elements the person linked it to: link that step to exactly those kept elements. Link a step with no links to the elements that carry it out." : "",
     turn.cause === "StoryUpdate" ? `Change the design to do what story ${turn.story}${story === undefined ? "" : ` "${story.title}"`} says, and mark it no longer behind.` : "",
   ]
@@ -301,7 +301,7 @@ function judged(asked: Asked, turn: Turn, shown: Shown, draft: StoryDraft | unde
   if (turn.cause !== "Message") {
     const stories = storiesOfTurn(whole, turn)
     const saved = turn.cause === "StoryEdit" && draft !== undefined ? stories.filter((story) => savedAsWritten(story, draft)) : stories
-    if (saved.length === 0 && draft !== undefined) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${JSON.stringify(draft)}` }
+    if (saved.length === 0 && draft !== undefined) return { kind: "refused", why: "NotAsWritten", told: `Save the story exactly as the person wrote it, with this title, purpose and steps in this order, each step linked as its links say: ${jsonText(draft)}` }
     if (!saved.some((story) => !story.behind)) return { kind: "refused", why: "NotAsWritten", told: "The change brings the design up to date with the story, so give that story behind: false." }
   }
   if (!Chat.changesSomething([...touched.screens], [...touched.stories])) return { kind: "askBack", reply: said !== "" ? said : unchangedReply }
@@ -316,7 +316,7 @@ effect function opening(turn: Turn, index: number, body: Readonly<Record<string,
   const known = live.current.calls[index]
   if (known !== undefined) return known
   const call = ids.make("Call")
-  try (try Progress).report([{ type: "open", turn: turn.id, call, request: JSON.stringify(body), began: try (try Clock).now } satisfies Event])
+  try (try Progress).report([{ type: "open", turn: turn.id, call, request: jsonText(body), began: try (try Clock).now } satisfies Event])
   return liveIn(store).current.calls.includes(call) ? call : undefined
 }
 
@@ -354,7 +354,7 @@ effect function asking(turn: Turn, index: number, body: Readonly<Record<string, 
     turn: turn.id,
     call,
     ending,
-    response: written === undefined ? "{}" : JSON.stringify(replyOf(written)),
+    response: written === undefined ? "{}" : jsonText(replyOf(written)),
     input: written?.usage.input ?? 0,
     output: written?.usage.output ?? 0,
     cached: written?.usage.cached ?? 0,
@@ -379,7 +379,7 @@ function repairBody(body: Readonly<Record<string, unknown>>, asked: Asked, why: 
 
 function ending(turn: Turn, outcome: Outcome): ReadonlyArray<Event> {
   switch (outcome.kind) {
-    case "answer": return [{ type: "answer", turn: turn.id, change: JSON.stringify(outcome.change), base: outcome.base, reply: outcome.reply, screens: [...outcome.screens], stories: [...outcome.stories], comments: [...turn.comments] }]
+    case "answer": return [{ type: "answer", turn: turn.id, change: jsonText(outcome.change), base: outcome.base, reply: outcome.reply, screens: [...outcome.screens], stories: [...outcome.stories], comments: [...turn.comments] }]
     case "askBack": return [{ type: "askBack", turn: turn.id, reply: outcome.reply }]
     case "refused": return [{ type: "giveUp", turn: turn.id, why: outcome.why }]
     case "failed": return [{ type: "giveUp", turn: turn.id, why: outcome.why }]

@@ -1,5 +1,6 @@
 import type { Controls, Twin } from "./twin.vibe"
 import { base64, bodyJson, deliver, header, hmacHex, iso, origin, randomToken, reply, sameText, segments, sha256Hex } from "./boat.vibe"
+import { jsonText, uriPart } from "@vc/kit"
 
 module node {
   import { generateKeyPairSync } from "node:crypto"
@@ -131,7 +132,7 @@ function buildArtifact(job: RunnerJob, name: string, now: number, base: string):
   const signed = !job.unsigned && job.hadSigningSecrets
   if (name === "latest.json") {
     const targetFile = job.platform === "windows" ? "app.exe" : "app.dmg"
-    const payload = JSON.stringify({
+    const payload = jsonText({
       version: `1.0.${job.id.slice(-4)}`,
       notes: `Build ${job.id} (${job.ref})`,
       pub_date: iso(now),
@@ -201,7 +202,7 @@ function jobView(job: RunnerJob, now: number, base: string) {
       size: a.size,
       signed: a.signed,
       ...(a.signed ? { signature: base64("minisig:" + a.sha256) } : {}),
-      url: `${base}/runners/v1/jobs/${job.id}/artifacts/${encodeURIComponent(a.name)}`,
+      url: `${base}/runners/v1/jobs/${job.id}/artifacts/${uriPart(a.name)}`,
     })),
     error: job.error,
   }
@@ -217,7 +218,7 @@ function nextPhase(job: RunnerJob): JobStatus | undefined {
 effect function emitRunnerWebhook(world: RunnersWorld, eventType: string, job: RunnerJob, now: number, base: string) {
   const target = try world.controls.webhookUrl("runners")
   const sec = Math.floor(now / 1000)
-  const body = JSON.stringify({ id: `evt_${randomToken(8)}`, type: eventType, createdAt: iso(now), job: jobView(job, now, base) })
+  const body = jsonText({ id: `evt_${randomToken(8)}`, type: eventType, createdAt: iso(now), job: jobView(job, now, base) })
   return try deliver(target, body, {
     "x-runners-signature": `t=${sec},v1=${hmacHex(runnersWebhookSecret, `${sec}.${body}`)}`,
     "x-runners-event": eventType,
@@ -297,7 +298,7 @@ effect function handleRunnerControl(world: RunnersWorld, request: HttpServerRequ
     receipt.status = status
     receipt.reason = asString(body.reason)
     const sec = Math.floor(now / 1000)
-    const payload = JSON.stringify({ type: "release.updated", job: jobView(job, now, base), release: receipt })
+    const payload = jsonText({ type: "release.updated", job: jobView(job, now, base), release: receipt })
     const webhook = try deliver(try world.controls.webhookUrl("runners"), payload, {
       "x-runners-signature": "t=" + sec + ",v1=" + hmacHex(runnersWebhookSecret, sec + "." + payload),
     })
@@ -373,7 +374,7 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
         : requestedArtifacts.length > 0 ? requestedArtifacts : defaultArtifactNames(platform, target)
       const idemKey = header(request, "idempotency-key")
       const clientReference = asString(body.clientReference) ?? null
-      const fingerprint = sha256Hex(JSON.stringify({ platform, target, repo, ref, commands, env, unsigned, artifactNames, clientReference, secretKeys: Object.keys(signingSecrets).sort() }))
+      const fingerprint = sha256Hex(jsonText({ platform, target, repo, ref, commands, env, unsigned, artifactNames, clientReference, secretKeys: Object.keys(signingSecrets).sort() }))
       if (idemKey !== undefined && idemKey !== "") {
         const previous = world.idempotent.get(idemKey)
         if (previous !== undefined) {
@@ -449,7 +450,7 @@ effect function handleRunnerRequest(world: RunnersWorld, request: HttpServerRequ
         return receipt?.jobId === jobId ? try reply(receipt) : try reply({ error: "unknown release" }, 404)
       }
       if (segs.length === 4 && segs[3] === "logs" && method === "GET") {
-        const ndjson = job.logs.map((entry) => JSON.stringify(entry)).join("\n") + (job.logs.length > 0 ? "\n" : "")
+        const ndjson = job.logs.map((entry) => jsonText(entry)).join("\n") + (job.logs.length > 0 ? "\n" : "")
         return HttpServerResponse.text(ndjson, { status: 200, contentType: "application/x-ndjson; charset=utf-8" })
       }
       if (segs.length === 4 && segs[3] === "expire" && method === "POST") {

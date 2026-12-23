@@ -3,7 +3,7 @@
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, cashBasisWallet, dayLine, providerCostOf } from "@vc/billing"
-import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, RevisionActivity, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, RevisionActivity, SurplusTier, Transport, mostSubscriptions, jsonText } from "@vc/kit"
 import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
@@ -302,7 +302,7 @@ export const orgOf = (org: OrgId, person: PersonId) => ({
 
 export const nameOf = <A>(watch: Watch<A>) => ("list" in watch ? watch.list.kind : watch.area)
 
-export const addressOf = <A>(watch: Watch<A>) => JSON.stringify("list" in watch ? watch.list : [watch.cell, watch.area, watch.key])
+export const addressOf = <A>(watch: Watch<A>) => jsonText("list" in watch ? watch.list : [watch.cell, watch.area, watch.key])
 
 export const normalizePreviewUrl = (raw: string | undefined, sha?: string, site?: string): string | undefined => {
   const address = raw && previewAddress(raw, site)

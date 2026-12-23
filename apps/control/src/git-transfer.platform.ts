@@ -323,8 +323,7 @@ function verifyAncestry(pack: Uint8Array, sha: string, old: string): void {
   const pending = [sha];
   const seen = new Set<string>();
   let found = old === zero;
-  while (pending.length) {
-    const next = pending.pop()!;
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (seen.has(next)) continue;
     seen.add(next);
     const commit = objects.get(next);

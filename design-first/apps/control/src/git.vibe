@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import type { Evidence } from "@vc/kit"
-import { ids, taskBranch } from "@vc/kit"
+import { ids, taskBranch, jsonResponse } from "@vc/kit"
 import type { Cells } from "./cells.vibe"
 import { readiedOnce, type D1DatabaseLike } from "./db.vibe"
 import { acting, runTask, teamWorks } from "./edge.auth.vibe"
@@ -181,7 +181,7 @@ export function memoryPermitStore(): PermitBucketStore {
 }
 
 function deferredResponse(error: RestDeferred) {
-  return HttpServerResponse.jsonUnsafe(
+  return jsonResponse(
     { error: error.message, allowance: error.deferral.allowance },
     { status: 503, headers: { "retry-after": String(Math.max(1, Math.ceil(error.deferral.waitMs / 1000))) } },
   )
@@ -189,8 +189,8 @@ function deferredResponse(error: RestDeferred) {
 
 function mapGitError(cause: unknown, fallback: string) {
   if (cause instanceof RestDeferred) return deferredResponse(cause)
-  if (cause instanceof RepoMissing) return HttpServerResponse.jsonUnsafe({ error: cause.message }, { status: 404 })
-  return HttpServerResponse.jsonUnsafe({ error: cause instanceof Error ? cause.message : fallback }, { status: 502 })
+  if (cause instanceof RepoMissing) return jsonResponse({ error: cause.message }, { status: 404 })
+  return jsonResponse({ error: cause instanceof Error ? cause.message : fallback }, { status: 502 })
 }
 
 export effect function handleGitSmartHttp(
@@ -203,21 +203,21 @@ export effect function handleGitSmartHttp(
   rest: string,
 ): HttpServerResponse.HttpServerResponse!!(Cells) {
   const gitSvc = try Effect.serviceOption(GitEdge)
-  if (Option.isNone(gitSvc)) return HttpServerResponse.jsonUnsafe({ error: "git edge is not configured" }, { status: 503 })
+  if (Option.isNone(gitSvc)) return jsonResponse({ error: "git edge is not configured" }, { status: 503 })
   const org = ids.parse("OrgId", rawOrg)
   const project = ids.parse("ProjectId", rawProject)
-  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "invalid org or project id" }, { status: 400 })
+  if (org === undefined || project === undefined) return jsonResponse({ error: "invalid org or project id" }, { status: 400 })
   const route = gitRouteOf(request.method, url, rest)
-  if (route === undefined) return HttpServerResponse.jsonUnsafe({ error: "unsupported git route" }, { status: 404 })
+  if (route === undefined) return jsonResponse({ error: "unsupported git route" }, { status: 404 })
 
   const pushing = isPushRoute(route)
   const mode = pushing ? "write" : "read"
   const who = try Effect.option(acting(evidence, { kind: "project", org, project }, mode, "git"))
   const run = Option.isSome(who) && who.value.principal.kind === "run" ? who.value.principal : undefined
-  if (run === undefined) return HttpServerResponse.jsonUnsafe({ error: "forbidden", needs: "a helper's run token" }, { status: 403 })
-  if (!(try teamWorks(org))) return HttpServerResponse.jsonUnsafe({ error: "team_may_not_work" }, { status: 403 })
+  if (run === undefined) return jsonResponse({ error: "forbidden", needs: "a helper's run token" }, { status: 403 })
+  if (!(try teamWorks(org))) return jsonResponse({ error: "team_may_not_work" }, { status: 403 })
   const held = pushing ? try runTask(run) : undefined
-  if (pushing && held === undefined) return HttpServerResponse.jsonUnsafe({ error: "this helper's container holds no task" }, { status: 403 })
+  if (pushing && held === undefined) return jsonResponse({ error: "this helper's container holds no task" }, { status: 403 })
   const ownBranch = held === undefined ? undefined : `refs/heads/${taskBranch(held.goal, held.task)}`
 
   const config = gitSvc.value.config

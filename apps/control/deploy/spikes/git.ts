@@ -54,14 +54,14 @@ const commandsOf = (lines: ReadonlyArray<Uint8Array>): Commands | undefined => {
     const parsed = commandLine.exec(command);
     if (parsed === null || more.length > 0 || (capabilities !== undefined && commands.length > 0)) return undefined;
     if (commands.length === 0) reported = (capabilities ?? "").split(" ").some((capability) => reports.has(capability));
-    commands.push({ old: parsed[1]!, sha: parsed[2]!, ref: parsed[3]! });
+    commands.push({ old: parsed[1], sha: parsed[2], ref: parsed[3] });
   }
   return { commands, reported };
 };
 
 const reportOf = (body: Uint8Array) => {
   const { lines } = pktLines(body);
-  const sideband = lines.length > 0 && lines[0]![0]! <= 3;
+  const sideband = lines.length > 0 && lines[0][0] <= 3;
   const report = sideband ? pktLines(concat(lines.filter((line) => line[0] === 1).map((line) => line.subarray(1)))).lines : lines;
   const text = report.map((line) => decoder.decode(line).trim());
   return { unpacked: text.includes("unpack ok"), statuses: text.filter((line) => line.startsWith("ok ") || line.startsWith("ng ")) };
@@ -328,7 +328,7 @@ export async function confirmPushed(host: RepoHost, repo: RepoRef, ref: string, 
   const { lines } = pktLines(advertisement.subarray(serviceBytes));
   const advertised = new Map(
     lines.flatMap((line) => {
-      const [objectId, name] = decoder.decode(line).split("\0")[0]!.trim().split(" ");
+      const [objectId, name] = decoder.decode(line).split("\0")[0].trim().split(" ");
       return objectId && name ? [[name, objectId] as const] : [];
     }),
   );

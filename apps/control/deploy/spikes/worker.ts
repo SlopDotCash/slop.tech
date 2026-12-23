@@ -226,9 +226,9 @@ export default {
       return Response.json(letter ? { url: await unseal(env, letter.sealed) } : null);
     }
     const git = url.pathname.match(gitRoute);
-    const route = git ? gitRouteOf(request, git[3]!) : undefined;
-    if (git && route && isSlug(git[1]!) && isSlug(git[2]!)) {
-      const repo: RepoRef = { org: git[1]!, project: git[2]! };
+    const route = git ? gitRouteOf(request, git[3]) : undefined;
+    if (git && route && isSlug(git[1]) && isSlug(git[2])) {
+      const repo: RepoRef = { org: git[1], project: git[2] };
       return asAgent(auth, url.origin, request, (subject) => forMember(env, subject, repo, isPush(route) ? "Build" : "Clone", () => proxyGit({ request, host: repoHost(env, { org: repo.org, subject }), repo, route, limit: Number(env.PUSH_BODY_LIMIT), deliver: (pushed) => ledger(env).record(pushed), waitUntil: (work) => ctx.waitUntil(work) })));
     }
     if (url.pathname === "/spike/repo-token" && request.method === "POST") {

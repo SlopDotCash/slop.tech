@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "A task's helper says what it is doing in words of a fixed list, and only while the task works"; spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Clean up after me"; spec/swarm/index.md, "A helper that cannot work at all gives its task up, and the goal fails at once"; spec/checks/index.md, "A failure carries what its stage found"
-import { appGuide, ids } from "@vc/kit"
+import { appGuide, ids, jsonText } from "@vc/kit"
 import { appOf, builtCheck, orderedStages, stageCommand, stageDisplayNames, stageSeconds } from "@vc/checks"
 import { createEgressGuard, type EgressGuard } from "./egress.ts"
 import { resolveWorkspaceCwd, runStreamingExec, type ExecNdjsonFrame } from "./exec.ts"
@@ -183,7 +183,7 @@ effect function sent(attempt: Attempt, path: string, body: unknown, headers: Rea
   const decision = attempt.guard.checkHost(attempt.helper.controlUrl, `POST ${path}`)
   if (!decision.allowed) throw new Unreachable({ path })
   const asked = HttpClientRequest.post(`${attempt.helper.controlUrl.replace(/\/+$/, "")}${path}`)
-    |> HttpClientRequest.bodyText(%, JSON.stringify(body), "application/json")
+    |> HttpClientRequest.bodyText(%, jsonText(body), "application/json")
     |> HttpClientRequest.setHeaders(%, { ...headers, authorization: `Bearer ${attempt.helper.runToken}` })
   provide FetchHttpClient.layer {
     const answered = HttpClient.execute(asked) catch effect () => { throw new Unreachable({ path }) }
@@ -265,7 +265,7 @@ effect function unmerged(attempt: Attempt) {
   return (try gitStep(attempt, ["diff", "--name-only", "--diff-filter=U"])).out.split("\n").filter((file) => file !== "")
 }
 
-effect function mergeMain(attempt: Attempt): Merged!GitFailed! {
+effect function mergeMain(attempt: Attempt): Merged!GitFailed {
   if ((try git(attempt, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).exitCode === 0) {
     const files = try unmerged(attempt)
     return files.length === 0 ? { kind: "clean" } : { kind: "conflicts", files }

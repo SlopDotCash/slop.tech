@@ -8,7 +8,7 @@ import { cashBasisWallet, readPackCorrection, readWalletBonus, staffMargin } fro
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
 import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
-import { BuildOwnerSchema, CellStore, Clock, RevisionSetupFailure, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Clock, RevisionSetupFailure, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity, jsonResponse, jsonText } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -378,7 +378,7 @@ const questionPrefix = (projectId: string) => `${projectId}:`
 const sequenceComparison = (source?: "receipt") => source === "receipt" ? ">" : ">="
 
 async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate) {
-  const jsonOf = (data?: Record<string, unknown>) => JSON.stringify(data ?? {})
+  const jsonOf = (data?: Record<string, unknown>) => jsonText(data ?? {})
   if (update.kind === "projects") {
     if (!Number.isSafeInteger(update.seq) || update.seq < 0) return
     if (update.op === "delete" || /^(deleted|purged|absent)$/i.test(update.status)) {
@@ -954,7 +954,7 @@ export schema ThreadBuild { phase?: string; previewUrl?: string; currentStep?: s
 export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {
   if (frame.seq === 0 || parseProject(frame.state)?.phase !== "Deleted") return frame
   const [row] = store.rows<{ readonly body: string }>(
-    "SELECT body FROM row WHERE area = '~kit' AND kind = 'timers' AND id = ?", JSON.stringify(["projects", key]),
+    "SELECT body FROM row WHERE area = '~kit' AND kind = 'timers' AND id = ?", jsonText(["projects", key]),
   )
   const timer = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ProjectTimer))(row?.body))
   return timer === undefined ? frame : { ...frame, rows: [frame.rows?.[0], timer] }
@@ -1488,35 +1488,35 @@ export effect function handleGetList(
   evidence: Evidence,
   rawKind: string,
 ): HttpServerResponse.HttpServerResponse!!(Cells | Clock) {
-  if (!isListKind(rawKind)) return HttpServerResponse.jsonUnsafe({ error: `unknown list kind ${rawKind}` }, { status: 404 })
+  if (!isListKind(rawKind)) return jsonResponse({ error: `unknown list kind ${rawKind}` }, { status: 404 })
   const svc = try Effect.serviceOption(ListsService)
-  if (Option.isNone(svc)) return HttpServerResponse.jsonUnsafe({ error: "lists read model is not configured" }, { status: 503 })
+  if (Option.isNone(svc)) return jsonResponse({ error: "lists read model is not configured" }, { status: 503 })
   const rawOrg = url.searchParams.get("org")
   const rawProject = url.searchParams.get("project")
   const rawPerson = url.searchParams.get("person")
   const rawCell = url.searchParams.get("cell") ?? undefined
   if (rawKind === "waiting" && [rawOrg, rawProject, rawPerson].includes("")) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid waiting list scope" }, { status: 400 })
+    return jsonResponse({ error: "invalid waiting list scope" }, { status: 400 })
   }
   const org = rawOrg !== null && rawOrg !== "" ? ids.parse("OrgId", rawOrg) : undefined
   const project = rawProject !== null && rawProject !== "" ? ids.parse("ProjectId", rawProject) : undefined
   const person = parsePersonId(rawPerson)
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid org query parameter" }, { status: 400 })
+    return jsonResponse({ error: "invalid org query parameter" }, { status: 400 })
   }
   if (rawProject !== null && rawProject !== "" && project === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid project query parameter" }, { status: 400 })
+    return jsonResponse({ error: "invalid project query parameter" }, { status: 400 })
   }
   if (rawPerson !== null && rawPerson !== "" && person === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
+    return jsonResponse({ error: "invalid person query parameter" }, { status: 400 })
   }
   const allowsPlatform = staffOnlyKinds.has(rawKind)
   const allowsPersonWaiting = rawKind === "waiting" && person !== undefined
   if (!allowsPlatform && !allowsPersonWaiting && org === undefined) {
-    return HttpServerResponse.jsonUnsafe({ error: "org query parameter is required" }, { status: 400 })
+    return jsonResponse({ error: "org query parameter is required" }, { status: 400 })
   }
   const allowed = try listAccess(evidence, rawKind, org, person)
-  if (!allowed) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
+  if (!allowed) return jsonResponse({ error: "forbidden" }, { status: 403 })
   const rawLimit = Number(url.searchParams.get("limit") ?? "50")
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, Math.floor(rawLimit)) : 50
@@ -1526,7 +1526,7 @@ export effect function handleGetList(
   const items = waiting && org === undefined
     ? try personalQuestions(svc.value.store, evidence, waiting, project, limit, offset, now)
     : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, limit, offset, now }))
-  return HttpServerResponse.jsonUnsafe({
+  return jsonResponse({
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),
     ...(person !== undefined ? { person } : {}),

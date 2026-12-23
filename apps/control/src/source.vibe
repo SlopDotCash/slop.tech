@@ -3,7 +3,7 @@ import { nativeWorkflow } from "@vc/builds"
 import { archivePath, repositoryCommand } from "@vc/chat"
 import { checksWorkflow } from "@vc/checks"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
-import { ExportReceipt, ProviderInputs, RevisionArtifactSchema, SourceRequest, SourceResult, SourceRevisionSchema, boatAcceptsCommands, builderPerson, ids } from "@vc/kit"
+import { ExportReceipt, ProviderInputs, RevisionArtifactSchema, SourceRequest, SourceResult, SourceRevisionSchema, boatAcceptsCommands, builderPerson, ids, jsonResponse, jsonText, uriPart } from "@vc/kit"
 import type { Acting, BuildOwner, CellRef, Evidence, IdemKey, InstanceKey, ProviderInputsShape, Reply, SourceRevision } from "@vc/kit"
 import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, mirrorRefusalMessage, projectOperations } from "@vc/projects"
 import { builds, parseState as organizationOf } from "../gen/identity.effect.vibe"
@@ -160,7 +160,7 @@ const archiveLimit = 32 * 1024 * 1024
 
 effect function githubRequest(config: ProviderInputsShape, access: string, path: string, body?: unknown, method: "POST" | "PATCH" = "POST", web = false, missing = false) {
   const url = (web ? githubWeb(config) : githubBase(config)) + path
-  const req = body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.bodyText(method === "PATCH" ? HttpClientRequest.patch(url) : HttpClientRequest.post(url), JSON.stringify(body), "application/json")
+  const req = body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.bodyText(method === "PATCH" ? HttpClientRequest.patch(url) : HttpClientRequest.post(url), jsonText(body), "application/json")
   const request = HttpClientRequest.setHeaders(req, {
     ...(access ? { authorization: "Bearer " + access } : {}), "user-agent": "VibeCloud", accept: web ? "application/json" : "application/vnd.github+json",
   })
@@ -189,7 +189,7 @@ effect function appAssertion(config: ProviderInputsShape) {
       const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
       const signer = await crypto.subtle.importKey("pkcs8", new Uint8Array(bytes), algorithm, false, ["sign"])
       const now = Math.floor(Date.now() / 1000)
-      const encode = (value: unknown) => toBase64Url(encodeUtf8(JSON.stringify(value)))
+      const encode = (value: unknown) => toBase64Url(encodeUtf8(jsonText(value)))
       const jwt = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iat: now - 60, exp: now + 540, iss: app })
       const signed = await crypto.subtle.sign(algorithm, signer, new TextEncoder().encode(jwt))
       return jwt + "." + toBase64Url(new Uint8Array(signed))
@@ -274,7 +274,7 @@ effect function workflowSettings(config: ProviderInputsShape, cells: WorkCells, 
   const nativeWorkflowId = environment ? try workflow("slop-native.yml", nativeWorkflow) : undefined
   if (environment) {
     const rules = Schema.Struct({ protection_rules: Schema.Array(Schema.Struct({ type: Schema.String })) })
-    const protection = try githubRequest(config, grant.token, path + "/environments/" + encodeURIComponent(environment))
+    const protection = try githubRequest(config, grant.token, path + "/environments/" + uriPart(environment))
     if (!Schema.is(rules)(protection) || !protection.protection_rules.some((rule) => rule.type === "required_reviewers")) {
       throw "Require reviewers on the GitHub release environment before enabling native builds."
     }
@@ -416,7 +416,7 @@ effect function command(sandboxId: string, source: BuildRepository, operation: u
     sandboxId,
     command: [revisionEnvironment, repositoryCommand].join("\n"),
     env: {
-      SLOP_TASK: JSON.stringify(operation),
+      SLOP_TASK: jsonText(operation),
       SLOP_REPO_URL: source.remote,
       SLOP_REPO_AUTH: source.token,
       SLOP_GITHUB_URL: githubGit(configured ?? (try sourceInputs())),
@@ -714,7 +714,7 @@ export effect function reconcileGitHub(raw: unknown) {
 effect function snapshotRequest(cell: Project, binding: typeof Snapshot.Type) {
   const origin = URL.parse(binding.origin)
   if (!origin || origin.protocol !== "https:" || origin.origin !== binding.origin) throw "The project snapshot host is not configured securely."
-  const body = JSON.stringify({ org: cell.org, project: cell.project, nonce: ids.make("IdemKey"), at: Date.now(), resources: binding.resources })
+  const body = jsonText({ org: cell.org, project: cell.project, nonce: ids.make("IdemKey"), at: Date.now(), resources: binding.resources })
   const signature = try Effect.tryPromise({
     try: () => hmacSha256Hex(binding.secret, body),
     catch: () => "Could not authorize the project snapshot.",
@@ -901,9 +901,9 @@ export effect function githubSetup(raw: unknown, evidence: Evidence, callback?: 
     const id = ids.make("IdemKey")
     const repo = input.value.repo.toLowerCase()
     const membership = try mirrorProof(cell, repo, evidence.person, id, viewer.owner)
-    const proof = JSON.stringify({ membership, epoch: prior?.epoch ?? null, status: prior?.status ?? null })
+    const proof = jsonText({ membership, epoch: prior?.epoch ?? null, status: prior?.status ?? null })
     try Effect.tryPromise({ try: () => db.prepare("INSERT INTO github_oauth (id, org, project, repo, person, proof, expires, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')").bind(id, cell.org, cell.project, repo, evidence.person, proof, Date.now() + 600_000).run(), catch: () => unavailable })
-    return { href: githubWeb(config) + "/apps/" + app.value.slug + "/installations/new?state=" + encodeURIComponent(id) }
+    return { href: githubWeb(config) + "/apps/" + app.value.slug + "/installations/new?state=" + uriPart(id) }
   }
   const id = callback.searchParams.get("state") ?? ""
   const rawState = try Effect.tryPromise({ try: () => db.prepare("SELECT * FROM github_oauth WHERE id = ? AND person = ?").bind(id, evidence.person).first(), catch: () => unavailable })
@@ -1026,7 +1026,7 @@ export effect function disconnectGitHub(cell: Project, viewer: Acting, idem: Ide
   }
   const reply = previous?.kind === "done" ? previous : try cells.command(cell, command)
   if (reply.kind === "done") {
-    const requests = JSON.stringify(saved.requests)
+    const requests = jsonText(saved.requests)
     try Effect.tryPromise({ try: () => db.batch([
       db.prepare(`UPDATE github_connections SET status = 'disconnected', epoch = ? WHERE org = ? AND project = ? AND status != 'disconnected'
         AND (epoch = ? OR (status = 'selected' AND epoch IN (SELECT value FROM json_each(?))))`).bind(ids.make("IdemKey"), cell.org, cell.project, saved.epoch, requests),
@@ -1060,7 +1060,7 @@ effect function prepareExport(
   const storage = git.archiveStorage
   const now = try git.clock.now
   const cutoff = now - requestLifetimeMs
-  const choice = JSON.stringify([selection.scope ?? "source", selection.selected ?? null])
+  const choice = jsonText([selection.scope ?? "source", selection.selected ?? null])
   const ticket = ids.make("IdemKey")
   const key = try Effect.tryPromise({
     try: () => digest("sha256", JSON.stringify([cell.org, cell.project, access.archive, idem])),
@@ -1116,13 +1116,13 @@ effect function prepareExport(
     })
     const scope = selection.scope ?? "source"
     const grant = { scope, org: cell.org, project: cell.project, id: ticket, sha: archive.sha, digest: archive.digest, size: archive.size, expires }
-    const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, access.archive, grant) })
+    const params = new URLSearchParams({ grant: jsonText(grant), signature: try signature(git, access.archive, grant) })
     return { ...archive, filename: cell.project + "-" + scope + ".tar.gz", expires, href: "/api/v1/git/archive?" + params.toString() }
   }
   const prepared = try Effect.result(Effect.timeoutOrElse(prepare, {
     duration: remaining, orElse: () => Effect.fail(interruptedExport),
   }))
-  const receipt = Result.isSuccess(prepared) ? JSON.stringify(prepared.success) : null
+  const receipt = Result.isSuccess(prepared) ? jsonText(prepared.success) : null
   const stored = try Effect.tryPromise({
     try: () => db.prepare("UPDATE source_exports SET receipt = ?, ticket = NULL WHERE id = ? AND ticket = ? RETURNING id")
       .bind(receipt, key, ticket).first<string>("id"),
@@ -1190,7 +1190,7 @@ export effect function sourceTool(
   return reply.kind === "done" ? { ...reply, value: result } : reply
 }
 
-const denied = (error: string, status: number) => HttpServerResponse.jsonUnsafe({ error }, { status, headers: { "cache-control": "no-store" } })
+const denied = (error: string, status: number) => jsonResponse({ error }, { status, headers: { "cache-control": "no-store" } })
 
 export effect function sourceHistory(raw: unknown, evidence: Evidence, subject: string) {
   const cell = projectOf(raw)
@@ -1201,7 +1201,7 @@ export effect function sourceHistory(raw: unknown, evidence: Evidence, subject: 
   if (!(try readProject((try Cells).read, cell))) return denied(inactive, 409)
   const outcome = try Effect.result(execute(cell, { quota: subject }, input.value))
   if (Result.isFailure(outcome)) return denied(outcome.failure, 409)
-  return HttpServerResponse.jsonUnsafe(outcome.success, { headers: { "cache-control": "no-store" } })
+  return jsonResponse(outcome.success, { headers: { "cache-control": "no-store" } })
 }
 
 export effect function downloadArchive(url: URL, evidence: Evidence, subject: string) {

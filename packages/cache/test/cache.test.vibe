@@ -1,6 +1,6 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "Story: Wire and tool bindings for cache"
 import { assert, it } from "@effect/vitest"
-import { ids } from "@vc/kit"
+import { ids, repeatText } from "@vc/kit"
 import type { CellRef, InstanceKey } from "@vc/kit"
 import { fullTwinLayer, inCells, sendHttp } from "@vc/harness"
 import { box, cache, CacheR2, canonicalManifestPayload, hourlyCacheMillicents, makeCacheR2Layer } from "../src/index.ts"
@@ -164,7 +164,7 @@ it.live(`Forget what nobody uses: expires entries at 14d/30d TTL, keeps declared
       const entry = { namespace: org, kind: "BuildOutput", hash: "build-ttl" }
       const empty = try Effect.try(() => new Uint8Array())
       const emptySha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-      const wrong = "0".repeat(64)
+      const wrong = repeatText("0", 64)
       const restore = (pin?: string) => CacheR2.use((r2) => r2.get(org, entry.kind, entry.hash, pin))
       provide r2Layer {
         for (const input of [{ ...entry, bytes: empty }, { ...entry, bytes: payload, expectedSha256: wrong }]) {
