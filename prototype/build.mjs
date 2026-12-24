@@ -54,12 +54,13 @@ const script = [read("core.js"), read("data.js"), ...screens.map((name) => read(
   .join("\n")
   .replaceAll("</script", "<\\/script");
 
-const head = `${read("head.html").trim()}
+const [meta, mount] = read("page.html").trim().split(/\n(?=<div )/);
+const head = `${meta}
 <style id="components">${css}</style>
 <style id="simulation">
 ${read("styles.css").trim()}
 </style>`;
-const body = `<div id="app"></div>
+const body = `${mount}
 <script>
 ${studio.replaceAll("</script", "<\\/script")}
 ${script}

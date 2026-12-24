@@ -22,11 +22,12 @@ const script = [read("core.js"), read("data.js"), ...screens.map((name) => read(
 
 new Script(script, { filename: "prototype.js" });
 
-const head = `${read("head.html").trim()}
+const [meta, mount] = read("page.html").trim().split(/\n(?=<div )/);
+const head = `${meta}
 <style>
 ${[read("styles.css"), ...css.map((name) => read(join("screens", name)))].map((text) => text.trim()).join("\n")}
 </style>`;
-const body = `<div id="app"></div>
+const body = `${mount}
 <script>
 ${script}
 </script>`;

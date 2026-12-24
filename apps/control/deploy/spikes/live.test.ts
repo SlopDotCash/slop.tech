@@ -16,6 +16,7 @@ const stage = process.env.VC_SPIKE_STAGE === undefined ? undefined : resolveStag
 const targets = stage?.kind === "preview" ? liveTargets(process.env, stage.stage) : undefined;
 
 if (stage === undefined || targets === undefined) {
+  // spec/hosting/index.md, "Story: Preview every change"; spec/projects/index.md, "Story: Start a project from a prompt"
   plainTest.skip(title);
 } else {
   const secrets = freshSecrets();
@@ -30,6 +31,7 @@ if (stage === undefined || targets === undefined) {
   const reposUrl = `${targets.artifactsUrl}/client/v4/accounts/${targets.accountId}/artifacts/namespaces/${targets.artifactsNamespace}/repos`;
   const scriptUrl = `${targets.cloudflareUrl}/client/v4/accounts/${targets.accountId}/workers/dispatch/namespaces/${targets.previewsNamespace}/scripts/spike--app--t1`;
 
+  // spec/hosting/index.md, "Story: Preview every change"; spec/projects/index.md, "Story: Start a project from a prompt"
   test(title, Effect.gen(function* () {
     const url = (yield* stack)?.url;
     if (!url) throw new Error("Missing the preview Worker URL");
