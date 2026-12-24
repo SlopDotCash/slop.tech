@@ -5,7 +5,7 @@ import { Option, Schema } from "effect"
 import { fileConflict, personalHandler, personalPaths, privateStore, storageFiles, type PersonalFile } from "./personal-files.ts"
 import { serviceIssue } from "./journey.ts"
 import { discussionPreference } from "./planned-services.ts"
-import { memberContracts, memberRoutes, memberTable, newRemoval, storyDetails } from "./member-actions.ts"
+import { memberContracts, memberLists, memberRoutes, memberTable, newRemoval, storyDetails } from "./member-actions.ts"
 import { watchApprovedList, groupedRoutesReady, handlerPaths, addedAccess, completeAddedActions, connectOwnedRemoval, sessionViewAction, offerSessionRoutes, resumeHandlerGroup, sessionBatchWidth, sessionHandlersComplete } from "../gen/chat.ts"
 
 const strict = { onExcessProperty: "error" } as const
@@ -33,6 +33,7 @@ export interface SessionRoute {
   readonly metric?: "sum" | "count"
   readonly labels?: readonly string[]
   readonly roles?: readonly string[]
+  readonly reply?: boolean
   readonly step?: "claim" | "assigned" | "author"
   readonly credit?: boolean
   readonly removal?: readonly string[]
@@ -75,11 +76,11 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
   const restricted = checks.some(check => check.status === 401 || check.status === 403)
   const width = sessionBatchWidth(names.length)
   if (!offerSessionRoutes(firstWorker, shared, restricted, width, distinct)) return
-  const lists = checks.filter(row => row.method === "GET" && row.path === "/api/entries" && row.status === 200)
+  const contracts = memberContracts(requirements, checks)
+  const lists = contracts ? memberLists(checks) : checks.filter(row => row.method === "GET" && row.path === "/api/entries" && row.status === 200)
   const stories = lists.length ? storyDetails(requirements) : undefined
   const wording = lists.map(row => stories?.get(row.story)).filter((text): text is string => !!text)
   const live = watchApprovedList(wording.length > 0, wording.length === lists.length, discussionPreference(wording.join("\n")) === true)
-  const contracts = memberContracts(requirements, checks)
   const membership = !!contracts
   const routes = names.sort((left, right) => left.split(":").length - right.split(":").length).map(name => {
     const route = { name, conflict: conflicts.has(name) }
@@ -91,7 +92,7 @@ export function sessionRoutes(firstWorker: boolean, shared: boolean, checks: typ
     const owned = details?.automatic ? newRemoval(membership, name, removal, outcomes) : undefined
     return { ...route, supplied: memberRoutes.has(name), member: outcomes?.has(401), removal, owned,
       automatic: !!owned, whole: details?.whole, limits: details?.limits,
-      metric: details?.metric, labels: details?.labels, roles: details?.roles, step: details?.step, credit: details?.credit }
+      metric: details?.metric, labels: details?.labels, roles: details?.roles, step: details?.step, credit: details?.credit, reply: details?.reply }
   })
   if (width === names.length) return pending ? undefined : { routes, index: 0, modules: [], checks, membership, live, personal: personalPaths(checks, names, [], []) }
   const groups: SessionRoute[][] = []

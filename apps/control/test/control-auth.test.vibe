@@ -836,8 +836,9 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const recipient = "teammate@vibecloud.test"
       const messagesForRecipient = async (address: string) => {
         const mailbox = await twinJson(`${endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`)
-        const parsed = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))(mailbox)
-        return parsed.messages.flatMap((message) => message.links)
+        const hasMessages = Schema.is(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))
+        if (!hasMessages(mailbox)) throw new Error("The email twin did not return a mailbox")
+        return mailbox.messages.flatMap((message) => message.links)
       }
       const post = (path: string, body: unknown, auth = cookie, handler = recovered) =>
         httpCall(handler, `${base}/auth/organization/${path}`, {
@@ -845,8 +846,9 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         })
       const invite = async (address = recipient, role = "developer", sender = cookie) => {
         const reply = await post("invite-member", { organizationId, email: address, role }, sender)
-        assert.strictEqual(reply.status, 200)
-        const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.NonEmptyString }))(reply.body)
+        assert.strictEqual(reply.status, 200, "Invite a teammate")
+        if (!Schema.is(Schema.Struct({ id: Schema.NonEmptyString }))(reply.body)) throw new Error("The invitation is missing its ID")
+        const { id } = reply.body
         assert.include(await messagesForRecipient(address), `${base}/signin?invite=${id}`)
         return { invitationId: id }
       }
@@ -991,21 +993,27 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.sameMembers((await Effect.runPromise(boat.listSandboxes(lost.name))).map((box) => box.id), [orphan.id, other.id])
       assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.attach(lost, other)))))
       const starting = await Effect.runPromise(builds.reserve({ ...job, operation: "in-flight" }))
-      const frame = async (path: string, auth: string) => {
-        const sub = encodeURIComponent(`org:${organizationId}/${path}`)
-        const stream = await openSse(recovered, `${base}/api/v1/watch?sub=${sub}`, { cookie: auth })
-        if (stream.status !== 200) {
+      const frame = async (path: string, auth: string, expected: 200 | 403 = 200) => {
+        const sub = `org:${organizationId}/${path}`
+        const area = path.split("/")[0]
+        const stream = await openSse(recovered, `${base}/api/v1/watch?sub=${encodeURIComponent(sub)}`, { cookie: auth })
+        try {
+          assert.strictEqual(stream.status, expected, `Watch ${area} after a team change`)
+          if (expected === 403) return undefined
+          const message = await stream.next()
+          assert.strictEqual(message?.[0], "frame", `First ${area} watch event`)
+          assert.isTrue(message?.[1].sub === sub, `Wrong ${area} subscription`)
+          const value = message?.[1].frame
+          if (!Schema.is(Schema.Struct({ state: Schema.Unknown }))(value)) throw new Error(`Missing ${area} frame`)
+          return value
+        } finally {
           await stream.close()
-          return undefined
         }
-        const message = await stream.next()
-        await stream.close()
-        return message?.[1].frame
       }
       const seats = async () => Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({
         builders: Schema.Int, billers: Schema.Int, paidFor: Schema.Int, included: Schema.Int,
       }) }))(await frame("billing/", cookie)).state
-      const identityFrame = () => frame(`identity/${joined.userId}`, joinedCookie)
+      const identityFrame = (expected: 200 | 403 = 200) => frame(`identity/${joined.userId}`, joinedCookie, expected)
       const role = (role: string) => post("update-member-role", { organizationId, memberId: joined.id, role })
       const tool = (name: string, headers: Record<string, string>, input = {}) =>
         httpCall(recovered, `${base}/api/v1/tools/${name}`, {
@@ -1624,7 +1632,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await recover()).status, 200)
       assert.isUndefined(await member())
-      assert.isUndefined(await identityFrame())
+      assert.isUndefined(await identityFrame(403))
       assert.strictEqual((await generation(developerAccess)).status, 403)
       const oneBuilder = { builders: 1, billers: 0, ...paid }
       assert.deepStrictEqual(await seats(), oneBuilder)
@@ -1638,7 +1646,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.isTrue(afterDeparture !== afterRemoval)
       assert.strictEqual((await tool("identity_reinstate", departureStaff)).status, 200)
       assert.deepStrictEqual(await seats(), oneBuilder)
-      assert.isUndefined(await identityFrame())
+      assert.isUndefined(await identityFrame(403))
       assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.isTrue(await memberLink() === afterDeparture)
@@ -1654,11 +1662,13 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.isTrue(await memberLink() !== afterDeparture)
       assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
       assert.deepStrictEqual(await seats(), oneBuilder)
-      assert.isUndefined(await identityFrame())
+      assert.isUndefined(await identityFrame(403))
       const old = await invite()
-      const pendingIds = async () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })))(
-        (await getTeam("list-user-invitations")).body,
-      ).map((item) => item.id)
+      const pendingIds = async () => {
+        const pendingInvitations = await getTeam("list-user-invitations")
+        assert.strictEqual(pendingInvitations.status, 200, "List pending team invitations")
+        return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })))(pendingInvitations.body).map((item) => item.id)
+      }
       assert.deepStrictEqual(await pendingIds(), [old.invitationId])
       return {
         org: organizationId,

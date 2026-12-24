@@ -200,6 +200,22 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
         try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: false })
         try pCells.advance(6_000)
         try waitingFor(3)
+        const setupLog: Array<string> = []
+        const operatorLog = Logger.layer([Logger.make(({ message }) => { setupLog.push(String(message)) })])
+        const capacity = makeProjectsProviderLayer(pCells.secrets, pCells.endpoints)
+        for (const [status, body] of [
+          [401, { ok: false, code: "unauthorized", message: "private detail" }],
+          [200, { ok: true, type: "limits.info", canStart: false, startBlockedReason: "wallet_empty" }],
+          [200, []],
+        ] as const) {
+          try reply("GET", "/boat/limits", status, body)
+          try (ProjectsProvider.use((p) => p.prepareFirstContainer(p2)) |> Effect.provide(%, Layer.merge(capacity, operatorLog)) |> Effect.option(%))
+        }
+        try Effect.try(() => assert.deepStrictEqual(setupLog, [
+          'Project setup is waiting for boat.dev: HTTP 401 {"code":"unauthorized"}',
+          'Project setup is waiting for boat.dev: HTTP 200 {"canStart":false,"startBlockedReason":"wallet_empty"}',
+          'Project setup is waiting for boat.dev: HTTP 200 "in an unexpected form"',
+        ]))
         try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: true })
         try pCells.advance(6_000)
         try waitingFor(3)

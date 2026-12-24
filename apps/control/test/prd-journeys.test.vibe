@@ -1076,7 +1076,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
           "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
         const requests = new Set<string>()
-        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/test", "thread/invalid-test", "thread/invalid", "thread/timeout", "thread/three"]) {
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/test", "thread/invalid-test", "thread/invalid", "thread/timeout", "thread/deadline", "thread/invalid-deadline", "thread/three"]) {
           const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
@@ -1125,14 +1125,17 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           const review = branch === "thread/review"
           const testFailure = branch === "thread/test"
           const testLocation = testFailure || branch === "thread/invalid-test"
-          const fails = compiler || review || testLocation || branch === "thread/invalid"
-          const receipt = { sha, request, branch, seconds: Array.from({ length: review ? 8 : testFailure ? 7 : fails ? 5 : 10 }, () => 2),
+          const deadline = branch === "thread/deadline"
+          const expired = deadline || branch === "thread/invalid-deadline"
+          const fails = expired || compiler || review || testLocation || branch === "thread/invalid"
+          const receipt = expired ? { sha, request, branch, seconds: [], setupFailure: "deadline" }
+            : { sha, request, branch, seconds: Array.from({ length: review ? 8 : testFailure ? 7 : fails ? 5 : 10 }, () => 2),
             ...(compiler ? { failedSeconds: 3, compiler: { file: repeatText("b", 64), line: 27, column: 3, code: "TS2339" } }
               : testLocation ? { failedSeconds: 3, testFinding: { file: repeatText("c", 64), line: 793, reason: "assertion", detail: "private-value" } }
               : fails ? { failedSeconds: 3, issue: "staleSpec" } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
-          const archive = try Effect.try(() => installation.archive(receipt, fails ? undefined : manifest))
+          const archive = try Effect.try(() => installation.archive(receipt, fails && branch !== "thread/invalid-deadline" ? undefined : manifest))
           try Effect.tryPromise(() => installation.control("artifact", {
             run_id: run.id, run_attempt: 1, name: "slop-checks-" + request, files: { "result.bin": { base64: archive } },
           }))
@@ -1151,7 +1154,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             try same(refused.kind, "NotAnInput")
           }
           const result = try firstFrame(reopened.watch("checks", key, owner))
-          if (branch === "thread/timeout") {
+          if (branch === "thread/timeout" || deadline) {
             const timed = try Schema.decodeUnknownEffect(Schema.Struct({
               checkLog: Schema.NonEmptyString,
               stages: Schema.Array(Schema.Struct({ setupFailure: Schema.optional(Schema.String) })),
@@ -1174,7 +1177,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             })) }),
           }))(result?.rows?.[0])
           try same([detail.github.runId, detail.github.mainSha, !!detail.github.evidence],
-            [run.id, installation.main, branch === "main" || compiler || review || testFailure])
+            [run.id, installation.main, branch === "main" || compiler || review || testFailure || deadline])
         }
         try same(cells.usageReadings(), [])
         try same(deliveries.filter(({ wire }) => wire === "checksBuildRevision" || wire === "checksStoreCache"), [])

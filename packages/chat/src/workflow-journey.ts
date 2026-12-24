@@ -15,9 +15,9 @@ const boundaryChecks = `  const boundary = maximum => "x".repeat(maximum - 1) + 
   }
 `
 
-const entryServiceChecks = `  const { reply, mark, remove } = plan.links
+const entryServiceChecks = (modeled: boolean) => `  const { reply, mark, remove } = plan.links
   const stream = plan.collections[0]
-  const second = await (await expect(visitors[1].client, stream.create, stream.create.status, { text: "Second author" })).json()
+${modeled ? '  await expect(owner.client, stream.create, stream.create.status, values(stream, "Original item"))\n' : ""}  const second = await (await expect(visitors[1].client, stream.create, stream.create.status, ${modeled ? 'values(stream, "Second author")' : '{ text: "Second author" }'})).json()
   const [newest, target] = await rows(stream)
   assert.deepEqual(newest, second)
   assert.equal(newest.owner, visitors[1].name)
@@ -42,7 +42,9 @@ const entryServiceChecks = `  const { reply, mark, remove } = plan.links
       responses.push({ id: saved.id, author: current.name, text })
     }
     assert.deepEqual((await rows(stream))[1].replies, responses)
-    if (reply.maximum) {
+${modeled ? `    assert.deepEqual((await rows(stream))[1], { ...target, replies: responses })
+    await checkReports()
+` : ""}    if (reply.maximum) {
       const text = boundary(reply.maximum)
       await expect(another.client, reply, 400, { text: text + "x" }, id)
       assert.deepEqual((await rows(stream))[1].replies, responses)
@@ -367,6 +369,14 @@ const numericControls = `        if (field.range) {
         }
 `
 
+const liveCredit = `        for (const [j, report] of plan.reports.entries()) {
+          if (report.source !== collection.list.path || report.accepted !== step.to) continue
+          const credit = other.locator("[data-report='" + j + "'] li").filter({ has: other.getByText("Rue", { exact: true }) })
+          const points = report.operation === "count" ? 1 : payload[report.field]
+          assert.equal(await credit.locator("[data-total]").textContent({ timeout: 10000 }), String(points))
+        }
+`
+
 const recordBrowserChecks = (steps: boolean) => `      assert.equal(await row(page).locator("[data-owner]").textContent(), "Ari")
       assert.equal(await row(visitor).locator("[data-remove]").count(), 0)
       const reportRows = async (browser, removed) => {
@@ -545,7 +555,7 @@ ${steps ? "        await checkReports()\n" : ""}        assert.deepEqual(await r
       }
     }
 ${modeled ? recordChecks : ""}  }
-${linked ? entryServiceChecks : ""}${personal && linked ? mixedChecks : ""}  if (plan.leave) {
+${linked ? entryServiceChecks(!!modeled) : ""}${personal && linked ? mixedChecks : ""}  if (plan.leave) {
     await expect(owner.client, plan.leave, 204)
     await expect(owner.client, plan.session, 401)
 ${personal ? "    await transfer(owner.client, read, 401)\n" : ""}    await expect(owner.client, plan.leave, 401)
@@ -621,7 +631,7 @@ ${live ? checkConflict : (steps ? '          if (step.note) await row(delayed).l
           await delayed.close()
         }
 ` : ""}${live ? `        await row(other).locator("[data-status]").filter({ hasText: step.to }).waitFor({ timeout: 10000 })
-` : ""}        await other.reload()
+${steps ? liveCredit : ""}` : ""}        await other.reload()
         await row(other).waitFor()
         assert.equal(await row(other).locator("[data-status]").textContent(), step.to)
         assert.equal(await row(other).locator("[data-owner]").textContent(), "Ari")

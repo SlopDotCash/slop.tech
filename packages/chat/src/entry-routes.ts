@@ -1,7 +1,8 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import type { entryBindings } from "./planned-services.ts"
 
-type Actions = ReturnType<typeof entryBindings>
+export type EntryLinks = Pick<NonNullable<ReturnType<typeof entryBindings>>, "reply" | "mark" | "remove">
+type Actions = EntryLinks | undefined
 
 const replies = `CREATE TABLE replies (id INTEGER PRIMARY KEY AUTOINCREMENT, entry INTEGER NOT NULL REFERENCES records(id), member INTEGER NOT NULL REFERENCES members(id), text TEXT NOT NULL);
 CREATE INDEX replies_by_entry ON replies(entry, id);

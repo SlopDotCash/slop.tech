@@ -38,6 +38,7 @@ const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
   issue: Schema.optional(Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "contractTools", "unproved"])])),
+  setupFailure: Schema.optional(Schema.Literal("deadline")),
   probe: Schema.optional(ServerProbe),
   compiler: Schema.optional(CompilerFinding),
   testFinding: Schema.optional(TestFinding),
@@ -49,18 +50,20 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   const end = bytes.indexOf(10);
   if (end < 1 || end > 4096) throw new InvalidManifest("Invalid check receipt size");
   const receipt = Schema.decodeUnknownSync(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end)));
-  const { seconds, failedSeconds, issue, probe, compiler, testFinding } = receipt;
+  const { seconds, failedSeconds, setupFailure, issue, probe, compiler, testFinding } = receipt;
   if (receipt.request !== expected.request || receipt.sha !== expected.sha || receipt.branch !== expected.branch) {
     throw new InvalidManifest("Unexpected check revision");
   }
-  if (failedSeconds !== undefined) {
+  if (failedSeconds !== undefined || setupFailure) {
     if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
+        (setupFailure && (seconds.length !== 0 || failedSeconds !== undefined || issue || probe || compiler || testFinding)) ||
         ((issue === "staleLockfile" || issue === "unsupportedToolchain" || issue === "contractTools") && seconds.length !== 0) ||
         (issue === "unproved" && seconds.length !== 6) || (Schema.is(ExplorationIssue)(issue) && seconds.length !== 8) ||
         (compiler && (seconds.length !== (isBundleImport(compiler.code) ? 8 : 5) || issue)) || (testFinding && (seconds.length !== 7 || issue))) {
       throw new InvalidManifest("Invalid failure report");
     }
-    return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}), ...(testFinding ? { testFinding } : {}) };
+    return { kind: "failed" as const, seconds, failedSeconds: failedSeconds ?? 0, ...(setupFailure ? { setupFailure } : {}),
+      ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}), ...(testFinding ? { testFinding } : {}) };
   }
   if (issue || probe || compiler || testFinding || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
   const manifest = bytes.subarray(end + 1);

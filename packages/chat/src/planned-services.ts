@@ -141,6 +141,17 @@ export function discussionPreference(text: string) {
 }
 
 /** @throws {never} */
+export function hiddenReads(text: string) {
+  return text.toLowerCase().split(/[.!?;\n]+/).filter(line =>
+    /\b(?:visitors?|guests?|non[- ]?members?|signed[- ]out users?) (?:cannot|can['’]t|can not|must not|may not|do not|don['’]t|should not|won['’]t|are not allowed to) (?:see|read|view|access|browse)\b/.test(line) ||
+    /\b(?:no (?:guests?|visitors?)|only (?:signed[- ]in |registered |authenticated )?(?:members?|users?)) (?:can |may )?(?:see|read|view|access|browse)\b/.test(line) ||
+    /\b(?:no [\w -]{1,50}(?:visible|available) to|hidden from|not (?:visible|available|accessible) to|visible to [\w -]{1,30}but not) (?:guests?|visitors?)\b/.test(line) ||
+    /\b(?:(?:visible|available|accessible) (?:only to (?:signed[- ]in )?members|to members only)|(?:replies|comments|leaderboard|scores|rankings) (?:are|is) (?:private|members[- ]only))\b/.test(line) ||
+    /\b(?:hide (?:the )?[\w -]{1,32} from (?:visitors?|guests?)|(?:private|members[- ]only) (?:replies|comments|scores|leaderboard|rankings|posts))\b/.test(line) ||
+    /\b(?:sign in|be signed in|join) to (?:see|read|view|access|browse)\b/.test(line))
+}
+
+/** @throws {never} */
 export function serviceVocabulary(fresh: boolean, history: readonly { readonly role: string; readonly text: string }[]): ServiceVocabulary | undefined {
   const brief = history.filter(item => item.role === "user").map(item => item.text).join("\n")
   if (streamProtocol.test(brief)) return
@@ -152,10 +163,11 @@ export function serviceVocabulary(fresh: boolean, history: readonly { readonly r
   const staged = /\b(?:approve|approves|approval|review and accept|accepts? (?:the |an? |my )?(?:fix|submission|work)|submit(?:s|ted|ting)? (?:an? |the )?(?:fix|submission|work|solution|proof))\b/i.test(active)
   const calculated = /\b(?:leaderboard|rankings?|standings|points? (?:earned|awarded)|earn(?:s|ed)? (?:\w+ )?points)\b/i.test(active)
   const bounded = /\b(?:whole[- ]numbers?|integers?|reject decimals?|(?:at least|between|from) -?\d+ (?:and|to|through) -?\d+)\b/i.test(active)
+  const restricted = hiddenReads(brief).some(line => /\b(?:posts?|entries|replies|comments?|discussion|feed|board|updates?|messages?)\b/.test(line))
   if (!needsProductActions(staged, calculated, bounded) && offerEntryVocabulary(fresh, /\b(public|anyone|everyone|shared|visitors?)\b/i.test(brief) && /\b(entr(?:y|ies)|posts?|updates?|ideas?|suggestions?|listings?|notes?|feed|board|messages?|requests?|tasks?|jobs?|bount(?:y|ies))\b/i.test(brief),
     /\b(members?|join|display names?|sign(?:ed)? (?:in|out))\b/i.test(brief),
     claim || /\b(repl(?:y|ies)|comments?|votes?|upvotes?|likes|liked|unlike|stars|favorites|favourites|bookmarks)\b/i.test(brief),
-    /\b(passwords?|passkeys?|private (?:chat|messages?|conversation)|direct messages?|oauth|single sign[- ]on)\b/i.test(brief))) {
+    restricted || /\b(passwords?|passkeys?|private (?:chat|messages?|conversation)|direct messages?|oauth|single sign[- ]on)\b/i.test(brief))) {
     const excluded: Interaction[] = []
     const omitted = lines.flatMap(line => /^(?:please )?(?:do not|don.t|never) (?:let members|allow members to|allow|include) (.+)$/i.exec(line)?.[1].split(/,| or | and /i) ?? [])
     if (omitted.some(item => /^\s*(?:repl(?:y|ies)|comments?)\b/i.test(item))) excluded.push("addReply")

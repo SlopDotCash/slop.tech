@@ -9,6 +9,10 @@ const canStart = Schema.is(Schema.Struct({
   ok: Schema.Literal(true), type: Schema.Literal("limits.info"), canStart: Schema.Literal(true),
   checkoutRequired: Schema.optional(Schema.Literal(false)),
 }))
+const readAnswer = Schema.decodeUnknownOption(Schema.Struct({
+  code: Schema.optional(Schema.String), canStart: Schema.optional(Schema.Boolean), checkoutRequired: Schema.optional(Schema.Boolean),
+  blockedReason: Schema.optional(Schema.NullOr(Schema.String)), startBlockedReason: Schema.optional(Schema.NullOr(Schema.String)),
+}))
 
 function local(url: string) {
   return url === "" || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(url)
@@ -116,26 +120,31 @@ export function makeProjectsProviderLayer(secrets: Readonly<Record<string, strin
   const token = configured("WFP_RUNTIME_TOKEN") || configured("CLOUDFLARE_API_TOKEN")
   const scripts = `/client/v4/accounts/${uriPart(account)}/workers/dispatch/namespaces/${uriPart(namespace)}/scripts?tags=slop-provision:yes`
 
-  function check(base: string, path: string, valid: (body: unknown) => boolean, bearer?: string) {
+  function check(service: string, base: string, path: string, valid: (body: unknown) => boolean, bearer?: string) {
     if (!hosted) return Effect.void
     return Effect.provide(effect {
-      const unavailable = { retryable: true }
-      if (base === "" || bearer === "" || !(base.startsWith("https://") || local(base))) throw unavailable
+      effect function unavailable(reason: string) {
+        try Effect.logWarning(`Project setup is waiting for ${service}: ${reason}`)
+        return { retryable: true }
+      }
+      if (base === "" || bearer === "" || !(base.startsWith("https://") || local(base))) throw try unavailable("its address or key is not configured")
       const req = HttpClientRequest.get(`${base.replace(/\/+$/, "")}${path}`)
       const request = bearer === undefined ? req : HttpClientRequest.setHeader(req, "authorization", `Bearer ${bearer}`)
       const response = (HttpClient.execute(request)
-        |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" })) catch effect () => { throw unavailable }
-      if (response.status !== 200) throw unavailable
-      const body = response.json catch effect () => { throw unavailable }
-      if (!valid(body)) throw unavailable
+        |> Effect.provideService(%, FetchHttpClient.RequestInit, { redirect: "manual" })
+        |> Effect.timeout(%, "8 seconds")) catch effect () => { throw try unavailable("no answer") }
+      const body: unknown = response.json catch () => undefined
+      if (response.status !== 200 || !valid(body)) {
+        throw try unavailable(`HTTP ${response.status} ${jsonText(Option.getOrUndefined(readAnswer(body)) ?? "in an unexpected form")}`)
+      }
     }, FetchHttpClient.layer)
   }
 
   return Layer.succeed(ProjectsProvider, {
     ...projectOperations(secrets, endpoints),
     ...repositoryOperations(secrets, endpoints.artifacts, hosted),
-    ensureCacheNamespace: () => check(cache, "/health", cacheHealth),
-    preparePreviewEnvironment: () => check(endpoints.cloudflare, scripts, namespaceAccess, account && namespace && token),
-    prepareFirstContainer: () => check(endpoints.boat, "/limits", canStart, configured("BOAT_API_KEY")),
+    ensureCacheNamespace: () => check("the cache gateway", cache, "/health", cacheHealth),
+    preparePreviewEnvironment: () => check("the preview namespace", endpoints.cloudflare, scripts, namespaceAccess, account && namespace && token),
+    prepareFirstContainer: () => check("boat.dev", endpoints.boat, "/limits", canStart, configured("BOAT_API_KEY")),
   })
 }

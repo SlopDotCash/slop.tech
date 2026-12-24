@@ -1,15 +1,15 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { offerDiscussionRevision, offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
+import { reviewedListRead, offerDiscussionRevision, offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
 import { discussionPreference, entryBindings, files as standardActions } from "./planned-services.ts"
-import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
+import { type EntryLinks, entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
 import { filePanel, fileRegistration } from "./file-panel.ts"
 import { responseChanges } from "./conversation-removal.ts"
 import { workflowScreen } from "./workflow-screen.ts"
 import { workflowJourney } from "./workflow-journey.ts"
 import { label, key, numericInput, recordBindings, recordForm, sequenceGuide, recordTool, removeRecord, summarizeRecords } from "./record-model.ts"
-import { memberTable as members } from "./member-actions.ts"
+import { memberLists, memberTable as members } from "./member-actions.ts"
 
 const strict = { onExcessProperty: "error" } as const
 const route = Schema.NonEmptyString.check(Schema.isMaxLength(190)).annotate({ description: "Exact METHOD /api/path from the plan, including :id where present." })
@@ -234,7 +234,7 @@ function formValid(form: Form) {
     distinct(controls) && form.transitions.every(edge => edge.from !== edge.to)
 }
 
-function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type | NonNullable<ReturnType<typeof entryForm>> | Exclude<ReturnType<typeof recordForm>, string>) {
+function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFile.Type | NonNullable<ReturnType<typeof entryForm>> | Exclude<ReturnType<typeof recordForm>, string>, reply?: string) {
   const names: string[] = []
   let matches = true, reached = 0, actions = 0
   function bind(name: string, methods: readonly string[], successes: readonly number[], failures: readonly number[], dynamic = false) {
@@ -250,11 +250,12 @@ function compile(batch: SessionBatch, form: typeof Workflow.Type | typeof WithFi
   const session = bind(form.session, ["GET"], [200], [401])
   const leave = form.leave ? bind(form.leave, ["POST", "DELETE"], [204], [401]) : null
   const entry = "linked" in form ? form.linked : undefined
-  const links = entry ? {
-    ...entry.labels,
-    reply: entry.actions.reply ? bind(entry.actions.reply, ["POST"], [201], [400, 401, 404], true) : null,
-    mark: entry.actions.mark ? bind(entry.actions.mark, ["PUT"], [204], [401, 404], true) : null,
-    remove: entry.actions.remove ? bind(entry.actions.remove, ["DELETE"], [204], [401, 404], true) : null,
+  const actionsForList = entry?.actions ?? (reply ? { reply, mark: null, remove: null } : undefined)
+  const links = actionsForList ? {
+    ...(entry?.labels ?? { replyLabel: "Write a reply", replyButton: "Reply" }),
+    reply: actionsForList.reply ? bind(actionsForList.reply, ["POST"], [201], [400, 401, 404], true) : null,
+    mark: actionsForList.mark ? bind(actionsForList.mark, ["PUT"], [204], [401, 404], true) : null,
+    remove: actionsForList.remove ? bind(actionsForList.remove, ["DELETE"], [204], [401, 404], true) : null,
   } : undefined
   if (links) {
     const count = [links.reply, links.mark, links.remove].filter(Boolean).length
@@ -327,14 +328,15 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
   if (typeof form === "string") return form
   if (!form && entries) return "Provide short, distinct labels for each action. Use markButton for a reaction like Vote, undoButton for Remove vote and completeButton only for finishing work. Include only the requested labels. Omit routes and code."
   if (!form) return "Fill in the workflow fields exactly. Include method and path. Use a list of collections and a list of transitions inside each collection."
-  const plan = compile(batch, form)
+  const plan = compile(batch, form, model?.reply)
   if (typeof plan === "string") return plan
   const mode = model?.actions.length ? "steps" : !!model
   if (mode === "steps" && plan.collections.some(list => list.fields.some(field => field.key === "notes"))) {
     return "Reserve notes for changes to the record. Choose another field key."
   }
   const { file, ...core } = plan
-  const live = !!(entries && batch.live)
+  const links = entries ?? (model?.reply ? { reply: model.reply, mark: null, remove: null } : undefined)
+  const live = !!(batch.live && (entries || model?.lists.length === 1))
   const selected = file ? plan : core
   const config = JSON.stringify(live ? { ...selected, live } : selected, null, 2)
   const repeats: Record<string, number> = {}
@@ -347,11 +349,11 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     if (extra) repeats[key] = extra
   }
   return [
-    ...sessionFiles(service(config, !!file, entries, mode), [], !!file),
-    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(mode) : "") + entryStorage(entries) },
+    ...sessionFiles(service(config, !!file, links, mode), [], !!file),
+    { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(mode) : "") + entryStorage(links) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
-    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!entries, !!entries?.claim, mode, live) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!entries, mode, live) },
+    { path: "src/App.tsx", content: workflowScreen(config, !!file, !!links, !!entries?.claim || mode === "steps", mode, live) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!links, mode, live) },
   ]
 }
 
@@ -360,7 +362,7 @@ const maximum = Schema.optional(Schema.Int)
 const observedForm = Schema.Struct({
   live: Schema.optional(Schema.Literal(true)),
   collections: Schema.Array(Schema.Struct({
-    create: observedRoute, transitions: Schema.optional(Schema.Array(Schema.Unknown)), fields: Schema.Array(Schema.Struct({ key, label, maximum })),
+    list: observedRoute, create: observedRoute, transitions: Schema.optional(Schema.Array(Schema.Unknown)), fields: Schema.Array(Schema.Struct({ key, label, maximum })),
   })),
   links: Schema.optional(Schema.Struct({
     replyLabel: Schema.optional(label), reply: Schema.NullOr(Schema.Struct({ ...observedRoute.fields, maximum })),
@@ -401,6 +403,16 @@ export function responseRevision(checks: NonNullable<SessionBatch["checks"]>, wo
   return responseChanges(page, check)
 }
 
+function listSettings(plan: typeof observedForm.Type, checks: NonNullable<SessionBatch["checks"]>, story: string) {
+  const list = plan.collections[0]?.list
+  const reads = checks.filter(item => item.method === "GET" && item.path === list?.path)
+  const verified = memberLists(checks).filter(row => row.story === story && row.path === list?.path)
+  const read = reviewedListRead(plan.collections.length, verified.length, reads.some(item => item.status !== 200), list?.method === "GET")
+  const reply = plan.links?.reply
+  const actions = reply ? { reply: reply.method + " " + reply.path, mark: null, remove: null } : undefined
+  return { read, actions }
+}
+
 /** @throws {never} */
 export function workflowRevisions(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
   story: string, request: string) {
@@ -413,23 +425,25 @@ export function workflowRevisions(files: Readonly<Record<string, string>>, check
   const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
   const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
   if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return []
-  const entries = entryBindings(true, checks)
   const modeled = recordMode(plan)
-  const same = files[source[0]] === service(config, !!plan.file, entries, modeled) &&
-    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim, modeled, plan.live) &&
-    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries, modeled, plan.live)
+  const entries = modeled ? undefined : entryBindings(true, checks)
+  const list = modeled ? listSettings(plan, checks, story) : undefined
+  const actions = entries ?? list?.actions
+  const modules = (text: string, live?: boolean) => [
+    service(text, !!plan.file, actions, modeled),
+    workflowScreen(text, !!plan.file, !!actions, !!entries?.claim || modeled === "steps", modeled, live),
+    workflowJourney(text, !!plan.file, repeats, !!actions, modeled, live),
+  ]
+  const same = modules(config, plan.live).every((contents, i) => files[source[i]] === contents)
   if (!same) return []
   const desired = discussionPreference(request)
-  const read = checks.some(item => item.story === story && item.method === "GET" && item.path === "/api/entries" && item.status === 200)
-  if (entries && !sizes.size && offerDiscussionRevision(same, read, desired !== undefined, !!plan.live, !!desired)) {
+  const read = list?.read ?? (!!entries && checks.some(item =>
+    item.story === story && item.method === "GET" && item.path === "/api/entries" && item.status === 200))
+  if (!sizes.size && offerDiscussionRevision(same, read, desired !== undefined, !!plan.live, !!desired)) {
     const next = JSON.stringify({ ...plan, live: desired || undefined }, null, 2)
-    const updated = [
-      service(next, !!plan.file, entries, modeled),
-      workflowScreen(next, !!plan.file, true, !!entries.claim, modeled, desired),
-      workflowJourney(next, !!plan.file, repeats, true, modeled, desired),
-    ]
+    const updated = modules(next, desired)
     const description = (desired
-      ? "Show new posts and changes in other visible browsers automatically. Keep drafts and confirm updates before reload."
+      ? "Show new items and changes in other visible browsers automatically. Keep drafts and confirm updates before reload."
       : "Refresh on demand only. Keep the Refresh button and test that a fresh read shows the changes.") +
       " Keep the existing service, permissions, data, input limits and checks."
     return [{ description, edits: source.map((path, i) => ({ path, before: files[path], after: updated[i] })) }]
@@ -466,7 +480,7 @@ const records = (modeled: boolean | "steps") => `CREATE TABLE records (id INTEGE
 CREATE INDEX records_by_collection ON records(collection, id DESC);
 `
 
-function service(config: string, personal: boolean, entries?: EntryActions, modeled: boolean | "steps" = false) {
+function service(config: string, personal: boolean, entries?: EntryLinks, modeled: boolean | "steps" = false) {
   const steps = modeled === "steps"
   const linked = entryProjection(entries)
   return `import { service } from "./session.mjs"
@@ -520,7 +534,7 @@ ${modeled ? numericInput : ""}      const value = text(body, field.key, 500, fie
       key, userId, collection.initial, JSON.stringify(values))
     return json(item(await one(projection + " AND r.id = ?", ${entries?.mark ? "userId, " : ""}key, saved.id)), collection.create.status)
   })
-${modeled ? removeRecord : entryHandlers(entries)}  for (const ${steps ? "[index, step]" : "step"} of collection.transitions${steps ? ".entries()" : ""}) {
+${modeled ? removeRecord : ""}${entryHandlers(entries)}  for (const ${steps ? "[index, step]" : "step"} of collection.transitions${steps ? ".entries()" : ""}) {
     const param = step.path.split("/").find(part => part.startsWith(":")).slice(1)
     const guard = step.actor === "owner" ? "owner = ?" : step.actor === "claim" ? "owner <> ? AND assignee IS NULL" : "assignee = ?"
     changes[step.method + " " + step.path] = { member: true, async handle({ params, ${steps ? "body, " : ""}userId, one, json, empty }) {

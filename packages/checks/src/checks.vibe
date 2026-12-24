@@ -14,6 +14,7 @@ import {
   useCompilerLocation,
   useDatabaseFailure,
   useJourneyStep,
+  repairRequestForwarding,
   useTestLocation,
   mayRetryRevision,
   emitChecksFailSwarm,
@@ -482,6 +483,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     useJourneyStep(stage, started, !!fault.at) && fault.at ? { script: fault.check, line: fault.at.line, column: fault.at.column } : undefined
   const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? script ?? control ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line, ...(fault.unseen && { unseen: fault.unseen }) }
+    : repairRequestForwarding(stage, started, fault?.check === "forward") ? "forward"
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
     : issue === "listResponse" ? "list" : issue === "explorerConsole" ? "console" : issue === "explorerReload" || issue === "explorerEmpty" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
   return {

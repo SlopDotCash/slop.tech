@@ -341,6 +341,12 @@ that limit is exceeded. Record support for this exact build only after
 at least one verified download. Keep the result with the checked API for
 this revision. Never infer download support from a declaration in the source,
 a different visitor's request or a server-only probe.
+When the test browser cannot forward a request, record the failed
+journey with the other stage results. This includes a handler expiring
+while it passes an action to the application. Keep the request inside
+the preview. Do not retry the write, pass the check, reveal the request
+or lose the result to an unhandled rejection. Only a started preview
+with that finding can direct Chat to repair the browser request.
 Tell the agent when the browser never read the saved change. Distinguish
 waiting too long from a single browser action matching several elements.
 If a timed-out browser action found a disabled control, say which
@@ -672,8 +678,12 @@ GitHub runs neither restore nor populate Slop's stage cache.
 
 A large application with at least 160 specification documents and a
 reviewed vendored 0.3.8 runner may divide simulation work into eight
-groups on GitHub. Determine the size from committed paths on the
-requested revision. Only the verified tool may produce and restore its
+groups on GitHub. Start the six-hour clock before the sizing checkout.
+Determine the size from committed paths on the requested revision.
+If that optional checkout or size probe is unavailable, run the full
+verifier without groups. A checkout of a different revision stops the
+run. The final verifier always checks its own checkout independently.
+Only the verified tool may produce and restore its
 own simulation receipts. Keep them inside one workflow attempt and
 bind each group to the same revision. Ignore an incomplete group, a
 different attempt, a changed file or an unexpected kind of receipt.
@@ -683,7 +693,12 @@ can emit a success or failure report. Its failure fails the run.
 The final job still runs the full frozen verification, browser checks
 and package step. A group alone can never approve a build, replace a
 failed check or produce the result artifact. Smaller revisions run
-the same verification without group work. Keep the existing deadline.
+the same verification without group work. Give the final verifier only
+the whole minutes left in that budget. When none remain or the verifier
+runs out of time before writing a result, the final job may report the
+deadline for the checked revision. Preserve an existing result. Accept
+a deadline receipt only for a failed run with no stage times, diagnostics
+or build payload. Missing evidence alone never establishes a timeout.
 If the installed workflow differs, stop before dispatch. Show where to
 get the current file and how to commit it on main. Verify the contents
 again on the next run. Never replace a customized workflow.
@@ -882,6 +897,14 @@ pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
 
 pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
   useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
+pure def repairRequestForwarding(s: Stage, started: bool, stopped: bool): bool =
+  s == Preview and started and stopped
+
+pure def lawForwardOnlyFailedBrowserRequests(s: Stage, started: bool, stopped: bool): bool =
+  (repairRequestForwarding(s, started, stopped) iff (s == Preview and started and stopped)) and
+  repairRequestForwarding(Preview, true, true) and not(repairRequestForwarding(Preview, false, true)) and
+  not(repairRequestForwarding(Tests, true, true)) and not(repairRequestForwarding(Preview, true, false))
 
 pure def useJourneyStep(s: Stage, failed: bool, located: bool): bool =
   s == Preview and failed and located
