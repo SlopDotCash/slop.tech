@@ -2368,6 +2368,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try older.command({ kind: "outside", type: "cron.projects_purge_30d", id: "early-project-purge",
               body: { sweep: "daily", now: try cells.clock.now, bucket: 1, target: removed, days: 30 } })
             try same(try lifecycle(removed), ["Deleted", false, 0])
+            try cells.freezeClock(try cells.clock.now)
             unavailable = true
             try session.tool("projects_create", { org, project: enrolling, origin: "Named", name: "Delayed" }, ids.make("IdemKey"))
             try cells.settle()
