@@ -1105,7 +1105,7 @@ function Build({ preview }: { preview: string }) {
   )
 }
 function Publish({ preview }: { preview: string }) {
-  const { item, url, live } = useLibrary()
+  const { item, url, live, visit } = useLibrary()
   return (
     <section className={styles.paper}>
       <article className={cn(styles.reader, styles.status)}>
@@ -1124,7 +1124,7 @@ function Publish({ preview }: { preview: string }) {
           <a href="#build">Build details</a>
         </div>
         <h2>Public project</h2>
-        {external(new URL(live).hostname, live)}
+        {external(new URL(live).hostname, visit)}
         <p>
           The public site may run a different revision. This preview cannot access your account or change the live site.
         </p>

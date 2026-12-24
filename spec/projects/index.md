@@ -259,6 +259,8 @@ for that plan and its first change even if the copy includes a different
 develop or main branch. Keep the import check separate from the
 first change. A passed import cannot verify that change, or the reverse.
 Show an import problem and the next retry in both Chat and Build.
+The import form links to Slop Cash, where an owner can list the repository
+free for outside help. The link opens a new tab and sends no import details.
 Treat a repository mentioned in an ordinary brief as a reference unless
 the builder explicitly chose to import it. Only a repository import
 replaces thread progress with the steps for copying and setting up

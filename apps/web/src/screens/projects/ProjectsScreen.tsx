@@ -17,6 +17,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
+import links from "../../../links.json" with { type: "json" }
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { ids, type OrgId, type SurplusTier } from "@vc/kit"
 import { Schema } from "effect"
@@ -164,6 +165,10 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="project-repo">Public GitHub repository</Label>
               <Input id="project-repo" required autoCapitalize="none" spellCheck={false} placeholder="owner/repository" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setError(undefined) }} />
+              <p className="text-sm text-muted-foreground">
+                Want outside help with it?{" "}
+                <a href={links.counted.list} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">List it on Slop Cash</a>, free.
+              </p>
             </div>
           ) : null}
           <div className="flex flex-col gap-1.5">
