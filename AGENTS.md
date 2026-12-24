@@ -186,10 +186,14 @@ Check open PRs before starting and again before submitting. Add related
 fixes and tests to the same PR, even for dozens of small changes. Follow
 up on review requests or withdraw work you have abandoned.
 
-**Hard limit of 50 open PRs per author in this repository, including
-drafts.** At 50, update existing PRs until the count falls. Only
-maintainers, team members and regular contributors with at least
-10 merged PRs in this repository are exempt from this limit.
+**Hard limit of 50 open PRs per outside author in this repository,
+including drafts.** This includes regular contributors regardless of
+past merges. Only the team and maintainers are exempt. At 50, update
+related PRs or withdraw abandoned work before opening another.
+
+The repository closes only new submissions over this limit. The count
+alone costs no Points. If the count or your team status is wrong, ask a
+maintainer to review it in a comment on the closed PR.
 
 For automated submissions, follow these rules and the
 [Slop contributor workflow](https://slop.cash/projects/slopdotcash/skill.md).
