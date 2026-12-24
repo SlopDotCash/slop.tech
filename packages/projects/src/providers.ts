@@ -142,7 +142,7 @@ export function buildProjectExportFiles(
     ".gitignore": ".env\n.alchemy/\nnode_modules/\n",
     "package.json": JSON.stringify({
       private: true, type: "module", packageManager: "pnpm@10.24.0",
-      dependencies: { "@alchemy.run/cloudflare": "2.0.0-beta.85", alchemy: "2.0.0-beta.85", effect: "4.1.1" },
+      dependencies: { "@alchemy.run/cloudflare": "2.0.0-beta.85", alchemy: "2.0.0-beta.85", effect: "4.1.6" },
       scripts: { deploy: "ALCHEMY_FAST_DISTILLED=1 alchemy deploy" },
     }, null, 2),
     "alchemy.run.ts": [

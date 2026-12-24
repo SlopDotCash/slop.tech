@@ -255,6 +255,7 @@
   "                \"0.3.8\": \"5dd3ef07044fe69bf6a0f47d6a518d49f01a07431abb3eba39787d7ec6182593\",",
   "                \"0.4.3\": \"575cc522eac47e6aef66df0d3ca8584986ac441f060d4f5ae1444939913930d7\",",
   "                \"0.4.7\": \"17b20181d6f90ace14e75817d9ba3741a037d474645bcc487198a4657a1ac035\",",
+  "                \"0.7.2\": \"1e8d63f7d4cfa2a0903e849fad1ba5181516d03b0c284e9ddabfa86a026aa5fe\",",
   "              }",
   "              const pkg = JSON.parse(fs.readFileSync(\"package.json\", \"utf8\"));",
   "              const dependency = pkg.devDependencies?.vibestack ?? pkg.dependencies?.vibestack",
