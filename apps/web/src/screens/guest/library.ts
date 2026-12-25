@@ -163,6 +163,7 @@ export function library(value: unknown, id: Project) {
   const url = "https://github.com/" + item.repo
   const file = (path: string, line?: number) => url + "/blob/" + item.sha + "/" + path + (line ? "#L" + line : "")
   const live = links[item.id]
+  const visit = item.id === "feed" ? live : links.counted[item.id]
   const intro = {
     feed: "Explore the feed, inspect a prediction market or see how an agent connects to an account.",
     cash: "Follow a contribution from a GitHub project to points, review and settlement.",
@@ -355,6 +356,7 @@ export function library(value: unknown, id: Project) {
     linksByPart,
     connections,
     live,
+    visit,
     intro,
     url,
     partURL,

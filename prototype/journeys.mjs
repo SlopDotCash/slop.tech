@@ -1335,7 +1335,7 @@ const JOURNEYS = [
 
         await open("Publish");
         if (await link("Repository").getAttribute("href") !== repo + "/tree/" + record.sha) throw new Error("Published source differs from the build");
-        if (await link(new URL(links[id]).hostname).getAttribute("href") !== links[id]) throw new Error("Wrong public project");
+        if (await link(new URL(links[id]).hostname).getAttribute("href") !== (links.counted[id] ?? links[id])) throw new Error("Wrong public project");
         await link("View app").click();
         await action.waitFor({ timeout: 4000 });
         if (id === "cash") {

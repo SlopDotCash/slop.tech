@@ -3,5 +3,10 @@
   "cash": "https://slop.cash/",
   "operator": "https://app.slop.cash/",
   "alpha": "https://alphaphone.dev/",
-  "eliza": "https://github.com/elizaOS/eliza"
+  "eliza": "https://github.com/elizaOS/eliza",
+  "counted": {
+    "cash": "https://slop.cash/go/slop-tech",
+    "operator": "https://slop.cash/go/slop-tech/sloperator",
+    "list": "https://slop.cash/go/slop-tech/projects/new"
+  }
 }
