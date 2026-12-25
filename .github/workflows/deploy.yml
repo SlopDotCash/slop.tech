@@ -107,7 +107,7 @@ jobs:
           status=$(curl -sS --max-time 20 -o "$answer" -w '%{http_code}' -H "Authorization: Bearer $BOAT_API_KEY" https://boat.dev/api/v1/limits) || true
           state=$(jq -c '{type, code, canStart, checkoutRequired, blockedReason, startBlockedReason}' "$answer" 2>/dev/null) || state='no readable answer'
           echo "Boat answered HTTP $status: $state"
-          if [[ "$status" != 200 ]] || ! jq -e '.ok == true and .type == "limits.info" and .canStart == true and (.checkoutRequired // false) == false' "$answer" > /dev/null 2>&1; then
+          if [[ "$status" != 200 ]] || ! jq -e '.ok == true and .type == "limits.info" and .canStart == true' "$answer" > /dev/null 2>&1; then
             echo "::warning::New projects on $DEPLOY_STAGE cannot finish setup. Boat answered HTTP $status: $state"
           fi
       - name: Verify Stripe, deploy and verify ${{ env.DEPLOY_STAGE }}

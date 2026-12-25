@@ -7,7 +7,6 @@ const cacheHealth = Schema.is(Schema.Struct({ ok: Schema.Literal(true), service:
 const namespaceAccess = Schema.is(Schema.Struct({ success: Schema.Literal(true), result: Schema.Array(Schema.Unknown) }))
 const canStart = Schema.is(Schema.Struct({
   ok: Schema.Literal(true), type: Schema.Literal("limits.info"), canStart: Schema.Literal(true),
-  checkoutRequired: Schema.optional(Schema.Literal(false)),
 }))
 const readAnswer = Schema.decodeUnknownOption(Schema.Struct({
   code: Schema.optional(Schema.String), canStart: Schema.optional(Schema.Boolean), checkoutRequired: Schema.optional(Schema.Boolean),
