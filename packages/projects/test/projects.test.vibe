@@ -216,7 +216,7 @@ it.live(`Start a project from a prompt & Keep my work mine: provisions all 4 ste
           'Project setup is waiting for boat.dev: HTTP 200 {"canStart":false,"startBlockedReason":"wallet_empty"}',
           'Project setup is waiting for boat.dev: HTTP 200 "in an unexpected form"',
         ]))
-        try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: true })
+        try reply("GET", "/boat/limits", 200, { ok: true, type: "limits.info", canStart: true, checkoutRequired: true })
         try pCells.advance(6_000)
         try waitingFor(3)
         try pCells.advance(5_000)
