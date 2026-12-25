@@ -1662,6 +1662,8 @@ prototype may already show it.
 | Start and stop a thread from a channel | [approvals](../approvals/) | 3 |
 | Export the full activity record beyond the current view | [identity](../identity/) | 4 |
 | Closing a dormant account after notice and refunding its paid balance | [billing](../billing/), [identity](../identity/) | 4 |
+| After Sync to GitHub, an Owner or Admin can make the repository public and list it on [Slop Cash](https://slop.cash/go/slop-tech): the whole history is checked for secrets while the repository is still private, a license is added when there is none, the person types the repository name to confirm what becomes public, and private vulnerability reporting is turned on. Slop Cash's listing form then opens with the repository filled in. Sync keeps working with the public repository. Nothing becomes public by default, and the page promises no contributors or money. Waits for new projects finishing setup (#166) and Sync to GitHub working in production | [projects](../projects/) | 4 |
+| One sign-in across Slop Tech, Slop Cash and Sloperator. Not designed yet | [identity](../identity/) | Not set |
 
 ### Recovery, export and native releases
 
