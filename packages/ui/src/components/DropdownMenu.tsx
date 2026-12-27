@@ -238,7 +238,7 @@ export function DropdownMenuContent({
       aria-labelledby={triggerId}
       onKeyDown={handleKeyDown}
       className={cn(
-        "absolute z-50 flex min-w-48 flex-col rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md outline-none",
+        "absolute z-50 flex max-h-[60dvh] min-w-48 flex-col overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md outline-none",
         alignClasses[align],
         sideClasses[side],
         className,

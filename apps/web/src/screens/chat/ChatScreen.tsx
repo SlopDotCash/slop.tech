@@ -841,7 +841,8 @@ function useThreadWorkspace(where: Where) {
   const mainChecks = revisionChecks(where.org, projectId, source)
   const followBranch = build && canBuild && followsBranch(active)
   const pendingChecks = build && active.state === "waiting" ? backendWatch(where.org, projectId, threadId, active) : undefined
-  const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? pendingChecks ?? checksOf(where.org, projectId, threadId, active, followBranch) : undefined, "missing")
+  const checksWatch = canBuild ? mainChecks ?? pendingChecks ?? checksOf(where.org, projectId, threadId, active, followBranch) : undefined
+  const checkFrame = useFrame(where.runtime, checksWatch, "missing")
   const checksLive = currentChecks(active, valueOf(checkFrame), source, followBranch)
   const revision = followBranch ? checksLive?.sha : active.buildState?.sha ?? source?.sha
   const branchChanged = followBranch && revision !== active.buildState?.sha
@@ -904,6 +905,9 @@ function useThreadWorkspace(where: Where) {
   return {
     here, projectId, canBuild, design, build, active, threads, live, goalPhase, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
+    refreshChecks: checksWatch && checkFrame.kind === "failed" && checkFrame.trouble === "broken"
+      ? () => refreshFrame(where.runtime, checksWatch) : undefined,
+    previewUnavailable: checks.result === "Passed" && hostingFrame.kind === "failed" && hostingFrame.trouble === "broken",
     refreshPreview: () => refreshFrame(where.runtime, hostingOf(where.org, projectId)),
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
     working, progress, preparing, setupProblem, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
@@ -964,6 +968,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
+    : workspace.previewUnavailable ? "Preview status unavailable"
     : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activity ?? "Waiting for branch checks"
     : active.merging ? "Merging for release"
     : active.buildState?.developing ? "Saving your changes"
@@ -1015,6 +1020,8 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}
         {!setup && checks.failedStage ? <p>{failed?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
+          {workspace.refreshChecks ? <Button variant="outline" onClick={workspace.refreshChecks}>Refresh check results</Button> : null}
+          {workspace.previewUnavailable ? <Button variant="outline" onClick={workspace.refreshPreview}>Refresh preview status</Button> : null}
           {retryRun ? <Button disabled={busy} onClick={() => void runAction("checks_retryRevision", { expectedRun: retryRun }, "Retrying checks")}>Retry checks</Button>
             : !source && canBuild && retryChecks ? <Button disabled={busy} onClick={() => void retryChecks()}>Retry checks</Button> : null}
           {reviewProject?.mirrored ? <GitHubReview repo={reviewProject.githubRepo} /> : null}
@@ -1138,6 +1145,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             revision: preview.state === "Live" ? preview.sha : undefined,
           }), window.location.origin).href}
           onRefresh={workspace.refreshPreview}
+          onRefreshChecks={workspace.refreshChecks}
           point={changedPreview ? undefined : mark?.point}
           onPoint={target && !busy && !draftFiles.retry ? (point) => draftFiles.update({ mark: { ...target, point } }) : undefined}
           registration={registration} />

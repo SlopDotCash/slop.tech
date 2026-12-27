@@ -2,7 +2,7 @@
 import { ids, spaceOf, type OrgId, type PersonId, jsonText, repeatText } from "@vc/kit"
 import type { Door as IdentityDoor } from "../gen/identity.ts"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion, requestPasskeyCreation } from "./shell/browser.ts"
-import { invalidated } from "./transport.vibe"
+import { invalidated, sessionRotated } from "./transport.vibe"
 
 export interface OrgLink {
   readonly id: OrgId
@@ -46,8 +46,19 @@ export error SignInRefused { reason: string }
 
 export error SessionUnreachable { status: number }
 
+interface SessionNotice {
+  readonly title: string
+  readonly variant: "danger" | "success"
+}
+
+interface SessionState {
+  readonly viewer: Viewer | undefined
+  readonly notice: SessionNotice | undefined
+}
+
 export service Session {
-  readonly viewer: Stream.Stream<Viewer | undefined, SessionUnreachable>
+  readonly state: Stream.Stream<SessionState, SessionUnreachable>
+  recheck(): void!!
   humanCheck(): HumanCheck!SignInRefused
   signIn(door: Door, returnTo: SignInReturn): Entry!SignInRefused
   signOut(): void!SignInRefused
@@ -88,7 +99,9 @@ export effect function signOut() {
   try session.signOut()
 }
 
-export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
+export const sessionState = Stream.unwrap(Session.use((session) => succeed(session.state)))
+
+export const viewer = sessionState |> Stream.map(%, (state) => state.viewer)
 
 export const humanCheck = Stream.fromEffect(Session.use((session) => session.humanCheck()))
 
@@ -224,7 +237,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   const fetchViewer = effect {
     const sess = jsonReq("/auth/get-session") catch () => ({ ok: false, status: 0, body: undefined })
     if (sess.status === 0 || sess.status >= 500) throw new SessionUnreachable({ status: sess.status })
-    if (!sess.ok) return undefined
+    if (!sess.ok || sess.body === null) return undefined
     const orgs = jsonReq("/api/v1/lists/spaces") catch () => ({ ok: false, status: 0, body: {} })
     return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
   }
@@ -232,18 +245,19 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   const signedInViewer = Effect.mapError(fetchViewer, () => new SignInRefused({ reason: "Could not reach authentication server." }))
 
   return Layer.effect(Session, effect {
-    const ref = try SubscriptionRef.make<Viewer | undefined>(undefined)
+    const ref = try SubscriptionRef.make<SessionState>({ viewer: undefined, notice: undefined })
+    const show = (viewer: Viewer | undefined, notice?: SessionNotice) => SubscriptionRef.set(ref, { viewer, notice })
     let loaded = false
 
     const ensureLoaded = effect {
       if (loaded) return
       const current = try fetchViewer
       if (loaded) return
-      try SubscriptionRef.set(ref, current)
+      try show(current)
       loaded = true
     }
 
-    const viewerStream = Stream.unwrap(effect {
+    const state = Stream.unwrap(effect {
       try ensureLoaded
       return SubscriptionRef.changes(ref)
     })
@@ -288,39 +302,42 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     const passkeySignIn = effect {
       const who = try presentedPasskey
       loaded = true
-      try SubscriptionRef.set(ref, who)
+      try show(who)
       return { kind: "signedIn", viewer: who } satisfies Entry
     }
 
-    const clearViewer = effect {
+    const clearViewer = (notice?: SessionNotice) => effect {
       loaded = true
-      try SubscriptionRef.set(ref, undefined)
+      try show(undefined, notice)
     }
 
     const revokeHere = jsonReq("/auth/sign-out", { method: "POST", body: "{}" })
-    const endSession = effect {
+    const endSession = (notice?: SessionNotice) => effect {
       const res = try revokeHere
       if (!res.ok || !isRecord(res.body) || res.body.success !== true) throw new SignInRefused({ reason: "Could not confirm sign-out. Try again." })
-      try clearViewer
+      try clearViewer(notice)
     }
 
     const withAFreshPasskey = <A>(change: { readonly ok: boolean; readonly status: number; readonly body: unknown }!SignInRefused, done: (body: unknown) => A!SignInRefused) => effect {
       const first = try change
       if (first.ok) return try done(first.body)
       if (first.status !== 403) throw new SignInRefused({ reason: errorReason(first.body, "Your passkey did not change. Try again.") })
-      const was = try SubscriptionRef.get(ref)
+      const was = (try SubscriptionRef.get(ref)).viewer
       const now = try presentedPasskey
       loaded = true
       if (was !== undefined && now.id !== was.id) {
-        const failed = endSession catch () => true
+        const signedOut = "That passkey belongs to another account, so nothing changed and this device is signed out. Sign in again with your own."
+        const failed = endSession({ title: signedOut, variant: "danger" }) catch () => true
         if (failed) {
-          try SubscriptionRef.set(ref, now)
-          throw new SignInRefused({ reason: "That passkey signed in to another account. Sign out and try again with your own." })
+          const reason = "That passkey signed in to another account. Sign out and try again with your own."
+          try show(now, { title: reason, variant: "danger" })
+          throw new SignInRefused({ reason })
         }
-        throw new SignInRefused({ reason: "That passkey belongs to another account, so nothing changed and this device is signed out. Sign in again with your own." })
+        throw new SignInRefused({ reason: signedOut })
       }
-      try SubscriptionRef.set(ref, now)
+      try show(now)
       if (was !== undefined && was.device !== "" && now.device !== was.device) {
+        sessionRotated()
         jsonReq("/auth/revoke-session", { method: "POST", body: jsonText({ token: was.device }) }) catch () => undefined
         invalidated("sessions")
       }
@@ -343,7 +360,13 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     }
 
     return {
-      viewer: viewerStream,
+      state,
+      effect recheck() {
+        const before = try SubscriptionRef.get(ref)
+        if (before.viewer === undefined) return
+        const current = fetchViewer catch () => before.viewer
+        if (current?.id !== before.viewer.id && (try SubscriptionRef.get(ref)) === before) try clearViewer()
+      },
       effect humanCheck() {
         const res = try jsonReq("/auth/human-check", { method: "GET" })
         const given = res.ok ? Option.getOrUndefined(humanCheckOf(res.body)) : undefined
@@ -375,11 +398,11 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         return { kind: "redirecting" } satisfies Entry
       },
       effect signOut() {
-        try endSession
+        try endSession()
       },
       effect accountDeleted() {
         revokeHere catch () => undefined
-        try clearViewer
+        try clearViewer({ title: "Your account is deleted", variant: "success" })
       },
       effect signOutDevice(token: string) {
         const res = try jsonReq("/auth/revoke-session", { method: "POST", body: jsonText({ token }) })

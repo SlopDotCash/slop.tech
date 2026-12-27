@@ -61,9 +61,9 @@
 
   const composer = (s, n) => `<form class="composer" data-submit="review-post">
       <div class="row top"><span class="pin design-n" aria-hidden="true">${n}</span><label class="sr" for="review-new">Comment ${n}</label>
-        <textarea id="review-new" data-model="ui.reviewDraft" placeholder="What should change here?">${esc(s.ui.reviewDraft)}</textarea></div>
+        <textarea id="review-new" maxlength="4000" data-model="ui.reviewDraft" placeholder="What should change here?">${esc(s.ui.reviewDraft)}</textarea></div>
       ${s.ui.reviewName ? "" : `<div class="row">${nameField(s)}</div>`}
-      <div class="row end">${ui.btn("Cancel", "review-cancel", { kind: "ghost", size: "sm" })}<button type="submit" class="btn primary sm">${ui.icon("send", 14)}<span>Post</span></button></div>
+      <div class="row wrap end">${ui.btn(s.ui.reviewDrop ? "Remove pin" : s.ui.reviewPinning ? "Cancel pin" : "Pin on preview", "review-pin", { size: "sm" })}<button type="submit" class="btn primary sm" data-story='spec/review/index.md, "Story: Comment and approve as a client"' data-quint="comment"${s.ui.reviewPinning ? " disabled" : ""}>${ui.icon("send", 14)}<span>Post</span></button></div>
     </form>`;
 
   const email = (s) => {
@@ -89,6 +89,7 @@
       if (!v || !s.design.share.on || s.design.share.expired || previewing(s)) return;
       s.design.share.views += 1;
       s.ui.pin = null;
+      s.ui.reviewPinning = false;
       const who = me(s);
       s.ui.reviewSince = who ? R.seen(s, who) : null;
       if (who) Object.assign(who, { seenV: v.n, lastSeenMin: 0 });
@@ -100,10 +101,19 @@
       if (!d.share.on || d.share.expired || !v) return `<div class="review-page"><div class="review-ended">${ui.icon("link", 28)}<h1>This link has ended</h1></div></div>`;
       const list = R.commentsOn(s, v.n);
       const commenting = s.ui.reviewMode !== "try" && !previewing(s);
+      const scope = `${s.org.slug}:${s.here}:${v.n}`;
+      if (s.ui.reviewScope !== scope) {
+        const drafts = s.ui.reviewDrafts ||= {};
+        if (s.ui.reviewScope) drafts[s.ui.reviewScope] = { reviewDraft: s.ui.reviewDraft, reviewDrop: s.ui.reviewDrop, reviewReply: s.ui.reviewReply };
+        Object.assign(s.ui, { reviewScope: scope, reviewPinning: false, reviewDraft: "", reviewDrop: null, reviewReply: "" }, drafts[scope]);
+      }
+      if (!commenting) s.ui.reviewPinning = false;
       const drop = commenting ? s.ui.reviewDrop : null;
       const next = Math.max(0, ...d.comments.map((c) => c.n)) + 1;
       const who = me(s);
-      const overlay = commenting ? `<button type="button" class="review-drop" data-act="review-drop" aria-label="Pin a comment on the prototype"></button>` : "";
+      const overlay = !commenting ? "" : s.ui.reviewPinning
+        ? `<slop-studio class="review-drop" view="review-picker" data-inspection="${esc(scope)}"></slop-studio>`
+        : `<button type="button" class="review-drop" data-act="review-drop" aria-label="Pin a comment on the prototype"></button>`;
       const put = (panel) => (commenting ? `${R.pins(s, v.n, panel)}${drop && drop.panel === panel ? `<span class="pin review-new" style="left:${drop.x}%;top:${drop.y}%">${next}</span>` : ""}` : "");
       const foot = (c) => (c.state === "resolved" || previewing(s) ? "" : reply(s));
       const builder = previewing(s);
@@ -114,7 +124,7 @@
         <div class="design-grid">
           <div class="stack">${ui.seg("ui.reviewMode", [["comment", "Comment"], ["try", "Try it"]], { label: "Mode" })}${VC.mock(s, v.n, overlay, put)}</div>
           <div class="design-side">
-            ${drop ? composer(s, next) : commenting && !(who && s.design.comments.some((c) => c.by === who.name)) ? `<p class="quiet"><span class="on-hover">Click</span><span class="on-touch">Tap</span> the screen to comment</p>` : ""}
+            ${commenting ? composer(s, next) : ""}
             ${previewing(s) ? "" : email(s)}
             ${R.groups(s, list, foot, { agent: false })}
           </div></div>
@@ -123,27 +133,38 @@
   });
 
   VC.on("review-back", () => { VC.state.ui.previewing = false; VC.go("design"); });
-  VC.on("review-leave", () => { Object.assign(VC.state.ui, { reviewerId: null, reviewName: "", reviewSince: null, reviewAsk: null, reviewEmailAsk: false, reviewEmailDraft: "" }); });
+  VC.on("review-leave", () => { Object.assign(VC.state.ui, { reviewerId: null, reviewName: "", reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null, reviewSince: null, reviewAsk: null, reviewEmailAsk: false, reviewEmailDraft: "" }); });
 
+  VC.on("review-pin", () => {
+    const u = VC.state.ui;
+    if (u.reviewDrop || u.reviewPinning) Object.assign(u, { reviewDrop: null, reviewPinning: false, focus: "review-new" });
+    else u.reviewPinning = true;
+  });
   VC.on("review-drop", (el, ev) => {
     if (previewing(VC.state)) return;
-    const box = el.getBoundingClientRect();
-    const [x, y] = ev && ev.detail ? [ev.clientX, ev.clientY] : [box.left + box.width / 2, box.top + box.height / 2];
-    const drop = VC.pinAt(el.parentElement, x, y);
-    if (drop) Object.assign(VC.state.ui, { reviewDrop: drop, pin: null, focus: "review-new" });
+    if (ev && !ev.detail) { VC.state.ui.reviewPinning = true; return; }
+    const frame = document.querySelector(".review-drop");
+    if (!frame) return;
+    const box = frame.getBoundingClientRect();
+    const [x, y] = ev ? [ev.clientX, ev.clientY] : [box.left + box.width * Number(el.dataset.x) / 100, box.top + box.height * Number(el.dataset.y) / 100];
+    const drop = VC.pinAt(frame.parentElement, x, y);
+    if (drop) Object.assign(VC.state.ui, { reviewDrop: drop, reviewPinning: false, pin: null, focus: "review-new" });
   });
-  VC.on("review-cancel", () => { Object.assign(VC.state.ui, { reviewDrop: null, reviewDraft: "" }); });
 
   VC.on("review-post", () => {
     const s = VC.state;
     if (previewing(s)) return;
     const text = s.ui.reviewDraft.trim();
     const drop = s.ui.reviewDrop;
-    if (!text || !drop) { s.ui.focus = "review-new"; return; }
+    if (!text || s.ui.reviewPinning) { s.ui.focus = "review-new"; return; }
+    if (s.ui.offline) {
+      s.ui.focus = "review-new";
+      return VC.toast("Comment not sent. Reconnect and post again.");
+    }
     const who = named(s);
     if (!who) return;
     const n = Math.max(0, ...s.design.comments.map((c) => c.n)) + 1;
-    s.design.comments.push({ n, panel: drop.panel, x: drop.x, y: drop.y, by: who.name, text, state: "open", thread: null, minutesAgo: 0, v: newest(s).n, replies: [] });
+    s.design.comments.push({ n, ...drop, by: who.name, text, state: "open", thread: null, minutesAgo: 0, v: newest(s).n, replies: [] });
     Object.assign(s.ui, { reviewDrop: null, reviewDraft: "", pin: n });
     R.spine(s);
     notify(s, `${who.name} commented on version ${newest(s).n}`, n);

@@ -6,7 +6,8 @@ App tabs, its Domain and its Version history, the places of the account menu:
 Plan and billing, People, Settings and Help, and, apart from all of them, the
 staff console.
 There is no sidebar: one top bar on every signed-in page, with the logo back
-to Projects, the points left, and the account menu. The rules of the projects
+to Projects, the points left and the account menu. On Pricing, Plan and
+billing replaces the balance. The rules of the projects
 themselves are in [Projects](../projects/), those of the design and its
 stories in [Design](../design/); who may do what, teams and the Advanced
 switch are in [Identity](../identity/), and plans and points in
@@ -33,7 +34,9 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 
 Sign-in opens Projects by default. A link to a project returns the person
 to the same tab after sign-in, with access checked for the account they
-used. New project asks only what to
+used. If the sign-in check fails, Retry check keeps the address in place.
+After asking for an email link, the person can resend it or choose another
+way to sign in. New project asks only what to
 make, and the name comes from it: who or what the project is for, so "A page
 for my book club" or "A booking page for my restaurant so guests can book" is
 named Book Club or Restaurant, or else the prompt's first words, or Untitled
@@ -42,11 +45,17 @@ card's menu renames, duplicates or deletes
 its project, and a copy is a new private project of the person who made it;
 Delete asks once; Deleted lists what was deleted, each with Restore; Shared
 with me lists the projects others shared with the person, each with its
-owner. A prompt typed on Home before sign-in is kept through sign-in and
+owner. A shelf with more than one project offers a name filter.
+The copy confirmation links to the copy and the deletion confirmation
+offers Restore. Home links to Pricing and leaves the plan comparison there.
+Drafting on Home and visiting Pricing keeps the draft in
+this tab. An example fills the prompt for editing. Only Start submits it.
+A prompt submitted on Home before sign-in is kept through sign-in and
 makes the person's first project, with nothing asked again. One note at a
 time says what just happened, with its Undo where there is one: the next note
 replaces it, and it goes once the person has moved on from the page it
-led to.
+led to. Copying a link confirms success only when the clipboard accepts it.
+If access fails, the link stays available to select and copy by hand.
 
 ### A card shows its project's name, when it last changed and where it is in its life
 
@@ -500,7 +509,8 @@ pure def lawNothingGoesWhenNothingChanged(doc: D::Doc): bool =
 > by picking them, and see from either side what the other holds, so that
 > what the app looks like and what it is for stay joined.
 
-The Stories tab lists the design's stories in order, each with its sentence
+Following a story link opens Stories with that story in view and focused,
+including on a phone. The Stories tab lists the design's stories in order, each with its sentence
 and its numbered steps. A step names the screen its parts are on, or says
 "Not in the design yet" when it has none; a story saved ahead of the design
 says "Design not updated yet". Pointing at a step lights its parts on its
@@ -777,19 +787,26 @@ pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to:
 > As a person, I want to see my remaining points, compare Free, Pro and
 > Business, and see the full charge before paying on Stripe's page.
 
-The top bar of every signed-in page shows the available points to two
-decimal places and leads to Plan and billing. Payment failure emails and
-reminders about a plan that ended open Plan and billing, even when the
-person has to sign in first. Pricing offers eleven monthly point allowances
-for Pro and Business, payable monthly or yearly. It shows the charge, the
-markup on provider costs and estimates for creating and updating apps. The
-composer shows current provider rates for each tier.
+Pricing shows three cards. Free costs $0. Pro costs $25 a month and
+Business costs $100 a month. Choosing Yearly changes the charges to $250
+and $1,000 a year. Each card describes usage and features in plain language.
+Pricing omits points, the allowance picker, provider rates, estimates and
+billing explanations, including for a signed-in person. Its top bar links
+to Plan and billing. Elsewhere in the signed-in workspace this link shows
+available points to two decimal places. Payment failure emails and reminders
+about a plan that ended open Plan and billing, even after sign-in. The
+composer shows current provider rates for each tier and the estimated
+points beside Send before a person commits to a change.
 
 Plan and billing shows available points, usage, pending reservations, the
-next renewal and any scheduled change. It lists released points and their
+next renewal and any scheduled change. It shows the newest 20 usage entries
+first. Show older usage reveals the next 20 without losing the ones already
+shown. It lists released points and their
 expiry dates, locked points, the next monthly release on an annual plan
 and the price of a 50-point top-up. It shows any failed payment. Keep my
-plan appears beside a plan set to change or end. Change plan opens Pricing.
+plan appears beside a plan set to change or end. Change plan opens a
+private comparison with all eleven monthly allowances for Pro and Business,
+both billing intervals and the full charge for each choice.
 Card and receipts and Keep my plan open Stripe's portal. Cancel plan opens
 a confirmation dialog that explains what stays. Confirming schedules
 cancellation at the end of the paid term without a visit to Stripe.
@@ -798,9 +815,9 @@ Choosing a first paid plan opens its Stripe Checkout. After checkout the
 person returns to the project they came from or to Plan and billing. New
 points appear only after confirmed payment. Pricing reached
 from a project offers a way back to it by name. A signed-out person choosing a paid plan
-signs in and comes back to Pricing with that offer's points and billing
-interval selected. Sign-in and Pricing both show the plan, monthly points
-and charge. Continuing opens Checkout for a new subscriber or Stripe's
+signs in and comes back to Pricing with the same plan and billing
+interval selected. Sign-in and Pricing show its name and full charge.
+Continuing opens Checkout for a new subscriber or Stripe's
 portal for a change. Selecting other terms clears the pending offer.
 If Stripe's page has not opened after half a minute, the person is
 told it did not open. If the account cannot be read, Pricing and Plan and
@@ -855,8 +872,9 @@ pure def lawTheCallsBackAreWhatTheNextMonthGives(account: B::Account): bool =
 Only plans on the current price list are available for selection.
 The card of the person's own plan says so and offers nothing. A chosen plan
 goes to the Checkout opened for it, never to an earlier one. Free's card, for
-a person whose paid plan runs and is not already ending, opens the same Cancel
-plan as Plan and billing.
+a person whose paid plan runs and is not already ending, opens the same
+cancellation confirmation as Plan and billing. On Pricing it describes
+the change in access without showing point amounts.
 
 ```quint
 type PlanChoice = SignInFirst | Yours | Checkout | Portal | EndPlan | NoChoice
@@ -936,8 +954,11 @@ changed with links to the screens and stories it touched, and each reply
 says what it used. A send that waits behind another says "Runs after the
 current change" and can be cancelled; the running one can be stopped. A send
 that fails, is stopped or is cancelled retains actual provider charges and says why in plain
-words, and its words and chips come back to the composer, whose own Send
-tries again. The composer holds the words, the chips, the size picker and
+words. Its chips and message return to an empty composer. With an empty
+composer an editor can also choose Use message again on their own failed,
+stopped or cancelled message. This restores the text and focuses the composer
+without sending it or replacing a new draft. Only Send tries again. The
+composer holds the words, the chips, the size picker and
 Send; Enter sends, Shift with Enter starts a new line, and the words box
 keeps the focus after a send. Until the design and the conversation have
 loaded, the chat shows that they are loading, never the first project's
@@ -1503,7 +1524,10 @@ with Open and Share; someone invited to it who is signed out signs in and is
 then taken on to it. The published app shows its address, Publish while the
 preview is newer, "Go back to the previous version", which changes the app
 and not what its users saved, and Stop publishing, whose Undo publishes it
-again; once stopped, it offers to publish that version again and, while the
+again. While a change to the published version is pending, the controls
+cannot submit a second change. Success waits for confirmation of the version
+and address, or that publishing has stopped. A failure explains how to retry.
+Once stopped, it offers to publish that version again and, while the
 preview is newer, to publish the preview instead. A preview or published app staff took down says so, with the reason
 they gave, and offers nothing that opens it: a preview taken down answers
 nobody, its owner included. Under the preview and the published app the App
@@ -1993,7 +2017,8 @@ address and a bought domain stays the person's. A domain the person bought
 is theirs: on the app, and taken off it under Domain on any of their apps,
 it shows its renewal switch with its price and when the reminders come,
 Renew again after a renewal failed, and "Move it to another company", which
-gives the transfer code; taken off an app it is offered again with Use on
+explains the registrar’s transfer lock, offers to request a code and lets
+the owner hide it again. Taken off an app it is offered again with Use on
 this app while the app holds no domain. Someone who can edit or
 view sees where the domain stands and nothing to change. What a domain is,
 and what each step does, is in [Domains](../hosting/domains.md).
@@ -2192,8 +2217,19 @@ and "Sign out everywhere else", Download a copy of the design and stories of
 every project the person owns, each time slop.tech support opened their
 records with when and what they read, newest first and read a page at a
 time, and Delete account, which says what goes and asks once. Help
-answers in plain words and offers a way to write to a person. Privacy says
-what is kept, why, where it travels, who reads it and how to delete it.
+answers in plain words and lets a signed-in person send a question of up to
+4,000 characters to support. The reply goes to the account email. Help
+distinguishes queued mail from a send the service has accepted. On failure the
+question stays ready to retry with the same submission ID, and Help gives
+the support address. A changed question gets its own ID. For 24 hours a
+receipt for the account and submission ID holds a fingerprint and a
+delivery state, without storing the question. Repeating a confirmed send
+returns that receipt without taking another permit or sending again.
+While delivery is uncertain, a retry checks the receipt. A known refusal
+allows another attempt. A different question cannot reuse that ID.
+When the account reaches its sending limit, Help says when to try again.
+Privacy says what is kept, why, where it travels, who reads it and how to
+delete it.
 
 ### The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out
 
@@ -2280,7 +2316,11 @@ pure def lawCreateAppIsNamedOnlyBeforeTheFirstBuild(bs: Bu::Builds, storyId: int
 > people and keep the service safe and paying for itself.
 
 The console is at `/staff` and the pages under it: Find, Cost, Failed
-builds, Reports and Reserved names, and a person, a project and a record.
+builds, Reports, Reserved names and Activity, and a person, a project and a
+record. Activity shows the signed-in staff member their last 200 support
+openings, newest first, with the time, space, view and reason. It never
+returns an opening token, another staff member's openings or the space's
+record.
 No customer page, menu or link leads there, and someone who is not staff who
 opens it is told it is for staff, with a way back to Projects. Its tabs
 scroll sideways on a phone, and so do its tables. Find takes what a support
@@ -2289,8 +2329,9 @@ address (`name.slop.tech` or `name--preview.slop.tech`), a domain, or an
 id, place or trace, a build's trace such as `build-3` alone included; one
 match opens at once, and several are listed; a search that did not load
 says so rather than that nothing matched. A person, a project and a record
-each ask why before they open, naming whom or what they open, once, and
-the person whose space it is reads that opening, and its reason, in
+each ask why before they open, naming whom or what they open, once. Staff
+may choose an editable reason or write one. Nothing is selected for them.
+The person whose space it is reads that opening, and its reason, in
 Settings; an opening lasts 12 hours, and a page whose opening has ended asks
 why again. Only an opening of a record reads what calls were asked and
 answered: the control plane refuses it to an opening of an account or a

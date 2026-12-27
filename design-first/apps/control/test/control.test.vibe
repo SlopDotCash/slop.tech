@@ -378,7 +378,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
   provide startTwins(["clock", "llm", "r2"]) {
     const { endpoints } = try Twins
     const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", ...r2TwinSecrets }
-    try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls" } }))
+    try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls", listPageSize: 1 } }))
     const script = (reply: unknown) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [reply] } }))
     const faults = `${new URL(endpoints.r2).origin}/__control/fault`
     const lists = d1ListsStore(memoryD1().db)
@@ -419,6 +419,9 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const refused = ids.make("Call")
     const pricePath = "/api/v1/gateway/prices"
     const anonymous = try ask(handler, pricePath)
+    try promise(() => sendHttp("POST", faults, { body: { path: "/llm/api/markets", method: "GET", status: 503, times: 1 } }))
+    const unavailable = try ask(handler, pricePath, { as: `session:${owner}` })
+    try Effect.try(() => assert.strictEqual(unavailable.status, 503))
     const prices = try ask(handler, pricePath, { as: `session:${owner}` })
     try Effect.try(() => assert.deepStrictEqual([anonymous.status, prices.status, prices.body], [401, 200, { prices: [
       { size: "Normal", inputNano: 2000, outputNano: 10000, discount: 90 },
@@ -484,6 +487,9 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const retryUnstored = try show(failing)
     try promise(() => sendHttp("DELETE", faults))
     try cells.advance(61_000)
+    try promise(() => sendHttp("POST", faults, { body: { path: "/r2/vc-calls", method: "GET", status: 503, times: 1 } }))
+    const unreadable = try show(failing)
+    try Effect.try(() => assert.deepStrictEqual([unreadable.code, unreadable.json.data?.state?.kept, unreadable.json.data?.record], [1, true, undefined]))
     const answered = try show(failing)
     const listingOfFailing = `${endpoints.r2}/vc-calls?prefix=${uriPart(`calls/${org}/${project}/${failing}/`)}`
     const storedOfFailing = () => Effect.map(promise(async () => (await sendS3({ bucket: `${endpoints.r2}/vc-calls`, keys: r2TwinKeys }, "GET", listingOfFailing)).text()), (listed) => Array.from(listed.matchAll(/<Key>[^<]*\/(\d+\/\w+\.json)<\/Key>/g), (found) => found[1]).sort())
@@ -491,7 +497,29 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const unsignedRead = try promise(() => sendHttp("GET", listingOfFailing))
     const bearerRead = try promise(() => sendHttp("GET", listingOfFailing, { headers: { authorization: "Bearer r2_api_token" } }))
     provide makeCallRecords(secrets, endpoints) {
-      try (try CallRecords).remove({ org, project, call: failing })
+      const records = try CallRecords
+      const place = { org, project, call: failing }
+      const trace = { org, project, trace: "build-1" }
+      const run = { task: 1, attempt: 2, run: "retry" }
+      try records.putHelper({ ...trace, ...run }, "exec", "[]")
+      try records.putHelper({ ...trace, ...run }, "egress", "[]")
+      try records.putHelper({ ...trace, ...run, task: 2 }, "exec", "[]")
+      const attempts = try records.storedAttempts(place)
+      const runs = try records.helperRuns(trace)
+      try Effect.try(() => assert.deepStrictEqual([attempts, runs], [[2, 1], [run]]))
+      const readRun = () => ask(handler, `/api/v1/calls/traces/build-1?org=${org}&project=${project}&reason=explain%20a%20result`, { as: staff })
+      try records.putHelper({ ...trace, ...run }, "exec", "malformed")
+      const unreadableLog = try readRun()
+      try records.putHelper({ ...trace, ...run }, "exec", "[1]")
+      const restoredLog = try readRun()
+      try Effect.try(() => assert.deepStrictEqual([unreadableLog.status, restoredLog.status, restoredLog.body], [503, 200, { ...trace, runs: [{ ...run, exec: [1], egress: [] }] }]))
+      try records.removeTraces(trace)
+      const remaining = try records.helperRuns(trace)
+      try Effect.try(() => assert.deepStrictEqual(remaining, []))
+      try promise(() => sendS3({ bucket: `${endpoints.r2}/vc-calls`, keys: r2TwinKeys }, "DELETE", `${endpoints.r2}/vc-calls/calls/${org}/${project}/${failing}/2/request.json`))
+      const incomplete = try show(failing)
+      try Effect.try(() => assert.deepStrictEqual([incomplete.code, incomplete.json.data?.state?.kept, incomplete.json.data?.record], [1, true, undefined]))
+      try records.remove(place)
     }
     const failingErased = try storedOfFailing()
 

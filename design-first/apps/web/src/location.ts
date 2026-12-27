@@ -86,3 +86,8 @@ export const supportHere = (): { readonly opening: string } | undefined =>
   match(window.location.pathname, "", "").kind === "staff" ? { opening: new URLSearchParams(window.location.search).get("opening") ?? "" } : undefined
 
 export const useHere = (): Here => useSyncExternalStore(subscribe, snapshot)
+
+export function useOnPricing() {
+  const { route } = useHere()
+  return route.kind === "place" && route.place === "pricing"
+}

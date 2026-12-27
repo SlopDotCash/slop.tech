@@ -17,7 +17,7 @@
       buildNotice(state, project)                workspace-app.js      drawn by the workspace above every canvas
       sizePicker(state, { id })                  account.js            drawn by the composer and by Stories
       outOfCredits(state)                          account.js            drawn by the composer
-      planCards(state, { current })              account.js            drawn by #pricing and #billing
+      planCards(state, offers)                   account.js            drawn by #pricing and #billing
       staffReads(state)                          staff.js              drawn by #settings
   Routes: #name/segment/segment?key=value. VC.route() is { name, seg, segs, params, hash }. VC.go("project/app/domain").
     ?dialog=<name> on any address opens that dialog (the Share button goes to ?dialog=share); closing it removes the parameter.
@@ -129,7 +129,7 @@ const VC = (() => {
       a.download = name;
       a.click();
     },
-    credits: (n) => `${(n / 0.3).toLocaleString("en-US", { maximumFractionDigits: 7 })} points`,
+    credits: (n) => `${(n / 0.3).toLocaleString("en-US", { maximumFractionDigits: 7 })} ${n === 0.3 ? "point" : "points"}`,
     list: (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`),
     ago: (minutes) => (minutes < 1 ? "just now" : minutes < 60 ? `${ui.plural(Math.round(minutes), "minute")} ago` : minutes < 1440 ? `${ui.plural(Math.round(minutes / 60), "hour")} ago` : `${ui.plural(Math.round(minutes / 1440), "day")} ago`),
     dur: (seconds) => (seconds < 60 ? `${Math.round(seconds)}s` : `${Math.floor(seconds / 60)}m ${String(Math.round(seconds % 60)).padStart(2, "0")}s`),
@@ -140,7 +140,7 @@ const VC = (() => {
     btn: (label, act, opts = {}) => {
       const hook = opts.go ? ` data-go="${esc(opts.go)}"` : act ? ` data-act="${act}"` : "";
       const words = opts.label || (opts.dot ? `${label}. ${opts.dot}` : "");
-      return `<button type="${opts.submit ? "submit" : "button"}" class="btn ${opts.kind || ""} ${opts.size || ""}"${opts.id ? ` id="${opts.id}"` : ""}${hook}${attrs(opts.data)}${opts.disabled ? " disabled" : ""}${words ? ` aria-label="${esc(words)}"` : ""}${opts.title ? ` title="${esc(opts.title)}"` : ""}>${opts.icon ? ui.icon(opts.icon) : ""}${label ? `<span>${esc(label)}</span>` : ""}${opts.dot ? `<span class="dot wait" aria-hidden="true" title="${esc(opts.dot)}"></span>` : ""}</button>`;
+      return `<button type="${opts.submit ? "submit" : "button"}" class="btn ${opts.kind || ""} ${opts.size || ""}"${opts.id ? ` id="${opts.id}"` : ""}${opts.desc ? ` aria-describedby="${opts.desc}"` : ""}${hook}${attrs(opts.data)}${opts.disabled ? " disabled" : ""}${words ? ` aria-label="${esc(words)}"` : ""}${opts.title ? ` title="${esc(opts.title)}"` : ""}>${opts.icon ? ui.icon(opts.icon) : ""}${label ? `<span>${esc(label)}</span>` : ""}${opts.dot ? `<span class="dot wait" aria-hidden="true" title="${esc(opts.dot)}"></span>` : ""}</button>`;
     },
     seg: (model, options, opts = {}) => {
       const current = get(model);
@@ -212,7 +212,7 @@ const VC = (() => {
     });
   };
   const brand = (go, label) => `<a class="brand" href="#${go}" data-go="${go}" aria-label="${label}">${ui.icon("cloud", 22)}<span class="wordmark">slop.tech</span></a>`;
-  const appBar = () => `<header class="topbar">${brand("projects", "slop.tech, your projects")}<div class="row right topbar-right">${reconnecting()}${creditsLeft()}${accountMenu()}</div></header>`;
+  const appBar = (name) => `<header class="topbar">${brand("projects", "slop.tech, your projects")}<div class="row right topbar-right">${reconnecting()}${name === "pricing" ? '<a href="#billing" data-go="billing">Plan and billing</a>' : creditsLeft()}${accountMenu()}</div></header>`;
 
   /* Inside a project: back, the project's name and menu, Undo and Redo, the three tabs, who is here, Share and the one primary button. */
   const PRIMARY = { create: "app-create", update: "app-update", publish: "app-publish", open: "app-open" };
@@ -266,7 +266,7 @@ const VC = (() => {
     if (shell === "bare") return body;
     if (shell === "public") return `<div class="public">${publicNav(name)}<main class="public-body">${body}</main><footer class="public-foot small"><a href="#privacy" data-go="privacy"${name === "privacy" ? ' aria-current="page"' : ""}>Privacy</a></footer></div>`;
     const flush = shell === "project";
-    return `<div class="shell">${flush ? projectBar() : appBar()}${paused()}<main class="view${flush ? " flush" : ""}" id="view">${body}</main></div>`;
+    return `<div class="shell">${flush ? projectBar() : appBar(name)}${paused()}<main class="view${flush ? " flush" : ""}" id="view">${body}</main></div>`;
   };
 
   const overlays = () => {
@@ -444,9 +444,13 @@ const VC = (() => {
   on("close-dialog", closeDialog);
   on("open-popover", (el) => openPopover(el.dataset.name, el.dataset.anchor, el.dataset.arg || null));
   on("close-popover", closePopover);
-  on("copy", (el) => {
-    toast("Copied");
-    try { navigator.clipboard.writeText(el.dataset.text).catch(() => {}); } catch (e) { return; }
+  on("copy", async (el) => {
+    try {
+      await navigator.clipboard.writeText(el.dataset.text);
+      toast("Copied");
+    } catch {
+      toast("Copy failed. Select the text and copy it manually.");
+    }
   });
   on("toast", (el) => toast(el.dataset.text));
   on("load-retry", () => { Object.assign(state.ui, { failed: null, loading: current() }); });

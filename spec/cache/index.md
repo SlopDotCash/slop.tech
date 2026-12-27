@@ -367,6 +367,17 @@ The wallet accepts at most one measurement for that project-hour, rejects
 changed replays and carries fractions across hours. Billing uses no runtime
 seconds. Organization totals stay within the 20 GB quota.
 
+The usage history shows the 24 latest estimates. The gateway saves scheduled
+estimates in the same transaction as the hourly snapshot, before cleanup.
+A write failure rolls back the whole hour for retry. Manual sweeps can add
+a fresh estimate. Repeating the same scheduled hour still retries cleanup
+without adding another estimate. When an optional reporting endpoint is
+configured, a failed or partial acknowledgement leaves the estimate pending.
+Later sweeps drain pending batches in order, retrying the same ID and
+quantities even after entries expire.
+Delivery to that endpoint never settles, replaces or reopens wallet usage.
+The gateway reads all pages when listing keys, including for quota checks.
+
 ```quint
 pure def billedGb(e: Entry): int = held(e)
 pure def alwaysBilledAsCounted(e: Entry): bool =

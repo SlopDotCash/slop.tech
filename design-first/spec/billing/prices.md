@@ -7,8 +7,9 @@ Existing cash purchases and grandfathered subscriptions retain their
 
 ## Story: Know what a plan gives
 
-> As a person choosing a plan, I want to see its monthly points and
-> the amount that will actually be charged before paying.
+> As a person choosing a plan, I want to compare what I can do and
+> see the full charge before paying. In Plan and billing I can review
+> the exact monthly allowance.
 
 ### Pro and Business have eleven monthly allowances and two billing intervals
 
@@ -16,6 +17,9 @@ Annual plans charge ten monthly prices up front and release twelve monthly
 allowances. Pro and Business at a given point level deliver the same
 allowance. Only the current offerings can start a new subscription.
 P20, Builder, P100 and P200 retain their previous renewal prices.
+Public Pricing features Free, Pro100 and Business200. Yearly uses
+Pro100Annual and Business200Annual. This presentation leaves all other
+tiers available through Plan and billing and keeps existing renewals intact.
 
 ```quint
 import sizes.* from "../models/sizes"

@@ -304,7 +304,7 @@ function cookiePair(setCookies: ReadonlyArray<string>): string {
 schema SocialRedirect { url: string }
 schema SocialSession { user: { id: string; email: string; emailVerified: boolean }; session: { id: string } }
 
-it.live(`Sign in and stay signed in with verified GitHub, Google and one-time email links through Better Auth and D1 (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account")`, () => effect {
+it.live(`Sign in and stay signed in with verified GitHub, Google and one-time email links through Better Auth and D1 (spec/web/index.md, "Story: Choose what I see"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -336,7 +336,9 @@ it.live(`Sign in and stay signed in with verified GitHub, Google and one-time em
       emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
     })
     try promise(() => ensureAuthSchema(auth, mem.db))
+    const staffAllowlist = new Set<string>()
     const creds = productionCredentials({
+      staffAllowlist,
       auth: () => Promise.resolve(auth),
       clock,
       secret: authSecret,
@@ -348,6 +350,7 @@ it.live(`Sign in and stay signed in with verified GitHub, Google and one-time em
       clock,
       credentials: creds,
       auth: { handle: (req) => auth.handler(req) },
+      invites: d1Invites(mem.db, endpoints, { CF_EMAIL_TOKEN: emailTwinToken }),
     })
 
     const checkGiven = try promise(() => httpCall(handler, `${base}/auth/human-check`, { method: "GET" }))
@@ -370,7 +373,7 @@ it.live(`Sign in and stay signed in with verified GitHub, Google and one-time em
     const mailbox = async () => {
       const inbox = await twinJson(`${endpoints.email}/__twin/messages`)
       return Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({
-        to: Schema.Array(Schema.String), links: Schema.Array(Schema.String),
+        to: Schema.Array(Schema.String), links: Schema.Array(Schema.String), text: Schema.String, replyTo: Schema.NullOr(Schema.String),
       })) }))(inbox).messages
     }
     const messages = try promise(mailbox)
@@ -385,6 +388,46 @@ it.live(`Sign in and stay signed in with verified GitHub, Google and one-time em
     const cookie = try promise(() => openLink(magicUrl))
     const sessionInfo = try promise(() => sessionFor(cookie))
     const userId = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
+
+    const help = "help@slop.tech"
+    const questionAt = try clock.now
+    const ask = (browser: string, input: object, key = "question-1", headers: Record<string, string> = {}) => httpCall(handler, `${base}/api/v1/support/questions`, {
+      method: "POST",
+      headers: { cookie: browser, "content-type": "application/json", "idempotency-key": key, ...headers },
+      body: jsonText(input),
+    })
+    try Effect.tryPromise(async () => {
+      const question = "Where is my preview?"
+      assert.strictEqual((await ask("", { question })).status, 401)
+      assert.strictEqual((await ask(cookie, { question: "   " })).status, 400)
+      assert.strictEqual((await ask(cookie, { question: repeatText("x", 4001) })).status, 400)
+      assert.strictEqual((await ask(cookie, { question: repeatText("x", 25000) })).status, 413)
+      assert.strictEqual((await ask(cookie, { question }, "")).status, 400)
+      assert.strictEqual((await ask(cookie, { question }, "question-1", { "content-type": "text/plain" })).status, 400)
+      assert.strictEqual((await ask(cookie, { question, email: "other@example.test" })).status, 400)
+      assert.strictEqual((await ask(cookie, { question })).status, 202)
+      staffAllowlist.add("ada@sloptech.test")
+      assert.strictEqual((await ask(cookie, { question }, "question-1", { "x-slop-support": "1" })).status, 401)
+      assert.deepStrictEqual((await ask(cookie, { question })).body, { sent: true })
+      staffAllowlist.clear()
+      assert.strictEqual((await ask(cookie, { question: "a different question" })).status, 409)
+      const key = `help-mail:${userId}`
+      const used = await mem.db.prepare("SELECT used FROM permit_counts WHERE key = ?").bind(key).all<{ readonly used: number }>()
+      assert.deepStrictEqual(used.results.map((row) => row.used), [1, 1])
+      await mem.db.prepare("INSERT INTO permit_holds (key, until) VALUES (?, ?)").bind(key, questionAt + 3600000).run()
+      assert.deepStrictEqual((await ask(cookie, { question })).body, { sent: true })
+      const blocked = await ask(cookie, { question }, "question-2")
+      assert.strictEqual(blocked.status, 429)
+      assert.isAbove(Number(blocked.headers["retry-after"]), 3500)
+      await mem.db.prepare("DELETE FROM permit_holds WHERE key = ?").bind(key).run()
+      const accepted = (await mailbox()).filter((message) => message.to.includes(help))
+      assert.deepStrictEqual(accepted.map((message) => message.text), [`Reply to ada@sloptech.test\n\n${question}`])
+      assert.strictEqual(accepted[0]?.replyTo, "ada@sloptech.test")
+      await twinJson(`${endpoints.email}/__control/suppress`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: jsonText({ email: help }),
+      })
+      assert.strictEqual((await ask(cookie, { question }, "question-2")).status, 503)
+    })
 
     const calledWithSession = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
       method: "POST",
@@ -664,12 +707,23 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
     const otherOrgWatch = try promise(() => httpCall(handler, `${base}/api/v1/watch?sub=${uriPart(`${cellName({ kind: "org", org: ids.make("OrgId") })}/identity/`)}`, { headers: { authorization: `Bearer ${staffTok}`, "x-slop-opening": opening } }))
     const openings = try promise(() => listStaffOpenings(mem.db, org))
     const recorded = try promise(() => listsStore.query({ kind: "record", orgId: org, area: "Staff", limit: 50, offset: 0 }))
+    const activity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity`, { headers: { authorization: `Bearer ${staffTok}` } }))
+    const colleague = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: now + 30_000 }, staffSecret))
+    const colleagueActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity?person=${staffPerson}`, { headers: { authorization: `Bearer ${colleague}` } }))
 
+    const shortStaff = try promise(() => mintStaffToken({ person: staffPerson, exp: now + 30_000 }, staffSecret))
+    const margins = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=list:platform:margins`, { authorization: `Bearer ${shortStaff}` }))
+    const updateMargins = (period: number) => promise(() => listsStore.project({ kind: "margins", op: "upsert", personId: owner, period, plan: "Free", revenueCents: 0, startsAt: now, endsAt: now + 1000 }))
+    try updateMargins(1)
+    const beforeExpiry = try promise(() => margins.next())
     try promise(() => twinJson(`${endpoints.clock.replace(/\/clock$/, "/__twin/clock")}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: jsonText({ advance: 40_000 }),
     }))
+    try updateMargins(2)
+    const afterExpiry = try promise(() => margins.next())
+    try promise(() => margins.close())
     const runExpired = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_jot`, {
       method: "POST",
       headers: { authorization: `Bearer ${runTok}`, "content-type": "application/json" },
@@ -682,6 +736,11 @@ it.live(`Answer a support question: HMAC runTokens enforce scope and clock expir
       assert.deepStrictEqual([runOwn.status, runOrgDenied.status, runTampered.status, runExpired.status], [200, 403, 401, 401])
       assert.deepStrictEqual([staffWriteTenantDenied.status, staffPlatformOk.status, unopenedWatch.status, noWhy.status, opened.status, staffWatch.status, otherOrgWatch.status], [403, 200, 403, 400, 200, 200, 403])
       assert.strictEqual(firstStaffEvent?.[0], "frame")
+      assert.deepStrictEqual([activity.status, colleagueActivity.status], [200, 200])
+      assert.deepStrictEqual((activity.body as { readonly items: unknown }).items, [{ org, seen: "Account", why: "Dana asked about her plan", at: openings[0]?.at }])
+      assert.deepStrictEqual((colleagueActivity.body as { readonly items: unknown }).items, [])
+      assert.strictEqual(beforeExpiry?.[0], "list_invalidated")
+      assert.deepStrictEqual(afterExpiry, ["forbidden", { sub: "list:platform:margins" }])
       assert.deepStrictEqual(openings.map((each) => [each.id, each.person, each.seen, each.why]), [[opening, staffPerson, "Account", "Dana asked about her plan"]])
       assert.deepStrictEqual(recorded.map((row) => [row.what, row.about]), [["openedAccount", "Dana asked about her plan"]])
     })
@@ -864,6 +923,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
       staffAudit,
     })
 
+    const customerActivity = try promise(() => httpCall(handler, `${base}/api/v1/lists/activity`, { headers: { authorization: `Bearer session:${owner}` } }))
     const devMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${developer}` } }))
     const billingMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${payer}` } }))
     const ownerMargins = try promise(() => httpCall(handler, `${base}/api/v1/lists/margins?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
@@ -910,10 +970,16 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const foundById = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByProject = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?project=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByName = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=ALPHA`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const copies = Array.from({ length: 201 }, () => ids.make("ProjectId")).toSorted()
+    for (const id of copies.toReversed()) {
+      try promise(() => lists.project({ kind: "mine", op: "project", orgId: org, projectId: id, name: "Repeated", state: "Active", changedAt: now, seq: 1 }))
+    }
+    const lastCopy = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=Repeated&offset=200`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const openings = try promise(() => listStaffOpenings(mem.db, org))
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
+      assert.strictEqual(customerActivity.status, 403)
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, unopenedMargins.status, opened.status, staffMarginsOrg.status], [403, 403, 403, 200, 403, 200, 200])
       assert.deepStrictEqual(forgottenKept.results, [{ trace: "", size: "", whose: "", opened_at: 0, data_json: "{}" }])
       assert.deepStrictEqual(marginRows, [
@@ -943,6 +1009,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
       const projectsIn = (response: { readonly body: unknown }) => (response.body as { readonly items: ReadonlyArray<{ readonly kind: string; readonly org: string; readonly project: string; readonly name: string }> }).items.filter((row) => row.kind === "Project").map((row) => [row.org, row.project, row.name]).toSorted()
       const bothWithThatId = [[org, project, "Alpha v2"], [spaceOf(outsider), project, "Taken"]].toSorted()
       assert.deepStrictEqual([projectsIn(foundById), projectsIn(foundByProject), projectsIn(foundByName)], [bothWithThatId, bothWithThatId, [[org, project, "Alpha v2"]]])
+      assert.deepStrictEqual(projectsIn(lastCopy), [[org, copies[200], "Repeated"]])
     })
   }
 })
@@ -954,6 +1021,7 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
   const fakeCells: Cells.Shape = {
     command: (ref, cmd) => effect {
       if (cmd.kind === "outside" && cmd.id === "offline") return try Effect.die("Cell offline")
+      if (cmd.kind === "outside" && cmd.id === "refused") return { kind: "refused", why: { kind: "NoLease" } }
       if (cmd.kind === "outside") sent.push({ cell: cellName(ref), type: cmd.type, id: cmd.id })
       return { kind: "done", value: undefined, before: undefined, after: undefined, seq: 1 }
     },
@@ -987,12 +1055,16 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
       msg("bad-org", { kind: "cron", sweep: "thirty_day_purge", now, targets: { orgs: [""] } }),
       msg("bad-cell", { kind: "cell_event", type: "billing.sync", id: "missing-cell", body: {} }),
       msg("bad-row", { kind: "list_projection", update: { kind: "mine", op: "changed" } }),
+      msg("bypass", { kind: "cell_event", cell: { kind: "org", org }, type: "cron.purge_30d", body: {}, id: "unscheduled" }),
+      msg("refused", { kind: "cell_event", cell: { kind: "org", org }, type: "billing.sync", body: {}, id: "refused" }),
       msg("offline", { kind: "cell_event", cell: { kind: "org", org }, type: "billing.sync", body: {}, id: "offline" }),
       msg("last", { kind: "cell_event", cell: { kind: "project", org, project }, type: "billing.sync", body: {}, id: "ev-sync-2" }),
     ])
     const rows = try promise(() => lists.query({ kind: "mine", personId: owner, limit: 10, offset: 0 }))
     try Effect.try(() => mem.close())
+    const unavailable = try dispatchQueue([msg("store-offline", { kind: "cron", sweep: "thirty_day_purge", now })])
     try Effect.try(() => {
+      assert.deepStrictEqual(unavailable, { acked: 0, retried: 1 })
       assert.deepStrictEqual([controlCrons, results.length], [["15 3 * * *"], 1])
       assert.ok(results.every((r) => r !== undefined && r.delivered.length >= 1))
       const types = new Set(sent.map((e) => e.type))
@@ -1001,8 +1073,8 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })
       assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3", "last"])
-      assert.deepStrictEqual(retriedIds, ["unknown", "bad-sweep", "bad-time", "bad-org", "bad-cell", "bad-row", "offline"])
-      assert.deepStrictEqual([mixed, sent.slice(prior).map((event) => event.id)], [{ acked: 1, retried: 7 }, ["ev-sync-2"]])
+      assert.deepStrictEqual(retriedIds, ["unknown", "bad-sweep", "bad-time", "bad-org", "bad-cell", "bad-row", "bypass", "refused", "offline", "store-offline"])
+      assert.deepStrictEqual([mixed, sent.slice(prior).map((event) => event.id)], [{ acked: 1, retried: 9 }, ["ev-sync-2"]])
       assert.strictEqual(rows[0]?.name, "Queued Proj")
     })
   }

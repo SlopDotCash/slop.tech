@@ -110,6 +110,7 @@ function historyState(kept: Kept) {
 }
 
 export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
+  const previous = window.location.pathname
   const kept: Kept = options.kept ? { ...options.kept, person: draftOwner() } : {}
   const state = historyState(kept)
   const fallback = "prompt" in state && state.prompt !== undefined ? { prompt: state.prompt, tier: kept.tier, person: kept.person } : {}
@@ -120,7 +121,11 @@ export function navigate(to: string, options: { readonly replace?: boolean; read
     if (options.replace) window.history.replaceState(fallback, "", to)
     else window.history.pushState(fallback, "", to)
   }
-  publish({ ...read(), kept })
+  const next = read()
+  if (previous !== window.location.pathname && !next.hash && (next.route?.place === "pricing" || next.route?.place === "start" || next.route?.place === "signin")) {
+    window.scrollTo(0, 0)
+  }
+  publish({ ...next, kept })
 }
 
 function subscribe(listener: () => void) {

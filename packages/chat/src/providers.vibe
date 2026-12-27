@@ -323,7 +323,7 @@ const editorBootstrap = [
   'mv ./bin/node ../bin/node',
 ].join("\n")
 
-const gitSetup = [
+const gitWorkspace = [
   "set -eu",
   editorPath,
   'export SLOP_INPUT="$PWD"',
@@ -331,21 +331,32 @@ const gitSetup = [
   'trap \'rm -rf "$work"\' EXIT',
   'cd "$work"',
   "git init -q",
-  "git config user.name 'VibeCloud'",
-  "git config user.email 'coordinator@slop.tech'",
   "git config core.hooksPath /dev/null",
   'upstream() { git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false "$@"; }',
   'threadRef="refs/heads/$SLOP_BRANCH"',
   'git check-ref-format "$threadRef"',
+]
+
+const gitSetup = [
+  ...gitWorkspace,
+  "git config user.name 'VibeCloud'",
+  "git config user.email 'coordinator@slop.tech'",
   'refs="$(upstream ls-remote "$SLOP_REPO_URL" "$threadRef" refs/heads/develop refs/heads/main HEAD)"',
-  'hasRef() { printf "%s\\n" "$refs" | cut -f2 | grep -Fxq "$1"; }',
+  `hasRef() {
+  while read -r oid ref; do
+    if test "$ref" = "$1"; then return 0; fi
+  done <<EOF
+$refs
+EOF
+  return 1
+}`,
 ]
 
 const verifyHead = [
   'published="$(upstream ls-remote --exit-code "$SLOP_REPO_URL" "$target")"',
-  'test "$(printf "%s" "$published" | cut -f2)" = "$target"',
-  'test "$(printf "%s" "$published" | cut -f1)" = "$(git rev-parse HEAD)"',
-  "git rev-parse HEAD",
+  'head="$(git rev-parse HEAD)"',
+  'test "$published" = "$head\t$target"',
+  'printf "%s\\n" "$head"',
 ]
 
 const publishHead = [
@@ -485,7 +496,7 @@ const snapshot = () => {
 };`
 
 const readSnapshotScript = [
-  ...gitSetup,
+  ...gitWorkspace,
   'upstream fetch --quiet --depth=1 --no-tags "$SLOP_REPO_URL" "$SLOP_REF"',
   'test "$(git rev-parse FETCH_HEAD)" = "$SLOP_SHA"',
   "git read-tree FETCH_HEAD",

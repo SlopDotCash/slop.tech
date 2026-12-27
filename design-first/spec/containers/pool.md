@@ -63,6 +63,9 @@ one reservation and one provider request key. Each start claims a provider
 permit for its own task. A delayed timer cannot claim permits for tasks
 that arrived later. Concurrent starts share one warm spare request and
 permit for that generation. No task starts while the project is stopped.
+The pool must have a complete list of machines in the requested scope before
+it replaces or retires any of them. A missing page, repeated cursor, duplicate
+machine or mismatched label means the pool must retry the inventory read.
 
 ```quint
 pure val containerValues = Set("ctr_a", "ctr_b")

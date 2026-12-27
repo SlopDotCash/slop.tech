@@ -25,6 +25,8 @@ export const targets = [
   ["Linux", "desktop"],
 ] as const
 
+export const standardPoints = { Pro: 100, Business: 200 } as const
+
 export const trial = { cents: trialGrant, days: trialLength } as const
 
 export const builder = { cents: planPrice, includedCents: purchasedCredits(planPrice) } as const

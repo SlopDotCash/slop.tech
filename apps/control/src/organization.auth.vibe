@@ -15,6 +15,7 @@ export interface OrganizationBootstrap {
   readonly reserve: (entry: { readonly founder: string; readonly slug: string; readonly email: string }) => Promise<OrgId>
   readonly reconcile: (entry: { readonly founder: string; readonly org?: OrgId }) => Promise<void>
   readonly active: (organizationId: string, leaving?: boolean) => Promise<boolean>
+  readonly soleOwnership: (person: string) => Promise<ReadonlyMap<string, { readonly soleMember: boolean }>>
   readonly invitationWindow: (organizationId: string, invitationId?: string) => Promise<{ readonly closureRevision: number | null } | undefined>
   readonly project: (organizationId: string) => Promise<void>
   readonly membershipCeiling: (entry: { readonly org: OrgId; readonly person: PersonId }) => Promise<MembershipCeiling>
@@ -192,6 +193,15 @@ export function organizationBootstrap(
   return {
     initialize: ensureTables,
     active,
+    soleOwnership: async (person) => {
+      const rows = await db.prepare(`
+        SELECT mine.organizationId, COUNT(*) = 1 AS soleMember
+        FROM member AS mine JOIN member AS team ON team.organizationId = mine.organizationId
+        WHERE mine.userId = ? AND mine.role = 'owner'
+        GROUP BY mine.organizationId HAVING SUM(team.role = 'owner') = 1
+      `).bind(person).all<{ readonly organizationId: string; readonly soleMember: number }>()
+      return new Map(rows.results.map((row) => [row.organizationId, { soleMember: row.soleMember === 1 }] as const))
+    },
     invitationWindow: async (organizationId, invitationId) => {
       const frame = await organization(organizationId)
       const state = parseState(frame?.state)

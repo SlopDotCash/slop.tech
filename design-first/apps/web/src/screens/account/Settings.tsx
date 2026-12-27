@@ -157,7 +157,6 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
 }
 
 function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onClose: () => void }) {
-  const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const submit = async () => {
@@ -165,8 +164,7 @@ function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRunt
     const outcome = await attempt(runtime, deleteAccount(viewer.id))
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "Your account is still here. Try again.")
-    navigate(to.home)
-    toast({ title: "Your account is deleted", variant: "success" })
+    navigate(to.home, { replace: true })
   }
   return (
     <FormDialog title="Delete your account?" open busy={busy} problem={problem} submit="Delete my account" dismiss="Keep my account" destructive onClose={onClose} onSubmit={() => void submit()}>

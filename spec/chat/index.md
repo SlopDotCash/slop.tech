@@ -326,7 +326,9 @@ has a free place.
 
 When a builder marks a spot in a checked preview, the draft stays private
 to that builder and thread. The mark names the viewport and a position
-relative to its top left. The builder can remove it without losing any
+relative to its top left. Arrow keys move the mark by five percentage
+points, or one with Shift. Enter or Space places it, and Escape cancels.
+The builder can remove it without losing any
 text or attachments. Sending with a mark steers only the reviewed thread
 at the checked revision. If Studio already knows the revision or review
 state has changed, it refuses the request before recording the message or
@@ -3421,7 +3423,15 @@ pure val eval_witness_sometimesSteeredThenHandedIn =
 > not mean to run.
 
 What is running is one list per project, opened from the "N running" button
-that every project screen shows while anything runs.
+that every project screen shows while anything runs. The Build view
+names the first failed check and separates cancelled and skipped checks
+from work still in progress. A blocked stage explains the prerequisite
+and links back to the same conversation or build. A passing branch
+still needs a merge and passing checks on main before publication.
+For the current checked preview, Studio points to the merge in Build
+or on GitHub for a mirrored project. If Studio cannot read check results
+or hosting status, it offers to refresh the read without starting another
+build, merge or publication.
 
 ### A thread has one agent at most
 

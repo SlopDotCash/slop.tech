@@ -7,6 +7,7 @@ import { billingOffers, creditsLeft, renewalCreditCents } from "../../../gen/web
 import { accountOf, cancelPlan, openPortal, topUpCredits } from "../../account.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
+import { useOnPricing } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
@@ -39,6 +40,8 @@ export function CancelPlan({ runtime, viewer, account, onClose }: { readonly run
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | undefined>(undefined)
+  const pricing = useOnPricing()
+  const name = pricing ? "your paid plan" : planName(account.plan)
   const until = account.periodEnds > 0 ? dayText(account.periodEnds) : "the end of the period you paid for"
   const submit = async () => {
     setBusy(true)
@@ -46,13 +49,13 @@ export function CancelPlan({ runtime, viewer, account, onClose }: { readonly run
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "Your plan is not cancelled. Try again.")
     onClose()
-    toast({ title: `Asked Stripe to end ${planName(account.plan)} at the end of the period you paid for. This page shows the day once Stripe confirms.`, variant: "info" })
+    toast({ title: `Asked Stripe to end ${name} at the end of the period you paid for. This page shows the day once Stripe confirms.`, variant: "info" })
   }
   return (
     <FormDialog title="Cancel your plan?" open busy={busy} problem={problem} submit="Cancel plan" dismiss="Keep my plan" destructive onClose={onClose} onSubmit={() => void submit()}>
       <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
-        <li>You keep {planName(account.plan)} until {until}. After that you're on Free, with {count(pointCents(allowanceOf("Free")) / 100)} points a month.</li>
-        <li>Paid points lock at the end of your plan and keep their expiry dates. Resubscribe to use unexpired points.</li>
+        <li>You keep {name} until {until}. After that you're on Free{pricing ? "." : `, with ${count(pointCents(allowanceOf("Free")) / 100)} points a month.`}</li>
+        <li>{pricing ? "Unused paid usage locks when your plan ends. Resubscribe before it expires to use it again." : "Paid points lock at the end of your plan and keep their expiry dates. Resubscribe to use unexpired points."}</li>
         <li>Your projects, designs, stories and versions all stay.</li>
       </ul>
     </FormDialog>
@@ -61,6 +64,8 @@ export function CancelPlan({ runtime, viewer, account, onClose }: { readonly run
 
 function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly account: Account }) {
   const [cancelling, setCancelling] = useState(false)
+  const [usageCount, setUsageCount] = useState(20)
+  const usages = account.usages.slice(-usageCount).toReversed()
   const portal = usePortal(runtime, viewer)
   const left = creditsLeft(account)
   const monthly = pointCents(allowanceOf(account.plan))
@@ -113,7 +118,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
         <section aria-label="Point usage" className="flex flex-col gap-2">
           <h2 className="text-lg font-semibold">Recent usage</h2>
           <ul className="divide-y divide-border rounded-xl border border-border">
-            {account.usages.slice(-20).toReversed().map((usage) => (
+            {usages.map((usage) => (
               <li key={usage.id} className="flex items-center justify-between gap-3 p-3 text-sm">
                 <span>{usage.kind === "Compute" ? "Compute" : usage.kind === "SurplusBuild" ? "Build generation" : "Design generation"}</span>
                 <span className="text-muted-foreground">{usage.pending ? "Receipt pending" : usage.final ? "Settled" : "Running"}</span>
@@ -121,11 +126,14 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
               </li>
             ))}
           </ul>
+          {usages.length < account.usages.length ? (
+            <Button size="sm" variant="outline" className="self-start" onClick={() => setUsageCount((shown) => shown + 20)}>Show older usage</Button>
+          ) : null}
         </section>
       ) : null}
       <div className="flex flex-wrap gap-2">
         {topUpPrice > 0 ? <Button loading={toppingUp} disabled={toppingUp} onClick={() => void topUp()}>{`Add ${topUpPoints} points · $${topUpPrice / 100}`}</Button> : null}
-        <Button asChild variant="outline"><Link to={to.place("pricing")}>Change plan</Link></Button>
+        <Button asChild variant="outline"><Link to={to.changePlan}>Change plan</Link></Button>
         {offers.includes("CardAndReceipts") ? <Button variant="outline" loading={portal.busy} disabled={portal.busy} onClick={() => void portal.open()}>Card and receipts</Button> : null}
         {offers.includes("CancelPlan") ? <Button variant="ghost" onClick={() => setCancelling(true)}>Cancel plan</Button> : null}
       </div>

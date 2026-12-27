@@ -123,28 +123,54 @@ const Catalog = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const Market = Schema.Struct({ markets: Schema.Array(Schema.Unknown) })
 const Offer = Schema.Struct({ model: Schema.String, best_trusted_offer_discount_pct: Schema.Number.check(Schema.isBetween({ minimum: 50, maximum: 100 })) })
 
-export effect function generationQuote(base: string, key: string, model: string, body: Readonly<Record<string, unknown>>): { readonly reserved: number; readonly estimate: number; readonly inputNano: number; readonly outputNano: number; readonly discount: number; readonly minimumDiscount: number }!{ readonly retryable: boolean } {
+interface GenerationQuote {
+  readonly model: string
+  readonly reserved: number
+  readonly estimate: number
+  readonly inputNano: number
+  readonly outputNano: number
+  readonly discount: number
+  readonly minimumDiscount: number
+}
+
+export effect function generationQuotes(base: string, key: string, models: ReadonlyArray<string>, body: Readonly<Record<string, unknown>>): ReadonlyArray<GenerationQuote>!{ readonly retryable: boolean } {
+  const output = body.max_completion_tokens ?? body.max_tokens
+  if (typeof output !== "number" || !Number.isSafeInteger(output) || output <= 0 || output > 32000) throw { retryable: false }
+  if (body.n !== undefined && body.n !== 1) throw { retryable: false }
+  const bytes = new TextEncoder().encode(jsonText(body)).length
   provide FetchHttpClient.layer {
     const catalog = HttpClient.execute(HttpClientRequest.get(`${base}/v1/models`) |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${key}`)) catch effect () => { throw { retryable: false } }
     const raw = catalog.json catch () => undefined
     const parsed = Schema.decodeUnknownOption(Catalog)(raw)
-    const entry = Option.isSome(parsed) ? parsed.value.data.flatMap((row) => { const decoded = Schema.decodeUnknownOption(CatalogModel)(row); return Option.isSome(decoded) ? [decoded.value] : [] }).find((row) => row.id === model) : undefined
-    if (catalog.status !== 200 || entry === undefined) throw { retryable: false }
-    const inputNano = Math.ceil(Number(entry.pricing.prompt) * 1000000000)
-    const outputNano = Math.ceil(Number(entry.pricing.completion) * 1000000000)
-    const output = body.max_completion_tokens ?? body.max_tokens
-    if (!Number.isSafeInteger(inputNano) || inputNano < 0 || !Number.isSafeInteger(outputNano) || outputNano < 0 || typeof output !== "number" || !Number.isSafeInteger(output) || output <= 0 || output > 32000) throw { retryable: false }
-    if (body.n !== undefined && body.n !== 1) throw { retryable: false }
-    const reserved = generationReserveUnits(new TextEncoder().encode(jsonText(body)).length, output, inputNano, outputNano)
-    if (!Number.isSafeInteger(reserved) || reserved <= 0) throw { retryable: false }
+    if (catalog.status !== 200 || Option.isNone(parsed)) throw { retryable: false }
+    const entries = parsed.value.data.flatMap((row) => { const decoded = Schema.decodeUnknownOption(CatalogModel)(row); return Option.isSome(decoded) ? [decoded.value] : [] })
+    const prices = models.flatMap((model) => {
+      const entry = entries.find((row) => row.id === model)
+      if (!entry || !entry.pricing.prompt.trim() || !entry.pricing.completion.trim()) return []
+      const inputNano = Math.ceil(Number(entry.pricing.prompt) * 1000000000)
+      const outputNano = Math.ceil(Number(entry.pricing.completion) * 1000000000)
+      if (!Number.isSafeInteger(inputNano) || inputNano < 0 || !Number.isSafeInteger(outputNano) || outputNano < 0) return []
+      const reserved = generationReserveUnits(bytes, output, inputNano, outputNano)
+      return Number.isSafeInteger(reserved) && reserved > 0 ? [{ model, inputNano, outputNano, reserved }] : []
+    })
+    if (!prices.length) throw { retryable: false }
     const market = HttpClient.execute(HttpClientRequest.get(`${base}/api/markets`)) catch () => undefined
     const marketBody = market === undefined ? undefined : (market.json catch () => undefined)
     if (market?.status !== 200 || !Schema.is(Market)(marketBody)) throw { retryable: true }
-    const offer = marketBody.markets.filter(Schema.is(Offer)).find((row) => row.model === model)
-    if (!offer) throw { retryable: false }
-    const discount = offer.best_trusted_offer_discount_pct
-    return { reserved, inputNano, outputNano, discount, minimumDiscount: Math.min(80, Math.floor(discount)), estimate: reserved * (100 - discount) / 100 }
+    const offers = marketBody.markets.filter(Schema.is(Offer))
+    return prices.flatMap((price) => {
+      const offer = offers.find((row) => row.model === price.model)
+      if (!offer) return []
+      const discount = offer.best_trusted_offer_discount_pct
+      return [{ ...price, discount, minimumDiscount: Math.min(80, Math.floor(discount)), estimate: price.reserved * (100 - discount) / 100 }]
+    })
   }
+}
+
+export effect function generationQuote(base: string, key: string, model: string, body: Readonly<Record<string, unknown>>): GenerationQuote!{ readonly retryable: boolean } {
+  const [quote] = try generationQuotes(base, key, [model], body)
+  if (!quote) throw { retryable: false }
+  return quote
 }
 
 export function migrateSizes(raw: unknown): unknown {

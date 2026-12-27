@@ -1,4 +1,6 @@
-import { isExpired, lruOrder, PART_BYTES, ttlMsFor, VALID_CACHE_KINDS } from "./types.ts";
+import {
+  BYTES_PER_GB, DEFAULT_GB_MONTH_MILLICENTS, estimate, isExpired, lruOrder, METERING_PAGE, PART_BYTES, ttlMsFor, VALID_CACHE_KINDS,
+} from "./types.ts";
 import type {
   ArtifactEventRecord,
   BlobHead,
@@ -167,8 +169,16 @@ function newest(readings: MeteringRecord[]): MeteringRecord[] {
 export function createMemoryMetadataIndex(): MetadataIndex {
   const entries = new Map<string, CacheEntryRecord>();
   const events: ArtifactEventRecord[] = [];
-  const metering: MeteringRecord[] = [];
+  const metering = new Map<string, MeteringRecord>();
+  const sampled = new Set<number>();
   return localIndex({
+    recordHourlyMetering(atMs, readings) {
+      const hour = Math.floor(atMs / 3_600_000);
+      if (sampled.has(hour)) return Promise.resolve([]);
+      for (const reading of readings) metering.set(reading.id, reading);
+      sampled.add(hour);
+      return Promise.resolve(readings);
+    },
     get(namespace: string, key: string): Promise<CacheEntryRecord | null> {
       return Promise.resolve(entries.get(entryMapKey(namespace, key)) ?? null);
     },
@@ -197,11 +207,14 @@ export function createMemoryMetadataIndex(): MetadataIndex {
       return Promise.resolve(orgId === undefined ? [...events] : events.filter((e) => e.orgId === orgId));
     },
     recordMetering(reading: MeteringRecord): Promise<void> {
-      metering.push(reading);
+      metering.set(reading.id, reading);
       return Promise.resolve();
     },
+    pendingMetering() {
+      return Promise.resolve([...metering.values()].filter((m) => m.delivery === "pending"));
+    },
     listMetering(orgId?: string): Promise<readonly MeteringRecord[]> {
-      return Promise.resolve(newest(orgId === undefined ? [...metering] : metering.filter((m) => m.orgId === orgId)));
+      return Promise.resolve(newest([...metering.values()].filter((m) => orgId === undefined || m.orgId === orgId)));
     },
   });
 }
@@ -210,7 +223,35 @@ export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
   const entryPrefix = (ns: string) => `entry:${ns}:`;
   const entryKey = (ns: string, k: string) => `entry:${ns}:${k}`;
   const eventSeq = { n: 0 };
+  async function rows<T>(prefix: string): Promise<T[]> {
+    const out: T[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await kv.list({ prefix, cursor });
+      for (const item of page.keys) {
+        const raw = await kv.get(item.name);
+        if (raw !== null) out.push(JSON.parse(raw) as T);
+      }
+      if (page.list_complete !== false) return out;
+      if (!page.cursor || seen.has(page.cursor)) throw new Error("Incomplete cache listing");
+      cursor = page.cursor;
+      seen.add(cursor);
+    }
+  }
   return localIndex({
+    async recordHourlyMetering(atMs, readings) {
+      const key = `sample:${Math.floor(atMs / 3_600_000)}`;
+      if (await kv.get(key) !== null) return [];
+      const saved: MeteringRecord[] = [];
+      for (const reading of readings) {
+        if (await kv.get(`meter:${reading.orgId}:${reading.id}`) !== null) continue;
+        await this.recordMetering(reading);
+        saved.push(reading);
+      }
+      await kv.put(key, String(atMs));
+      return saved;
+    },
     async get(namespace: string, key: string): Promise<CacheEntryRecord | null> {
       const raw = await kv.get(entryKey(namespace, key));
       return raw === null ? null : (JSON.parse(raw) as CacheEntryRecord);
@@ -225,49 +266,27 @@ export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
       return true;
     },
     async listNamespace(namespace, projectId) {
-      const listed = await kv.list({ prefix: entryPrefix(namespace) });
-      const out: CacheEntryRecord[] = [];
-      for (const item of listed.keys) {
-        const raw = await kv.get(item.name);
-        if (raw === null) continue;
-        const entry = JSON.parse(raw) as CacheEntryRecord;
-        if (projectId === undefined || entry.projectId === projectId) out.push(entry);
-      }
-      return out;
+      const entries = await rows<CacheEntryRecord>(entryPrefix(namespace));
+      return entries.filter((e) => e.namespace === namespace && (projectId === undefined || e.projectId === projectId));
     },
-    async listAll(): Promise<readonly CacheEntryRecord[]> {
-      const listed = await kv.list({ prefix: "entry:" });
-      const out: CacheEntryRecord[] = [];
-      for (const item of listed.keys) {
-        const raw = await kv.get(item.name);
-        if (raw !== null) out.push(JSON.parse(raw) as CacheEntryRecord);
-      }
-      return out;
-    },
+    listAll: () => rows<CacheEntryRecord>("entry:"),
     async recordEvent(event: ArtifactEventRecord): Promise<void> {
       eventSeq.n += 1;
       await kv.put(`event:${event.orgId}:${String(event.recordedAtMs)}:${String(eventSeq.n)}`, JSON.stringify(event));
     },
-    async listEvents(orgId?: string): Promise<readonly ArtifactEventRecord[]> {
-      const listed = await kv.list({ prefix: orgId === undefined ? "event:" : `event:${orgId}:` });
-      const out: ArtifactEventRecord[] = [];
-      for (const item of listed.keys) {
-        const raw = await kv.get(item.name);
-        if (raw !== null) out.push(JSON.parse(raw) as ArtifactEventRecord);
-      }
-      return out;
+    async listEvents(orgId) {
+      const events = await rows<ArtifactEventRecord>(orgId === undefined ? "event:" : `event:${orgId}:`);
+      return events.filter((e) => orgId === undefined || e.orgId === orgId);
     },
     async recordMetering(reading: MeteringRecord): Promise<void> {
       await kv.put(`meter:${reading.orgId}:${reading.id}`, JSON.stringify(reading));
     },
-    async listMetering(orgId?: string): Promise<readonly MeteringRecord[]> {
-      const listed = await kv.list({ prefix: orgId === undefined ? "meter:" : `meter:${orgId}:` });
-      const out: MeteringRecord[] = [];
-      for (const item of listed.keys) {
-        const raw = await kv.get(item.name);
-        if (raw !== null) out.push(JSON.parse(raw) as MeteringRecord);
-      }
-      return newest(out);
+    async pendingMetering() {
+      return (await rows<MeteringRecord>("meter:")).filter((m) => m.delivery === "pending");
+    },
+    async listMetering(orgId) {
+      const readings = await rows<MeteringRecord>(orgId === undefined ? "meter:" : `meter:${orgId}:`);
+      return newest(readings.filter((m) => orgId === undefined || m.orgId === orgId));
     },
   });
 }
@@ -283,6 +302,7 @@ const D1_SCHEMA_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS cache_events (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS cache_metering (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS cache_recent ON cache_metering (org_id, json_extract(data,'$.recordedAtMs') DESC)",
+  "CREATE INDEX IF NOT EXISTS cache_pending_estimates ON cache_metering (id) WHERE json_extract(data,'$.delivery') = 'pending'",
   "CREATE TABLE IF NOT EXISTS cache_usage_hours (hour INTEGER PRIMARY KEY, sampled_at INTEGER NOT NULL)",
   `CREATE TABLE IF NOT EXISTS cache_usage_outbox (
     org TEXT NOT NULL, project TEXT NOT NULL, hour INTEGER NOT NULL, bytes INTEGER NOT NULL,
@@ -292,10 +312,8 @@ const D1_SCHEMA_STATEMENTS: readonly string[] = [
 ];
 
 const retentionMs = `CASE json_extract(data,'$.kind') ${[...VALID_CACHE_KINDS].map((kind) => `WHEN '${kind}' THEN ${ttlMsFor(kind)}`).join(" ")} END`;
-const hourlyUsage = `
-  INSERT INTO cache_usage_outbox (org, project, hour, bytes)
-  SELECT org, project, ?1, SUM(size)
-  FROM (
+const retained = `
+  SELECT org, project, size FROM (
     SELECT namespace, json_extract(data,'$.orgId') AS org, json_extract(data,'$.projectId') AS project,
       json_extract(data,'$.sizeBytes') AS size,
       SUM(json_extract(data,'$.sizeBytes')) OVER (
@@ -307,10 +325,29 @@ const hourlyUsage = `
       AND COALESCE(json_extract(data,'$.admittedAtMs'), json_extract(data,'$.createdAtMs')) <= ?2
       AND json_extract(data,'$.lastAccessedAtMs') + ${retentionMs} > ?2
   )
-  WHERE used <= ?3 AND namespace = 'org:' || org AND typeof(size) = 'integer' AND size > 0
-    AND length(org) = 30 AND org GLOB 'org_*' AND substr(org,5) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
+  WHERE used <= ?3 AND namespace = 'org:' || org AND typeof(size) = 'integer' AND size > 0`;
+const hourlyUsage = `
+  INSERT INTO cache_usage_outbox (org, project, hour, bytes)
+  SELECT org, project, ?1, SUM(size)
+  FROM (${retained})
+  WHERE length(org) = 30 AND org GLOB 'org_*' AND substr(org,5) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
     AND length(project) = 30 AND project GLOB 'prj_*' AND substr(project,5) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
   GROUP BY org, project`;
+const hourlyEstimates = `
+  INSERT INTO cache_metering (id, org_id, data)
+  SELECT id, org, json_set(?4, '$.id', id, '$.orgId', org, '$.recordedAtMs', ?2,
+    '$.bytesUsed', SUM(bytes), '$.entryCount', SUM(entries),
+    '$.byProject', json_group_object(project, bytes) FILTER (WHERE project IS NOT NULL))
+  FROM (
+    SELECT 'mtr_' || org || '_hour_' || CAST(?1 AS INTEGER) AS id, org, project, SUM(size) AS bytes, COUNT(*) AS entries
+    FROM (${retained}) GROUP BY org, project
+  ) GROUP BY org RETURNING data`;
+
+function meteringRow({ data }: { data: string }): MeteringRecord {
+  const sample = JSON.parse(data) as Omit<MeteringRecord, "exactGb" | "billedGb" | "hourlyMillicents">;
+  return { ...sample, ...estimate(sample.bytesUsed, sample.byProject, sample.gbMonthRateMillicents) };
+}
+
 const admissionEvictions = `
   DELETE FROM cache_entries
   WHERE namespace = ?1
@@ -338,13 +375,17 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
     initialized = true;
   }
   return {
-    async captureHourlyUsage(atMs, quotaBytes) {
+    async captureHourlyUsage(atMs, quotaBytes, options = {
+      quotaGb: Math.max(1, Math.ceil(quotaBytes / BYTES_PER_GB)), gbMonthRateMillicents: DEFAULT_GB_MONTH_MILLICENTS,
+    }) {
       await ensureInit();
       const hour = Math.floor(atMs / 3_600_000);
-      await db.batch([
+      const [, estimates] = await db.batch<{ data: string }>([
         db.prepare(hourlyUsage).bind(hour, atMs, quotaBytes),
+        db.prepare(hourlyEstimates).bind(hour, atMs, quotaBytes, JSON.stringify(options)),
         db.prepare("INSERT OR IGNORE INTO cache_usage_hours (hour,sampled_at) VALUES (?,?)").bind(hour, atMs),
       ]);
+      return estimates.results.map(meteringRow);
     },
     async listUsage(namespace, atMs, projectId) {
       await ensureInit();
@@ -456,12 +497,24 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
         .bind(reading.id, reading.orgId, JSON.stringify(reading))
         .run();
     },
+    async pendingMetering() {
+      await ensureInit();
+      const rows = await db.prepare("SELECT data FROM cache_metering WHERE json_extract(data,'$.delivery') = 'pending' ORDER BY rowid LIMIT ?")
+        .bind(METERING_PAGE).all<{ data: string }>();
+      return rows.results.map(meteringRow);
+    },
+    async settleMetering(records) {
+      await ensureInit();
+      await db.prepare(`UPDATE cache_metering SET data = json_set(data,'$.delivery','delivered')
+        WHERE id IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.delivery') = 'pending'`)
+        .bind(JSON.stringify(records.map((reading) => reading.id))).run();
+    },
     async listMetering(orgId?: string): Promise<readonly MeteringRecord[]> {
       await ensureInit();
       const query = db.prepare(`SELECT data FROM cache_metering ${orgId === undefined ? "" : "WHERE org_id = ?"}
         ORDER BY json_extract(data,'$.recordedAtMs') DESC LIMIT ${historyLimit}`);
       const res = await (orgId === undefined ? query : query.bind(orgId)).all<{ data: string }>();
-      return res.results.map((r) => JSON.parse(r.data) as MeteringRecord);
+      return res.results.map(meteringRow);
     },
   };
 }

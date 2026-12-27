@@ -1,18 +1,14 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Close the organization"
-import type { ActiveBuilds, CellRef, OrgId, ProjectId } from "@vc/kit"
-import { cellName } from "@vc/kit"
+import { cellName, ids, type ActiveBuilds, type CellRef, type ContainerId, type OrgId, type PersonId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import type { drainSurplus } from "./surplus-meter.vibe"
 import { reconcileGitHub } from "./source.vibe"
-import { ListsService, type ListProjectionUpdate } from "./lists.vibe"
+import { ListsService, ListProjectionSchema } from "./lists.vibe"
 
-export type SweepKind =
-  | "daily_orphan_sweep"
-  | "thirty_day_purge"
-  | "preview_expiry_7d"
-  | "cache_ttl_lru_sweep"
-  | "monthly_billing_cycle"
-  | "prod_stop_grace_72h"
+const Sweep = Schema.Literals([
+  "daily_orphan_sweep", "thirty_day_purge", "preview_expiry_7d", "cache_ttl_lru_sweep", "monthly_billing_cycle", "prod_stop_grace_72h",
+])
+export type SweepKind = typeof Sweep.Type
 
 export interface CronScheduleSpec {
   readonly cron: string
@@ -33,10 +29,13 @@ export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
 export const usageCron = "* * * * *"
 export const controlCrons: ReadonlyArray<string> = [...controlSchedules.map((spec) => spec.cron), usageCron]
 
-export interface ScheduledTargets {
-  readonly orgs?: ReadonlyArray<OrgId>
-  readonly projects?: ReadonlyArray<{ readonly org: OrgId; readonly project: ProjectId }>
-}
+const Org = Schema.declare((value): value is OrgId => ids.parse("OrgId", value) !== undefined)
+const Project = Schema.declare((value): value is ProjectId => ids.parse("ProjectId", value) !== undefined)
+const Targets = Schema.Struct({
+  orgs: Schema.optional(Schema.Array(Org)),
+  projects: Schema.optional(Schema.Array(Schema.Struct({ org: Org, project: Project }))),
+})
+export type ScheduledTargets = typeof Targets.Type
 
 export interface DispatchedSweep {
   readonly sweep: SweepKind
@@ -49,23 +48,17 @@ function scheduleForCron(cron: string): CronScheduleSpec | undefined {
   return controlSchedules.find((spec) => spec.cron === cron)
 }
 
-function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
-  return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]
-}
+error QueueStepFailed { cause: unknown }
 
 function targetsForSweep(sweep: SweepKind, targets: ScheduledTargets): ReadonlyArray<CellRef> {
   const orgs = targets.orgs ?? []
   const projects = targets.projects ?? []
-  if (sweep === "daily_orphan_sweep") return [{ kind: "platform" }]
-  if (sweep === "thirty_day_purge") return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
+  if (sweep === "daily_orphan_sweep" || sweep === "prod_stop_grace_72h") return [{ kind: "platform" }]
   if (sweep === "preview_expiry_7d") {
     return [{ kind: "platform" }, ...projects.map(({ org, project }): CellRef => ({ kind: "project", org, project }))]
   }
   if (sweep === "cache_ttl_lru_sweep") {
     return [{ kind: "cache", scope: "public" }, ...orgs.map((org): CellRef => ({ kind: "cache", scope: org }))]
-  }
-  if (sweep === "monthly_billing_cycle") {
-    return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
   }
   return [{ kind: "platform" }, ...orgs.map((org): CellRef => ({ kind: "org", org }))]
 }
@@ -74,8 +67,9 @@ export effect function dispatchSweep(
   sweep: SweepKind,
   now: number,
   targets: ScheduledTargets = {},
-): DispatchedSweep!!(Cells) {
-  const spec = scheduleForSweep(sweep)
+) {
+  const spec = controlSchedules.find((entry) => entry.sweep === sweep)
+  if (!spec) throw new QueueStepFailed({ cause: "unknown schedule" })
   const cells = try Cells
   const bucket = Math.floor(now / spec.bucketMs)
   const recipients = targetsForSweep(sweep, targets)
@@ -83,12 +77,13 @@ export effect function dispatchSweep(
   for (const ref of recipients) {
     const name = cellName(ref)
     const id = `cron:${spec.sweep}:${bucket}:${name}`
-    try cells.command(ref, {
+    const reply = try cells.command(ref, {
       kind: "outside",
       type: spec.eventType,
       body: { sweep: spec.sweep, now, bucket, target: name },
       id,
     })
+    if (reply.kind === "refused") throw new QueueStepFailed({ cause: reply.why.kind })
     delivered.push({ cell: name, id })
   }
   return { sweep: spec.sweep, eventType: spec.eventType, bucket, delivered }
@@ -100,21 +95,37 @@ export effect function dispatchScheduled(
   targets: ScheduledTargets = {},
   builds?: ActiveBuilds,
   surplus?: ReturnType<typeof drainSurplus>,
-): (DispatchedSweep | undefined)!!(Cells) {
+) {
   if (cron === usageCron) {
-    if (surplus) surplus catch effect () => { try Effect.logWarning("Pending Surplus charges will retry on the next sweep") }
-    if (builds) builds.drain() catch effect () => { try Effect.logWarning("Pending Boat usage or build cleanup will retry on the next sweep") }
+    if (surplus) try Effect.catchCause(surplus, () => Effect.logWarning("Pending Surplus charges will retry on the next sweep"))
+    if (builds) try Effect.catchCause(builds.drain(), () => Effect.logWarning("Pending Boat usage or build cleanup will retry on the next sweep"))
   }
   const spec = scheduleForCron(cron)
   if (spec === undefined) return undefined
   return try dispatchSweep(spec.sweep, now, targets)
 }
 
-export type ControlQueuePayload =
-  | { readonly kind: "github_merge"; readonly delivery: unknown }
-  | { readonly kind: "cron"; readonly sweep: SweepKind; readonly now: number; readonly targets?: ScheduledTargets }
-  | { readonly kind: "list_projection"; readonly update: ListProjectionUpdate }
-  | { readonly kind: "cell_event"; readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly id: string }
+const Thread = Schema.declare((value): value is ThreadId => ids.parse("ThreadId", value) !== undefined)
+const Container = Schema.declare((value): value is ContainerId => ids.parse("ContainerId", value) !== undefined)
+const Person = Schema.declare((value): value is PersonId => ids.parse("PersonId", value) !== undefined)
+const Cell = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("org"), org: Org }),
+  Schema.Struct({ kind: Schema.Literal("project"), org: Org, project: Project }),
+  Schema.Struct({ kind: Schema.Literal("thread"), org: Org, project: Project, thread: Thread }),
+  Schema.Struct({ kind: Schema.Literal("container"), org: Org, project: Project, container: Container }),
+  Schema.Struct({ kind: Schema.Literal("person"), person: Person }),
+  Schema.Struct({ kind: Schema.Literal("cache"), scope: Schema.Union([Org, Schema.Literal("public")]) }),
+  Schema.Struct({ kind: Schema.Literal("platform") }),
+])
+const Nonblank = Schema.String.check(Schema.isPattern(/\S/))
+const Payload = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("github_merge"), delivery: Schema.Unknown }),
+  Schema.Struct({ kind: Schema.Literal("cron"), sweep: Sweep, now: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), targets: Schema.optional(Targets) }),
+  Schema.Struct({ kind: Schema.Literal("list_projection"), update: ListProjectionSchema }),
+  Schema.Struct({ kind: Schema.Literal("cell_event"), cell: Cell, type: Nonblank, body: Schema.Unknown, id: Nonblank }),
+])
+export type ControlQueuePayload = typeof Payload.Type
+const decodePayload = Schema.decodeUnknownOption(Payload, { onExcessProperty: "error" })
 
 export interface QueueMessageLike<Body = unknown> {
   readonly id: string
@@ -128,14 +139,6 @@ export interface QueueDispatchSummary {
   readonly retried: number
 }
 
-function isControlPayload(value: unknown): value is ControlQueuePayload {
-  if (typeof value !== "object" || value === null || !("kind" in value)) return false
-  const kind = (value as { readonly kind?: unknown }).kind
-  return kind === "github_merge" || kind === "cron" || kind === "list_projection" || kind === "cell_event"
-}
-
-error QueueStepFailed { cause: unknown }
-
 export effect function dispatchQueue(
   messages: ReadonlyArray<QueueMessageLike>,
 ): QueueDispatchSummary!!(Cells) {
@@ -144,13 +147,10 @@ export effect function dispatchQueue(
   let acked = 0
   let retried = 0
   for (const message of messages) {
-    if (!isControlPayload(message.body)) {
-      message.ack()
-      acked += 1
-      continue
-    }
-    const payload = message.body
-    const outcome = try Effect.result(effect {
+    const outcome = try Effect.exit(effect {
+      const decoded = decodePayload(message.body)
+      if (Option.isNone(decoded)) throw new QueueStepFailed({ cause: "not a control message" })
+      const payload = decoded.value
       if (payload.kind === "github_merge") {
         try reconcileGitHub(payload.delivery)
         return
@@ -163,17 +163,20 @@ export effect function dispatchQueue(
         if (Option.isNone(lists)) throw new QueueStepFailed({ cause: "lists service unavailable" })
         try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
         const u = payload.update
-        if ((u.kind === "running" || u.kind === "threads") && "orgId" in u && "projectId" in u) {
+        if (u.kind === "running" || u.kind === "threads") {
           try Effect.tryPromise({ try: () => lists.value.store.syncProjectCounts(u.orgId, u.projectId, u.updatedAt), catch: (cause) => new QueueStepFailed({ cause }) })
         }
         return
       }
-      try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
+      if (payload.type.startsWith("cron.")) throw new QueueStepFailed({ cause: "use a scheduled sweep" })
+      const reply = try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
+      if (reply.kind === "refused") throw new QueueStepFailed({ cause: reply.why.kind })
     })
-    if (Result.isSuccess(outcome)) {
+    if (Exit.isSuccess(outcome)) {
       message.ack()
       acked += 1
     } else {
+      try Effect.logWarning("Control queue message will retry", message.id)
       message.retry()
       retried += 1
     }

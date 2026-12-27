@@ -10,21 +10,32 @@ import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { Said } from "./Said.tsx"
 
-export function Home({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined }) {
+const examples = [
+  ["Yoga classes", "A booking page for my yoga studio, with class passes"],
+  ["Plant shop", "A small shop that sells house plants and delivers them"],
+  ["Restaurant bookings", "A page where people book a table at my restaurant"],
+] as const
+
+export function Home({ runtime, viewer, typed, setTyped }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly typed: string | undefined; readonly setTyped: (value: string | undefined) => void }) {
   const { state, send } = useMachine(runtime)
-  const [typed, setTyped] = useState<string | undefined>(undefined)
   const prompt = typed ?? state?.kept ?? ""
+  const [blank, setBlank] = useState(false)
   const [held, setHeld] = useState(false)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const onward = viewer ? to.projects : to.signin
   const start = async () => {
     const text = prompt.trim()
-    if (!text) return fieldRef.current?.focus()
+    if (!text) {
+      setBlank(true)
+      return fieldRef.current?.focus()
+    }
     const kept = await send({ type: "keepPrompt", prompt: text })
     if (Exit.isFailure(kept)) return setHeld(true)
+    setTyped(undefined)
     navigate(onward)
   }
   const replace = async () => {
+    if (!prompt.trim()) return start()
     await send({ type: "dropKept" })
     setHeld(false)
     await start()
@@ -48,19 +59,33 @@ export function Home({ runtime, viewer }: { readonly runtime: AppRuntime; readon
           aria-label="What do you want to make?"
           placeholder="A booking page for my yoga studio with class passes"
           value={prompt}
-          onChange={(event) => setTyped(event.target.value)}
+          aria-invalid={blank || undefined}
+          aria-describedby={blank ? "prompt-help" : undefined}
+          onChange={(event) => { setTyped(event.target.value); setBlank(false) }}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return
+            if (event.key !== "Enter" || event.nativeEvent.isComposing || !(event.metaKey || event.ctrlKey)) return
             event.preventDefault()
             void start()
           }}
           className="min-h-26 resize-none border-0 bg-transparent px-1 py-1 text-base focus-visible:ring-0"
         />
         <div className="flex items-center justify-between gap-2 pt-1">
-          <span className="hidden pl-1 text-xs text-muted-foreground sm:inline">⌘↵ to start</span>
+          <span className="hidden pl-1 text-xs text-muted-foreground sm:inline">Ctrl or ⌘ + Enter to start</span>
           <Button type="submit" className="ml-auto"><Icon name="arrow" className="size-3.5" />Start</Button>
         </div>
       </form>
+      {blank ? <p id="prompt-help" role="alert" className="text-center text-sm text-destructive">Describe what you want to make or choose an example.</p> : null}
+      {prompt.trim() === "" ? (
+        <div role="group" aria-label="Examples to start from" className="flex flex-wrap items-center justify-center gap-2">
+          {examples.map(([name, example]) => (
+            <Button key={name} size="sm" variant="outline" onClick={() => {
+              setTyped(example)
+              setBlank(false)
+              fieldRef.current?.focus()
+            }}>{name}</Button>
+          ))}
+        </div>
+      ) : null}
       {held ? (
         <Alert variant="warn" className="mx-auto w-full max-w-2xl">
           <div className="flex flex-col gap-3">

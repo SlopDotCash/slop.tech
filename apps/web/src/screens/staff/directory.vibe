@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Only staff suspend or reinstate an organization"; spec/billing/index.md, "Story: Watch each organization's margin"
-import { type IdemKey, ids, type OrgId, type PersonId, StaffLogPage, type StaffLogQuery, jsonText } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type PersonId, StaffLogPage, type StaffLogQuery, jsonText, uriPart } from "@vc/kit"
 import { type InviteAction, InvitePage, SupportUsage } from "@vc/billing"
 import type { AuthRequests } from "../../session.vibe"
 import { readCsrfCookie } from "../../shell/browser.ts"
@@ -23,7 +23,10 @@ const decodePage = Schema.decodeUnknownOption(Schema.Struct({
     revenueCents: Schema.optional(count),
     costCents: Schema.optional(count),
     marginCents: Schema.optional(Schema.Int),
-  })).check(Schema.isMaxLength(pageSize + 1)),
+  }).check(Schema.makeFilter(({ revenueCents, costCents, marginCents }) =>
+    revenueCents === undefined && costCents === undefined && marginCents === undefined ||
+    revenueCents !== undefined && costCents !== undefined && marginCents === revenueCents - costCents,
+  ))).check(Schema.isMaxLength(pageSize + 1)),
   limit: Schema.Literal(pageSize + 1),
   offset: count,
 }))
@@ -118,8 +121,8 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
         return response.staff
       }))
     }),
-    effect organizations(person: PersonId, offset: number) {
-      const response = try read(person, `/api/v1/lists/orgs?limit=${pageSize + 1}&offset=${offset}`)
+    effect organizations(person: PersonId, offset: number, query: string) {
+      const response = try read(person, `/api/v1/lists/orgs?limit=${pageSize + 1}&offset=${offset}${query ? `&q=${uriPart(query)}` : ""}`)
       const decoded = decodePage(response)
       if (Option.isNone(decoded) || decoded.value.offset !== offset) throw unavailable
       const { items } = decoded.value

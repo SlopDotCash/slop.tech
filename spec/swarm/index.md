@@ -17,7 +17,10 @@ Before planning or starting a worker, including a retry or a later
 assignment, it checks that the project is active and has not been deleted
 since that submission. [Restoring the project](../projects/index.md#an-owner-or-an-admin-restores-a-deleted-project-within-30-days-and-it-comes-back-whole)
 never restarts the old goal. The planner receives the instruction on
-every attempt. A goal identifier alone never authorizes paid work.
+every attempt. Neither the goal identifier nor the project identifier alone authorizes paid work.
+A saved plan missing the original instruction or the individual assignments
+for a parallel goal cannot launch replacement workers. Stop that goal and
+start a new one with the intended work.
 Workers use that plan when dispatched, including after a rejected handoff.
 For a goal with several tasks the planner supplies a shared summary and
 one distinct instruction for each task, in dispatch order. The first
@@ -476,7 +479,19 @@ task, at any time while the goal runs and the project is not paused, and
 the task is ready at once. Only the platform's checks say what they found,
 and they report nothing while the project is paused.
 
+A new task follows the tasks that already have branches and those ready
+to start. It goes before the tasks still blocked. The chat supplies its own
+instruction. Omitting the instruction requests a repair of failed checks on
+main. A blank instruction is refused. Adding a task preserves every other
+assignment and never orders another plan. If planning is still under way
+or needs a retry, the planner still splits only the original tasks.
+
 ```quint
+pure def addedTaskNumber(g: Goal): int = g.branches + g.ready + 1
+pure def plannedTasks(g: Goal, additions: int): int = total(g) - additions
+pure def assignmentIndex(number: int, additions: List[int]): int =
+  number - 1 - additions.select(n => n < number).length()
+
 pure def canRecordChecks(g: Goal, by: Actor): bool =
   g.phase == Running and unfinished(g) == 0 and by == Checks and not(g.paused)
 pure def recordChecks(g: Goal, passed: bool, by: Actor): Goal = { ...g, checked: passed }

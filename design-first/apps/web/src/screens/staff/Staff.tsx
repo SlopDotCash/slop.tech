@@ -2,13 +2,14 @@
 import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, EmptyState, Input, Label, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea, useToast } from "@repo/ui"
 import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId, sendTrace, spaceOf } from "@vc/kit"
 import type { Effect } from "effect"
-import { type FormEvent, type ReactNode, useState } from "react"
+import { type FormEvent, type ReactNode, useRef, useState } from "react"
 import { roomCentsAMonth } from "../../../gen/billing.ts"
-import { plans, pointCents, pointUnits, type Plan, type weightOf } from "../../../gen/billing__prices.ts"
+import { debitOf, plans, type Plan } from "../../../gen/billing__prices.ts"
 import type { Stage, StepState, Why } from "../../../gen/builds.ts"
 import type { Phase } from "../../../gen/chat.ts"
 import { type AccountAct, accountAct, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, sendsOf, toneOf } from "../../../gen/web.effect.vibe"
 import { type Audience, shareOf } from "../../../gen/review.ts"
+import { chatReceipts } from "../../chat.vibe"
 import { Link } from "../../Link.tsx"
 import type { NotLoaded } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
@@ -19,10 +20,10 @@ import type { AppRuntime, AppServices } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { Paused } from "../../shell/Shell.tsx"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, type RoomRow, roomsCost, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, type ReportRow, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
+import { activityNow, appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, type RoomRow, roomsCost, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, type ReportRow, reportsOf, reserveName, sendOf, staffAccess, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
-import { domainWords } from "../project/words.ts"
+import { domainWords, pointAmount, turnUsage } from "../project/words.ts"
 
 type Act = (program: Effect.Effect<unknown, unknown, AppServices>, done: string) => Promise<boolean>
 
@@ -157,8 +158,18 @@ function Cut({ shown, what }: { readonly shown: number; readonly what: string })
   return shown < mostShown ? null : <p className="text-xs text-muted-foreground">{`Only the first ${mostShown} ${what} are shown.`}</p>
 }
 
-const usedSaid = (turn: { readonly phase: Phase; readonly modelSize: Parameters<typeof weightOf>[0] }) =>
-  turn.phase === "Reserving" || turn.phase === "Asked" || turn.phase === "Applying" ? "Usage pending" : "Actual provider usage"
+const inProgress = (phase: Phase) => phase === "Reserving" || phase === "Asked" || phase === "Applying"
+
+function usedSaid(turn: { readonly phase: Phase; readonly calls: ReadonlyArray<string> }, calls: ReadonlyArray<CallRow>) {
+  if (inProgress(turn.phase)) return "In progress"
+  let total = 0
+  for (const call of turn.calls) {
+    const cost = calls.find((row) => row.call === call)?.data.usage?.buyerCostMicro
+    if (cost === undefined) return "Cost pending"
+    total += debitOf("SurplusChat", cost)
+  }
+  return pointAmount(total)
+}
 
 function Builds({ rows, opening, label, empty, inProject = false }: { readonly rows: ReadonlyArray<BuildRow>; readonly opening: string; readonly label: string; readonly empty: string; readonly inProject?: boolean }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>
@@ -197,6 +208,7 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
   const [asked, setAsked] = useState("")
   const [busy, setBusy] = useState(false)
   const [seen, setSeen] = useState<Lookup | undefined>(undefined)
+  const requestRef = useRef(0)
   const lookUp = async (text: string): Promise<Lookup> => {
     const said = text.trim()
     const [first = "", second = "", ...rest] = said.split("/")
@@ -216,8 +228,10 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
     if (project !== undefined) {
       const rows = await attempt(runtime, found(project))
       if (rows.kind !== "ok") return { kind: "unread" }
-      const row = rows.value.find((each) => each.project === project)
-      return row === undefined ? { kind: "none" } : { kind: "go", to: second === "" ? to.staffProject(row.org, row.project) : to.staffRecord(rest.length === 0 ? `${first}/${second}` : [first, second, ...rest].join("/"), row.org, row.project) }
+      const matches = rows.value.filter((each) => each.project === project)
+      const destinations = second === "" ? matches : matches.map((row) => ({ ...row, trace: said }))
+      const [one] = destinations
+      return one === undefined ? { kind: "none" } : destinations.length === 1 ? { kind: "go", to: placeOfFound(one) } : { kind: "many", rows: destinations }
     }
     if (/^build-\d+$/.test(said)) {
       const builds = await attempt(runtime, buildsTraced(said))
@@ -246,8 +260,13 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (busy || asked.trim() === "") return
+    const form = event.currentTarget
+    const request = ++requestRef.current
     setBusy(true)
-    const lookup = await lookUp(asked)
+    setSeen(undefined)
+    const lookup = await lookUp(asked).catch((): Lookup => ({ kind: "unread" }))
+    if (!form.isConnected || request !== requestRef.current) return
     setBusy(false)
     if (lookup.kind === "go") return navigate(lookup.to)
     setSeen(lookup)
@@ -258,7 +277,7 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
       <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-end gap-2">
         <span className="flex grow flex-col gap-1">
           <Label htmlFor="staff-find">A person or a project</Label>
-          <Input id="staff-find" value={asked} invalid={seen?.kind === "none" || seen?.kind === "unread"} onChange={(event) => { setAsked(event.target.value); setSeen(undefined) }} placeholder="An email, a name, plantshop.slop.tech, a domain or an id" autoComplete="off" />
+          <Input id="staff-find" value={asked} invalid={seen?.kind === "none" || seen?.kind === "unread"} onChange={(event) => { requestRef.current++; setBusy(false); setAsked(event.target.value); setSeen(undefined) }} placeholder="An email, a name, plantshop.slop.tech, a domain or an id" autoComplete="off" />
         </span>
         <Button type="submit" loading={busy} disabled={busy || asked.trim() === ""}>Find</Button>
       </form>
@@ -267,9 +286,9 @@ function Find({ runtime }: { readonly runtime: AppRuntime }) {
       {seen?.kind === "many" ? (
         <ul aria-label="Found" className="flex flex-col divide-y divide-border rounded-xl border border-border px-4">
           {seen.rows.map((row) => (
-            <li key={`${row.kind}/${row.person}/${row.project}/${row.trace ?? ""}`} className="flex flex-wrap items-center gap-3 py-2">
+            <li key={`${row.kind}/${row.person}/${row.org}/${row.project}/${row.trace ?? ""}`} className="flex flex-wrap items-center gap-3 py-2">
               <Link to={placeOfFound(row)} className="grow font-medium">{row.name === "" ? row.email || row.person || row.project : row.name}</Link>
-              <span className="text-sm text-muted-foreground">{row.kind === "Person" ? row.email : row.trace === undefined ? "Project" : "Build"}</span>
+              <span className="text-sm text-muted-foreground">{row.kind === "Person" ? row.email : `${row.trace === undefined ? "Project" : "Build"} · ${row.org}/${row.project}`}</span>
             </li>
           ))}
         </ul>
@@ -294,6 +313,11 @@ function AskWhy({ runtime, org, seen, onOpened, ended = false }: { readonly runt
     <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-2">
       {ended ? <Alert variant="info">The last opening has ended. Say why again to open it.</Alert> : null}
       <Label htmlFor="staff-reason">Why are you opening this?</Label>
+      <div role="group" aria-label="Suggested reasons" className="flex flex-wrap gap-2">
+        {["Help this person", "Check a failure", "Investigate abuse"].map((reason) => (
+          <Button key={reason} type="button" variant="outline" disabled={busy} onClick={() => setWhy(reason)}>{reason}</Button>
+        ))}
+      </div>
       <Textarea id="staff-reason" value={why} maxLength={500} onChange={(event) => setWhy(event.target.value)} />
       <p className="text-xs text-muted-foreground">The person sees this reason in their Settings, with the day you opened it.</p>
       <Button type="submit" className="self-start" loading={busy} disabled={busy || !recordOpens(why.trim())}>{seenSaid[seen]}</Button>
@@ -367,10 +391,10 @@ function Person({ runtime, act, person, opening }: { readonly runtime: AppRuntim
   return <PersonOf runtime={runtime} act={act} person={id} opening={opening} />
 }
 
-type Subjected = { readonly person: PersonId } | { readonly project: ProjectId }
+type Subjected = { readonly person: PersonId } | { readonly org: OrgId; readonly project: ProjectId }
 
 function Subject({ runtime, subject, children }: { readonly runtime: AppRuntime; readonly subject: Subjected; readonly children?: ReactNode }) {
-  const who = useLive(runtime, `staff/subject/${"person" in subject ? subject.person : subject.project}`, () => ("person" in subject ? personFound(subject.person) : projectFound(subject.project)))
+  const who = useLive(runtime, `staff/subject/${"person" in subject ? subject.person : `${subject.org}/${subject.project}`}`, () => ("person" in subject ? personFound(subject.person) : projectFound(subject.org, subject.project)))
   if (who.kind === "waiting") return <Waiting />
   if (who.kind === "failed") return <Unloaded why={who.error} retry={who.retry} subject="Who this is" />
   const row = who.value
@@ -414,7 +438,7 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
       <Block title="Plan">
         {account.kind === "failed" ? <Unloaded why={account.error} retry={account.retry} subject="The plan" /> : account.kind === "waiting" ? <Waiting /> : (
           <>
-            <p>{`${planSaid(account.value.account.plan)}. ${(pointCents(account.value.account.used) / 100).toLocaleString("en-US")} points used.`}</p>
+            <p>{`${planSaid(account.value.account.plan)}. ${pointAmount(account.value.account.used)} used.`}</p>
             {account.value.account.orders.filter((order) => order.stage === "Unrefunded").map((order) => (
               <Alert key={order.id} variant="warn">{`Stripe refused to refund $${(order.amount / 100).toFixed(2)} paid for ${order.name}. Refund payment ${order.payment} in Stripe's dashboard.`}</Alert>
             ))}
@@ -502,7 +526,7 @@ function Project({ runtime, act, org, project, opening }: { readonly runtime: Ap
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a project" />
-        <Subject runtime={runtime} subject={{ project: p }}>
+        <Subject runtime={runtime} subject={{ org: o, project: p }}>
           <AskWhy runtime={runtime} org={o} seen="Project" onOpened={(made) => to.staffProject(o, p, made)} />
         </Subject>
       </div>
@@ -513,15 +537,17 @@ function Project({ runtime, act, org, project, opening }: { readonly runtime: Ap
 
 function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: AppRuntime; readonly act: Act; readonly org: OrgId; readonly project: ProjectId; readonly opening: string }) {
   const seen = useLive(runtime, `staff/project/${org}/${project}/${opening}`, () => projectSeen(org, project))
-  const named = useLive(runtime, `staff/named/${project}`, () => projectFound(project))
-  const owner = useLive(runtime, `staff/who/${ownerOfSpace(org)}`, () => personFound(ownerOfSpace(org)))
+  const named = useLive(runtime, `staff/named/${org}/${project}`, () => projectFound(org, project))
+  const payer = ownerOfSpace(org)
+  const owner = useLive(runtime, `staff/who/${payer}`, () => personFound(payer))
+  const billing = useLive(runtime, `staff/account/${payer}/${opening}`, () => staffAccountOf(payer))
   const builds = useLive(runtime, `staff/builds/${org}/${project}/${opening}`, () => buildsOf(org, project))
   const reports = useLive(runtime, `staff/reports/${org}/${project}/${opening}`, () => reportsOf(org, project))
   if (seen.kind === "failed" && seen.error?.kind === "Forbidden") {
     return (
       <div className="flex flex-col gap-4">
         <Heading title="Open a project" />
-        <Subject runtime={runtime} subject={{ project }}>
+        <Subject runtime={runtime} subject={{ org, project }}>
           <AskWhy runtime={runtime} org={org} seen="Project" ended onOpened={(made) => to.staffProject(org, project, made)} />
         </Subject>
       </div>
@@ -531,6 +557,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
   if (seen.kind === "waiting") return <Waiting />
   const { builds: now, app, sharing, addresses, domain: held, conversation } = seen.value
   const domain = held.domain
+  const receipt = chatReceipts(billing.kind === "value" ? billing.value.account : undefined, org, project)
   const allSends = sendsOf(conversation)
   const sends = allSends.toReversed().slice(0, sendsShown)
   const current = now.current
@@ -574,7 +601,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
                     <TableCell>{sender === undefined ? "Someone" : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "The owner" : "A teammate"}</Link>}</TableCell>
                     <TableCell>{turn.modelSize}</TableCell>
                     <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
-                    <TableCell>{usedSaid(turn)}</TableCell>
+                    <TableCell className="tabular-nums">{inProgress(turn.phase) ? "In progress" : turn.who === payer && billing.kind === "value" ? turnUsage(receipt, turn, payer) : <Link to={to.staffRecord(trace, org, project)}>See record</Link>}</TableCell>
                     <TableCell className="tabular-nums">{turn.calls.length}</TableCell>
                   </TableRow>
                 )
@@ -621,7 +648,7 @@ function CallRecordOf({ runtime, row }: { readonly runtime: AppRuntime; readonly
       <span className="flex flex-wrap items-center gap-3 text-sm">
         <span className="grow font-mono text-xs">{row.call}</span>
         <span>{row.size}</span>
-        <span className="tabular-nums">{usage === undefined ? "No usage" : `${usage.input.toLocaleString("en-US")} in, ${usage.output.toLocaleString("en-US")} out · ${usage.buyerCostMicro === undefined ? "Cost pending" : `${(usage.buyerCostMicro * 5 / pointUnits).toFixed(6)} points`}`}</span>
+        <span className="tabular-nums">{usage === undefined ? "No usage" : `${usage.input.toLocaleString("en-US")} in, ${usage.output.toLocaleString("en-US")} out · ${usage.buyerCostMicro === undefined ? "Cost pending" : pointAmount(debitOf(row.trace.startsWith("build-") ? "SurplusBuild" : "SurplusChat", usage.buyerCostMicro))}`}</span>
         <Badge variant={row.phase === "Answered" ? "success" : row.phase === "Failed" ? "danger" : "neutral"}>{row.phase}</Badge>
         <span className="text-muted-foreground">{when(row.openedAt)}</span>
         {record === undefined ? <Button size="sm" variant="outline" onClick={() => void open()}>{`Open ${row.call}`}</Button> : null}
@@ -675,7 +702,7 @@ function Records({ runtime, trace, org, project, opening }: { readonly runtime: 
   return (
     <div className="flex flex-col gap-4">
       <Heading title={`Records of ${trace}`} />
-      <Subject runtime={runtime} subject={{ project: p }}>
+      <Subject runtime={runtime} subject={{ org: o, project: p }}>
         <Link to={to.staffProject(o, p, opening)} className="self-start text-sm">The project</Link>
         {opening === "" ? <AskWhy runtime={runtime} org={o} seen="Record" onOpened={(made) => to.staffRecord(trace, o, p, made)} /> : <RecordsOf runtime={runtime} trace={trace} org={o} project={p} opening={opening} />}
       </Subject>
@@ -689,7 +716,7 @@ const turnOf = (trace: string, project: string) => {
   return of === project && Number.isSafeInteger(id) && id > 0 && trace === sendTrace(project, id) ? id : undefined
 }
 
-function SendOf({ runtime, org, project, turn, opening }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly project: ProjectId; readonly turn: number; readonly opening: string }) {
+function SendOf({ runtime, org, project, turn, opening, calls }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly project: ProjectId; readonly turn: number; readonly opening: string; readonly calls: ReadonlyArray<CallRow> }) {
   const send = useLive(runtime, `staff/send/${org}/${project}/${turn}/${opening}`, () => sendOf(org, project, turn))
   if (send.kind !== "value" || send.value === undefined) return null
   const [word, tone] = phaseSaid[send.value.phase]
@@ -697,7 +724,7 @@ function SendOf({ runtime, org, project, turn, opening }: { readonly runtime: Ap
   return (
     <p className="flex flex-wrap items-center gap-2 text-sm">
       <Badge variant={tone}>{word}</Badge>
-      <span>{`${send.value.modelSize}, points used: ${usedSaid(send.value)}. Sent by`}</span>
+      <span>{`${send.value.modelSize}, points used: ${usedSaid(send.value, calls)}. Sent by`}</span>
       {sender === undefined ? <span>someone</span> : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "the owner" : "a teammate"}</Link>}
     </p>
   )
@@ -711,7 +738,7 @@ function RecordsOf({ runtime, trace, org, project, opening }: { readonly runtime
   if (calls.kind === "failed" && calls.error?.kind === "Forbidden") return <AskWhy runtime={runtime} org={org} seen="Record" ended onOpened={(made) => to.staffRecord(trace, org, project, made)} />
   return (
     <>
-      {turn === undefined ? null : <SendOf runtime={runtime} org={org} project={project} turn={turn} opening={opening} />}
+      {turn === undefined ? null : <SendOf runtime={runtime} org={org} project={project} turn={turn} opening={opening} calls={calls.kind === "value" ? calls.value : []} />}
       {ended === undefined ? null : (
         <p className="flex flex-wrap items-center gap-2 text-sm">
           <Badge variant={stageSaid[ended.outcome][1]}>{stageSaid[ended.outcome][0]}</Badge>
@@ -885,6 +912,34 @@ function Names({ runtime, act }: { readonly runtime: AppRuntime; readonly act: A
   )
 }
 
+function Activity({ runtime }: { readonly runtime: AppRuntime }) {
+  const activity = useLive(runtime, "staff/activity", () => activityNow)
+  return (
+    <div className="flex flex-col gap-4">
+      <Heading title="Activity" />
+      <p className="text-sm text-muted-foreground">Your recent support openings and the reasons shared with each owner.</p>
+      {activity.kind === "failed" ? <LoadFailed why={activity.error} retry={activity.retry} subject="Activity" /> : activity.kind === "waiting" ? <Waiting /> : activity.value.length === 0 ? <EmptyState title="No support openings yet" /> : (
+        <>
+          <Table aria-label="Your support openings">
+            <TableHeader><TableRow><TableHead>When</TableHead><TableHead>Space</TableHead><TableHead>View</TableHead><TableHead>Why</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {activity.value.map((row) => (
+                <TableRow key={`${row.at}/${row.org}/${row.seen}/${row.why}`}>
+                  <TableCell className="whitespace-nowrap">{when(row.at)}</TableCell>
+                  <TableCell>{row.org}</TableCell>
+                  <TableCell>{row.seen}</TableCell>
+                  <TableCell>{row.why}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <Cut shown={activity.value.length} what="openings, newest first," />
+        </>
+      )}
+    </div>
+  )
+}
+
 function PageOf({ runtime, page }: { readonly runtime: AppRuntime; readonly page: StaffPage }) {
   const act = useAct(runtime)
   switch (page.kind) {
@@ -896,6 +951,8 @@ function PageOf({ runtime, page }: { readonly runtime: AppRuntime; readonly page
       return <FailedBuilds runtime={runtime} />
     case "reports":
       return <Reports runtime={runtime} />
+    case "log":
+      return <Activity runtime={runtime} />
     case "names":
       return <Names runtime={runtime} act={act} />
     case "person":
@@ -914,7 +971,7 @@ function PageOf({ runtime, page }: { readonly runtime: AppRuntime; readonly page
 const tabOf = (page: StaffPage): StaffTab | undefined => (page.kind === "person" || page.kind === "project" || page.kind === "record" ? undefined : page.kind)
 
 export function Staff({ runtime, viewer, page }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly page: StaffPage }) {
-  const gate = useLive(runtime, "staff/failures/", () => failuresOf(""))
+  const gate = useLive(runtime, "staff/access", () => staffAccess)
   const forbidden = gate.kind === "failed" && gate.error?.kind === "Forbidden"
   return (
     <div className="flex min-h-dvh flex-col">
@@ -922,7 +979,7 @@ export function Staff({ runtime, viewer, page }: { readonly runtime: AppRuntime;
         <span className="font-semibold tracking-tight">slop.tech staff</span>
         <span className="ml-auto truncate text-sm text-muted-foreground">{viewer.email}</span>
         <Link to={to.projects} className="text-sm">Projects</Link>
-        {forbidden ? null : (
+        {gate.kind !== "value" ? null : (
           <nav aria-label="Staff" className="order-last flex w-full gap-1 overflow-x-auto rounded-lg bg-muted p-0.5 md:order-none md:w-auto">
             {staffTabs.map(([tab, label]) => (
               <Link key={tab} to={to.staff(tab)} aria-current={tabOf(page) === tab ? "page" : undefined} className="shrink-0 rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm">
@@ -938,7 +995,7 @@ export function Staff({ runtime, viewer, page }: { readonly runtime: AppRuntime;
           <EmptyState title="This page is for slop.tech staff">
             <Link to={to.projects}>Back to your projects</Link>
           </EmptyState>
-        ) : gate.kind === "waiting" ? <Waiting /> : <PageOf runtime={runtime} page={page} />}
+        ) : gate.kind === "failed" ? <LoadFailed why={gate.error} retry={gate.retry} subject="Staff access" /> : gate.kind === "waiting" ? <Waiting /> : <PageOf runtime={runtime} page={page} />}
       </main>
     </div>
   )

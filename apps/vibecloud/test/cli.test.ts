@@ -227,6 +227,25 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     expect(fs.readdirSync(outside)).toEqual([]);
     expect(fs.readdirSync(linked)).toEqual([".codex"]);
 
+    const untouched = makeTempDir("options");
+    for (const [args, invalid] of [
+      [["connect", "--all", "--dryrun"], "--dryrun"],
+      [["connect", "--all", "--dry-run=yes"], "--dry-run"],
+      [["connect", "--all", "--dry-run", "--dry-run=false"], "--dry-run"],
+      [["connect", "--all", "--dir", "--dry-run"], "--dir"],
+      [["connect", "--all", "--url="], "--url"],
+      [["connect", "--all", "unknown-agent"], "unknown-agent"],
+      [["connect", "codex", "--project", "example"], "--project"],
+    ] as const) {
+      const rejected = await execCli(args, { cwd: untouched });
+      expect(rejected, args.join(" ")).toMatchObject({ code: 1, stdout: "" });
+      expect(rejected.stderr).toContain(invalid);
+    }
+    expect(fs.readdirSync(untouched)).toEqual([]);
+    const plan = await execCli(["connect", "codex", "--url", "https://old.test", "--url=https://next.test", "--dry-run=true", "--json"], { cwd: untouched });
+    expect(JSON.parse(plan.stdout)).toMatchObject({ dryRun: true, mcpUrl: "https://next.test/mcp" });
+    expect(fs.readdirSync(untouched)).toEqual([]);
+
     const dir = makeTempDir("connect");
     fs.writeFileSync(path.join(dir, "AGENTS.md"), "# My Team Notes\n\nKeep this untouched.\n", "utf8");
     const existing = { type: "http", url: "https://other.test/mcp", headers: { Authorization: "private-other-credential" } };
@@ -467,6 +486,18 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const file = sessionFilePath(configDir);
       const mode = fs.statSync(file).mode & 0o777;
       expect(mode).toBe(0o600);
+
+      const loggedIn = fs.readFileSync(file);
+      for (const args of [["logout", "--dry-run"], ["logout", "another-account"], ["logout", "--json=maybe"], ["logout", "--json", "--json=false"]]) {
+        expect(await execCli(args, { cwd, configDir })).toMatchObject({ code: 1, stdout: "" });
+        expect(fs.readFileSync(file)).toEqual(loggedIn);
+      }
+      for (const interval of ["NaN", "0", "-1", "2.5", "2147483648"]) {
+        const invalid = await execCli(["login", "--url", server.url, "--poll-interval", interval], { cwd, configDir });
+        expect(invalid).toMatchObject({ code: 1, stdout: "" });
+        expect(invalid.stderr).toContain("--poll-interval");
+      }
+      expect(tokenPolls).toBe(3);
 
       const who = await execCli(["whoami", "--json"], { cwd, configDir });
       expect(who.code).toBe(0);
@@ -715,6 +746,9 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         defaultOrg: org,
       }, configDir);
 
+      expect(await execCli(["git-credential", "get", "--dry-run"], {
+        cwd: repoDir, configDir, stdin: `protocol=http\nhost=${server.host}\npath=git/${org}/${project}.git\n\n`,
+      })).toMatchObject({ code: 1, stdout: "" });
       const vcCred = await execCli(["git-credential", "get"], {
         cwd: repoDir,
         configDir,
@@ -748,6 +782,10 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
         expect((await runGit(["rev-parse", "--verify", "refs/heads/main"], bareRepo)).code).not.toBe(0);
         return result.stderr;
       };
+      expect(await rejected([...push, "--dry-run"])).toContain("--dry-run");
+      expect(await rejected([...push, "--project"])).toContain("--project");
+      expect(await rejected([...push, "--remote", "--branch", "main"])).toContain("--remote");
+      expect(await rejected([...push, "other-repository"])).toContain("slop push");
       const upstream = "https://example.com/elsewhere.git";
       await runGit(["remote", "add", "origin", upstream], repoDir);
       expect(await rejected([...push, "--remote", "origin"])).toContain("different --remote");
@@ -856,6 +894,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     const project = ids.make("ProjectId");
     const key = checksRunKey("refs/heads/main", "a".repeat(40));
     const checks = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"];
+    const remoteCommands: unknown[] = [];
     const requests: unknown[] = [];
     let streaming = false;
     let trigger = "Push";
@@ -889,6 +928,7 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     const server = await startHttpServer(async (req, res, body) => {
       const tool = req.url?.startsWith("/api/v1/tools/") ? decodeURIComponent(req.url.slice("/api/v1/tools/".length)) : "";
       const input = body.byteLength > 0 ? (JSON.parse(body.toString("utf8")) as Record<string, unknown>) : {};
+      if (tool === "handoff_runHeavyCommand") remoteCommands.push(input);
       if (tool === "handoff_runHeavyCommand" && input.mode === "run") {
         if (input.command === "watch") {
           res.writeHead(200, { "content-type": "text/event-stream" });
@@ -952,7 +992,19 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     try {
       saveSession({ controlUrl: server.url, accessToken: "vc_run_tok", tokenType: "Bearer" }, configDir);
 
+      for (const args of [["run", "--projet", "app", "node"], ["exec", "--dry-run", "node"], ["run", "--org", "--json", "node"], ["run", "--watch=maybe", "node"], ["exec", "--cwd", ""], ["exec", "-x", "node"]]) {
+        expect(await execCli(args, { cwd, configDir })).toMatchObject({ code: 1, stdout: "" });
+      }
+      expect(remoteCommands).toEqual([]);
+      const child = await execCli(["exec", "--project", project, "--cwd", "/work", "--", "pnpm", "test", "--", "--dry-run"], { cwd, configDir });
+      expect(child.code).toBe(0);
+      expect(remoteCommands.at(-1)).toMatchObject({ mode: "exec", project, cwd: "/work", argv: ["pnpm", "test", "--", "--dry-run"] });
+      const watched = await execCli(["run", "--watch", "node", "app.js", "--", "--project", "other"], { cwd, configDir });
+      expect(watched.code).toBe(0);
+      expect(remoteCommands.at(-1)).toMatchObject({ watch: true, argv: ["node", "app.js", "--", "--project", "other"] });
       const ran = await execCli(["run", "pnpm", "dev", "--watch"], { cwd, configDir });
+      expect(remoteCommands.at(-1)).toMatchObject({ argv: ["pnpm", "dev", "--watch"] });
+      expect(remoteCommands.at(-1)).not.toHaveProperty("watch");
       expect(ran.code).toBe(0);
       expect(ran.stdout).toContain("Starting vite dev server...");
       expect(ran.stdout).toContain("[slop.tech] http://localhost:5173");

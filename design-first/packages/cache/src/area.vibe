@@ -30,6 +30,7 @@ function cellForScope(scope: string): CellRef {
   return scope === "public" ? { kind: "cache", scope: "public" } : { kind: "cache", scope: scope as OrgId }
 }
 
+// spec/cache/index.md, "Story: Keep my cache mine"
 function resolveStoreActor(acting: Acting, scope: string): Actor | undefined {
   if (acting.principal.kind === "run") {
     if (acting.principal.org !== scope) return undefined
@@ -117,6 +118,7 @@ function storedFromChecks(msg: typeof ChecksStoreCacheMsg.Type) {
   }
 }
 
+// spec/cache/index.md, "Story: Forget what nobody uses"
 const cacheJobs: ReadonlyArray<Job<Event, Entry, CacheR2 | CellStore>> = [
   {
     name: "remove_expired_or_evicted_blob",
@@ -137,6 +139,7 @@ const cacheJobs: ReadonlyArray<Job<Event, Entry, CacheR2 | CellStore>> = [
   },
 ]
 
+// spec/cache/index.md, "Story: Never install twice"
 const cacheTools = bindTools(
   {
     readCache: gen.toolReadCache.instance,
@@ -201,6 +204,7 @@ const cacheTools = bindTools(
   },
 )
 
+// spec/cache/index.md, "Story: Wire and tool bindings for cache"
 export const cache = defineArea({
   name: "cache",
   hosts: [

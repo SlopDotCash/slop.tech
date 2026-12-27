@@ -123,6 +123,12 @@
     VC.go("projects");
   });
 
+  const joinDeal = (s) => {
+    const key = s.ui.joinKey;
+    if (!key) return `<div class="stack tight">${ui.dealKey({ id: "signin-key", model: "ui.keyDraft", act: "redeem-key" })}${s.ui.keyNote && s.ui.dealOpen === "signin-key" ? `<span class="small tone-fail" role="alert">${esc(s.ui.keyNote)}</span>` : ""}</div>`;
+    return `<div class="row small">${ui.dot("ok", "example deal key applied")}<span class="grow">Example · <strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.usd(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
+  };
+
   VC.screen("signin", {
     shell: "public", title: "Sign in", ownPrimary: true,
     enter: (s, r) => {
@@ -139,11 +145,13 @@
       const join = s.ui.signinMode === "join";
       const prompt = s.ui.prompt.trim();
       const atts = s.ui.promptAttachments || [];
-      return `<div class="page signin"><h1>${join ? "Start free" : "Sign in"}</h1>
+      const offer = VC.signinOffer?.();
+      return `<div class="page signin"><h1>${offer ? "Continue with " + esc(offer.plan) : join ? "Start free" : "Sign in"}</h1>
+        ${offer ? `<div class="stack tight"><strong>${ui.usd(Studio.offerPrice(offer), 0)} / ${offer.cadence}</strong><p class="quiet">Review your plan before any payment.</p></div>` : ""}
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
-        ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets ${ui.credits(TRIAL.cents)} for extra usage. Free ends after ${TRIAL.days} days or when those points run out. No card required.</p></div>` : ""}
+        ${join && !offer ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace includes ${ui.usd(TRIAL.cents, 0)} of extra usage. The trial ends after ${TRIAL.days} days or when that runs out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}">Sign up</a></p>`}
+        ${join ? joinDeal(s) : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}">Sign up</a></p>`}
       </div>`;
     },
   });
@@ -219,6 +227,15 @@
     VC.toast(`${email} confirmed. Trial started`);
     if (offer) return VC.openOffer(offer);
     VC.go("start");
+    s.ui.dialog = "workspace-tour";
+  });
+  VC.dialog("workspace-tour", {
+    title: "Your workspace", closeLabel: "Skip tour",
+    render: () => `<div class="stack" data-story='spec/identity/index.md, "Story: Sign in and stay signed in"'>
+      <p class="small quiet">Start with a brief or open a team project. To get back to your projects, open the project menu and choose Workspace.</p>
+      <slop-studio class="stack" view="tour"></slop-studio>
+      <div class="row end">${ui.btn("Done", "close-dialog", { kind: "primary" })}</div>
+    </div>`,
   });
   VC.on("signin-email", () => {
     const s = VC.state;

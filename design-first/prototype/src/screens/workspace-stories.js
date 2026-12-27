@@ -93,8 +93,8 @@
     const flag = o.pending ? `<p class="st-flag" role="status">${ui.dot("run", "Working")}<span>${p.sends[0] === o.pending ? "Updating the design" : "Runs after the current change"}</span></p>`
       : st.stale ? `<p class="st-flag wrap">${ui.dot("wait", "Waiting")}<span class="grow">Design not updated yet</span>${edit ? ui.btn(`Update design · ${cost(s)}`, "story-update", { size: "sm", data: { id: st.id }, disabled: !affordable(s) }) : ""}${edit && !affordable(s) ? short() : ""}</p>`
       : o.lost ? `<p class="st-flag">${ui.dot("wait", "Can't be reached")}<span class="grow">Nothing in the design leads to this story yet</span></p>` : "";
-    return `<article class="card st-card${o.pending ? " pending" : ""}" id="story-${esc(st.id)}"${o.pending ? ' aria-busy="true"' : ""}>
-      <header class="row top between"><div class="stack tight grow"><h2>${esc(st.title)}</h2>${line ? `<p class="quiet">${esc(line)}</p>` : ""}</div>${tools}</header>
+    return `<article class="card st-card${o.pending ? " pending" : ""}" id="story-${esc(st.id)}" tabindex="-1"${o.pending ? ' aria-busy="true"' : ""}>
+      <header class="row top between"><div class="stack tight grow"><h2>${edit ? `<a href="#project/stories?story=${encodeURIComponent(st.id)}" data-go="project/stories?story=${encodeURIComponent(st.id)}">${esc(st.title)}</a>` : esc(st.title)}</h2>${line ? `<p class="quiet">${esc(line)}</p>` : ""}</div>${tools}</header>
       ${st.steps.length ? `<ol class="st-steps">${st.steps.map((sp, i) => stepRow(p, st, sp, i, o)).join("")}</ol>` : `<p class="small quiet">No steps yet</p>`}
       ${flag}
       ${m.advanced() ? rulesOf(p, st) : ""}
@@ -169,7 +169,10 @@
     enter: (s, r, p) => {
       const v = view(s);
       if (v.draft && v.draft.pid !== p.id) Object.assign(v, { draft: null, bad: false });
-      if (r.params.story) s.ui.reveal = `story-${r.params.story}`;
+      if (r.params.story && m.story(p, r.params.story)) {
+        s.ui.side = "canvas";
+        s.ui.focus = s.ui.reveal = `story-${r.params.story}`;
+      }
     },
     render: (s, p) => {
       settle(s);

@@ -1210,6 +1210,7 @@ function buildTools(config?: NativeBuildConfig) {
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
+      // spec/builds/index.md, "Story: Manage store testers"
       inviteTester: {
         at: cellOf,
         run: (acting, input, send) => effect {

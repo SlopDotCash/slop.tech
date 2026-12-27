@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { ids, threadNumberOf } from "@vc/kit"
 import { act } from "react"
-import { page } from "vitest/browser"
+import { page, userEvent } from "vitest/browser"
 import "../src/main.css"
 import { appJourney } from "./attachment-journeys.tsx"
 import { waitForUi } from "./wait-for-ui.ts"
@@ -103,6 +103,22 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
     assert.equal(visible(composer).top, input.top)
     assert.equal(preview.getBoundingClientRect().top, canvas.top)
   })
+
+  const mark = page.getByRole("button", { name: "Mark a spot" })
+  await act(async () => { await mark.click() })
+  const picker = page.getByRole("button", { name: "Place a mark on the preview" })
+  assert.strictEqual(document.activeElement, picker.element())
+  await act(async () => { await userEvent.keyboard("{ArrowDown}{Escape}") })
+  assert.strictEqual(document.activeElement, mark.element())
+  assert.lengthOf(page.getByRole("img", { name: "Marked spot" }).elements(), 0)
+  await act(async () => { await mark.click() })
+  await act(async () => { await userEvent.keyboard("{ArrowRight}{Shift>}{ArrowUp}{/Shift}") })
+  assert.include(picker.element().textContent ?? "", "55% from the left, 49% from the top")
+  await act(async () => { await userEvent.keyboard("{Enter}") })
+  await app.shows("55% from the left, 49% from the top")
+  assert.lengthOf(picker.elements(), 0)
+  assert.lengthOf(page.getByRole("img", { name: "Marked spot" }).elements(), 1)
+  await act(async () => { await page.getByRole("button", { name: "Remove mark" }).click() })
 
   await act(() => page.viewport(390, 800))
   await waitForUi(() => assert.isAtMost(preview.getBoundingClientRect().bottom, history.getBoundingClientRect().top))

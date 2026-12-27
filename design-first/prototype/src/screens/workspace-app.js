@@ -168,6 +168,8 @@
   };
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
+  let transferFor = null;
+  VC.on("app-domain-code", (el) => { transferFor = transferFor === el.dataset.name ? null : el.dataset.name; });
   const transferCode = (d) => `SLOP-${m.slug(d.name).replace(/-/g, "").toUpperCase().slice(0, 8)}-7K2M`;
   const COMPANIES = [["GoDaddy", "My Products, then DNS beside the domain, then Add New Record"], ["Namecheap", "Domain List, then Manage, then Advanced DNS, then Add New Record"], ["Squarespace Domains", "the domain, then DNS, then Add record"], ["Cloudflare", "the domain, then DNS, then Records, then Add record, with Proxy status set to DNS only"]];
   const steps = (d) => `To connect ${d.name} to my app, please add this record where the domain is managed:\nType: ${d.record.type}\nName (or Host): ${d.record.name}\nValue (or Points to): ${d.record.value}`;
@@ -176,7 +178,9 @@
   /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
   const yearly = (d) => `<div class="stack ap-yearly">
       ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
-      ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
+      ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name. You can transfer your domain with or without a plan once the registrar’s transfer lock expires. Requesting a code unlocks the domain. Only give this code to the company you’re moving to.</p>
+        ${transferFor === d.name ? ui.copy(transferCode(d), "Copy code") : ""}
+        ${ui.btn(transferFor === d.name ? "Hide code" : "Get the transfer code", "app-domain-code", { size: "sm", data: { name: d.name } })}`)}
     </div>`;
   const domainState = (s, p) => {
     const d = p.domain;
@@ -210,7 +214,7 @@
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
           ? `<span class="num nowrap">${ui.usd(x.cents)} a year</span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} a year` })}`
           : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
-        <p class="small quiet">The price is for a year and is what the domain costs us; it renews at the same price, with a reminder first. It is registered in your name, and you can move it elsewhere at any time.</p>
+        <p class="small quiet">The price is for a year and is what the domain costs us; it renews at the same price, with a reminder first. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
       </div>`;
     const own = `<form class="stack" data-submit="app-domain-connect">
         <div class="row top">${ui.input({ id: "app-domain-own", model: "ui.app.own", placeholder: "yourname.com", label: "Your domain", invalid: !!v.ownWhy })}${ui.btn("Connect", null, { submit: true })}</div>
@@ -228,7 +232,7 @@
     return wrap(`${head}${p.domain ? domainState(s, p) : finder(s, p)}`);
   };
 
-  VC.pane("app", { title: "App", render: (s, p, r) => (r.segs[1] === "domain" ? domainPage(s, p) : appPage(s, p)) });
+  VC.pane("app", { title: "App", enter: () => { transferFor = null; }, render: (s, p, r) => (r.segs[1] === "domain" ? domainPage(s, p) : appPage(s, p)) });
 
   VC.part("buildNotice", (s, p) => {
     if (!p || VC.tab() === "app") return "";
@@ -378,28 +382,38 @@
     VC.toast(`Stopped. ${m.creditWords(build ? build.chargedUnits : 0)} used; unused points released.`);
   });
   VC.on("app-notice-seen", () => { const p = VC.project(); if (p && p.notice) p.notice.seen = true; });
-  VC.on("app-publish", () => {
+  const releaseActions = { "app-publish": m.publish, "app-unpublish": m.unpublish, "app-republish": m.republish, "app-goback": m.goBack };
+  const releases = new Map();
+  Object.keys(releaseActions).forEach((action) => VC.on(action, (el) => {
     const p = VC.project();
-    const out = p && m.publish(p.id);
-    if (!out) { if (p && (m.blocked() || p.down.app)) VC.toast(m.blocked() || m.downWords(p, "app")); toApp(VC.state); return; }
-    VC.toast(out.text, { act: "app-open", data: { which: "live" }, label: "Open" });
+    if (!p?.app || releases.has(p) || !m.canEdit(p)) return;
+    releases.set(p, { action, undo: el.dataset.undo, actor: VC.state.meId, preview: p.app.preview, live: p.app.published, address: m.addresses(p).live });
+    VC.toast("Checking the published version…");
+  }));
+  VC.afterRender(() => {
+    if (!releases.has(VC.project())) return;
+    document.querySelectorAll('button[data-act]').forEach((button) => {
+      if (!releaseActions[button.dataset.act]) return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    });
   });
-  VC.on("app-unpublish", () => {
-    const p = VC.project();
-    const out = p && m.unpublish(p.id);
-    if (out) VC.toast(out.text, { act: "app-republish" });
-  });
-  VC.on("app-republish", () => {
-    const p = VC.project();
-    const out = p && m.republish(p.id);
-    if (out) VC.toast(out.text);
-  });
-  VC.on("app-goback", (el) => {
-    const p = VC.project();
-    const out = p && m.goBack(p.id);
-    if (!out) return;
-    if (el.dataset.undo) VC.toast(`Version ${p.app.published.n} is live again`);
-    else VC.toast(out.text, { act: "app-goback", data: { undo: 1 }, label: `Put version ${p.app.previous.n} back` });
+  VC.tick((s) => {
+    if (!releases.size) return false;
+    for (const [p, request] of releases) {
+      releases.delete(p);
+      if (!s.signedIn || request.actor !== s.meId || !s.projects.includes(p)) continue;
+      const { action, preview, live, address } = request;
+      const current = VC.route().name === "project" && VC.project() === p;
+      const valid = !s.ui.offline && p.deletedDays == null && m.canEdit(p) && p.app?.preview === preview && p.app.published === live && m.addresses(p).live === address;
+      const out = valid && releaseActions[action](p.id);
+      if (!current) continue;
+      if (!out) VC.toast(m.blocked() || (p.down.app && m.downWords(p, "app")) || "Couldn’t confirm the change. Check the app and try again.");
+      else if (action === "app-unpublish") VC.toast(out.text, { act: "app-republish" });
+      else if (action === "app-goback" && !request.undo) VC.toast(out.text, { act: "app-goback", data: { undo: 1 }, label: `Put version ${p.app.previous.n} back` });
+      else VC.toast(`${out.text} · Version ${p.app.published.n}`, { act: "app-open", data: { which: "live" }, label: "Open" });
+    }
+    return true;
   });
   VC.on("app-open", (el) => {
     const s = VC.state;

@@ -77,6 +77,7 @@ export interface ArtifactEventRecord {
 }
 
 export interface MeteringRecord {
+  readonly delivery?: "pending" | "delivered";
   readonly id: string;
   readonly orgId: string;
   readonly recordedAtMs: number;
@@ -88,6 +89,14 @@ export interface MeteringRecord {
   readonly gbMonthRateMillicents: number;
   readonly entryCount: number;
   readonly byProject: Readonly<Record<string, number>>;
+}
+
+export type MeteringOptions = Pick<MeteringRecord, "quotaGb" | "gbMonthRateMillicents" | "delivery">;
+
+export function estimate(bytes: number, byProject: Readonly<Record<string, number>>, monthlyRate: number) {
+  const attributed = Object.values(byProject).reduce((total, size) => total + size, 0);
+  const billedGb = attributed / BYTES_PER_GB;
+  return { exactGb: bytes / BYTES_PER_GB, billedGb, hourlyMillicents: billedGb * monthlyRate / HOURS_PER_MONTH };
 }
 
 export interface BlobObject {
@@ -129,6 +138,8 @@ export interface BlobStore {
 }
 
 export interface MetadataStore {
+  captureHourlyUsage?(atMs: number, quotaBytes: number, options?: MeteringOptions): Promise<readonly MeteringRecord[] | void>;
+  recordHourlyMetering?(atMs: number, readings: readonly MeteringRecord[]): Promise<readonly MeteringRecord[]>;
   get(namespace: string, key: string): Promise<CacheEntryRecord | null>;
   put(record: CacheEntryRecord): Promise<void>;
   delete(namespace: string, key: string): Promise<boolean>;
@@ -138,10 +149,11 @@ export interface MetadataStore {
   listEvents(orgId?: string): Promise<readonly ArtifactEventRecord[]>;
   recordMetering(reading: MeteringRecord): Promise<void>;
   listMetering(orgId?: string): Promise<readonly MeteringRecord[]>;
+  pendingMetering?(): Promise<readonly MeteringRecord[]>;
+  settleMetering?(records: readonly MeteringRecord[]): Promise<void>;
 }
 
 export interface MetadataIndex extends MetadataStore {
-  captureHourlyUsage?(atMs: number, quotaBytes: number): Promise<void>;
   listUsage(namespace: string, atMs: number, projectId?: string): Promise<readonly UsageGroup[]>;
   admit(record: CacheEntryRecord, quotaBytes: number): Promise<readonly CacheEntryRecord[] | null>;
   touch(record: CacheEntryRecord, access: CacheAccess): Promise<CacheEntryRecord | null>;
@@ -187,7 +199,11 @@ export interface KvNamespaceLike {
   get(key: string): Promise<string | null>;
   put(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
-  list(options?: { readonly prefix?: string }): Promise<{ readonly keys: readonly { readonly name: string }[] }>;
+  list(options?: { readonly prefix?: string; readonly cursor?: string }): Promise<{
+    readonly keys: readonly { readonly name: string }[];
+    readonly list_complete?: boolean;
+    readonly cursor?: string;
+  }>;
 }
 
 export interface D1PreparedStatementLike {
@@ -221,6 +237,7 @@ export interface CacheGatewayEnv {
   readonly QUOTA_BYTES?: string | number;
   readonly GB_MONTH_MILLICENTS?: string | number;
   readonly METERING_SINK_URL?: string;
+  readonly METERING_TOKEN?: string;
   readonly blobStore?: BlobStore;
   readonly metadataIndex?: MetadataIndex;
   readonly now?: () => number;
@@ -238,6 +255,7 @@ export const DEFAULT_ORG_QUOTA_GB = 20;
 export const DEFAULT_ORG_QUOTA_BYTES = DEFAULT_ORG_QUOTA_GB * BYTES_PER_GB;
 export const DEFAULT_GB_MONTH_MILLICENTS = 1_500;
 export const HOURS_PER_MONTH = 720;
+export const METERING_PAGE = 256;
 export const SHARED_NAMESPACE = "shared";
 
 export const VALID_CACHE_KINDS: ReadonlySet<CacheKind> = new Set([

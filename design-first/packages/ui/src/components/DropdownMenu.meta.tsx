@@ -11,6 +11,7 @@ import {
 } from "./DropdownMenu.tsx";
 
 const onSelect = fn();
+const onOpenChange = fn();
 
 const children = (
   <>
@@ -28,7 +29,7 @@ const children = (
 );
 
 export const meta: ComponentMeta<DropdownMenuProps> = {
-  args: { children },
+  args: { children, onOpenChange },
   examples: {
     Open: { defaultOpen: true },
   },
@@ -54,6 +55,32 @@ export const meta: ComponentMeta<DropdownMenuProps> = {
       await userEvent.keyboard("{Escape}");
       await expect(canvas.queryByRole("menu")).toBeNull();
       await expect(document.activeElement).toBe(trigger);
+      const next = document.createElement("button");
+      next.textContent = "Continue";
+      canvasElement.append(next);
+      try {
+        await userEvent.keyboard("{ArrowUp}");
+        await expect(document.activeElement).toBe(canvas.getByRole("menuitem", { name: "Stop service" }));
+        await userEvent.tab({ shift: true });
+        await expect(canvas.queryByRole("menu")).toBeNull();
+        await expect(document.activeElement).toBe(trigger);
+        await userEvent.keyboard("{ArrowDown}");
+        await expect(document.activeElement).toBe(canvas.getByRole("menuitem", { name: "Production" }));
+        await userEvent.tab();
+        await expect(canvas.queryByRole("menu")).toBeNull();
+        await expect(document.activeElement).toBe(next);
+        await userEvent.click(trigger);
+        await expect(canvas.getByRole("menu")).toBeTruthy();
+        onOpenChange.mockClear();
+        await userEvent.click(next);
+        await expect(onOpenChange).toHaveBeenCalledTimes(1);
+        await expect(onOpenChange).toHaveBeenCalledWith(false);
+        await expect(canvas.queryByRole("menu")).toBeNull();
+        await expect(document.activeElement).toBe(next);
+        await expect(onSelect).toHaveBeenCalledTimes(1);
+      } finally {
+        next.remove();
+      }
     },
   },
 };

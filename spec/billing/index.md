@@ -294,7 +294,7 @@ Hosted Studio generation always uses Surplus, including requests made
 through a connected CLI or agent. Connecting a client does not substitute
 a personal model key or transfer an external subscription to Studio.
 Work performed entirely by the external agent does not consume Slop
-generation points. Show the distinction on Pricing and in Billing.
+generation points. Show the distinction in the usage estimator and in Billing.
 
 ```quint
 pure def lawOwnInferenceIsFree(w: Wallet, cost: int, inProject: bool): bool =
@@ -384,7 +384,25 @@ the sum of held and available points. A value of minus one identifies a
 wallet outside this subscription schedule, including wallets created
 before this schedule existed.
 
-Pro and Business start at $25 and $50 per month respectively for 100 points.
+The home page links to Pricing without displaying a pricing section.
+The public comparison offers Free trial, Pro at $25 per month and Business
+at $100 per month. Annual prices are $250 and $1,000. The chosen plan and
+billing interval carry through sign-in to the workspace quote. Keep the
+selected interval on the estimator and on return. Open each page at the
+top when following a link. For paid plans show the plan, amount and billing
+period during sign-in before asking anyone to confirm payment. The public
+page omits the point system, tier picker and subscription disclosures.
+The separate usage estimator shows dollar-equivalent resource costs, with
+the subscription payment identified separately. Comparisons of included
+usage apply only to paid plans. The trial has separate limits for prompts
+and build hours.
+The public offers use the existing Pro 100 and Business 200 allowances.
+Before the first subscription, switching between the standard plans in
+Billing selects those same allowances. Keep a custom allowance when
+switching plans. A newly selected offer takes precedence over an unapproved
+first quote. Only a request to review the new price replaces that quote.
+Billing retains the full catalog, including the $50 Business 100 tier.
+Existing subscriptions and granted usage keep their original terms.
 Each point funds thirty hundredths of an internal service credit. Each
 workspace pays for its selected tier once, regardless of member count.
 An annual term costs ten monthly payments. It releases points each month

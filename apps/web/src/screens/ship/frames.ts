@@ -40,7 +40,6 @@ export const stateVariant: Readonly<Record<StateKind, "success" | "info" | "warn
 const PreviewSchema = Schema.Struct({ version: Schema.String, title: Schema.String, url: Schema.String, state: State })
 const DeploySchema = Schema.Struct({ v: Schema.String, what: Schema.String, minutesAgo: Schema.Number, live: Schema.optional(Schema.Boolean) })
 const RestorePointSchema = Schema.Struct({ id: Schema.String, label: Schema.String, minutesAgo: Schema.Number })
-const ServiceSchema = Schema.Struct({ kind: Schema.Literals(["postgres", "redis", "service"]), state: Schema.Literals(["off", "on"]), monthCents: Schema.Number })
 const LogSchema = Schema.Struct({ at: Schema.String, verb: Schema.String, path: Schema.String, status: Schema.Number, ms: Schema.Number })
 
 const WebSchema = Schema.Struct({
@@ -48,7 +47,6 @@ const WebSchema = Schema.Struct({
   previews: Schema.Array(PreviewSchema),
   deploys: Schema.Array(DeploySchema),
   restorePoints: Schema.Array(RestorePointSchema),
-  services: Schema.Array(ServiceSchema),
   health: Schema.Struct({ requests: Schema.Number, errors: Schema.Number, costCents: Schema.Number, logs: Schema.Array(LogSchema) }),
 })
 

@@ -59,11 +59,10 @@ const visitingTransport = (options: HttpOptions) => Layer.effect(Transport, effe
 export function appLayer(options: AppOptions) {
   const machine = Layer.provide(workspaceMachine, KeyValueStore.layerStorage(options.storage))
   return Layer.mergeAll(
-    makeHttpSession(options),
+    Layer.provideMerge(makeHttpLists({ ...options, supporting: sync(supportHere) }), makeHttpSession(options)),
     nativeTransport(options),
     sourceTransport(options),
     awayLayer(options.redirect),
-    makeHttpLists({ ...options, supporting: sync(supportHere) }),
     designViews,
     chatViews,
     Layer.provideMerge(visitingTransport(options), machine),

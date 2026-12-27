@@ -19,7 +19,7 @@ export interface CallKept {
   readonly size: Size
   readonly whose: string
   readonly openedAt: number
-  readonly data: { readonly attempts: number; readonly usage: { readonly input: number; readonly output: number; readonly cached: number }; readonly ended: number }
+  readonly data: { readonly attempts: number; readonly usage: { readonly input: number; readonly output: number; readonly cached: number; readonly buyerCostMicro?: number }; readonly ended: number }
   readonly asked: string
   readonly answered: string
 }

@@ -109,9 +109,10 @@ export function TopBar(props: TopBarProps) {
             key={place}
             to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
             aria-current={route.place === place ? "page" : undefined}
-            aria-disabled={progress.blocked[place] ? true : undefined}
+            data-blocked={progress.blocked[place] ? true : undefined}
+            aria-description={progress.blocked[place]}
             title={progress.blocked[place]}
-            className="relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground aria-disabled:opacity-50 lg:px-4 lg:text-base"
+            className="relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground data-blocked:decoration-dotted data-blocked:underline data-blocked:underline-offset-4 lg:px-4 lg:text-base"
           >
             {label}
             {place === "build" ? <BuildSignal notice={progress.notice} /> : null}
@@ -133,9 +134,10 @@ export function TabBar({ where, progress }: Pick<TopBarProps, "where" | "progres
           key={place}
           to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
           aria-current={route.place === place ? "page" : undefined}
-          aria-disabled={progress.blocked[place] ? true : undefined}
+          data-blocked={progress.blocked[place] ? true : undefined}
+          aria-description={progress.blocked[place]}
           title={progress.blocked[place]}
-          className="relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary aria-disabled:opacity-50"
+          className="relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary data-blocked:decoration-dotted data-blocked:underline data-blocked:underline-offset-4"
         >
           <Icon name={icon} className="size-5" />
           {label}

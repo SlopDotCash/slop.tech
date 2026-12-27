@@ -327,12 +327,38 @@ function withWorkspace<T>(prepare: string, pack: Pack, run: (fixture: PackFixtur
   }
 }
 
-export function checkApiFailures(prepare: string, pack: Pack) {
-  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+export function checkInvalidApiCalls(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed }) => {
     failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
     failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
     const brokenImport = failed('import "missing-private-check-module"');
     assert.ok(brokenImport.includes('SLOP_SERVER:serverJourney {"check":"import"}') && !brokenImport.includes("missing-private-check-module"));
+  });
+}
+
+export function checkPrivateAssertions(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
+    const compare = (values: string[]) => failed(`import assert from "node:assert/strict"
+      export default async () => {
+        assert.deepEqual(${JSON.stringify(values)}, ["hidden-first", "hidden-second", "hidden-first"])
+      }`);
+    const order = compare(["hidden-first", "hidden-first", "hidden-second"]);
+    const different = compare(["hidden-second", "hidden-second", "hidden-first"]);
+    assert.match(order, /SLOP_SERVER:serverJourney \{"check":"order","at":\{"line":3,/);
+    assert.match(different, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":3,/);
+    assert.ok(!(order + different).includes("hidden-"));
+    const badMethod = failed(`export default async request => {
+      await request("/api/posts")
+      await request.post("/api/posts?token=private")
+    }`);
+    assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
+    assert.ok(!badMethod.includes("token=private"));
+  });
+}
+
+export function checkApiFailures(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     const mismatch = () => failed(`import assert from "node:assert/strict"
       export default async request => {
         const response = await request("/api/posts?token=hidden", { method: "POST", body: "private-value" })
@@ -360,29 +386,13 @@ export function checkApiFailures(prepare: string, pack: Pack) {
     const interrupted = mismatch();
     assert.match(interrupted, /"expectation":2,"unseen":\[3\]/);
     assert.ok(!/private-value|token=hidden|private-assertion|alsoMissing/.test(interrupted));
-    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
-    const compare = (values: string[]) => failed(`import assert from "node:assert/strict"
-      export default async () => {
-        assert.deepEqual(${JSON.stringify(values)}, ["hidden-first", "hidden-second", "hidden-first"])
-      }`);
-    const order = compare(["hidden-first", "hidden-first", "hidden-second"]);
-    const different = compare(["hidden-second", "hidden-second", "hidden-first"]);
-    assert.match(order, /SLOP_SERVER:serverJourney \{"check":"order","at":\{"line":3,/);
-    assert.match(different, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":3,/);
-    assert.ok(!(order + different).includes("hidden-"));
-    const badMethod = failed(`export default async request => {
-      await request("/api/posts")
-      await request.post("/api/posts?token=private")
-    }`);
-    assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
-    assert.ok(!badMethod.includes("token=private"));
   });
 }
 
 const readProbe = (text: string) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(ServerProbe))(/SLOP_SERVER:serverJourney (\{[^\n]*\}) /.exec(text)?.[1] ?? "");
 
-export function checkBrowserControls(prepare: string, pack: Pack) {
+export function checkPrivateForwarding(prepare: string, pack: Pack) {
   return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const relative = failed(`export default async (request, site) => {
@@ -398,6 +408,12 @@ export function checkBrowserControls(prepare: string, pack: Pack) {
     }`);
     assert.deepEqual(readProbe(forwarding), { check: "forward" });
     assert.ok(!forwarding.includes("private-value"));
+  });
+}
+
+export function checkBrowserControls(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const multiple = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.setContent("<button>private-label</button><button>private-label</button>")
@@ -419,6 +435,26 @@ export function checkBrowserControls(prepare: string, pack: Pack) {
     assert.match(disabled, /SLOP_SERVER:serverJourney \{"check":"disabled","at":\{"line":4,"column":\d+\}\}/);
     assert.ok(!/private-submit|"status":200/.test(disabled));
     assert.match(describeProbe(readProbe(disabled), false), /control stayed disabled.*line 4/);
+  });
+}
+
+export function checkExpectationLimit(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+    const product = Array.from({ length: 1024 }, (_, index) => ({
+      story: "Read post " + index, method: "GET", path: "/api/posts/" + index, status: 200,
+    }));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: product }));
+    const partial = failed(`export default async request => {
+      for (let i = 0; i < 1023; i++) await request("/api/posts/" + i)
+    }`);
+    assert.deepEqual(readProbe(partial), { expectation: 1024, method: "GET", status: 200 });
+    const absent = failed(`export default async request => { await request("/api/posts") }`);
+    assert.deepEqual(readProbe(absent), {
+      expectation: 1, method: "GET", status: 200, alsoMissing: product.slice(1).map((_, i) => i + 2),
+    });
+    assert.ok(!absent.includes("Read post "));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [...product, product[0]] }));
+    assert.match(failed(`export default async request => { await request("/api/posts") }`), /Check the approved API expectations/);
   });
 }
 
@@ -469,21 +505,6 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
     })));
     assert.ok(!allMissing.includes("Check post "));
     assert.match(describeProbe(readProbe(allMissing), false), /^128 backend checks .*check 1 /);
-    const product = Array.from({ length: 1024 }, (_, index) => ({
-      story: "Read post " + index, method: "GET", path: "/api/posts/" + index, status: 200,
-    }));
-    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: product }));
-    const partial = failed(`export default async request => {
-      for (let i = 0; i < 1023; i++) await request("/api/posts/" + i)
-    }`);
-    assert.deepEqual(readProbe(partial), { expectation: 1024, method: "GET", status: 200 });
-    const absent = failed(`export default async request => { await request("/api/posts") }`);
-    assert.deepEqual(readProbe(absent), {
-      expectation: 1, method: "GET", status: 200, alsoMissing: product.slice(1).map((_, i) => i + 2),
-    });
-    assert.ok(!absent.includes("Read post "));
-    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [...product, product[0]] }));
-    assert.match(failed(`export default async request => { await request("/api/posts") }`), /Check the approved API expectations/);
   });
 }
 
@@ -579,11 +600,10 @@ export function checkBrowserDownloads(prepare: string, pack: Pack) {
   });
 }
 
-function packNested(prepare: string, build: string, pack: Pack) {
+async function packNested(prepare: string, build: string, pack: Pack) {
   const cwd = mkdtempSync(join(tmpdir(), "slop-nested-"));
   const env = packEnvironment(cwd);
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-  const run = (command: string) => execFileSync("sh", ["-ec", command], { cwd, env, encoding: "utf8" }).trim();
   const app = join(cwd, "apps/reading-room");
   const library = join(cwd, "packages/copy");
   const packageFile = (path: string, contents: object) => writeFileSync(join(path, "package.json"), JSON.stringify(contents));
@@ -650,7 +670,7 @@ function packNested(prepare: string, build: string, pack: Pack) {
     const sha = git("rev-parse", "HEAD");
     mkdirSync(join(cwd, "dist"));
     writeFileSync(join(cwd, "dist/index.html"), "Stale root");
-    run([prepare, build, pack("books.bin", import.meta.dirname)].join("\n"));
+    await promisify(execFile)("sh", ["-ec", [prepare, build, pack("books.bin", import.meta.dirname)].join("\n")], { cwd, env });
     git("diff", "--quiet", "HEAD");
     assert.equal(readFileSync(join(cwd, "dist/index.html"), "utf8"), "Stale root");
     packageFile(library, { scripts: { "build:web": "exit 1" } });
@@ -663,9 +683,51 @@ function packNested(prepare: string, build: string, pack: Pack) {
   }
 }
 
-export function packWorkspace(prepare: string, build: string, pack: Pack) {
-  const nested = packNested(prepare, build, pack);
-  return withWorkspace(prepare, pack, ({ cwd, dist, sha, env, requirements, failed }) => {
+export function checkUnverifiedSubmission(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ dist, failed, requirements }) => {
+    writeFileSync(requirements, JSON.stringify({ server: true }));
+    const submit = `export default async (request, site) => {
+      await request("/api/posts", { method:"POST", body:"Written" })
+      await request("/api/posts")
+      await site.page.evaluate(() => fetch("/api/posts", {method:"POST",credentials:"omit"}))
+    }`;
+    failed(submit, "serverInteraction");
+    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1><script>throw Error('private diagnostic')</script>");
+    assert.ok(!failed(submit, "serverClient").includes("private diagnostic"));
+    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1>");
+  });
+}
+
+export function checkTransientMemory(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ cwd, dist, env }) => {
+    writeFileSync(join(dist, "_worker.js"), `const posts = [];
+      export default { async fetch(request, env) {
+        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+        await env.DB.prepare("CREATE TABLE IF NOT EXISTS empty_items (id INTEGER)").run();
+        if (request.method === "POST") posts.push(await request.text());
+        return Response.json(posts);
+      } }`);
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
+      export default async request => {
+        await request("/api/posts", { method:"POST", body:"A post" });
+        assert.deepEqual(await (await request("/api/posts")).json(), ["A post"]);
+      }`);
+    const transient = spawnSync("sh", ["-ec", pack("memory.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
+    assert.notEqual(transient.status, 0);
+    assert.match(transient.stderr, /SLOP_SERVER:serverPersistence/);
+  });
+}
+
+export async function packWorkspace(prepare: string, build: string, pack: Pack) {
+  const [nested, web] = await Promise.all([
+    packNested(prepare, build, pack),
+    Promise.resolve().then(() => packWeb(prepare, pack)),
+  ]);
+  return { ...web, nested };
+}
+
+function packWeb(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ cwd, dist, sha, env }) => {
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
     writeFileSync(join(cwd, "server/check.mjs"), `import { strict as assert } from "node:assert";
@@ -674,15 +736,12 @@ export function packWorkspace(prepare: string, build: string, pack: Pack) {
         assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
       }`);
     execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
-    for (const image of ["first.png", "second.png"]) rmSync(join(dist, image));
-    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
-    const conflict = failed(`import assert from "node:assert/strict"
-      export default async request => {
-        const response = await request("/api/posts?reserve", { method: "POST", body: "private-post" })
-        assert.ok(![...response.headers.keys()].some(name => name.startsWith("x-slop-")))
-        assert.equal(response.status, 201)
-      }`);
-    assert.ok(!/private-post|reserve|SQLITE|D1_ERROR|ON CONFLICT/.test(conflict));
+    return { sha, artifact: readFileSync(join(cwd, "site.bin")) };
+  });
+}
+
+export function packPreviewReads(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ cwd, sha, env, requirements }) => {
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
       { story: "Record visits", method: "GET", path: "/api/visits", status: 200 },
@@ -727,37 +786,30 @@ export function packWorkspace(prepare: string, build: string, pack: Pack) {
         assert.deepEqual(posts, [{body:"Published"}])
       }`);
     execFileSync("sh", ["-ec", pack("ordered.bin", import.meta.dirname)], { cwd, env });
-    writeFileSync(requirements, JSON.stringify({ server: true }));
-    const submit = `export default async (request, site) => {
-      await request("/api/posts", { method:"POST", body:"Written" })
-      await request("/api/posts")
-      await site.page.evaluate(() => fetch("/api/posts", {method:"POST",credentials:"omit"}))
-    }`;
-    failed(submit, "serverInteraction");
-    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1><script>throw Error('private diagnostic')</script>");
-    assert.ok(!failed(submit, "serverClient").includes("private diagnostic"));
-    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1>");
+    return {
+      sha,
+      visits: readFileSync(join(cwd, "visits.bin")),
+      ordered: readFileSync(join(cwd, "ordered.bin")),
+    };
+  });
+}
+
+export function packDatabaseChecks(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ cwd, dist, sha, env, requirements, failed }) => {
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
+    const conflict = failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?reserve", { method: "POST", body: "private-post" })
+        assert.ok(![...response.headers.keys()].some(name => name.startsWith("x-slop-")))
+        assert.equal(response.status, 201)
+      }`);
+    assert.ok(!/private-post|reserve|SQLITE|D1_ERROR|ON CONFLICT/.test(conflict));
     rmSync(requirements);
     const diagnostic = failed(`import { strict as assert } from "node:assert";
       export default async request => {
         await request("/api/posts", {method:"POST",body:"private text"})
         assert.equal((await request("/api/posts?token=private")).status, 401)
       }`);
-    writeFileSync(join(dist, "_worker.js"), `const posts = [];
-      export default { async fetch(request, env) {
-        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-        await env.DB.prepare("CREATE TABLE IF NOT EXISTS empty_items (id INTEGER)").run();
-        if (request.method === "POST") posts.push(await request.text());
-        return Response.json(posts);
-      } }`);
-    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
-      export default async request => {
-        await request("/api/posts", { method:"POST", body:"A post" });
-        assert.deepEqual(await (await request("/api/posts")).json(), ["A post"]);
-      }`);
-    const transient = spawnSync("sh", ["-ec", pack("memory.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
-    assert.notEqual(transient.status, 0);
-    assert.match(transient.stderr, /SLOP_SERVER:serverPersistence/);
     writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["SITE"] }));
     writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
       export default { async fetch(request, env) {
@@ -781,12 +833,7 @@ export function packWorkspace(prepare: string, build: string, pack: Pack) {
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"A post"}]);
       }`);
     execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
-    return {
-      sha, nested, artifact: readFileSync(join(cwd, "site.bin")),
-      visits: readFileSync(join(cwd, "visits.bin")),
-      ordered: readFileSync(join(cwd, "ordered.bin")),
-      postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict,
-    };
+    return { sha, postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict };
   });
 }
 

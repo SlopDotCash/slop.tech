@@ -63,3 +63,5 @@
 @media (max-width: 767px) {
   .chat-compose textarea, .chat-reword > .input { font-size: 1rem; }
 }
+
+.chat:has(#chat-input:not(:placeholder-shown)) [data-act="chat-reuse"] { display: none; }

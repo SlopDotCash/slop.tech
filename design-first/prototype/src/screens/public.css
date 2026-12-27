@@ -17,16 +17,7 @@
   .home-example:hover > .thumb { transform: none; }
 }
 
-/* Pricing: what a call buys on the plan picked, beside what never uses one. */
 .public-body > .page.pricing { gap: 2.5rem; padding-top: clamp(0.5rem, 3vw, 2rem); }
-.price-cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 2.5rem; align-items: start; }
-.price-list { margin-inline: -1rem; margin-bottom: -1rem; border-top: 1px solid var(--border); }
-.price-list > li { align-items: center; padding-block: 0.75rem; }
-.price-n { display: flex; flex-direction: column; align-items: flex-end; flex: none; text-align: right; }
-.price-never { gap: 0.625rem; padding-top: 0.5rem; }
-.price-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: 1.75rem 2.5rem; margin: 0; padding-top: 2.5rem; border-top: 1px solid var(--border); }
-.price-answers dt { font-weight: 600; }
-@media (max-width: 52rem) { .price-cols { grid-template-columns: minmax(0, 1fr); } }
 
 /* Privacy: a reading page. */
 .public-body > .page.privacy { gap: 2rem; padding-top: clamp(0.5rem, 3vw, 2rem); }

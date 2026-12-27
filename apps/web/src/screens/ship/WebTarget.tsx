@@ -28,7 +28,7 @@ import { beginPwaBuild, finishLaunch } from "../../drafts.vibe"
 import { normalizePreviewUrl } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { agoText, points } from "../../money.ts"
+import { agoText, points, usd } from "../../money.ts"
 import { confirmedRefusal, replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -40,8 +40,6 @@ import { launchTool } from "../../transport.vibe"
 import { type ShipAct, stateVariant, storageNames, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
 import { type DomainInfo, type HostingRelease, refreshHosting, releasePending, type ReleaseProject, watchHosting } from "./release.vibe"
-
-const serviceNames = { postgres: "Railway Postgres", redis: "Railway Redis", service: "Long-running service" } as const
 
 function ReleaseHistory({ web, release, act, canApprove }: {
   readonly web?: WebFrame
@@ -122,7 +120,7 @@ function Domains({ where, project, info, production, canApprove, loading, manage
   const current = app?.domain !== "NoDomain" ? app?.hostname
     : info?.customDomain?.status === "removing" ? info.customDomain.hostname : undefined
   const provider = info?.customDomain?.hostname === current ? info?.customDomain : undefined
-  const connected = app?.domain === "Serving" && provider?.status === "active"
+  const connected = (app?.domain === "Serving" || app?.domain === "RenewalDue") && provider?.status === "active"
   const live = connected && !app.stopped && production?.status === "live"
   const quote = info?.quotes.domain
   const canAdd = production?.status === "live" && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
@@ -166,7 +164,7 @@ function Domains({ where, project, info, production, canApprove, loading, manage
             </Badge>
           </div>
           {provider?.error ? <Alert variant="destructive">{provider.error}</Alert> : null}
-          {connected ? <p className="text-sm text-muted-foreground">Keep the verification and routing records in DNS to maintain this connection.</p> : null}
+          {connected ? <p className="text-sm text-muted-foreground">{app.domain === "RenewalDue" ? "Certificate renewal is automatic. " : null}Keep the verification and routing records in DNS to maintain this connection.</p> : null}
           {!connected && provider && provider.status !== "removing" ? <>
             {provider.records.length > 0 ? <p className="text-sm">Add these records at your DNS provider, then refresh to see the latest verification.</p> : null}
             {provider.records.map((record) => (
@@ -221,11 +219,10 @@ function Domains({ where, project, info, production, canApprove, loading, manage
   )
 }
 
-function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean; readonly canBuild: boolean }) {
-  const [quote, setQuote] = useState<WebFrame["services"][number] | undefined>(undefined)
+function RestorePoints({ web, act, canApprove }: { readonly web: WebFrame; readonly act: ShipAct; readonly canApprove: boolean }) {
   return (
-    <section aria-label="Data and services" className="flex flex-col gap-3">
-      <CardTitle>Data and services</CardTitle>
+    <section aria-label="Restore points" className="flex flex-col gap-3">
+      <CardTitle>Restore points</CardTitle>
       <Card className="gap-0 p-0">
         {web.restorePoints.length === 0 ? <p className="p-4 text-sm text-muted-foreground">No restore points yet.</p> : null}
         {web.restorePoints.map((r) => (
@@ -236,36 +233,6 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
           </div>
         ))}
       </Card>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {web.services.map((s) => (
-          <Card key={s.kind} className="gap-2 p-4">
-            <span className="text-sm font-medium">{serviceNames[s.kind]}</span>
-            <span className="text-xs text-muted-foreground">{points(s.monthCents)} a month</span>
-            {s.state === "on" ? <Badge variant="success" dot className="w-fit">Running</Badge> : canBuild ? (
-              <Button size="sm" variant="outline" onClick={() => setQuote(s)}>Start</Button>
-            ) : null}
-          </Card>
-        ))}
-      </div>
-      <Dialog open={quote !== undefined} onOpenChange={(open) => { if (!open) setQuote(undefined) }}>
-        <DialogContent>
-          <DialogTitle>Start {quote ? serviceNames[quote.kind] : ""}</DialogTitle>
-          <p className="text-sm text-muted-foreground">Billed at {quote ? points(quote.monthCents) : ""} a month on top of usage, until it is stopped.</p>
-          <CardFooter>
-            <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
-            <Button
-              disabled={act.busy}
-              onClick={() => {
-                if (!quote) return
-                const kind = quote.kind
-                void act.run(kind === "postgres" ? "hosting_askForPostgres" : "hosting_startService", { kind }, `${serviceNames[kind]} starting`).then(() => setQuote(undefined))
-              }}
-            >
-              Start for {quote ? points(quote.monthCents) : ""} a month
-            </Button>
-          </CardFooter>
-        </DialogContent>
-      </Dialog>
     </section>
   )
 }
@@ -314,6 +281,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   const scope = `${project.org}/${project.project}`
   const live = useLive(where.runtime, `hosting/${where.viewer.id}/${scope}`, () => watchHosting(where.viewer.id, project))
   const hosting = live.kind === "value" ? live.value : undefined
+  const services = hosting?.services
   const awaitingMain = (hosting?.publication === "platform" || hosting?.publication === "platformAndCustom") && !hosting.release
   const candidate = hosting?.release?.candidate
   return (
@@ -328,16 +296,47 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       <Domains key={`domain/${scope}/${where.viewer.id}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
         managedDomains={hosting?.publication === "platformAndCustom"} />
       {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
-      {web ? <>
+      {canBuild ? (
+        <Disclosure data-story='spec/hosting/index.md, "Story: Run a long-lived backend"' summary="Database and service fees">
+          {services ? (
+            <div className="flex flex-col gap-3 text-sm">
+              {services.app.stopped ? <Alert variant="warn">Production is stopped.</Alert>
+                : services.app.paused ? <Alert variant="warn">Builds are paused.</Alert> : null}
+              <div className="grid gap-3 sm:grid-cols-2">
+                {[services.quotes.postgres, services.quotes.service].map((quote) => {
+                  const database = quote.resource === "PostgresFee"
+                  const setup = database ? services.providerSetup?.postgres : services.providerSetup?.service
+                  return (
+                    <Card key={quote.resource} className="gap-2 p-4">
+                      <CardTitle>{database ? "Database" : "Long-running service"}</CardTitle>
+                      <p>{database
+                        ? services.app.engine === "Postgres" ? "PostgreSQL requested" : "SQLite"
+                        : services.app.service === "NoService" ? "Not requested" : services.app.service === "Asleep" ? "Sleep requested" : "Start requested"}</p>
+                      {setup === "confirmed" ? <p>Railway confirmed setup.</p> : setup === "unconfirmed" ? (
+                        <Alert variant="warn">Railway setup is unconfirmed. Check with support before requesting it again.</Alert>
+                      ) : null}
+                      <p>{database ? "Railway Postgres" : "Railway estimate"} · {points(quote.quotedMonthlyCents)} a month</p>
+                      <p className="text-muted-foreground">{quote.vCPUs} vCPU · {quote.memoryGB} GB memory</p>
+                      <p className="text-muted-foreground">{usd(quote.providerMonthlyCents)} provider cost before markup</p>
+                      <p>{services.app.fees.includes(quote.resource) ? "Monthly fee accepted" : "Monthly fee not accepted"}</p>
+                    </Card>
+                  )
+                })}
+              </div>
+              <p className="text-muted-foreground">The service estimate uses the starter Postgres size. Your fee depends on the resources you request. Usage is extra.</p>
+              <p className="text-muted-foreground">Provider health is unavailable here. Viewing estimates accepts no fees and starts no services.</p>
+            </div>
+          ) : live.kind === "waiting" ? <p role="status">Loading service quotes…</p> : (
+            <Alert variant="warn">Service settings and quotes are unavailable. <Button size="sm" variant="outline" onClick={() => refreshHosting(project)}>Retry</Button></Alert>
+          )}
+        </Disclosure>
+      ) : null}
+      {web ? (
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
-          <div className="flex flex-col gap-8">
-            <Health web={web} />
-          </div>
-          <div className="flex flex-col gap-8">
-            <Data web={web} act={act} canApprove={canApprove} canBuild={canBuild} />
-          </div>
+          <Health web={web} />
+          <RestorePoints web={web} act={act} canApprove={canApprove} />
         </div>
-      </> : null}
+      ) : null}
     </div>
   )
 }

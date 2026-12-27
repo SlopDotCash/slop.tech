@@ -113,7 +113,7 @@
     enter: (s, r) => { s.ui.reveal = BODY[r.seg] ? `prefs-${r.seg}` : null; },
     render: (s) => `<div class="page narrow prefs">
         ${SECTIONS.map(([id, label]) => `<section id="prefs-${id}" aria-labelledby="prefs-${id}-h"><h2 id="prefs-${id}-h">${id === "approvals" ? "Ask me first" : label}</h2>${BODY[id](s)}</section>`).join("")}
-        <section class="prefs-leave" aria-label="Leave or delete"><div class="row wrap">${leavable(s) ? ui.btn(`Leave ${s.org.name}`, "ask-remove", { kind: "ghost danger", data: { email: s.me.email } }) : ""}${ui.btn("Delete my account", "open-delete", { kind: "ghost danger", icon: "trash" })}</div></section>
+        <section class="prefs-leave" aria-label="Leave or delete"><div class="row wrap">${leavable(s) ? ui.btn(`Leave ${s.org.name}`, "ask-remove", { kind: "ghost danger", data: { email: s.me.email } }) : ""}${ui.btn("Preview account deletion", "open-delete", { kind: "ghost danger", icon: "trash" })}</div><p class="small quiet">Account deletion is unavailable. You can sign out of other devices, revoke agent access and transfer sole ownership before leaving a workspace.</p></section>
       </div>`,
   });
 
@@ -217,7 +217,7 @@
 
   VC.on("open-delete", () => { VC.state.ui.deleteDraft = ""; VC.state.ui.dialog = "delete-account"; });
   VC.dialog("delete-account", {
-    title: "Delete my account",
+    title: "Delete my account · prototype only",
     render: (s) => {
       const blocked = owned(s).filter((o) => !o.solo);
       const closes = owned(s).filter((o) => o.solo).map((o) => o.name);
@@ -226,7 +226,7 @@
           <div class="card flush list">${owned(s).map((o) => `<div><span class="stack tight grow"><strong class="clip">${esc(o.name)}</strong><span class="small quiet">${o.solo ? "Only you · closes with your account" : "You are the only owner"}</span></span>${o.solo ? "" : ui.btn("Make someone else an owner", "prefs-owner-fix", { size: "sm", data: { name: o.name } })}</div>`).join("")}</div>
           <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}</div></div>`;
       }
-      const ok = s.ui.deleteDraft.trim().toLowerCase() === s.me.email;
+      const ok = s.ui.deleteDraft.trim().toLowerCase() === s.me.email.toLowerCase();
       const paired = s.bridges.filter((b) => b.owner === s.me.email).length;
       return `<form class="stack loose" data-submit="delete-account">
         <ul class="prefs-goes"><li>${ui.plural(s.prefs.passkeys.length, "passkey")}</li><li>${ui.plural(s.prefs.sessions.length, "signed-in device")}</li>${VC.loginList(s, s.me) ? `<li>${VC.loginList(s, s.me)}</li>` : ""}<li>${ui.plural(paired, "paired computer")}</li><li>${ui.plural(1 + (s.orgs || []).length, "membership")}</li>${closes.map((name) => `<li>${esc(name)}, closed; deleted for good in 30 days</li>`).join("")}</ul>
@@ -243,7 +243,7 @@
   });
   VC.on("delete-account", () => {
     const s = VC.state;
-    if (s.ui.deleteDraft.trim().toLowerCase() !== s.me.email || owned(s).some((o) => !o.solo)) return;
+    if (s.ui.deleteDraft.trim().toLowerCase() !== s.me.email.toLowerCase() || owned(s).some((o) => !o.solo)) return;
     const closes = owned(s).map((o) => o.name);
     if (closes.includes(s.org.name)) VC.halt(s, "Stopped: organization closed");
     [s, ...(s.orgs || [])].filter((o) => closes.includes(o.org.name)).forEach((o) => {
@@ -257,7 +257,7 @@
       o.team = o.team.filter((m) => m.email !== s.me.email);
     });
     s.ui.dialog = null;
-    VC.toast("Account deleted");
+    VC.toast("Prototype account deleted");
     VC.signOut();
   });
 })();

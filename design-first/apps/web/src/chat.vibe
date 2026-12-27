@@ -1,5 +1,6 @@
 // spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"
-import { type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId, Transport, jsonText } from "@vc/kit"
+import { attemptOf, cellName, type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId, Transport, jsonText } from "@vc/kit"
+import type { Account } from "../gen/billing.effect.vibe"
 import { Schemas as ChatSchemas, toolCancel, toolReadConversation, toolSend, toolStop } from "../gen/chat.effect.vibe"
 import { type Conversation, initial, type Turn } from "../gen/chat.effect.vibe"
 import type { Doc } from "../gen/design.effect.vibe"
@@ -8,6 +9,17 @@ import { type Asking, type Draft, keptStory, Machine } from "../gen/web.effect.v
 import { writtenStory } from "./design.vibe"
 import { type NotLoaded, read } from "./lists.vibe"
 import { asked, reasonOf, Refused } from "./transport.vibe"
+
+export const chatReceiptId = (source: string, call: string) => `${source}/${attemptOf(call, 1)}`
+
+export function chatReceipts(account: Account | undefined, org: OrgId, project: ProjectId) {
+  const source = cellName({ kind: "project", org, project })
+  const settled = new Map<string, number>()
+  for (const usage of account?.usages ?? []) {
+    if (usage.kind === "SurplusChat" && usage.source === source && usage.final) settled.set(usage.id, usage.debited)
+  }
+  return (call: string) => settled.get(chatReceiptId(source, call))
+}
 
 const chatKey = "chat" as InstanceKey
 

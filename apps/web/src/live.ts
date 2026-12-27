@@ -49,6 +49,7 @@ function storeOf<A, E, R>(runtime: ManagedRuntime.ManagedRuntime<R, never>, key:
     refresh: () => {
       stop?.()
       if (seen.kind === "value") show({ ...seen, refreshing: true })
+      else show(waiting)
       if (listeners.size) stop = start()
     },
     subscribe: (notify) => {

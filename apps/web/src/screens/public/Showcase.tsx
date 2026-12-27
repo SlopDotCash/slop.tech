@@ -1,12 +1,9 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"
-import { offerPrice } from "@vc/billing"
 import { type ComponentProps, type ComponentType, useCallback, useState } from "react"
 import links from "../../../links.json" with { type: "json" }
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { points, dollars } from "../../money.ts"
 import { spine } from "../../routes.ts"
-import { trial } from "./catalog.ts"
 
 const heading = "text-[clamp(2rem,4.5vw,3.75rem)] leading-none font-extrabold tracking-tighter uppercase"
 const projects = [
@@ -89,36 +86,17 @@ function Walkthrough() {
   )
 }
 
-const offers = [
-  ["Free trial", points(trial.cents), "Generate apps for up to " + trial.days + " days while points last. No card required."],
-  ...(["Pro", "Business"] as const).map((plan) => [plan, "From " + dollars(offerPrice({ plan, cadence: "month", points: 100 })) + " / workspace / month", "100 points each month for generation, compute and hosting. All builders included."]),
-]
-
 export function Showcase() {
   return (
     <>
       <Walkthrough />
-      <section id="plans" className="space-y-7 border-t border-border pt-10">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className={heading}>Pricing</h2>
-          <Link to="/pricing" className="flex min-h-11 items-center gap-2 font-semibold hover:text-primary">Plans and usage rates <Icon name="arrow" /></Link>
-        </div>
-        <dl className="grid gap-x-14 gap-y-6 md:grid-cols-3">
-          {offers.map(([name, price, usage]) => (
-            <div key={name} className="space-y-2 border-t border-border pt-5">
-              <dt className="font-semibold text-primary">{name}</dt>
-              <dd className="text-2xl font-bold tracking-tight sm:text-3xl">{price}</dd>
-              <dd className="text-muted-foreground">{usage}</dd>
-            </div>
-          ))}
-        </dl>
-        <p className="text-sm text-muted-foreground">Monthly points roll over for one extra cycle. Annual plans cost ten monthly payments, paid upfront, with twelve monthly point issues. <Link to="/pricing" className="underline underline-offset-4">Compare tiers, top-ups and expiry</Link>.</p>
-      </section>
       <Gallery />
+      <footer className="flex justify-center border-t border-border py-4">
+        <Link to="/pricing" className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground">Pricing</Link>
+      </footer>
     </>
   )
 }
-
 
 export function GalleryLink(props: Omit<ComponentProps<"a">, "href">) {
   return <Link {...props} to="/#made" />

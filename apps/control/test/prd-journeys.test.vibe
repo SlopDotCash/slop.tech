@@ -48,7 +48,7 @@ import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
-import { checkApiFailures, checkBrowserControls, checkBrowserDownloads, checkBrowserFailures, checkBrowserSharing, checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { checkApiFailures, checkBrowserControls, checkBrowserDownloads, checkBrowserFailures, checkBrowserSharing, checkExpectationLimit, checkInvalidApiCalls, checkPreviewStorageInWorker, checkPrivateAssertions, checkPrivateForwarding, checkTransientMemory, checkUnverifiedSubmission, checksInstallation, gitWorkspace, githubApp, localFetch, packDatabaseChecks, packPreviewReads, packWorkspace, packageCommit, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -923,12 +923,28 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
   }
 }, 180_000)
 
+it.live(`spec/checks/index.md, "Story: Check every change" — refuse invalid requests, cookies and missing modules without disclosing inputs`, () => effect {
+  try Effect.try(() => checkInvalidApiCalls(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — report assertion order and invalid method locations without revealing values`, () => effect {
+  try Effect.try(() => checkPrivateAssertions(prepareWorkspace, packCommand))
+})
+
 it.live(`spec/checks/index.md, "Story: Check every change" — link a failed request to its outcome without leaking data`, () => effect {
   try Effect.try(() => checkApiFailures(prepareWorkspace, packCommand))
 })
 
+it.live(`spec/checks/index.md, "Story: Check every change" — keep request details out of relative and forwarded browser failures`, () => effect {
+  try Effect.try(() => checkPrivateForwarding(prepareWorkspace, packCommand))
+})
+
 it.live(`spec/checks/index.md, "Story: Check every change" — identify ambiguous, missing and disabled browser controls privately`, () => effect {
   try Effect.try(() => checkBrowserControls(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — identify all unmet expectations at the project limit and reject one over`, () => effect {
+  try Effect.try(() => checkExpectationLimit(prepareWorkspace, packCommand))
 })
 
 it.live(`spec/checks/index.md, "Story: Check every change" — distinguish missing browser actions, readback and sharing`, () => effect {
@@ -943,98 +959,117 @@ it.live(`spec/checks/index.md, "Story: Check every change" — require complete 
   try Effect.try(() => checkBrowserDownloads(prepareWorkspace, packCommand))
 })
 
-it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () =>
-  effect {
-    provide revisionTwinLayer {
-      const { endpoints } = try Twins
-      const revision = {
-        id: "push-1", org: "org_owner", project: "prj_app", ref: "refs/heads/main", sha: repeatText("a", 40),
-      }
-      const checkout = { remote: "https://repositories.example/owner/app", token: "fixture-read-token" }
-      const boat = "https://boat.example/api/v1"
-      const { observations, restore } = try Effect.try(() => stubBoatRevision(revision.sha))
-      try ensuring(
-        effect {
-          const config = { endpoints: { ...endpoints, boat }, apiKey: "boat_fixture" }
-          observations.sandboxState = "provisioning"
-          const built = try buildRevision(config, revision, checkout)
-          try same(
-            { sha: built.revision.sha, html: new TextDecoder().decode(built.assets[0]?.content) },
-            { sha: revision.sha, html: "<h1>Built source</h1>" },
-          )
-          const [setup, fetchCommit, build] = observations.commands
-          try same(setup?.env, undefined)
-          try same(fetchCommit?.env?.SLOP_SHA, revision.sha)
-          try same(fetchCommit?.env?.SLOP_REPO_AUTH, checkout.token)
-          try check(fetchCommit?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
-          try check(build?.command.includes("pnpm build") === true, "the local project build produces dist")
-          try same(build?.env, undefined)
-          observations.sandboxState = "running"
-          observations.sha = repeatText("b", 40)
-          const wrongRevision = try Effect.result(buildRevision(config, revision, checkout))
-          try check(Result.isFailure(wrongRevision), "a different Git revision must not be uploaded")
-          try same(observations.disposed, 2)
-          observations.sha = revision.sha
-          observations.failNextCommand = true
-          const before = observations.commands.length
-          const unavailable = try Effect.result(buildRevision(config, revision, checkout))
-          try check(Result.isFailure(unavailable) && unavailable.failure.stage === "sandbox", "failed setup must stop before checkout")
-          try same(observations.commands.slice(before).map((command) => command.env), [undefined])
-          try same(observations.disposed, 3)
-          const web = try Effect.try(() => packWorkspace(prepareWorkspace, webBuildCommand, packCommand))
-          observations.artifact = web.nested.artifact
-          const books = try buildRevision(config, { ...revision, sha: web.nested.sha }, checkout)
-          try same([books.server?.mode, books.server?.database], ["worker", "CATALOG"])
-          try same(books.assets.map(asset => asset.path), ["/index.html"])
-          try check(new TextDecoder().decode(books.assets[0]?.content).includes("<h1>Reading room</h1>"), "build the selected package with its own library and Worker")
-          try same(observations.disposed, 4)
-          const pinned = { ...revision, sha: web.sha }
-          observations.artifact = web.artifact
-          const workspace = try buildRevision(config, pinned, checkout)
-          try same([workspace.server?.mode, workspace.server?.database], ["worker", "DB"])
-          try same(workspace.assets.map((asset) => asset.path).sort(), [
-            "/.well-known/agent-skills/preview/SKILL.md", "/first.png", "/index.html", "/second.png",
-          ])
-          try same(new TextDecoder().decode(workspace.assets.find((asset) => asset.path === "/index.html")?.content), "<h1>Preview</h1>")
-          try same(workspace.assets.find((asset) => asset.path === "/second.png")?.content.at(-1), 0x80)
-          const corrupt = new Uint8Array(web.artifact)
-          corrupt[corrupt.length - 1] = 0
-          for (const invalid of [web.artifact.subarray(0, -1), new Uint8Array(web.artifact.byteLength + 1), corrupt]) {
-            observations.artifact = invalid
-            const rejected = try Effect.result(buildRevision(config, pinned, checkout))
-            try check(Result.isFailure(rejected) && rejected.failure.stage === "artifact" && !rejected.failure.retryable, "an invalid artifact must not be served")
-          }
-          try same(observations.disposed, 8)
-          observations.artifact = web.visits
-          const visits = try buildRevision(config, pinned, checkout)
-          try same([visits.server?.database, visits.server?.previewRead], ["DB", undefined])
-          observations.artifact = web.ordered
-          const ordered = try buildRevision(config, pinned, checkout)
-          try same(ordered.server?.previewRead, { path: "/api/summary", status: 200 })
-          observations.artifact = web.postgres
-          const postgres = try buildRevision(config, pinned, checkout)
-          try same([postgres.server?.database, postgres.server?.postgres], [null, "HYPERDRIVE"])
-          observations.serverFailure = web.diagnostic
-          const diagnostic = try Effect.result(buildRevision(config, pinned, checkout))
-          if (Result.isSuccess(diagnostic)) return try Effect.die("A failed API journey cannot be published")
-          try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", {
-            check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
-          }])
-          try check(!jsonText(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
-          try same(observations.disposed, 12)
-          observations.serverFailure = web.conflict
-          const conflict = try Effect.result(buildRevision(config, pinned, checkout))
-          if (Result.isSuccess(conflict)) return try Effect.die("A broken constraint cannot be published")
-          try same([conflict.failure.issue, conflict.failure.probe], ["serverJourney", {
-            request: 1, method: "POST", status: 500, database: "conflictKey",
-          }])
-          try same(observations.disposed, 13)
-        },
-        Effect.sync(() => restore()),
-      )
+it.live(`spec/checks/index.md, "Story: Check every change" — reject an unobserved submission and suppress a private client exception`, () => effect {
+  try Effect.try(() => checkUnverifiedSubmission(prepareWorkspace, packCommand))
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — reject an application that keeps its posts only in worker memory`, () => effect {
+  try Effect.try(() => checkTransientMemory(prepareWorkspace, packCommand))
+})
+
+effect function revisionSession(sha: string) {
+  const { endpoints } = try Twins
+  const revision = { id: "push-1", org: "org_owner", project: "prj_app", ref: "refs/heads/main", sha }
+  const checkout = { remote: "https://repositories.example/owner/app", token: "fixture-read-token" }
+  const config = { endpoints: { ...endpoints, boat: "https://boat.example/api/v1" }, apiKey: "boat_fixture" }
+  const { observations } = try Effect.acquireRelease(Effect.try(() => stubBoatRevision(sha)), (boat) => Effect.sync(() => boat.restore()))
+  observations.sandboxState = "running"
+  return { config, revision, checkout, observations }
+}
+
+it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () => effect {
+  provide revisionTwinLayer {
+    const { config, revision, checkout, observations } = try revisionSession(repeatText("a", 40))
+    observations.sandboxState = "provisioning"
+    const built = try buildRevision(config, revision, checkout)
+    try same(
+      { sha: built.revision.sha, html: new TextDecoder().decode(built.assets[0]?.content) },
+      { sha: revision.sha, html: "<h1>Built source</h1>" },
+    )
+    const [setup, fetchCommit, build] = observations.commands
+    try same(setup?.env, undefined)
+    try same(fetchCommit?.env?.SLOP_SHA, revision.sha)
+    try same(fetchCommit?.env?.SLOP_REPO_AUTH, checkout.token)
+    try check(fetchCommit?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
+    try check(build?.command.includes("pnpm build") === true, "the local project build produces dist")
+    try same(build?.env, undefined)
+    observations.sandboxState = "running"
+    observations.sha = repeatText("b", 40)
+    const wrongRevision = try Effect.result(buildRevision(config, revision, checkout))
+    try check(Result.isFailure(wrongRevision), "a different Git revision must not be uploaded")
+    try same(observations.disposed, 2)
+    observations.sha = revision.sha
+    observations.failNextCommand = true
+    const before = observations.commands.length
+    const unavailable = try Effect.result(buildRevision(config, revision, checkout))
+    try check(Result.isFailure(unavailable) && unavailable.failure.stage === "sandbox", "failed setup must stop before checkout")
+    try same(observations.commands.slice(before).map((command) => command.env), [undefined])
+    try same(observations.disposed, 3)
+    const web = try Effect.tryPromise(() => packWorkspace(prepareWorkspace, webBuildCommand, packCommand))
+    observations.artifact = web.nested.artifact
+    const books = try buildRevision(config, { ...revision, sha: web.nested.sha }, checkout)
+    try same([books.server?.mode, books.server?.database], ["worker", "CATALOG"])
+    try same(books.assets.map(asset => asset.path), ["/index.html"])
+    try check(new TextDecoder().decode(books.assets[0]?.content).includes("<h1>Reading room</h1>"), "build the selected package with its own library and Worker")
+    try same(observations.disposed, 4)
+    const pinned = { ...revision, sha: web.sha }
+    observations.artifact = web.artifact
+    const workspace = try buildRevision(config, pinned, checkout)
+    try same([workspace.server?.mode, workspace.server?.database], ["worker", "DB"])
+    try same(workspace.assets.map((asset) => asset.path).sort(), [
+      "/.well-known/agent-skills/preview/SKILL.md", "/first.png", "/index.html", "/second.png",
+    ])
+    try same(new TextDecoder().decode(workspace.assets.find((asset) => asset.path === "/index.html")?.content), "<h1>Preview</h1>")
+    try same(workspace.assets.find((asset) => asset.path === "/second.png")?.content.at(-1), 0x80)
+    const corrupt = new Uint8Array(web.artifact)
+    corrupt[corrupt.length - 1] = 0
+    for (const invalid of [web.artifact.subarray(0, -1), new Uint8Array(web.artifact.byteLength + 1), corrupt]) {
+      observations.artifact = invalid
+      const rejected = try Effect.result(buildRevision(config, pinned, checkout))
+      try check(Result.isFailure(rejected) && rejected.failure.stage === "artifact" && !rejected.failure.retryable, "an invalid artifact must not be served")
     }
-  },
-)
+    try same(observations.disposed, 8)
+  }
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — skip reads that record visits and choose the first eligible preview read in story order`, () => effect {
+  provide revisionTwinLayer {
+    const web = try Effect.try(() => packPreviewReads(prepareWorkspace, packCommand))
+    const { config, revision: pinned, checkout, observations } = try revisionSession(web.sha)
+    observations.artifact = web.visits
+    const visits = try buildRevision(config, pinned, checkout)
+    try same([visits.server?.database, visits.server?.previewRead], ["DB", undefined])
+    observations.artifact = web.ordered
+    const ordered = try buildRevision(config, pinned, checkout)
+    try same(ordered.server?.previewRead, { path: "/api/summary", status: 200 })
+    try same(observations.disposed, 2)
+  }
+})
+
+it.live(`spec/checks/index.md, "Story: Check every change" — build a Postgres app and report failed assertions and database conflicts privately`, () => effect {
+  provide revisionTwinLayer {
+    const web = try Effect.try(() => packDatabaseChecks(prepareWorkspace, packCommand))
+    const { config, revision: pinned, checkout, observations } = try revisionSession(web.sha)
+    observations.artifact = web.postgres
+    const postgres = try buildRevision(config, pinned, checkout)
+    try same([postgres.server?.database, postgres.server?.postgres], [null, "HYPERDRIVE"])
+    observations.serverFailure = web.diagnostic
+    const diagnostic = try Effect.result(buildRevision(config, pinned, checkout))
+    if (Result.isSuccess(diagnostic)) return try Effect.die("A failed API journey cannot be published")
+    try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", {
+      check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
+    }])
+    try check(!jsonText(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
+    try same(observations.disposed, 2)
+    observations.serverFailure = web.conflict
+    const conflict = try Effect.result(buildRevision(config, pinned, checkout))
+    if (Result.isSuccess(conflict)) return try Effect.die("A broken constraint cannot be published")
+    try same([conflict.failure.issue, conflict.failure.probe], ["serverJourney", {
+      request: 1, method: "POST", status: 500, database: "conflictKey",
+    }])
+    try same(observations.disposed, 3)
+  }
+})
 
 it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit without spending Slop credits" — dispatch on main, resume after restart and accept only the requested source and artifact`, () =>
   effect {
@@ -4657,7 +4692,11 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
 
       const projRef: CellRef = { kind: "project", org, project }
       const hKey = "data-app" as InstanceKey
-      try same((try env.apiTool("hosting_acceptBuilderFee", `session:${dev}`, { org, project, key: hKey, fee: "PostgresFee" })).status, 200)
+      const feeQuote = { org, project, key: hKey, fee: "PostgresFee", vCPUs: 0.025, memoryGB: 0.5 }
+      for (const stale of [feeQuote, { ...feeQuote, quotedMonthlyCents: 900 }, { ...feeQuote, quotedMonthlyCents: 1026, vCPUs: 0.25 }, { ...feeQuote, quotedMonthlyCents: 1026, memoryGB: 1 }]) {
+        try same((try env.apiTool("hosting_acceptBuilderFee", `session:${dev}`, stale)).status, 400)
+      }
+      try same((try env.apiTool("hosting_acceptBuilderFee", `session:${dev}`, { ...feeQuote, quotedMonthlyCents: 1026 })).status, 200)
       try same((try env.apiTool("hosting_askForPostgres", `session:${dev}`, { org, project, key: hKey })).status, 200)
       try env.stepMachine(projRef, "hosting", hKey, [
         { type: "push", thread: 1 },
@@ -5326,7 +5365,7 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(try history({ ...undo, head, kind: "compare" }), 409, "conflicting undo")
         try expectStatus(try history({ ...undo, kind: "compare" }), 409, "stale source")
         const attached = { org, project, key: "second-app" }
-        try expectStatus(try env.apiTool("hosting_acceptBuilderFee", "session:" + owner, { ...attached, fee: "PostgresFee" }), 200, "accept database fee")
+        try expectStatus(try env.apiTool("hosting_acceptBuilderFee", "session:" + owner, { ...attached, fee: "PostgresFee", vCPUs: 0.025, memoryGB: 0.5, quotedMonthlyCents: 1026 }), 200, "accept database fee")
         try expectStatus(try env.apiTool("hosting_askForPostgres", "session:" + owner, attached), 200, "provision database")
         try expectStatus(try env.apiTool("projects_exportProject", "session:" + owner, { org, project, scope: "complete" }), 409, "missing snapshot blocks complete export")
         try expectStatus(try env.apiTool("projects_exportProject", "session:" + owner, { org, project, scope: "source" }), 200, "source remains available")

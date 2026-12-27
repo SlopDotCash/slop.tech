@@ -85,13 +85,14 @@
   const organizations = (s) => {
     if (s.ui.manageAccess) return manage(s.ui);
     const find = (s.ui.adminFind || "").trim().toLowerCase();
-    const rows = s.tenants.filter((t) => !find || [t.name, t.slug].some((value) => value.toLowerCase().includes(find)))
+    const rows = s.tenants.filter((t) => !find || [t.name, t.slug, t.id].some((value) => value?.toLowerCase().includes(find)))
       .map((t) => organization(s, t))
       .sort((a, b) => a.bill && b.bill ? (a.bill.revenue - a.bill.cost) - (b.bill.revenue - b.bill.cost) : Number(!!b.bill) - Number(!!a.bill));
-    const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No matching organizations on this page</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
-    const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)} · ${status(t)}</span></div>`;
+    const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No matching organizations</p></div>` : "";
+    const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)} · ${esc(t.id)} · ${status(t)}</span></div>`;
     return `<div class="admin-head">
-        <label class="grow" style="max-width:20rem"><span class="sr">Find an organization on this page</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Search this page" autocomplete="off"></label>
+        <label class="grow" style="max-width:20rem"><span class="sr">Find an organization</span><input class="input" type="search" id="admin-find" data-model="ui.adminFind" data-model-live value="${esc(s.ui.adminFind || "")}" placeholder="Name, slug or organization ID" maxlength="200" autocomplete="off"></label>
+        ${s.ui.adminFind ? ui.btn("Clear search", "admin-find-clear", { kind: "ghost", size: "sm" }) : ""}
         <span class="small quiet">This month · Lowest known margin first</span>
       </div>
       ${none || `<section class="card flush" aria-label="Organizations">

@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/hosting/index.md, "Story: Run a long-lived backend"
 import { type AskId, ids, type IdemKey, type OrgId, type PersonId, type ProjectId, RevisionArtifactSchema, SourceRevisionSchema } from "@vc/kit"
 import { type HostingCellFrame, WaitingRelease, watched } from "../../frames.vibe"
 import { observePageResume } from "../../shell/browser.ts"
@@ -51,13 +51,30 @@ schema CustomDomain {
   checkedAt?: number
   error?: Nonempty
 }
+const MonthlyCents = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const ResourceSize = Schema.Finite.check(Schema.isGreaterThan(0))
+const Setup = Schema.Literals(["unknown", "confirmed", "unconfirmed"])
+schema ServiceInfo {
+  providerSetup?: { postgres: Setup; service: Setup }
+  app: {
+    engine: "Sqlite" | "Postgres"
+    service: "NoService" | "Running" | "Asleep"
+    fees: ReadonlyArray<"PostgresFee" | "ServiceFee" | "DomainFee">
+    paused: boolean
+    stopped: boolean
+  }
+  quotes: {
+    postgres: { resource: "PostgresFee"; quotedMonthlyCents: MonthlyCents; providerMonthlyCents: MonthlyCents; vCPUs: ResourceSize; memoryGB: ResourceSize }
+    service: { resource: "ServiceFee"; quotedMonthlyCents: MonthlyCents; providerMonthlyCents: MonthlyCents; vCPUs: ResourceSize; memoryGB: ResourceSize }
+  }
+}
 const DomainQuote = Schema.Struct({
   resource: Schema.Literal("DomainFee"),
-  quotedMonthlyCents: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  quotedMonthlyCents: MonthlyCents,
 })
 const DomainInfoSchema = Schema.Struct({
   app: Schema.Struct({
-    domain: Schema.Literals(["NoDomain", "AwaitingRecord", "Serving"]),
+    domain: Schema.Literals(["NoDomain", "AwaitingRecord", "Serving", "RenewalDue"]),
     hostname: Schema.String,
     paused: Schema.Boolean,
     stopped: Schema.Boolean,
@@ -73,7 +90,7 @@ export type ReleaseCandidate = typeof Candidate.Type
 export type ReleaseAction = { readonly kind: "requestApproval" } | { readonly kind: "approve" | "refuseApproval" | "promote"; readonly requestSeq: number }
 export interface ReleaseProject { readonly org: OrgId; readonly project: ProjectId }
 
-const hostingChanges = new Set(["tool:hosting_rollBack", "tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_refuseApproval", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
+const hostingChanges = new Set(["tool:hosting_acceptBuilderFee", "tool:hosting_askForPostgres", "tool:hosting_startService", "tool:hosting_rollBack", "tool:hosting_requestApproval", "tool:hosting_approve", "tool:hosting_refuseApproval", "tool:hosting_promote", "tool:hosting_addDomain", "tool:hosting_removeDomain"])
 const hostingTopic = (project: ReleaseProject) => `hosting:${project.org}/${project.project}`
 export const refreshHosting = (project: ReleaseProject) => notifyInvalidation(hostingTopic(project))
 type Refresh = "idle" | "publishing" | "retry"
@@ -114,7 +131,8 @@ export function watchHosting(person: PersonId, project: ReleaseProject) {
       const hosting = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))
       const release = availableRelease(hosting)
       const domain = Option.getOrUndefined(Schema.decodeUnknownOption(DomainInfoSchema)(reply.value))
-      return [{ publication: hosting?.publication, release, domain, previews }, releasePending(release) ? "publishing" : "idle"] as const
+      const services = Option.getOrUndefined(Schema.decodeUnknownOption(ServiceInfo)(reply.value))
+      return [{ publication: hosting?.publication, release, domain, services, previews }, releasePending(release) ? "publishing" : "idle"] as const
     })
   })
 }

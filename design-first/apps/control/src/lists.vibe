@@ -25,11 +25,12 @@ export const listKinds = [
   "find",
   "plans",
   "rooms",
+  "activity",
   "kept",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
-const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["margins", "calls", "reports", "failures", "builds", "find", "plans", "rooms"])
+const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["margins", "calls", "reports", "failures", "builds", "find", "plans", "rooms", "activity"])
 
 export function isListKind(value: string): value is ListKind {
   return (listKinds as ReadonlyArray<string>).includes(value)
@@ -269,6 +270,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) SELECT entry, org_id, project_id, trace, 'Failed', why, who, at FROM lists_failures",
   "DROP TABLE lists_failures",
   "CREATE TABLE IF NOT EXISTS staff_openings (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, seen TEXT NOT NULL, why TEXT NOT NULL, opened_at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS staff_openings_person ON staff_openings (person_id, opened_at DESC, id)",
   "CREATE INDEX IF NOT EXISTS staff_openings_org ON staff_openings (org_id, opened_at)",
   "CREATE TABLE IF NOT EXISTS staff_access_audit (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, org_id TEXT NOT NULL, cell TEXT NOT NULL, area TEXT, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL)",
   "INSERT OR IGNORE INTO staff_openings (id, person_id, org_id, seen, why, opened_at) SELECT id, person_id, org_id, 'Record', summary, occurred_at FROM staff_access_audit",
@@ -440,10 +442,10 @@ function placeFilter(orgId: OrgId | undefined, projectId: ProjectId | undefined,
 }
 
 const findPeopleSql = `SELECT 'Person' AS kind, u.id AS person, COALESCE(u.name, '') AS name, COALESCE(u.email, '') AS email, '' AS org, '' AS project
-  FROM "user" u WHERE u.id = ? OR lower(u.email) LIKE ? ESCAPE '\\' OR lower(u.name) LIKE ? ESCAPE '\\' ORDER BY u.email LIMIT 200`
+  FROM "user" u WHERE u.id = ? OR lower(u.email) LIKE ? ESCAPE '\\' OR lower(u.name) LIKE ? ESCAPE '\\'`
 
 const findProjectsSql = `SELECT 'Project' AS kind, '' AS person, p.name AS name, '' AS email, p.org_id AS org, p.project_id AS project
-  FROM lists_mine_cards p WHERE p.state != 'Purged' AND (p.project_id = ? OR lower(p.name) LIKE ? ESCAPE '\\') ORDER BY p.name LIMIT 200`
+  FROM lists_mine_cards p WHERE p.state != 'Purged' AND (p.project_id = ? OR lower(p.name) LIKE ? ESCAPE '\\')`
 
 async function hasPeople(db: D1DatabaseLike): Promise<boolean> {
   return (await db.prepare("SELECT 1 AS held FROM sqlite_master WHERE type = 'table' AND name = 'user'").first()) !== null
@@ -478,7 +480,7 @@ async function queryListRows(
     const mine = "SELECT p.org_id AS org, p.project_id AS project, p.name, p.changed_at AS changedAt, p.state, 'Owner' AS access, COALESCE(a.seq, 0) AS appSeq FROM lists_mine_cards p LEFT JOIN lists_card_app a ON a.org_id = p.org_id AND a.project_id = p.project_id WHERE p.org_id = ? AND p.state != 'Purged'"
     const stmt = projectId !== undefined
       ? db.prepare(`${mine} AND p.project_id = ? LIMIT 1`).bind(spaceOf(personId), projectId)
-      : db.prepare(`${mine} ORDER BY p.changed_at DESC LIMIT ? OFFSET ?`).bind(spaceOf(personId), limit, offset)
+      : db.prepare(`${mine} ORDER BY p.changed_at DESC, p.project_id LIMIT ? OFFSET ?`).bind(spaceOf(personId), limit, offset)
     return (await stmt.all()).results
   }
   if (kind === "spaces") {
@@ -506,9 +508,14 @@ async function queryListRows(
     const asked = personId ?? projectId ?? q ?? ""
     if (asked === "") return []
     const like = `%${asked.toLowerCase().replace(/[%_\\]/g, (c) => `\\${c}`)}%`
-    const people = await hasPeople(db) ? (await db.prepare(findPeopleSql).bind(asked, like, like).all()).results : []
-    const projects = (await db.prepare(findProjectsSql).bind(asked, like).all()).results
-    return [...people, ...projects].slice(offset, offset + limit)
+    const people = await hasPeople(db)
+    const sql = people ? `${findPeopleSql} UNION ALL ${findProjectsSql}` : findProjectsSql
+    const values = people ? [asked, like, like, asked, like] : [asked, like]
+    return (await db.prepare(`${sql} ORDER BY kind, email, name, person, org, project LIMIT ? OFFSET ?`).bind(...values, limit, offset).all()).results
+  }
+  if (kind === "activity") {
+    if (personId === undefined) return []
+    return (await db.prepare("SELECT org_id AS org, seen, why, opened_at AS at FROM staff_openings WHERE person_id = ? ORDER BY opened_at DESC, id LIMIT ? OFFSET ?").bind(personId, limit, offset).all()).results
   }
   if (kind === "plans") {
     const rows = await db.prepare(plansSql).all()
@@ -534,7 +541,7 @@ async function queryListRows(
     const filters = ([["org_id", orgId], ["project_id", projectId], ["call_id", call], ["trace", trace]] as const)
       .flatMap(([column, value]) => value === undefined || value === "" ? [] : [[column, value] as const])
     const where = ["phase != 'Forgotten'", ...filters.map(([column]) => `${column} = ?`)].join(" AND ")
-    const stmt = db.prepare(`SELECT * FROM lists_calls WHERE ${where} ORDER BY opened_at DESC LIMIT ? OFFSET ?`).bind(...filters.map(([, value]) => value), limit, offset)
+    const stmt = db.prepare(`SELECT * FROM lists_calls WHERE ${where} ORDER BY opened_at DESC, org_id, project_id, call_id LIMIT ? OFFSET ?`).bind(...filters.map(([, value]) => value), limit, offset)
     return (await stmt.all()).results.map((raw) => {
       const decoded = decodeRow(raw)
       return { ...decoded, call: decoded.call_id, org: decoded.org_id, project: decoded.project_id, openedAt: decoded.opened_at }
@@ -1073,7 +1080,7 @@ export effect function handleGetList(
   const rawPerson = url.searchParams.get("person")
   const asked = rawPerson !== null && rawPerson !== "" ? ids.parse("PersonId", rawPerson) : undefined
   const person = personalKinds.has(rawKind) ? (evidence.kind === "access" && rawKind === "mine" ? asked : personOfEvidence(evidence)) : undefined
-  const marginsOf = rawKind === "margins" || rawKind === "find" ? asked : undefined
+  const subject = rawKind === "activity" && evidence.kind === "access" ? evidence.person : rawKind === "margins" || rawKind === "find" ? asked : person
   if (rawOrg !== null && rawOrg !== "" && org === undefined) {
     return jsonResponse({ error: "invalid org query parameter" }, { status: 400 })
   }
@@ -1106,7 +1113,7 @@ export effect function handleGetList(
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
   const rawQuery = (url.searchParams.get("q") ?? "").trim()
-  const found = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: person ?? marginsOf, cell: rawCell, area, q: rawQuery, limit, offset }))
+  const found = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: subject, cell: rawCell, area, q: rawQuery, limit, offset }))
   const readable = new Set<string>(org === undefined ? [] : [org])
   if (rawKind === "calls") {
     for (const each of new Set(found.flatMap((row) => ids.parse("OrgId", row.org_id) ?? []))) {

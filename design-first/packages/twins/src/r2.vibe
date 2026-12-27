@@ -19,6 +19,7 @@ interface Bucket {
   readonly storageClass: string
   readonly creationDate: number
   readonly objects: Map<string, StoredObject>
+  readonly listPageSize?: number
 }
 
 interface TempCredential {
@@ -290,10 +291,18 @@ effect function r2S3(world: R2World, request: HttpServerRequest.HttpServerReques
       world.counters.classAOps += 1
       const params = query(request)
       const prefix = params.get("prefix") ?? ""
-      const maxKeys = Math.min(1000, Number(params.get("max-keys") ?? "1000") || 1000)
-      const matched = [...bucket.objects.values()].filter((o) => o.key.startsWith(prefix)).sort((a, b) => a.key.localeCompare(b.key)).slice(0, maxKeys)
+      const v2 = params.get("list-type") === "2"
+      const maxKeys = Math.min(1000, Number(params.get("max-keys") ?? "1000") || 1000, v2 ? bucket.listPageSize ?? 1000 : 1000)
+      const objects = [...bucket.objects.values()].filter((o) => o.key.startsWith(prefix)).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+      const token = params.get("continuation-token")
+      const start = token === null ? 0 : 1 + objects.findIndex((o) => sha256Hex(o.key) === token)
+      if (token !== null && start === 0) return s3Error(400, "InvalidArgument", "Invalid continuation token", resource)
+      const matched = objects.slice(start, start + maxKeys)
+      const last = matched.at(-1)
+      const more = last !== undefined && start + matched.length < objects.length
+      const next = more && v2 ? `<NextContinuationToken>${sha256Hex(last.key)}</NextContinuationToken>` : ""
       const contents = matched.map((o) => `<Contents><Key>${escapeXml(o.key)}</Key><LastModified>${iso(o.lastModified)}</LastModified><ETag>${escapeXml(o.etag)}</ETag><Size>${o.bytes.byteLength}</Size><StorageClass>STANDARD</StorageClass></Contents>`).join("")
-      const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucket.name)}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${matched.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`
+      const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucket.name)}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${matched.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>${more}</IsTruncated>${next}${contents}</ListBucketResult>`
       return HttpServerResponse.text(xml, { status: 200, contentType: "application/xml" })
     }
     if (request.method === "HEAD") {
@@ -357,7 +366,8 @@ effect function r2Control(world: R2World, request: HttpServerRequest.HttpServerR
     const account = typeof input.account === "string" && input.account !== "" ? input.account : "acc_default"
     const name = typeof input.name === "string" ? input.name.trim() : ""
     if (!bucketNamePattern.test(name)) return try r2Fail(400, 10005, "Invalid bucket name")
-    const bucket: Bucket = { name, account, location: "wnam", storageClass: "Standard", creationDate: now, objects: new Map() }
+    const listPageSize = typeof input.listPageSize === "number" && Number.isInteger(input.listPageSize) && input.listPageSize > 0 ? input.listPageSize : 1000
+    const bucket: Bucket = { name, account, location: "wnam", storageClass: "Standard", creationDate: now, objects: new Map(), listPageSize }
     world.buckets.set(`${account}/${name}`, bucket)
     return try reply(bucketView(bucket))
   }

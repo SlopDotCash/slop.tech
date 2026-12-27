@@ -1,4 +1,5 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"
+import { createServer } from "node:http";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { PART_BYTES } from "../src/types.ts";
@@ -687,6 +688,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     await Promise.all(waitPromises);
 
+    await cacheGatewayWorker.scheduled({ scheduledTime: fx.nowMs() + 1000 }, fx.env);
     expect(fx.emittedMetering.length).toBe(1);
     expect(fx.emittedMetering[0]?.orgId).toBe("acme");
     expect(fx.emittedMetering[0]?.bytesUsed).toBe(artifactBytes.byteLength);
@@ -781,7 +783,10 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const hour = Math.floor(sample / 3_600_000);
     let now = sample - 14 * DAY_MS;
     const env = { AUTH_SECRET, CACHE_DB: db, blobStore: createMemoryBlobStore(), now: () => now };
-    const scheduled = (scheduledTime: number) => cacheGatewayWorker.scheduled({ scheduledTime, cron: "30 * * * *" }, { ...env });
+    const estimates: MeteringRecord[] = [];
+    const scheduled = (scheduledTime: number) => cacheGatewayWorker.scheduled({ scheduledTime, cron: "30 * * * *" }, {
+      ...env, onMetering: (records) => { estimates.push(...records); },
+    });
     const rows = () => sqlite.prepare("SELECT * FROM cache_usage_outbox ORDER BY hour, org, project").all();
     const org = "org_" + "A".repeat(26);
     const project = "prj_" + "B".repeat(26);
@@ -803,6 +808,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     await put("kept?kind=PackageStore", first, "abc");
     await scheduled(now + 1);
     expect(rows()).toEqual([]);
+    expect(estimates).toEqual([]);
     now = sample - 100;
     await put("old", first, "retired");
     expect((await call("/v1/entries/old", first, "DELETE")).status).toBe(200);
@@ -833,7 +839,21 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     await expect(scheduled(sample)).rejects.toThrow("seal failed");
     expect(rows()).toEqual([]);
     sqlite.exec("DROP TRIGGER reject_seal");
+    const saved = () => sqlite.prepare("SELECT org_id FROM cache_metering WHERE id LIKE ? ORDER BY org_id").all(`%_hour_${hour}`);
+    expect(saved()).toEqual([]);
+    sqlite.exec("CREATE TRIGGER reject_estimate BEFORE INSERT ON cache_metering WHEN NEW.org_id = 'other-org' BEGIN SELECT RAISE(ABORT, 'estimate failed'); END");
+    await expect(scheduled(sample)).rejects.toThrow("estimate failed");
+    expect(rows()).toEqual([]);
+    expect(saved()).toEqual([]);
+    expect(sqlite.prepare("SELECT * FROM cache_usage_hours WHERE hour = ?").all(hour)).toEqual([]);
+    sqlite.exec("DROP TRIGGER reject_estimate");
     await Promise.all([scheduled(sample), scheduled(sample)]);
+    expect(saved()).toEqual([{ org_id: org }, { org_id: "other-org" }]);
+    expect(estimates.find((r) => r.orgId === org)).toMatchObject({
+      bytesUsed: 29, entryCount: 7, hourlyMillicents: 19 / BYTES_PER_GB * 1_500 / 720,
+      byProject: { [project]: 5, [sibling]: 3, ["__proto__"]: 2, constructor: 2 },
+    });
+    expect(estimates.filter((r) => r.orgId === org)).toHaveLength(1);
     expect(rows()).toEqual([
       { org, project, hour, bytes: 5, lease_until: 0 },
       { org, project: sibling, hour, bytes: 3, lease_until: 0 },
@@ -846,6 +866,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     await put("new-project", await token("prj_" + "C".repeat(26)), "new");
     await scheduled(sample + 2);
     expect(rows()).toEqual([]);
+    expect(estimates.filter((r) => r.orgId === org)).toHaveLength(1);
     now = sample + 3_600_000;
     await scheduled(now);
     expect(rows()).toEqual([
@@ -870,6 +891,64 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
   });
 
+  it(`replays pending estimates without resampling or debiting a manual sweep (spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "The organization is billed for the gigabytes its quota counts, and a shared entry for nothing")`, async () => {
+    using sqlite = new DatabaseSync(":memory:");
+    const db = sqliteD1(sqlite);
+    const sample = Date.parse("2026-12-06T00:30:00Z");
+    const orgId = "org_" + "A".repeat(26);
+    const projectId = "prj_" + "B".repeat(26);
+    const auth = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId, projectId, exp: sample + DAY_MS });
+    const platform = await mintCacheToken(AUTH_SECRET, { kind: "platform", exp: sample + DAY_MS });
+    const requests: { auth?: string; body: unknown }[] = [];
+    const server = createServer((req, res) => {
+      let data = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => { data += chunk; });
+      req.on("end", () => {
+        requests.push({ auth: req.headers.authorization, body: JSON.parse(data) });
+        if (requests.length === 1) res.writeHead(503).end();
+        else if (requests.length < 4) res.writeHead(200).end(JSON.stringify({ ok: true, accepted: requests.length === 2 ? 0 : 1 }));
+        else res.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing local metering sink");
+      const env = {
+        AUTH_SECRET, CACHE_DB: db, blobStore: createMemoryBlobStore(), now: () => sample,
+        METERING_SINK_URL: `http://127.0.0.1:${address.port}/metering`, METERING_TOKEN: "estimates",
+      };
+      const call = (path: string, token: string, method: string, body?: string) => cacheGatewayWorker.fetch(
+        new Request("https://cache.example" + path, { method, headers: { authorization: `Bearer ${token}` }, body }), env,
+      );
+      const scheduled = (scheduledTime: number) => cacheGatewayWorker.scheduled({ scheduledTime }, { ...env });
+      const history = async () => (await (await call("/v1/usage/" + orgId, platform, "GET")).json() as { recentMetering: MeteringRecord[] }).recentMetering;
+      expect((await call("/v1/entries/artifact", auth, "PUT", "π")).status).toBe(201);
+      await expect(scheduled(sample)).rejects.toThrow("HTTP 503");
+      expect(await history()).toMatchObject([{ delivery: "pending", bytesUsed: 2, hourlyMillicents: 2 / BYTES_PER_GB * 1500 / 720 }]);
+      expect(requests[0]?.auth).toBe("Bearer estimates");
+      expect((await call("/v1/entries/artifact", auth, "DELETE")).status).toBe(200);
+      await expect(scheduled(sample + 1)).rejects.toThrow("Incomplete cache estimate receipt");
+      expect(await history()).toMatchObject([{ delivery: "pending" }]);
+      expect((await call("/v1/sweep", platform, "POST")).status).toBe(200);
+      expect(await history()).toMatchObject([{ delivery: "delivered" }]);
+      await scheduled(sample + 3600000);
+      expect(requests).toEqual([requests[0], requests[0], requests[0]]);
+      for (let i = 0; i < 257; i++) {
+        const bearer = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: `queued-${i}`, exp: sample + DAY_MS });
+        expect((await call("/v1/entries/item", bearer, "PUT", "a")).status).toBe(201);
+      }
+      await scheduled(sample + 2 * 3_600_000);
+      expect(requests).toHaveLength(8);
+      expect(requests.at(-1)?.body).toMatchObject({ records: [{ bytesUsed: 1, billedGb: 0 }] });
+      expect(await createD1MetadataIndex(db).pendingMetering?.()).toEqual([]);
+      expect(sqlite.prepare("SELECT org, project, bytes FROM cache_usage_outbox").all()).toEqual([{ org: orgId, project: projectId, bytes: 2 }]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it(`persists metadata cleanly through KV and D1 adapters (spec/cache/index.md, "Story: Never install twice")`, async () => {
     const kvStore = new Map<string, string>();
     const kv: KvNamespaceLike = {
@@ -886,7 +965,13 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       },
       list(opts) {
         const prefix = opts?.prefix ?? "";
-        return Promise.resolve({ keys: [...kvStore.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) });
+        const offset = Number(opts?.cursor ?? "0");
+        const names = [...kvStore.keys()].filter((k) => k.startsWith(prefix));
+        return Promise.resolve({
+          keys: names.slice(offset, offset + 1).map((name) => ({ name })),
+          list_complete: offset + 1 >= names.length,
+          cursor: String(offset + 1),
+        });
       },
     };
     const kvIdx = createKvMetadataIndex(kv);
@@ -911,6 +996,21 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect((await kvIdx.get("org:kv-org", "k1"))?.sizeBytes).toBe(12);
     expect((await kvIdx.listNamespace("org:kv-org")).length).toBe(1);
+    const existing = await kvIdx.get("org:kv-org", "k1");
+    if (!existing) throw new Error("Expected a stored entry");
+    await kvIdx.put({ ...existing, key: "k2", r2Key: "org:kv-org/k2", projectId: "p2" });
+    expect((await kvIdx.listAll()).map((entry) => entry.key)).toEqual(["k1", "k2"]);
+    expect(await kvIdx.listNamespace("org:kv-org", "p2")).toMatchObject([{ key: "k2" }]);
+    const stalled = createKvMetadataIndex({ ...kv, list: () => Promise.resolve({ keys: [], list_complete: false, cursor: "stuck" }) });
+    await expect(stalled.listAll()).rejects.toThrow("Incomplete cache listing");
+    const schedule = (scheduledTime: number, CACHE_KV: KvNamespaceLike) =>
+      cacheGatewayWorker.scheduled({ scheduledTime }, { AUTH_SECRET, CACHE_KV });
+    await expect(schedule(200, {
+      ...kv, put: (key, value) => key.startsWith("meter:") ? Promise.reject(new Error("KV write failed")) : kv.put(key, value),
+    })).rejects.toThrow("KV write failed");
+    await schedule(201, kv);
+    await schedule(202, kv);
+    expect(await kvIdx.listMetering("kv-org")).toMatchObject([{ recordedAtMs: 201, bytesUsed: 24 }]);
     expect(await kvIdx.delete("org:kv-org", "k1")).toBe(true);
     expect(await kvIdx.get("org:kv-org", "k1")).toBeNull();
 

@@ -171,6 +171,23 @@ browser history entry cannot replace the text, attach newer files to an
 older prompt or bring back a cleared brief. Returning from terminal
 approval or sign-in keeps the organization I explicitly chose.
 
+Projects uses the same brief, model and files as Home. I can add files by
+choosing, dropping or pasting them, remove any of them and start with a
+file alone. Enter starts the project and Shift+Enter adds a line. An empty
+submission focuses the brief. A failed submission keeps the brief editable
+and shows the problem beside it. If I close the new project or import
+dialog while waiting, the response cannot take me away from my current
+page or close another dialog. If that request fails, Projects shows the
+problem when I return to this organization in the same session. I can
+review the original name, repository, prompt and model before retrying.
+If the project was created but its first message was refused, I can open
+the draft in that project's Chat without creating a second project.
+
+With multiple projects I can filter their names in this organization.
+Filtering leaves my brief, Waiting on you and Deleted in view. Clearing
+the filter brings back the full list. Switching organizations starts with
+the full list for that organization.
+
 A prompt typed before sign-up stays ready to send without retyping it.
 Starting in the browser or completing the agent’s project creation
 opens the project in its chat with the prompt as the first message.

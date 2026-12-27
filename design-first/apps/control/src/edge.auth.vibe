@@ -72,10 +72,13 @@ export interface TakedownMail {
   readonly idem: string
 }
 
+export type QuestionDelivery = "sent" | "queued" | "pending" | "conflict" | "unavailable" | { readonly retryAfter: number }
+
 export service Invites {
   readonly personFor: (email: string) => PersonId!!
   readonly held: (person: PersonId) => boolean!!
   readonly mail: (invite: InviteMail) => void!!
+  readonly mailQuestion: (person: PersonId, question: string, idem: string, now: number) => QuestionDelivery!!
   readonly mailTakedown: (takedown: TakedownMail) => void!!
 }
 

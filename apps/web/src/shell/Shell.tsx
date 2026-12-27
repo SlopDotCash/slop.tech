@@ -21,7 +21,7 @@ import { Rail } from "./Rail.tsx"
 import { TabBar, TopBar } from "./TopBar.tsx"
 import { useStudioProgress } from "./useBuildNotice.ts"
 import { type AppRuntime, meterOf, orgOf, projectsOf, useFrame, valueOf, waitingOf } from "./watches.ts"
-import { to, workspaceName, type Where } from "./where.ts"
+import { studioFocus, studioThread, to, workspaceName, type Where } from "./where.ts"
 
 interface ShellProps {
   readonly runtime: AppRuntime
@@ -114,6 +114,8 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
   const pending = !orgFrame || (canBuild && route.place === "projects" && !projects)
   const missing = projectsLive.kind === "value" && route.params.project !== undefined && where.project === undefined
   const blocked = studio && canBuild && !broken && !missing ? progress.blocked[route.place] : undefined
+  const viewBuild = (route.place === "design" || route.place === "ship") && !progress.blocked.build
+  const refreshStatus = route.place === "design" || route.place === "ship" ? progress.retryHosting : undefined
   const missingNotice = missingNoticeOf(route.query.get("missing"))
   const initialToasts = missingNotice ? [{ id: `missing-${route.query.get("missing")}`, title: missingNotice, variant: "warning" as const }] : []
 
@@ -134,7 +136,20 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
-          {blocked ? <p role="status" className="px-4 pt-5 text-center text-sm text-muted-foreground">{blocked}</p> : null}
+          {blocked && where.project ? (
+            <div className="flex flex-wrap items-center justify-center gap-3 px-4 pt-5">
+              <p role="status" className="text-center text-sm text-muted-foreground">{blocked}</p>
+              {refreshStatus ? (
+                <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
+              ) : (
+                <Button asChild size="sm">
+                  <Link to={to.spine(org, where.project.id, viewBuild ? "build" : "chat", studioThread(where), studioFocus(where))}>
+                    {viewBuild ? "View build" : "Go to Chat"}
+                  </Link>
+                </Button>
+              )}
+            </div>
+          ) : null}
           <ProjectDrafts key={route.params.project}>
             <main key={studio ? route.place + (route.place === "prd" ? "" : route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
               className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",

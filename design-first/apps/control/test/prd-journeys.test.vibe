@@ -872,6 +872,7 @@ const stopCite = `spec/builds/index.md, "Story: Stop a build"`
 
 interface CallSeen { readonly phase: string; readonly origin: string; readonly whose: string; readonly trace: string }
 
+// spec/builds/index.md, "Story: Wire and tool bindings for builds"
 it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validate the plan, repair and merge its tasks, retain the previous preview on failures and stops, and charge each generation and machine receipt, including failed work; a cancellation before work starts spends nothing`, () =>
   effect {
     provide fullTwinLayer() {
@@ -1379,6 +1380,7 @@ effect function reopenLegacyAccount(env: FullStack, person: PersonId) {
   try env.stack.cells.crash(cell)
 }
 
+// spec/billing/index.md, "Story: Wire and tool bindings for billing"
 it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain the ten-credit trial, grant paid credits only from confirmed Stripe payments once, carry purchased credits into renewal, preserve cancellation and hosting grace periods, and keep the published app full on Free through a delayed paid notice until an upgrade (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
@@ -2159,6 +2161,7 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
   },
 )
 
+// spec/chat/index.md, "Story: Wire and tool bindings for chat"
 it.live(`Design by chatting (spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/chat/index.md, "Story: Stop or cancel a send"): preserve design, comments, story repairs and cancellation; every provider attempt, including errors and repairs, charges its actual receipt, cancelled waiting work spends nothing, and an exhausted or closed account cannot start paid work`, () =>
   effect {
     provide fullTwinLayer() {

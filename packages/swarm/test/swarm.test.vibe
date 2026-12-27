@@ -52,10 +52,14 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const model = { LLM_API_KEY: "sk-ant-twin" }
     let pauseWhenPaid: UsageSink | undefined
     let delayed: { goal: string; legacy: boolean } | undefined
+    let legacyPlan: string | undefined
     const cells = try inCells([swarm], {
       schedule: "manual", secrets: { ...model, ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" },
       usage: (reading) => pauseWhenPaid ? pauseWhenPaid(reading) : Effect.succeed(undefined),
       bindHosts: (ref, db, hosts) => {
+        if (ref.kind === "project" && legacyPlan) {
+          db.run("UPDATE row SET body = json_remove(body, '$.assignments') WHERE area = 'swarm' AND kind = 'plan' AND id = ?", legacyPlan)
+        }
         if (ref.kind === "project" && delayed) {
           db.run(`UPDATE outbox SET due = due + 60000 WHERE kind = 'job' AND json_extract(target, '$.input.ticket') =
             (SELECT json_extract(body, '$[1].ticket') FROM row WHERE area = 'swarm' AND kind = 'assignments' AND id = ?)`, delayed.goal)
@@ -145,6 +149,10 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try original.command({ kind: "outside", type: "swarm.plan", body: { ...request, limit: 2 }, id: "no-builder" })
     try original.command({ kind: "outside", type: "swarm.plan", body: planInput, id: "no-instruction" })
     try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, instruction: "   " }, id: "empty-instruction" })
+    try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, ...request, startable: 1.5 }, id: "fractional-task" })
+    try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, ...request, limit: 1.5 }, id: "fractional-limit" })
+    try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, instruction: ` ${project} ` }, id: "only-project" })
+    try original.command({ kind: "outside", type: "swarm.plan", key: "goal-id" as InstanceKey, body: { ...planInput, instruction: "goal-id" }, id: "only-goal" })
     try cells.settle()
     const draft = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "missing goal instruction")
     try same([draft, cells.usageReadings()], [snap0, []])
@@ -638,6 +646,85 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       try same(try workers(goal), accepted)
       try same(cells.usageReadings().length, before + 1)
     }
+    try cells.deliverAll()
+    const extended = { ...base, goal: "extended" }
+    const extraKey = extended.goal as InstanceKey
+    const add = "Add keyboard navigation."
+    const later = "Test screen reader labels."
+    const extra = (type: string, body: object = {}, id = ids.make("IdemKey")) => effect {
+      const runtime = try cells.at(projectCell)
+      try runtime.command({ kind: "outside", type, key: extraKey, body: { person, ...body }, id })
+    }
+    const extraState = () => effect {
+      const { state } = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", extended, ids.make("IdemKey")), "extended goal")
+      return [state.ready, state.blocked, state.running, state.waiting]
+    }
+    const advance = (which: "Working" | "Retrying", unblocks: number) => effect {
+      try done(try transport.tool("swarm_dropTask", { ...extended, which, unblocks }, ids.make("IdemKey")), "release one place")
+      try cells.settle()
+    }
+    const beforeExtras = cells.usageReadings().length
+    try planReply([calendar[0], calendar[2]])
+    try extra("swarm.plan", { instruction, tasks: 2, startable: 1, limit: 1 })
+    const addKey = ids.make("IdemKey")
+    try extra("swarm.addTask", { instruction: add }, addKey)
+    try extra("swarm.addTask", { instruction: add }, addKey)
+    try cells.settle()
+    try cells.settle()
+    try same(try extraState(), [1, 1, 1, 0])
+    try reject(harness, 403)
+    try advance("Working", 0)
+    try same(try extraState(), [0, 1, 0, 1])
+    try cells.crash(projectCell)
+    try done(try transport.tool("swarm_retryTask", extended, ids.make("IdemKey")), "retry added task")
+    try cells.settle()
+    try extra("swarm.addTask", { instruction: later })
+    try extra("swarm.addTask", { instruction: "  " })
+    try same(try extraState(), [1, 1, 0, 0])
+    try advance("Retrying", 1)
+    try advance("Working", 0)
+    const assignments = [calendar[0], add, later, calendar[2]]
+    const handedOff = try workers(extended.goal)
+    try same(handedOff.map(({ prompt }) => assignments.filter((task) => prompt.includes(task))), assignments.map((task) => [task]))
+    try same(try extraState(), [0, 0, 1, 0])
+    try same(cells.usageReadings().length, beforeExtras + 1)
+    try cells.deliverAll()
+    const repair = { ...base, goal: "repair" }
+    const repairKey = repair.goal as InstanceKey
+    const repairRuntime = try cells.at(projectCell)
+    try reject("/llm/anthropic/v1/messages", 400)
+    try repairRuntime.command({ kind: "outside", type: "swarm.plan", key: repairKey, id: "repair-plan",
+      body: { person, owner, instruction, tasks: 1, startable: 1, limit: 1 } })
+    try repairRuntime.command({ kind: "outside", type: "swarm.addTask", key: repairKey, id: "repair-extra", body: {} })
+    try cells.settle()
+    try cells.settle()
+    try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reply: { kind: "text", text } } }))
+    try done(try transport.tool("swarm_retryTask", repair, ids.make("IdemKey")), "retry original plan")
+    try cells.settle()
+    try done(try transport.tool("swarm_dropTask", { ...repair, which: "Retrying" }, ids.make("IdemKey")), "release repair slot")
+    try cells.settle()
+    try same((try workers(repair.goal)).map(({ prompt }) => prompt.split("project plan:\n")[1]), [
+      text, `${instruction}\n\nYour assignment:\nRepair the failed checks on main and run them again.`,
+    ])
+    try same(cells.usageReadings().length, beforeExtras + 2)
+    try cells.deliverAll()
+
+    const legacy = { ...base, goal: "legacy-incomplete" }
+    try planReply(calendar.slice(0, 2))
+    try repairRuntime.command({ kind: "outside", type: "swarm.plan", key: legacy.goal as InstanceKey, id: "before-upgrade",
+      body: { person, owner, instruction, tasks: 2, startable: 2, limit: 2 } })
+    try cells.settle()
+    legacyPlan = legacy.goal
+    try cells.crash(projectCell)
+    legacyPlan = undefined
+    try cells.settle()
+    const prior = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", legacy, ids.make("IdemKey")), "older plan without assignments")
+    try same([prior.state.waiting, try workers(legacy.goal)], [2, []])
+    const refused = transport.tool("swarm_retryTask", legacy, ids.make("IdemKey")) catch (error) => error
+    try same(refused.kind, "NotAnInput")
+    try same(try done<GoalSnapshot>(try transport.tool("swarm_readGoal", legacy, ids.make("IdemKey")), "refused retry"), prior)
+    try done(try transport.tool("swarm_stopGoal", legacy, ids.make("IdemKey")), "stop older goal")
+    try same([try workers(legacy.goal), cells.usageReadings().length], [[], beforeExtras + 3])
     try cells.close()
   }
 })

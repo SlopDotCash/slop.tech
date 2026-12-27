@@ -20,12 +20,14 @@ import {
   acceptHandoffForgetAgents,
   acceptIdentityStopBuildingAgents,
   apply,
+  canReroute,
   canResume,
   decodeEvent,
   decodeState,
   emitAgentsSecondApprovals,
   initial,
   hasBox,
+  offSubscription,
   resetWindow,
   toolAddSecondAccount,
   toolAnswerSecondAccount,
@@ -129,6 +131,7 @@ function agentsClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTic
   check("SecondA", state.resetSecond, state.usedSecond)
   check("OnlyB", state.resetOther, state.usedOther)
   if (canResume(after, "VibeCloud") && (after !== state || ticks("resume", 1) > 0)) events.push({ type: "resume" })
+  else if (offSubscription(after) && canReroute(after, "VibeCloud") && (after !== state || ticks("reroute", 1) > 0)) events.push({ type: "reroute" })
   return { events }
 }
 
@@ -210,6 +213,7 @@ const agentsTools = bindTools(
     answer: AnswerSecondInput,
   },
   {
+    // spec/agents/index.md, "Story: See my limits"
     readAgents: {
       at: personAt,
       run: (_acting, input) => effect {
@@ -263,6 +267,7 @@ function detailOrg(detail: unknown): OrgId | undefined {
   return typeof org === "string" ? (org as OrgId) : undefined
 }
 
+// spec/agents/index.md, "Story: Wire and tool bindings for agents and subscriptions"
 export const agents = defineArea({
   name: "agents",
   hosts: [

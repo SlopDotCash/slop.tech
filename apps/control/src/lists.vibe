@@ -7,8 +7,8 @@ import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals
 import { cashBasisWallet, readPackCorrection, readWalletBonus, staffMargin } from "@vc/billing"
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
-import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
-import { BuildOwnerSchema, CellStore, Clock, RevisionSetupFailure, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity, jsonResponse, jsonText } from "@vc/kit"
+import type { ActivityChannel, AreaModule, AskId, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, SqlDriver } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Clock, ReleasePin, RevisionSetupFailure, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity, jsonResponse, jsonText } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -38,203 +38,91 @@ export function isListKind(value: string): value is ListKind {
   return (listKinds as ReadonlyArray<string>).includes(value)
 }
 
-interface CellReport {
-  readonly status: "reported" | "erased"
-  readonly machines: number
-  readonly outboxPending: number
-  readonly seq: number
-  readonly updatedAt: number
-}
+const orgId = Schema.declare((value): value is OrgId => ids.parse("OrgId", value) !== undefined)
+const projectId = Schema.declare((value): value is ProjectId => ids.parse("ProjectId", value) !== undefined)
+const starter = Schema.declare((value): value is PersonId => typeof value === "string" && parsePersonId(value) !== undefined)
+const approval = Schema.declare((value): value is AskId => ids.parse("AskId", value) !== undefined)
+const updatedAt = Schema.Int
+const seq = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const upsert = { op: Schema.Literal("upsert"), seq, updatedAt }
+const deleted = { op: Schema.Literal("delete"), updatedAt }
+const source = Schema.optional(Schema.Literal("receipt"))
+const data = Schema.optional(Schema.Record(Schema.String, Schema.Unknown))
+const CellReportSchema = Schema.Struct({
+  status: Schema.Literals(["reported", "erased"]), machines: Schema.Int, outboxPending: Schema.Int, seq, updatedAt,
+})
+type CellReport = typeof CellReportSchema.Type
 
-export type ListProjectionUpdate =
-  | {
-      readonly kind: "projects"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly name: string
-      readonly slug: string
-      readonly status: string
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | {
-      readonly kind: "projects"
-      readonly op: "delete"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly seq: number
-      readonly updatedAt: number
-      readonly removal?: { readonly phase: "Deleted"; readonly name: string; readonly daysLeft: number } | { readonly phase: "Purged" }
-    }
-  | {
-      readonly kind: "threads"
-      readonly op: "upsert"
-      readonly source?: "receipt"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly threadId: string
-      readonly title: string
-      readonly stage: string
-      readonly need: string
-      readonly mode: string
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "threads"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly threadId: string; readonly updatedAt: number }
-  | {
-      readonly kind: "running"
-      readonly op: "upsert"
-      readonly source?: "receipt"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly containerId: string
-      readonly status: string
-      readonly startedAt: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "running"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly containerId: string; readonly seq: number; readonly updatedAt: number }
-  | {
-      readonly kind: "waiting"
-      readonly op: "upsert"
-      readonly source?: "receipt"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly askId: string
-      readonly askKind: string
-      readonly starter?: PersonId
-      readonly requestedBy?: string
-      readonly createdAt: number
-      readonly expiresAt: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "waiting"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly askId: string; readonly seq: number; readonly updatedAt: number }
-  | {
-      readonly kind: "waiting"
-      readonly op: "release"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly seq: number
-      readonly release?: ReleasePin & { readonly requestedAt: number; readonly expiresAt: number }
-      readonly updatedAt: number
-    }
-  | {
-      readonly kind: "waiting"
-      readonly op: "approval"
-      readonly orgId: OrgId
-      readonly askId: AskId
-      readonly permission: "SetCaps" | "ApproveProduction"
-      readonly owner?: BuildOwner
-      readonly title: string
-      readonly pending: boolean
-      readonly seq: number
-      readonly updatedAt: number
-    }
-  | {
-      readonly kind: "sections"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId
-      readonly sectionId: string
-      readonly title: string
-      readonly status: string
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "sections"; readonly op: "delete"; readonly orgId: OrgId; readonly projectId: ProjectId; readonly sectionId: string; readonly updatedAt: number }
-  | {
-      readonly kind: "activity"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly projectId: ProjectId | ""
-      readonly eventId: string
-      readonly legacyPrefix?: string
-      readonly actor: string
-      readonly eventKind: string
-      readonly summary: string
-      readonly occurredAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | {
-      readonly kind: "margins"
-      readonly op: "correctPacks"
-      readonly orgId: OrgId
-      readonly period: string
-      readonly cents: number
-      readonly seq: number
-      readonly updatedAt: number
-    }
-  | {
-      readonly kind: "margins"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly period: string
-      readonly revenueCents: number
-      readonly costCents: number
-      readonly marginCents: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | {
-      readonly kind: "orphans"
-      readonly op: "upsert"
-      readonly orphanId: string
-      readonly resourceKind: string
-      readonly resourceRef: string
-      readonly orgId?: OrgId
-      readonly status: string
-      readonly detectedAt: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "orphans"; readonly op: "delete"; readonly orphanId: string; readonly updatedAt: number }
-  | CellReport & {
-      readonly kind: "cells"
-      readonly op: "upsert"
-      readonly cellName: string
-      readonly cellKind: CellRef["kind"]
-      readonly orgId?: OrgId
-    }
-  | {
-      readonly kind: "orgs"
-      readonly op: "upsert"
-      readonly orgId: OrgId
-      readonly name: string
-      readonly slug: string
-      readonly status: string
-      readonly suspended: boolean
-      readonly balanceCents: number
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "orgs"; readonly op: "delete"; readonly orgId: OrgId; readonly updatedAt: number }
-  | {
-      readonly kind: "keys"
-      readonly op: "upsert"
-      readonly code: string
-      readonly keyKind: string
-      readonly percent: number
-      readonly allowance: number
-      readonly usesLeft: number
-      readonly daysLeft: number
-      readonly status: string
-      readonly label?: string
-      readonly orgId?: OrgId
-      readonly seq: number
-      readonly updatedAt: number
-      readonly data?: Record<string, unknown>
-    }
-  | { readonly kind: "keys"; readonly op: "delete"; readonly code: string; readonly updatedAt: number }
+export const ListProjectionSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("projects"), ...upsert, orgId, projectId, name: Schema.String, slug: Schema.String, status: Schema.String, data,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("projects"), ...deleted, orgId, projectId, seq,
+    removal: Schema.optional(Schema.Union([
+      Schema.Struct({ phase: Schema.Literal("Deleted"), name: Schema.String, daysLeft: Schema.Int }),
+      Schema.Struct({ phase: Schema.Literal("Purged") }),
+    ])),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("threads"), ...upsert, orgId, projectId, source, threadId: Schema.String,
+    title: Schema.String, stage: Schema.String, need: Schema.String, mode: Schema.String, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("threads"), ...deleted, orgId, projectId, threadId: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("running"), ...upsert, orgId, projectId, source, containerId: Schema.String,
+    status: Schema.String, startedAt: Schema.Int, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("running"), ...deleted, orgId, projectId, containerId: Schema.String, seq }),
+  Schema.Struct({
+    kind: Schema.Literal("waiting"), ...upsert, orgId, projectId, source, askId: Schema.String, askKind: Schema.String,
+    starter: Schema.optional(starter), requestedBy: Schema.optional(Schema.String), createdAt: Schema.Int, expiresAt: Schema.Int, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("waiting"), ...deleted, orgId, projectId, askId: Schema.String, seq }),
+  Schema.Struct({
+    kind: Schema.Literal("waiting"), op: Schema.Literal("release"), orgId, projectId, seq, updatedAt,
+    release: Schema.optional(Schema.Struct({ ...ReleasePin.fields, requestedAt: Schema.Int, expiresAt: Schema.Int })),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("waiting"), op: Schema.Literal("approval"), orgId, askId: approval, seq, updatedAt,
+    permission: Schema.Literals(["SetCaps", "ApproveProduction"]), owner: Schema.optional(BuildOwnerSchema), title: Schema.String, pending: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("sections"), ...upsert, orgId, projectId, sectionId: Schema.String, title: Schema.String, status: Schema.String, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("sections"), ...deleted, orgId, projectId, sectionId: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("activity"), op: Schema.Literal("upsert"), orgId, projectId: Schema.Union([projectId, Schema.Literal("")]),
+    eventId: Schema.String, legacyPrefix: Schema.optional(Schema.String), actor: Schema.String, eventKind: Schema.String,
+    summary: Schema.String, occurredAt: Schema.Int, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("margins"), op: Schema.Literal("correctPacks"), orgId, period: Schema.String, cents: Schema.Int, seq, updatedAt }),
+  Schema.Struct({
+    kind: Schema.Literal("margins"), ...upsert, orgId, period: Schema.String,
+    revenueCents: Schema.Int, costCents: Schema.Int, marginCents: Schema.Int, data,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("orphans"), ...upsert, orphanId: Schema.String, resourceKind: Schema.String, resourceRef: Schema.String,
+    orgId: Schema.optional(orgId), status: Schema.String, detectedAt: Schema.Int, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("orphans"), ...deleted, orphanId: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("cells"), op: Schema.Literal("upsert"), ...CellReportSchema.fields, cellName: Schema.String,
+    cellKind: Schema.Literals(["org", "project", "thread", "container", "person", "cache", "platform"]), orgId: Schema.optional(orgId),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("orgs"), ...upsert, orgId, name: Schema.String, slug: Schema.String,
+    status: Schema.String, suspended: Schema.Boolean, balanceCents: Schema.Int, data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("orgs"), ...deleted, orgId }),
+  Schema.Struct({
+    kind: Schema.Literal("keys"), ...upsert, code: Schema.String, keyKind: Schema.String, percent: Schema.Number,
+    allowance: Schema.Number, usesLeft: Schema.Int, daysLeft: Schema.Int, status: Schema.String,
+    label: Schema.optional(Schema.String), orgId: Schema.optional(orgId), data,
+  }),
+  Schema.Struct({ kind: Schema.Literal("keys"), ...deleted, code: Schema.String }),
+])
+export type ListProjectionUpdate = typeof ListProjectionSchema.Type
 
 export interface ListInvalidation {
   readonly kind: ListKind
@@ -264,6 +152,7 @@ export interface ListsStore {
     readonly projectId?: ProjectId
     readonly waiting?: WaitingAudience
     readonly cell?: string
+    readonly search?: string
     readonly limit: number
     readonly offset: number
     readonly now: number
@@ -588,7 +477,10 @@ const ManagedOrganization = Schema.Struct({
   revenueCents: Schema.NullOr(Schema.Int), costCents: Schema.NullOr(Schema.Int), marginCents: Schema.NullOr(Schema.Int),
 })
 
-async function organizationDirectory(db: D1DatabaseLike, org: OrgId | undefined, limit: number, offset: number, now: number) {
+const directoryScope = (id: "o.id" | "o.org_id") => `(? IS NULL OR ${id} = ?)
+  AND (? = '' OR instr(lower(o.name), lower(?)) > 0 OR instr(lower(o.slug), lower(?)) > 0 OR instr(lower(${id}), lower(?)) > 0)`
+
+async function organizationDirectory(db: D1DatabaseLike, org: OrgId | undefined, search: string, limit: number, offset: number, now: number) {
   const rows = await db.prepare(`
     SELECT o.id, o.name, o.slug,
       (SELECT count(*) FROM member AS m
@@ -598,10 +490,10 @@ async function organizationDirectory(db: D1DatabaseLike, org: OrgId | undefined,
     JOIN organization AS o ON o.id = boot.org_id
     LEFT JOIN lists_margins AS m ON m.org_id = o.id AND m.period = ?
     LEFT JOIN lists_pack_corrections AS p ON p.org_id = m.org_id AND p.period = m.period
-    WHERE boot.ready = 1 AND (? IS NULL OR o.id = ?)
+    WHERE boot.ready = 1 AND ${directoryScope("o.id")}
     ORDER BY m.margin_cents IS NULL, marginCents, o.name COLLATE NOCASE, o.id
     LIMIT ? OFFSET ?
-  `).bind(currentMonth(now), org ?? null, org ?? null, limit, offset).all()
+  `).bind(currentMonth(now), org ?? null, org ?? null, search, search, search, search, limit, offset).all()
   return Schema.decodeUnknownSync(Schema.Array(ManagedOrganization))(rows.results).map((row) => {
     const { id, name, slug, builders, revenueCents, costCents, marginCents } = row
     return {
@@ -618,6 +510,7 @@ async function queryListRows(
   projectId: ProjectId | undefined,
   waiting: WaitingAudience | undefined,
   cell: string | undefined,
+  search: string,
   limit: number,
   offset: number,
   now: number,
@@ -647,11 +540,10 @@ async function queryListRows(
   }
   if (kind === "orgs") {
     if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'control_organization_bootstrap'").first()) {
-      return organizationDirectory(db, orgId, limit, offset, now)
+      return organizationDirectory(db, orgId, search, limit, offset, now)
     }
-    const stmt = orgId !== undefined
-      ? db.prepare("SELECT * FROM lists_orgs WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_orgs ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
+    const stmt = db.prepare(`SELECT * FROM lists_orgs o WHERE ${directoryScope("o.org_id")} ORDER BY updated_at DESC, org_id LIMIT ? OFFSET ?`)
+      .bind(orgId ?? null, orgId ?? null, search, search, search, search, limit, offset)
     return (await stmt.all()).results.map((raw) => {
       const decoded = decodeRow(raw)
       return {
@@ -881,9 +773,9 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       ).bind(updatedAt, orgId, projectId).run()
       notify?.({ kind: "projects", scope: orgId, updatedAt })
     },
-    query: async ({ kind, orgId, projectId, waiting, cell, limit, offset, now, activityThrough, includeLeases }) => {
+    query: async ({ kind, orgId, projectId, waiting, cell, search = "", limit, offset, now, activityThrough, includeLeases }) => {
       await ensureSchema()
-      return queryListRows(db, kind, orgId, projectId, waiting, cell, limit, offset, now, activityThrough, includeLeases)
+      return queryListRows(db, kind, orgId, projectId, waiting, cell, search, limit, offset, now, activityThrough, includeLeases)
     },
   }
 }
@@ -1517,6 +1409,8 @@ export effect function handleGetList(
   }
   const allowed = try listAccess(evidence, rawKind, org, person)
   if (!allowed) return jsonResponse({ error: "forbidden" }, { status: 403 })
+  const search = rawKind === "orgs" ? url.searchParams.get("q")?.trim() : undefined
+  if (search && search.length > 200) return jsonResponse({ error: "search too long" }, { status: 400 })
   const rawLimit = Number(url.searchParams.get("limit") ?? "50")
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, Math.floor(rawLimit)) : 50
@@ -1525,7 +1419,7 @@ export effect function handleGetList(
   const waiting = allowed === true ? undefined : allowed
   const items = waiting && org === undefined
     ? try personalQuestions(svc.value.store, evidence, waiting, project, limit, offset, now)
-    : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, limit, offset, now }))
+    : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, search, limit, offset, now }))
   return jsonResponse({
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),

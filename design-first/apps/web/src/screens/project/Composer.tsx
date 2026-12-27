@@ -2,13 +2,13 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Skeleton, Textarea } from "@repo/ui"
 import { type FormEvent, type ReactNode, useRef, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { allowanceOf, pointCents, pointUnits, sizeAllowed } from "../../../gen/billing__prices.ts"
+import { allowanceOf, pointCents, pointUnits, sizeAllowed, weightOf } from "../../../gen/billing__prices.ts"
 import { type Conversation, initial as quiet, type Turn } from "../../../gen/chat.ts"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import { nameOf, sizes, type Size } from "../../../gen/models__sizes.ts"
 import { chips, type Offer, offerOf, partGone, sizeFor } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
-import { cancelSend, sendMessage, stopSend } from "../../chat.vibe"
+import { cancelSend, chatReceipts, sendMessage, stopSend } from "../../chat.vibe"
 import { dismissComment, rewordComment, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -16,10 +16,10 @@ import { modelPrices } from "../../account.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
-import { SetupProgress } from "../projects/SetupProgress.tsx"
 import { dayText } from "../account/words.ts"
+import { SetupProgress } from "../projects/SetupProgress.tsx"
 import { acted, type Place, sent } from "./acting.tsx"
-import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints } from "./words.ts"
+import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints, turnUsage, usesSaid } from "./words.ts"
 
 interface ComposerProps {
   readonly place: Place
@@ -35,6 +35,7 @@ interface ComposerProps {
 const turnsOf = (talk: Conversation): ReadonlyArray<Turn> => [...talk.done, ...(talk.busy ? [talk.current] : []), ...talk.queue]
 
 export function Composer({ place, shown, talk, account, unloaded, canEdit, viewer, people }: ComposerProps) {
+  const receipt = chatReceipts(account, place.org, place.project)
   const waiting = shown === undefined ? [] : chips([...shown.view.comments], talk ?? quiet)
   const loaded = shown !== undefined && talk !== undefined
   const empty = shown !== undefined && shown.view.doc.screens.length === 0
@@ -42,15 +43,15 @@ export function Composer({ place, shown, talk, account, unloaded, canEdit, viewe
   return (
     <section aria-label="Chat" data-loaded={loaded ? "" : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col border-border bg-card md:w-96 md:flex-none md:border-r">
       {talk?.provisioning ? <div className="px-3 pt-3 text-sm text-muted-foreground"><SetupProgress runtime={place.runtime} org={place.org} project={place.project} /></div> : null}
-      <div className="flex min-h-0 flex-1 flex-col justify-end gap-2 overflow-y-auto p-3">
+      <div className="flex min-h-0 flex-1 flex-col-reverse gap-2 overflow-y-auto p-3">
         {!loaded && unloaded === null ? (
           <div aria-busy="true" aria-label="Loading the conversation" className="flex flex-col gap-3">
             <Skeleton className="ml-auto h-10 w-2/3 rounded-lg" />
             <Skeleton className="h-16 w-5/6 rounded-lg" />
           </div>
         ) : turns.length === 0 ? (empty && canEdit ? <h2 className="text-center text-base font-semibold tracking-tight">What is this app for?</h2> : null) : (
-          <ol aria-label="Conversation" aria-live="polite" className="flex flex-col gap-3">
-            {turns.map((turn) => <Exchange key={turn.id} place={place} shown={shown} talk={talk} turn={turn} canEdit={canEdit} viewer={viewer} people={people} />)}
+          <ol aria-label="Conversation" aria-live="polite" className="flex shrink-0 flex-col gap-3 wrap-anywhere">
+            {turns.map((turn) => <Exchange key={turn.id} place={place} shown={shown} talk={talk} receipt={receipt} turn={turn} canEdit={canEdit} viewer={viewer} people={people} />)}
           </ol>
         )}
       </div>
@@ -65,13 +66,14 @@ interface ExchangeProps {
   readonly place: Place
   readonly shown: Shown | undefined
   readonly talk: Conversation | undefined
+  readonly receipt: ReturnType<typeof chatReceipts>
   readonly turn: Turn
   readonly canEdit: boolean
   readonly viewer: string
   readonly people: ReadonlyArray<Person>
 }
 
-function Exchange({ place, shown, talk, turn, canEdit, viewer, people }: ExchangeProps) {
+function Exchange({ place, shown, talk, receipt, turn, canEdit, viewer, people }: ExchangeProps) {
   const queued = talk?.queue.some((t) => t.id === turn.id) ?? false
   const running = talk !== undefined && talk.busy && talk.current.id === turn.id
   const carried = (shown?.view.comments ?? []).filter((c) => turn.comments.includes(c.id))
@@ -97,13 +99,13 @@ function Exchange({ place, shown, talk, turn, canEdit, viewer, people }: Exchang
           </span>
         ) : null}
       </li>
-      {queued ? null : <Reply place={place} shown={shown} turn={turn} running={running} />}
+      {queued ? null : <Reply place={place} shown={shown} canEdit={canEdit} receipt={receipt} turn={turn} running={running} viewer={viewer} />}
     </>
   )
 }
 
-function Reply({ place, shown, turn, running }: { readonly place: Place; readonly shown: Shown | undefined; readonly turn: Turn; readonly running: boolean }) {
-  const { send } = useMachine(place.runtime)
+function Reply({ place, shown, receipt, turn, running, canEdit, viewer }: Omit<ExchangeProps, "talk" | "people"> & { readonly running: boolean }) {
+  const { state, send } = useMachine(place.runtime)
   if (running) {
     return (
       <li aria-busy="true" aria-label="The reply so far" className="text-sm whitespace-pre-wrap">
@@ -111,8 +113,20 @@ function Reply({ place, shown, turn, running }: { readonly place: Place; readonl
       </li>
     )
   }
-  const ended = endedSaid(turn)
-  if (turn.phase !== "Applied" && turn.phase !== "AskedBack") return <li className="flex items-start gap-2 text-sm"><span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-destructive" />{ended}</li>
+  const usage = turnUsage(receipt, turn, viewer)
+  const reuse = canEdit && turn.who === viewer && turn.cause === "Message" && turn.text !== "" && state?.typed === "" && state.asking === "NotAsking"
+  if (turn.phase !== "Applied" && turn.phase !== "AskedBack") return (
+    <li className="flex flex-col gap-1 text-sm">
+      <span>{endedSaid(turn)}</span>
+      <span className="text-xs text-muted-foreground">{usage}</span>
+      {reuse ? (
+        <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => {
+          void send({ type: "typeMessage", text: turn.text })
+          document.getElementById("chat-input")?.focus()
+        }}>Use message again</Button>
+      ) : null}
+    </li>
+  )
   const doc = shown?.view.doc
   const screens = doc?.screens.filter((s) => turn.screens.includes(s.id)) ?? []
   const stories = doc?.stories.filter((s) => turn.stories.includes(s.id)) ?? []
@@ -126,8 +140,8 @@ function Reply({ place, shown, turn, running }: { readonly place: Place; readonl
       <p className="whitespace-pre-wrap">{turn.reply}</p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
         {screens.map((s) => <button key={s.id} type="button" aria-label={`Show changes on ${s.name}`} className="flex items-center gap-1 underline" onClick={() => showChanges(s.id)}><Icon name="design" />{s.name}</button>)}
-        {stories.map((s) => <Link key={s.id} to={to.tab(place.project, "stories")} className="flex items-center gap-1"><Icon name="story" />{s.title}</Link>)}
-        <span className="text-muted-foreground">{turn.phase === "Applied" ? "Actual usage charged" : ended}</span>
+        {stories.map((s) => <Link key={s.id} to={to.story(place.project, s.id)} onClick={() => void send({ type: "switchSide", side: "Canvas" })} className="flex items-center gap-1"><Icon name="story" />{s.title}</Link>)}
+        <span className="text-muted-foreground">{usage}</span>
       </div>
     </li>
   )
@@ -179,6 +193,7 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, l
           ref={inputRef}
           id="chat-input"
           rows={3}
+          className="max-h-[30dvh]"
           enterKeyHint="send"
           value={typed}
           readOnly={asking === "AskingMessage"}
@@ -190,14 +205,17 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, l
           }}
           placeholder={!loaded ? "" : empty ? "Say what your app is for" : chipsWaiting.length > 0 ? "Add anything else, or just send" : "Say what to change"}
         />
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <SizePicker place={place} account={account} size={size} />
-          <span className="flex items-center gap-2">
+          <span className="flex flex-wrap items-center justify-end gap-2">
             {running === undefined ? null : <Button type="button" variant="ghost" size="sm" onClick={() => stop(running)}><Icon name="close" />Stop</Button>}
             {blocked ? null : (
-              <Button type="submit" size="sm" loading={asking === "AskingMessage"} disabled={!canSend}>
-                <Icon name="arrow" />Send
-              </Button>
+              <>
+                <span id="send-estimate" className="text-xs text-muted-foreground">{usesSaid(weightOf(size))}</span>
+                <Button type="submit" size="sm" aria-describedby="send-estimate" loading={asking === "AskingMessage"} disabled={!canSend}>
+                  <Icon name="arrow" />Send
+                </Button>
+              </>
             )}
           </span>
         </div>
@@ -245,7 +263,7 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1 font-medium">{each}{each === size ? <Icon name="check" /> : null}</span>
-                  <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? "Usage billed" : "On paid plans"}</span>
+                  <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? usesSaid(weightOf(each)) : "On paid plans"}</span>
                 </span>
                 <span className="text-xs">{sizeHints[each]}</span>
                 <span className="text-xs text-muted-foreground">{nameOf(each)}</span>
@@ -275,15 +293,19 @@ interface ChipProps {
 }
 
 function Chip({ place, shown, comment, n, viewer, people }: ChipProps) {
+  const [saving, setSaving] = useState(false)
   const [rewording, setRewording] = useState<string | undefined>(undefined)
   const gone = partGone(shown.view.doc, comment)
   const label = gone ? "This part was removed" : capital(partName(elementIn(shown.screens, comment.element)))
   const from = authorSaid(comment, viewer, people)
   const save = async (event: FormEvent) => {
     event.preventDefault()
+    if (saving) return
     const text = rewording?.trim() ?? ""
     if (text === "" || text === comment.text) return setRewording(undefined)
+    setSaving(true)
     const done = await acted(place, rewordComment(place.org, place.project, comment.id, text))
+    setSaving(false)
     if (done !== undefined) setRewording(undefined)
   }
   if (rewording !== undefined) {
@@ -291,9 +313,9 @@ function Chip({ place, shown, comment, n, viewer, people }: ChipProps) {
       <li data-comment={comment.id}>
         <form className="flex items-center gap-1.5 rounded-md border border-border bg-background p-1.5" onSubmit={(event) => void save(event)}>
           <Label htmlFor={`chip-${comment.id}`} className="sr-only">{gone ? "Reword the comment on a removed part" : `Reword the comment on ${label}`}</Label>
-          <Input id={`chip-${comment.id}`} autoFocus maxLength={2000} value={rewording} onChange={(event) => setRewording(event.target.value)} />
-          <Button type="submit" size="sm">Save</Button>
-          <button type="button" aria-label="Keep the comment as it was" className="rounded-md p-1 text-muted-foreground hover:bg-muted" onClick={() => setRewording(undefined)}><Icon name="close" /></button>
+          <Input id={`chip-${comment.id}`} autoFocus maxLength={2000} readOnly={saving} value={rewording} onChange={(event) => setRewording(event.target.value)} />
+          <Button type="submit" size="sm" loading={saving}>Save</Button>
+          <button type="button" disabled={saving} aria-label="Keep the comment as it was" className="rounded-md p-1 text-muted-foreground hover:bg-muted" onClick={() => setRewording(undefined)}><Icon name="close" /></button>
         </form>
       </li>
     )

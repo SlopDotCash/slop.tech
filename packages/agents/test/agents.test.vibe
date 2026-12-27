@@ -168,6 +168,11 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try Effect.try(() => assert.isTrue(Result.isFailure(noProject)))
     try Effect.try(() => assert.isUndefined(activeCloudBoxOf(person)))
     try tx.tool("agents_signIn", { person, org, project: ids.make("ProjectId"), vendor: "VendorA", home: "InBoxVolume" }, idem())
+    for (const cents of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const invalidCap = try Effect.result(tx.tool("agents_setKeyCap", { person, org, cents }, idem()))
+      try Effect.try(() => assert.isTrue(Result.isFailure(invalidCap)))
+    }
+    try strictEqual((try readState(world, cell, me)).keyCap, 0)
     try tx.tool("agents_setKeyCap", { person, org, cents: 500 }, idem())
     try world.settle()
     try world.freezeClock(world.clockNow())
@@ -316,6 +321,45 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try Effect.try(() => assert.isUndefined(activeCloudBoxOf(person)))
     try strictEqual((try sandbox()).status, 404)
     try Effect.try(() => assert.strictEqual(hasEncryptedApiKey(person), false))
+
+    for (const fallback of ["Waiting", "VendorFirst", "KeyFirst"] as const) {
+      const owner = ids.make("PersonId")
+      const personal: CellRef = { kind: "person", person: owner }
+      const actor = builderActing(org, owner)
+      const account = world.transport(actor)
+      const local = try world.at(personal)
+      const state = () => readState(world, personal, actor)
+      const settings = { person: owner, org }
+      const turn = (body: unknown) => local.command({ kind: "outside", type: "agents.turn", body, id: idem() })
+      const platform = (action: string) => local.command({ kind: "outside", type: "agents.platform", body: { action }, id: idem() })
+      for (const vendor of ["VendorA", "VendorB"]) {
+        try account.tool("agents_signIn", { ...settings, vendor, home: "OnDevice" }, idem())
+      }
+      if (fallback !== "Waiting") try account.tool("agents_setKeyCap", { ...settings, cents: 500 }, idem())
+      for (const expected of ["FirstA", "OnlyB"]) {
+        try strictEqual((try state()).account, expected)
+        try turn({ action: "startTurn", percent: 100 })
+        try platform("endTurn")
+        try platform("reroute")
+      }
+      try strictEqual((try state()).way, fallback === "Waiting" ? "Waiting" : "ByKey")
+      if (fallback === "KeyFirst") try account.tool("agents_setOrder", { ...settings, order: "KeyFirst" }, idem())
+      try local.command({ kind: "outside", type: "agents.platform", id: idem(), body: { action: "reportReset", account: "FirstA", minutes: 1 } })
+      if (fallback !== "Waiting") try turn({ action: "startKeyTurn", cents: 50 })
+      try world.advance(60_000)
+      if (fallback !== "Waiting") {
+        try strictEqual((try state()).turn, true)
+        try platform("endTurn")
+        try turn({ action: "startKeyTurn", cents: 50 })
+      }
+      try world.crash(personal)
+      try world.advance(1)
+      const after = try state()
+      try strictEqual(after.account, fallback === "KeyFirst" ? "OnlyB" : "FirstA")
+      try strictEqual(after.way, fallback === "KeyFirst" ? "ByKey" : "OnMyMachine")
+      try strictEqual(after.keySpend, fallback === "Waiting" ? 0 : fallback === "VendorFirst" ? 50 : 100)
+      try strictEqual(after.turn, fallback === "KeyFirst")
+    }
 
     try tryPromise(async () => {
       await driver.reset()

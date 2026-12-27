@@ -102,6 +102,12 @@ function RecordToAdd({ view }: { readonly view: DomainView }) {
 
 function Owned({ place, dom, switchable, renewable, movable }: { readonly place: Place; readonly dom: Domain; readonly switchable: boolean; readonly renewable: boolean; readonly movable: boolean }) {
   const [moving, setMoving] = useState<{ readonly name: string; readonly code: string } | undefined>(undefined)
+  const [requesting, setRequesting] = useState(false)
+  const transfer = async () => {
+    setRequesting(true)
+    setMoving(await acted(place, moveOut(place.org, place.project, dom.host)))
+    setRequesting(false)
+  }
   const id = `renews-${dom.host}`
   return (
     <div className="flex flex-col gap-3">
@@ -121,15 +127,15 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
       {movable && moving === undefined ? (
         <Disclosure summary="Move it to another company">
           <div className="flex flex-col gap-2">
-            <p className="text-sm">It is registered in your name, so you can take it to another company at any time, with or without a plan. Getting the transfer code unlocks it so the other company can take it over.</p>
-            <Button size="sm" variant="outline" className="self-start" onClick={() => void acted(place, moveOut(place.org, place.project, dom.host)).then(setMoving)}>Get the transfer code</Button>
+            <p className="text-sm">It is registered in your name. You can transfer your domain with or without a plan once the registrar’s transfer lock expires. Requesting a code unlocks the domain. Only give this code to the company you’re moving to.</p>
+            <Button size="sm" variant="outline" className="self-start" loading={requesting} disabled={requesting} onClick={() => void transfer()}>Get the transfer code</Button>
           </div>
         </Disclosure>
       ) : null}
-      {moving === undefined ? null : (
+      {!movable || moving === undefined ? null : (
         <Alert variant="info" className="flex flex-col gap-2">
           <span>{`To move ${moving.name} to another company, give them this transfer code:`}</span>
-          <span className="flex items-center gap-2"><code className="font-mono">{moving.code}</code><CopyButton value={moving.code} label="Copy the transfer code" /></span>
+          <span className="flex items-center gap-2"><code className="min-w-0 font-mono wrap-anywhere">{moving.code}</code><CopyButton value={moving.code} label="Copy the transfer code" /><Button size="sm" variant="ghost" onClick={() => setMoving(undefined)}>Hide code</Button></span>
         </Alert>
       )}
     </div>
@@ -198,7 +204,7 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
           ))}
         </ul>
       )}
-      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for the first year. Unless you switch off renewal, it renews each year at cost, with a reminder first. It is registered in your name. We charge your card five days before expiry. You can transfer the domain to another company.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
+      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for the first year. Unless you switch off renewal, it renews each year at cost, with a reminder first. It is registered in your name. We charge your card five days before expiry. You can transfer the domain to another company once the registrar’s transfer lock expires.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
     </Section>
   )
 }
@@ -210,7 +216,7 @@ function Kept({ place, kept, here, app, person, access, paused }: { readonly pla
         <strong className="grow break-all">{kept.bare || kept.host}</strong>
         {usableHere(kept, app, person, access, here, paused) ? <Button size="sm" onClick={() => void acted(place, putOnApp(place.org, place.project, kept.host), "Setting up")}>Use on this app</Button> : null}
       </span>
-      <Owned place={place} dom={kept} switchable={renewalOffered(kept, person, access)} renewable={renewAgainOffered(kept, person, access)} movable={moveOutOffered(kept, person, access)} />
+      <Owned key={kept.host} place={place} dom={kept} switchable={renewalOffered(kept, person, access)} renewable={renewAgainOffered(kept, person, access)} movable={moveOutOffered(kept, person, access)} />
     </li>
   )
 }
@@ -292,7 +298,7 @@ function Panel({ place, view, viewer, access, hosted, published, account, paused
         {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}</Alert> : null}
         {recordShown(dom) && owner ? <RecordToAdd view={view} /> : null}
         {dom.purchase === "Registered" || dom.purchase === "Renewing" ? (
-          <Owned place={place} dom={dom} switchable={renewalOffered(dom, viewer, access)} renewable={renewAgainOffered(dom, viewer, access)} movable={moveOutOffered(dom, viewer, access)} />
+          <Owned key={dom.host} place={place} dom={dom} switchable={renewalOffered(dom, viewer, access)} renewable={renewAgainOffered(dom, viewer, access)} movable={moveOutOffered(dom, viewer, access)} />
         ) : null}
         {disconnectOffered(dom, access) ? <Button size="sm" variant="ghost" className="self-start text-destructive" onClick={() => setStopping(true)}>Stop using this domain</Button> : null}
       </section>

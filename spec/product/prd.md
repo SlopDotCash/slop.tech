@@ -124,7 +124,7 @@ purged or unknown goes to Projects with a toast naming what was not found.
 Behind them: **Project settings** (`#settings`: general, secrets, machines,
 code, delete). Across projects: `#projects`, `#agents`, `#usage` (Billing),
 `#team`, `#prefs` (Your account, from the avatar). Outside the app: `#home`,
-`#pricing`, `#signin` (with the device-code confirm), `#connect`, `#start`,
+`#pricing`, `#pricing/usage`, `#signin` (with the device-code confirm), `#connect`, `#start`,
 `#closed` (Your organizations are closed, where a person lands whose
 organizations are all closed). For
 staff: `#admin`, the Staff console, from the avatar.
@@ -211,7 +211,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   The new attempt uses the same runner and keeps the earlier receipt.
   Retrying never approves a release.
 - The homepage opens immediately with a single brief, file attachments,
-  a five-stage walkthrough, catalog prices and three read-only examples.
+  desktop agent choices directly under the brief, a five-stage walkthrough,
+  catalog prices and three read-only examples. Each handoff identifies the
+  application that opens. Only the text travels to the desktop agent.
   An orange wireframe assembles an app beside the brief and fades at the
   edges. Turning on reduced motion shows the assembled app and pauses
   the walkthrough immediately. Choosing a step plays it once. Turning
@@ -1110,8 +1112,9 @@ Stories: [Answer from anywhere](../approvals/index.md#story-answer-from-anywhere
 
 Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 
-- On first sign-in, a skippable walkthrough introduces the workspace, each
-  project stage, connecting a computer and finding earlier versions. Finishing
+- On first sign-in, one skippable screen introduces the workspace and each
+  project stage. Expand the details to learn how to connect a computer or
+  find an earlier version. Finishing
   or dismissing the tour applies to that account across devices. If saving
   fails, the workspace stays usable and offers a retry.
 - Sign in with a passkey, GitHub, Google or an emailed link. The
@@ -1246,7 +1249,8 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   Provider-confirmed seconds include failed jobs. Replays and older readings
   add nothing. GitHub Actions spends zero Slop credits on all platforms.
   Slop services used outside those runs retain their own charges.
-- **Pro and Business** cost $25 and $50 monthly for 100 points per workspace.
+- **Pro and Business** are offered publicly for $25 and $100 a month.
+  In Billing, the 100-point tier costs $25 on Pro and $50 on Business.
   All authorized builders share the plan. Inviting, promoting or removing a
   member never changes the price. Additional tiers offer 200, 400, 800, 1200,
   2000, 3000, 4000, 5000, 7500 or 10000 monthly points. Show the actual
@@ -1308,13 +1312,13 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 - **Free** includes 10 prompts and two hours of build time on machines.
   Retries for the same instruction do not consume another prompt. Replayed
   machine receipts do not consume more time. Billing shows what remains.
-  The trial also provides 16.67 points (5 internal credits) for 30 days, no card, granted when the person's
-  first organization is made (their email is verified at sign-up), once per
-  person: a later organization the same person makes starts with no
-  trial credit and needs a card before anything runs. It
-  covers other eligible usage. Its containers reach only package
-  registries, GitHub and the agent vendors. It stops at
-  zero or at day 30.
+  At free sign-up, describe $5 of extra usage for up to 30 days with no card
+  required. The trial ends when that allowance runs out or after 30 days.
+  Grant 16.67 points (5 internal credits) once per person when their email
+  is verified and their first organization is created. Later organizations
+  start with no trial credit and need a card before anything runs.
+  Trial containers reach only package
+  registries, GitHub and the agent vendors.
 - **Monthly fees** that run whether or not anyone uses the app (a custom
   domain, a long-running service, a Postgres database) are quoted apart and
   accepted before they start, then charged the quoted amount and its markup
@@ -1353,7 +1357,7 @@ Stories: [Know what everything costs](../billing/index.md#story-know-what-everyt
 
 ### Deal keys
 
-Spec: [keys](../keys/). Prototype: `#usage`, `#signin`, `#pricing`, `#admin`.
+Spec: [keys](../keys/). Prototype: `#usage`, `#signin`, `#admin`.
 
 Staff issue subscription invite codes in Discounts for 1–100% off. Codes with
 a month limit apply to monthly plans. Lifetime codes also work on annual
@@ -1506,9 +1510,22 @@ parties through an outbound proxy that adds credentials outside the box.
 
 ## Pricing
 
-Show the trial (16.67 points for 30 days without a card), Pro ($25) and
-Business ($50), each starting at 100 monthly points shared by the whole
-workspace. Carry the selected tier and cadence into Billing for the
+The homepage links to Pricing without showing a plan comparison. On
+`/pricing`, show three cards with a short description of who each plan
+suits. The free trial costs $0 with no card required. Monthly prices
+per workspace are $25 for Pro and $100 for Business. Switching to annual
+billing shows the full yearly payments of $250 and $1,000. Link to
+`/pricing/usage` for the calculator and rate table. Let people select a
+monthly plan by its dollar price and see how much of its allowance a
+workload would use.
+Neither public page shows points, credits or a subscription explainer.
+Free sign-up shows the trial allowance in dollars and explains when it
+ends. Paid sign-up shows the chosen plan, price and billing interval
+without a competing offer.
+
+The public cards select the existing 100-point Pro and 200-point Business
+tiers. Other tiers and their prices remain available in Billing. Carry
+the selected tier and cadence through sign-in into Billing for the
 selected workspace. Offer only active, unsuspended workspaces where the
 person is an Owner or Billing member. Open a single eligible workspace,
 let the person choose among several, or offer to create one when none

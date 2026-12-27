@@ -389,6 +389,7 @@ const artifactWebhook = {
   },
 }
 
+// spec/projects/index.md, "Story: Wire and tool bindings for projects"
 export const projects = defineArea({
   name: "projects",
   hosts: [

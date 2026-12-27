@@ -33,10 +33,10 @@
         "6f719aebf8f8"
       ],
       "## Story: Know what a plan gives": [
-        "d1ba4bf4bf33"
+        "754f338932aa"
       ],
       "Story: Know what a plan gives / Pro and Business have eleven monthly allowances and two billing intervals": [
-        "114f6191cb1f",
+        "494513c26872",
         "38b36fd44d69",
         "5fd70f883488"
       ],
@@ -1125,8 +1125,8 @@
         "6a686bc7f6a0"
       ],
       "Story: Clean up after me / A project snapshot goes away after 14 days unused, and never sooner": [
-        "a6aa894926c1",
-        "bea72a63226c",
+        "19cd6de6d381",
+        "ff5e8687028a",
         "f45588d7a35f"
       ],
       "Story: Clean up after me / A machine reaches only package sources and the gateway proxy, and a refused request logs its reason": [
@@ -1156,7 +1156,7 @@
         "e3c61b635093"
       ],
       "Story: Start the next task on a warm spare / A task that starts takes the spare when there is one": [
-        "1af3b6c98588",
+        "0b3bb56ff81d",
         "69fefe9885bf",
         "94c92cd8d253"
       ],
@@ -2702,10 +2702,10 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "f964fc995ba4"
+        "7792b36fa3ea"
       ],
       "## Story: Find and manage my projects": [
-        "7655193377eb"
+        "9a374f0b13cf"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "5ca38cd12dd3",
@@ -2796,7 +2796,7 @@
         "b91182abf932"
       ],
       "## Story: Write the stories and link them to the design": [
-        "0190569df6ce"
+        "5c56e8c1b7a4"
       ],
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
         "ddc375764f40",
@@ -2839,7 +2839,7 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "f6dccf7b25fb"
+        "ac67739e0435"
       ],
       "Story: Choose a plan and know what is left / Available points are shown to two decimal places, never below zero or above total grants": [
         "e3b0c44298fc",
@@ -2852,7 +2852,7 @@
         "1cc71c33f4cd"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
-        "b926717050ec",
+        "3f820e914e34",
         "7e3361d775e8",
         "ba8845eff842"
       ],
@@ -2862,7 +2862,7 @@
         "2e2ac792c7c4"
       ],
       "## Story: Send from the workspace": [
-        "b199da819ce4"
+        "d8cd6d3cd61f"
       ],
       "Story: Send from the workspace / The owner can queue messages while a project is being set up": [
         "cd6882cdf37e",
@@ -2956,7 +2956,7 @@
         "3874c2ac9bbc"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "1daa74c0397d"
+        "42dc5b552e96"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
@@ -3012,7 +3012,7 @@
         "2d63be4aa43c"
       ],
       "## Story: Give the app a domain": [
-        "ab8987eb4d83"
+        "4b85919ffe1e"
       ],
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
@@ -3045,7 +3045,7 @@
         "508b44667a90"
       ],
       "## Story: Choose what I see": [
-        "eed7ad7f9c15"
+        "7ec129a74ca5"
       ],
       "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
         "fbeee63b16df",
@@ -3063,7 +3063,7 @@
         "a9a17d41196d"
       ],
       "## Story: Look after slop.tech as staff": [
-        "a85af05d2134"
+        "2173c0a08b76"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",

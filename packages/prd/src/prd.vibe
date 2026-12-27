@@ -472,6 +472,7 @@ const prdAccepts = [
   ),
 ]
 
+// spec/prd/index.md, "Story: Wire and tool bindings for PRD and specs"
 export const prd = defineArea({
   name: "prd",
   hosts: [sectionHost],

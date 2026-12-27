@@ -241,6 +241,10 @@ function classifyRetryable(status: number): boolean {
   return status >= 500 || status === 429 || status === 409;
 }
 
+const SnapshotReceipt = Schema.Struct({
+  snapshot: Schema.Struct({ name: Schema.NonEmptyString, sourceSandboxId: Schema.NonEmptyString, status: Schema.NonEmptyString }),
+});
+
 const SandboxPage = Schema.Struct({
   sandboxes: Schema.Array(Schema.Unknown),
   pageInfo: Schema.Struct({ hasMore: Schema.Boolean, nextCursor: Schema.NullOr(Schema.NonEmptyString) }),
@@ -428,10 +432,20 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       );
     },
 
-    saveSnapshot: (sandboxId, name) =>
-      requestJson("POST", "/saved-snapshots", { sandboxId, name }, undefined, [404]).pipe(
-        Effect.map(() => ({ name })),
-      ),
+    saveSnapshot: (sandboxId, name) => Effect.gen(function* () {
+      const read = requestJson("GET", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]);
+      let receipt = yield* read;
+      if (receipt.status === 404) {
+        yield* requestJson("POST", "/saved-snapshots", { sandboxId, name });
+        receipt = yield* read;
+      }
+      const parsed = Schema.decodeUnknownOption(SnapshotReceipt)(receipt.data);
+      if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
+      const { snapshot } = parsed.value;
+      if (snapshot.name !== name || snapshot.sourceSandboxId !== sandboxId) return yield* Effect.fail({ retryable: false });
+      if (snapshot.status !== "ready") return yield* Effect.fail({ retryable: snapshot.status === "saving" });
+      return { name };
+    }),
 
     listSavedSnapshots: (olderThanDays) => {
       const suffix = olderThanDays === undefined ? "" : `?olderThanDays=${olderThanDays}`;

@@ -1,8 +1,8 @@
 // spec/models/index.md, "Story: Record every model call"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/system/index.md, "Story: Work runs only while the team may work"; spec/models/index.md, "Story: Read a call's record"; spec/identity/index.md, "Story: Answer a support question"
 import type { Acting, CellRef, Endpoints, Evidence, IdemKey, InstanceKey, OrgId, ProjectId, Tally } from "@vc/kit"
-import { generationQuote, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart, jsonResponse } from "@vc/kit"
+import { generationQuote, generationQuotes, Clock, ProviderInputs, creditsFor, settledCost, surplusAttempt, attemptOf, gatewayBase, gatewayBody, gatewayRequest, ids, replyOf, tallyEnd, tallyFeed, tallyStart, jsonResponse } from "@vc/kit"
 import type { Call, CallPlace, Size } from "@vc/models"
-import { CallRecords, callsStoreOf, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, whole } from "@vc/models"
+import { CallRecords, callsStoreOf, makeCallRecords, mayReadRecord, modelOf, modelsMachine, parts, sizeNamed, sizes, whole } from "@vc/models"
 import { buildsKey, buildsMachine, goalOf } from "@vc/builds"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, platformActing, runTask, teamWorks } from "./edge.auth.vibe"
@@ -100,10 +100,11 @@ effect function fetched(asked: HttpClientRequest.HttpClientRequest) {
 effect function storedCall(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, place: CallPlace) {
   provide makeCallRecords(secrets, endpoints) {
     const records = try CallRecords
-    const attempt = (records.storedAttempts(place) catch () => [])[0]
+    const attempt = (try records.storedAttempts(place))[0]
     if (attempt === undefined) return { attempt, record: undefined, whole: { request: undefined, response: undefined } }
-    const record = records.get({ ...place, attempt }) catch () => undefined
-    const [request, response] = try Effect.forEach(parts, (part) => effect { return records.getWhole({ ...place, attempt }, part) catch () => undefined }, { concurrency: 2 })
+    const record = try records.get({ ...place, attempt })
+    const [request, response] = try Effect.forEach(parts, (part) => records.getWhole({ ...place, attempt }, part), { concurrency: 2 })
+    if (record === undefined || request === undefined || response === undefined) throw { retryable: true }
     return { attempt, record, whole: { request, response } }
   }
 }
@@ -223,7 +224,8 @@ export effect function readCall(request: Request, raw: string) {
   if (Option.isNone(who)) return json({ error: "only staff read a call's record" }, 403)
   const frame = try (try Cells).read(cell, "models", (call as string) as InstanceKey, who.value)
   const state = modelsMachine.decodeState(frame?.state) catch () => modelsMachine.initial
-  const stored = try storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call })
+  const stored = storedCall(inputs.value.secrets, inputs.value.endpoints, { org, project, call }) catch () => undefined
+  if (stored === undefined || (state.kept && stored.attempt !== state.attempts)) return json({ error: "The stored record is unavailable. Try again.", state: { kept: state.kept }, attempts: state.attempts }, 503)
   return json({ call, org, project, state: frame?.state, attempts: state.attempts, attempt: stored.attempt, record: stored.record, whole: stored.whole })
 }
 
@@ -247,14 +249,16 @@ export effect function readTrace(request: Request, trace: string) {
     const read = effect {
       const runs = try records.helperRuns(place)
       return try Effect.forEach(runs, (run) => effect {
-        const exec = (try records.getHelper({ ...place, ...run }, "exec")) ?? "[]"
-        const egress = (try records.getHelper({ ...place, ...run }, "egress")) ?? "[]"
-        return { ...run, exec: Effect.try(() => JSON.parse(exec) as unknown) catch () => [], egress: Effect.try(() => JSON.parse(egress) as unknown) catch () => [] }
+        const exec = try records.getHelper({ ...place, ...run }, "exec")
+        const egress = try records.getHelper({ ...place, ...run }, "egress")
+        return { ...run, exec: try Schema.decodeUnknownEffect(helperFrames)(exec), egress: try Schema.decodeUnknownEffect(helperFrames)(egress) }
       })
     } catch () => undefined
     return read === undefined ? json({ error: "the logs could not be read; try again" }, 503) : json({ trace, org, project, runs: read })
   }
 }
+
+const helperFrames = Schema.fromJsonString(Schema.Array(Schema.Unknown))
 
 const HelperLog = Schema.Struct({
   attempt: Schema.Number,
@@ -298,10 +302,11 @@ export effect function readModelPrices(request: Request) {
   const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
   const key = inputs?.secrets.GATEWAY_CHAT_KEY ?? ""
   if (inputs === undefined || key === "") return gatewayError(503, "pricing_unavailable", "Current estimates are unavailable.")
-  const prices = []
-  for (const size of ["Normal", "High"] as const) {
-    const quote = generationQuote(gatewayBase(inputs.endpoints), key, modelOf(size), { max_tokens: 1000 }) catch () => undefined
-    if (quote !== undefined) prices.push({ size, inputNano: quote.inputNano, outputNano: quote.outputNano, discount: quote.discount })
-  }
+  const quotes = generationQuotes(gatewayBase(inputs.endpoints), key, sizes.map(modelOf), { max_tokens: 1000 }) catch () => []
+  if (!quotes.length) return gatewayError(503, "pricing_unavailable", "Current estimates are unavailable.")
+  const prices = sizes.flatMap((size) => {
+    const quote = quotes.find((row) => row.model === modelOf(size))
+    return quote ? [{ size, inputNano: quote.inputNano, outputNano: quote.outputNano, discount: quote.discount }] : []
+  })
   return json({ prices }, 200, { "cache-control": "private, max-age=60" })
 }

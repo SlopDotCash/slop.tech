@@ -1,4 +1,5 @@
 import tailwindcss from "@tailwindcss/vite";
+import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 import { project } from "vibestack/testing/vitest";
 
@@ -13,6 +14,7 @@ export default defineConfig(async (env) => {
       if (entry && typeof entry === "object" && "test" in entry && entry.test?.name === "browser") {
         entry.test.fileParallelism = true;
         if (entry.test.browser) {
+          entry.test.browser.provider = playwright({ contextOptions: { permissions: ["clipboard-write", "clipboard-read"] } });
           entry.test.browser.trace = process.env.CI || process.env.VITEST_TRACE ? "retain-on-failure" : "off";
         }
       }

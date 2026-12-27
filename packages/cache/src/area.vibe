@@ -128,6 +128,7 @@ const cacheJobs: ReadonlyArray<Job<Event, Entry, CacheR2>> = [
   },
 ]
 
+// spec/cache/index.md, "Story: Wire and tool bindings for cache"
 const cacheTools = bindTools(
   {
     readCache: gen.toolReadCache.instance,

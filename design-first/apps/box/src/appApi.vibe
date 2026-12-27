@@ -27,7 +27,7 @@ module node {
 
   const app = "local/app"
   const makerCookie = "slop_local_maker"
-  const mailSent = /^\/client\/v4\/accounts\/[^/]+\/email\/send$/
+  const mailSent = /^\/client\/v4\/accounts\/[^/]+\/email\/sending\/send$/
   const usage = "usage: vc-box app-api -- <command>"
   const MailSent = Schema.Struct({ to: Schema.Array(Schema.String), subject: Schema.String, text: Schema.String })
 
@@ -62,7 +62,7 @@ module node {
       const email = to.trim().toLowerCase()
       local.mails.set(email, [{ subject: sent.subject, text: sent.text, ...link }, ...(local.mails.get(email) ?? [])])
     }
-    return Response.json({ success: true, result: { id: randomBytes(8).toString("hex"), status: "delivered", delivered: sent.to } })
+    return Response.json({ success: true, result: { message_id: randomBytes(8).toString("hex"), delivered: sent.to, permanent_bounces: [], queued: [], suppressed_recipients: [] } })
   }
 
   /** @throws {never} */

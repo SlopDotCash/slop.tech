@@ -64,12 +64,12 @@
       "kind": "http",
       "provider": "vibestack-custom",
       "baseUrlEnv": "EMAIL_API_BASE_URL",
-      "docsUrl": "https://developers.cloudflare.com/email-routing/",
+      "docsUrl": "https://developers.cloudflare.com/api/email-sending/methods/send/",
       "files": [
         "packages/twins/src/email.vibe"
       ],
       "status": "unverified",
-      "contractHash": "aaddf046d62c31e4e17b8af1c0a22270b8e85b1f9ccfc07499ae04aef411b503",
+      "contractHash": "eb9572f52776b1f80e47e70815ac6f36d3872ac282542ea60a973d849e90c9b8",
       "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
     },
     {
@@ -135,7 +135,7 @@
         "packages/twins/src/r2.vibe"
       ],
       "status": "unverified",
-      "contractHash": "34f3afabd08018449c7cda997b0f35e6cad55b1a738d1d36f7a27047d33d013d",
+      "contractHash": "87fe6b21ca92e2bb5d478c4cf1fe5cd988f9d9a122f97641735b19c6af0b67cf",
       "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts; an S3 request is taken only when signed with AWS SigV4 by its access key (r2_twin_key) or a temporary credential, never unsigned or with a bearer token (mounted at /r2)."
     },
     {

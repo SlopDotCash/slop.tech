@@ -6,7 +6,7 @@ import { accountOf, pausedFor, spacesOf } from "../account.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
 import { useLive } from "../live.ts"
-import { navigate } from "../location.ts"
+import { navigate, useOnPricing } from "../location.ts"
 import { type Place, to } from "../routes.ts"
 import { attempt } from "../run.ts"
 import type { AppRuntime } from "../runtime.vibe"
@@ -105,6 +105,7 @@ interface ShellProps {
 }
 
 export function Shell({ runtime, viewer, title, center, actions, full = false, children }: ShellProps) {
+  const pricing = useOnPricing()
   return (
     <div className={full ? "flex h-dvh flex-col bg-background pt-safe-top" : "flex min-h-dvh flex-col bg-background pt-safe-top"}>
       <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2 md:flex-nowrap md:gap-3 md:px-4">
@@ -118,7 +119,7 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {actions}
           <Connection />
-          <CallsLeft runtime={runtime} viewer={viewer} />
+          {pricing ? <Link to={to.place("billing")} className="text-sm text-muted-foreground hover:text-foreground">Plan and billing</Link> : <CallsLeft runtime={runtime} viewer={viewer} />}
           <AccountMenu runtime={runtime} viewer={viewer} />
         </div>
       </header>

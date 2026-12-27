@@ -71,8 +71,9 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   assert.notInclude(home.text(), "VibeCloud")
   assert.notInclude(home.text(), "per builder, a month")
   assert.notInclude(home.text(), "$15")
-  assert.include(home.text(), "From $25 / workspace / month")
-  assert.include(home.text(), "From $50 / workspace / month")
+  assert.notMatch(home.text(), /\$(25|50|100)\b|workspace \/ month|\bpoints?\b/i)
+  assert.isNull(document.querySelector('#plans, [aria-label="Workspace plans"]'))
+  assert.strictEqual(document.querySelector('footer a[href="/pricing"]')?.textContent, "Pricing")
   assert.deepStrictEqual([...document.querySelectorAll<HTMLAnchorElement>('a[href^="/examples/"]')].map((link) => link.pathname), [
     "/examples/feed", "/examples/cash", "/examples/operator",
   ])
@@ -96,6 +97,10 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   const promptForm = document.querySelector("main form") ?? assert.fail("no prompt form")
   assert.isTrue(Boolean(promptForm.compareDocumentPosition(agentSection()) & Node.DOCUMENT_POSITION_FOLLOWING))
 
+  const walkthrough = document.querySelector("#how") ?? assert.fail("no walkthrough")
+  assert.isTrue(Boolean(agentSection().compareDocumentPosition(walkthrough) & Node.DOCUMENT_POSITION_FOLLOWING))
+  assert.include(agentSection().textContent ?? "", "Grok Build opens Cursor. ChatGPT Desktop opens Codex.")
+
   const verifyLinks = (prompt: string) => {
     const encoded = encodeURIComponent(prompt)
     const anchors = [...agentSection().querySelectorAll<HTMLAnchorElement>("a")]
@@ -116,7 +121,55 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   }
   verifyLinks("Connect to https://slop.tech and help me build an app.")
   typeDraft("Yoga studio booking")
-  verifyLinks("Connect to https://slop.tech and build: Yoga studio booking")
+  const savedHint = "We’ll keep your draft in this tab while you sign in."
+  assert.include(home.text(), savedHint)
+  const handoff = "Connect to https://slop.tech and build: Yoga studio booking"
+  const claude = verifyLinks(handoff)
+  const file = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("no file input")
+  Object.defineProperty(file, "files", { configurable: true, value: [new File(["Private notes"], "notes.txt", { type: "text/plain" })] })
+  act(() => void file.dispatchEvent(new Event("change", { bubbles: true })))
+  assert.isTrue(file.disabled)
+  assert.notInclude(home.text(), savedHint)
+  await home.shows("Only text goes to your agent.")
+  assert.isFalse(file.disabled)
+  verifyLinks(handoff)
+  const permission = await navigator.permissions.query({ name: "clipboard-write" as PermissionName })
+  const previous = permission.state
+  const launch = async (launcher: HTMLAnchorElement) => {
+    launcher.addEventListener("click", (event) => event.preventDefault(), { once: true })
+    await act(async () => {
+      launcher.click()
+      await Promise.resolve()
+    })
+  }
+  try {
+    Reflect.set(permission, "state", "denied")
+    await launch(claude)
+    const fallback = agentSection().querySelector("textarea") ?? assert.fail("no manual prompt")
+    assert.isTrue(fallback.readOnly)
+    assert.strictEqual(fallback.value, handoff)
+    assert.notInclude(agentSection().textContent ?? "", "Prompt copied")
+  } finally {
+    Reflect.set(permission, "state", previous)
+  }
+  await launch(claude)
+  assert.strictEqual(await navigator.clipboard.readText(), handoff)
+  assert.include(agentSection().textContent ?? "", "Prompt copied")
+  assert.isNull(agentSection().querySelector("textarea"))
+  typeDraft("Second draft")
+  assert.notInclude(agentSection().textContent ?? "", "Prompt copied")
+  const example = document.querySelector<HTMLAnchorElement>('a[href="/examples/feed"]') ?? assert.fail("no example")
+  act(() => example.click())
+  assert.strictEqual(here(), "/examples/feed")
+  const gallery = document.querySelector<HTMLAnchorElement>('a[href="/#made"]') ?? assert.fail("no way back to the gallery")
+  act(() => gallery.click())
+  await home.shows("Explore projects")
+  assert.strictEqual(here(), "/#made")
+  assert.strictEqual(document.activeElement?.id, "made")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#app-brief")?.value, "Second draft")
+  const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]') ?? assert.fail("missing attached file")
+  act(() => remove.click())
+  assert.notInclude(agentSection().textContent ?? "", "Only text goes to your agent.")
   await home.close()
 
   for (const [address, target] of [
@@ -128,9 +181,7 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
     await page.shows("Open in your agent")
     typeDraft("My workspace")
     const prompt = `Connect to ${target} and build: My workspace`
-    const launcher = verifyLinks(prompt)
-    launcher.addEventListener("click", (click) => click.preventDefault(), { once: true })
-    act(() => launcher.click())
+    await launch(verifyLinks(prompt))
     await vi.waitFor(async () => assert.strictEqual(await navigator.clipboard.readText(), prompt))
     await page.close()
     const setup = open("/connect?agent=codex")
@@ -138,7 +189,11 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
       await setup.shows(`${target}/mcp`)
       await setup.shows(`slop connect codex --url ${target}`)
       const connect = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy slop connect codex "]') ?? assert.fail("no command to copy")
-      act(() => connect.click())
+      await act(async () => {
+        connect.click()
+        await Promise.resolve()
+      })
+      assert.strictEqual(connect.getAttribute("aria-label"), "Copied")
       assert.strictEqual(await navigator.clipboard.readText(), `slop connect codex --url ${target} --open`)
     } else {
       await vi.waitFor(() => assert.isNotNull(document.querySelector(`a[href="${target}/connect?agent=codex"]`)))
@@ -246,7 +301,9 @@ it(`Try it on a device I don't own: an old device-run link opens that device's s
 
 it(`Know what everything costs: pricing switches workspace tiers and cadence while separating point usage from cash payments (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying")`, async () => {
   const pub = open("/pricing")
-  await pub.shows("Monthly points")
+  await pub.shows("Business")
+  assert.notMatch(pub.text(), /\bpoints?\b|How points and subscriptions work/i)
+  assert.isNull(document.querySelector('details, summary, select, [aria-label="Estimate"]'))
   const choose = (name: string, value: string) => {
     const label = [...document.querySelectorAll("label")].find((node) => node.textContent?.trim().startsWith(name))
     const select = label?.querySelector("select") ?? assert.fail(`no selector for ${name}`)
@@ -259,7 +316,26 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
     const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Billing cadence"] button')].find((node) => node.textContent?.startsWith(annual ? "Annual" : "Monthly")) ?? assert.fail("no cadence control")
     act(() => button.click())
   }
+  for (const annual of [false, true]) {
+    cadence(annual)
+    for (const plan of ["Pro", "Business"] as const) {
+      const tier = plan === "Pro" ? 100 : 200
+      const price = plan === "Pro" ? (annual ? "$250" : "$25") : (annual ? "$1,000" : "$100")
+      const card = document.querySelector(`[aria-label="${plan} plan"]`) ?? assert.fail("missing plan")
+      assert.strictEqual(card.querySelector("output")?.textContent, price)
+      assert.strictEqual(card.querySelector("a")?.getAttribute("href"), `/start?plan=${plan}&points=${tier}&cadence=${annual ? "year" : "month"}`)
+    }
+  }
+  const estimate = document.querySelector<HTMLAnchorElement>('a[href="/pricing/usage?cadence=year"]') ?? assert.fail("missing usage estimator")
+  act(() => estimate.click())
+  await pub.lands("/pricing/usage?cadence=year")
+  await pub.shows("Annual plan")
+  assert.notMatch(pub.text(), /\bpoints?\b/i)
   const payment = () => document.querySelector('output[aria-label="Workspace payment"]')?.textContent
+  assert.strictEqual(payment(), "$250.00")
+  assert.isNotNull(document.querySelector('a[href="/pricing?cadence=year"]'))
+  cadence(false)
+  await pub.lands("/pricing/usage")
   assert.strictEqual(payment(), "$25.00")
   const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
   const example = (name: string) => {
@@ -272,17 +348,17 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
     if (!control) assert.fail(`no pricing disclosure for ${name}`)
     act(() => control.click())
   }
-  assert.strictEqual(total(), "19.57 points")
-  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "0.00 points")
+  assert.strictEqual(total(), "$5.87")
+  assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$0.00")
   example("Busy app")
-  assert.strictEqual(total(), "874.90 points")
-  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "774.90 points")
+  assert.strictEqual(total(), "$262.47")
+  assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$232.47")
   example("First version")
-  assert.strictEqual(total(), "25.23 points")
+  assert.strictEqual(total(), "$7.57")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
-  assert.include(receipt.textContent ?? "", "1.17 points")
+  assert.include(receipt.textContent ?? "", "$0.35")
   expand("Every line")
-  assert.include(receipt.textContent ?? "", "1.23 points")
+  assert.include(receipt.textContent ?? "", "$0.37")
   expand("Adjust")
   const adjust = (name: string, value: string) => {
     const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
@@ -296,47 +372,66 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "44.80 points")
-  choose("Monthly points", "400")
-  assert.strictEqual(total(), "44.80 points")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−44.80 points")
+  assert.strictEqual(total(), "$13.44")
+  choose("Monthly plan", "400")
+  assert.strictEqual(total(), "$13.44")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$13.44")
   example("Busy app")
   assert.strictEqual(payment(), "$100.00")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−400.00 points")
-  assert.strictEqual(total(), "874.90 points")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$120.00")
+  assert.strictEqual(total(), "$262.47")
   cadence(true)
   assert.strictEqual(payment(), "$1,000.00")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−400.00 points")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$120.00")
   choose("Estimate for", "Business")
+  assert.strictEqual(payment(), "$1,000.00")
+  assert.isNull(document.querySelector('[aria-label="Estimate"] option[value="100"]'))
+  choose("Annual plan", "400")
   assert.strictEqual(payment(), "$2,000.00")
-  assert.strictEqual(total(), "874.90 points")
+  assert.strictEqual(total(), "$262.47")
   for (const annual of [false, true]) {
     cadence(annual)
-    for (const tier of workspaceTiers) {
-      choose("Monthly points", String(tier))
-      for (const plan of ["Pro", "Business"] as const) {
-        choose("Estimate for", plan)
+    for (const plan of ["Pro", "Business"] as const) {
+      choose("Estimate for", plan)
+      for (const tier of workspaceTiers) {
+        if (plan === "Business" && tier === 100) {
+          assert.strictEqual(offerPrice({ plan, cadence: annual ? "year" : "month", points: tier }), annual ? 50000 : 5000)
+          continue
+        }
+        choose(annual ? "Annual plan" : "Monthly plan", String(tier))
         const price = offerPrice({ plan, cadence: annual ? "year" : "month", points: tier }) / 100
         assert.strictEqual(payment(), price.toLocaleString("en-US", { style: "currency", currency: "USD" }))
-        assert.strictEqual(total(), "874.90 points")
+        assert.strictEqual(total(), "$262.47")
       }
     }
   }
-  choose("Monthly points", "100")
-  cadence(false)
   choose("Estimate for", "Pro")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Additional points needed"]')?.textContent, "774.90 points")
+  cadence(false)
+  choose("Monthly plan", "100")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$232.47")
   expand("Full price list")
   const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
   assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
-    ["0.12000 points", "0.23333 points"], ["0.24000 points", "0.43333 points"], ["0.06000 points", "0.13333 points"],
+    ["$0.03600", "$0.07000"], ["$0.07200", "$0.13000"], ["$0.01800", "$0.04000"],
   ])
-  choose("Monthly points", "400")
+  choose("Estimate for", "Business")
+  choose("Monthly plan", "400")
   cadence(true)
-  const join = document.querySelector<HTMLAnchorElement>('[aria-label="Business plan"] a') ?? assert.fail("no Business join link")
+  const join = document.querySelector<HTMLAnchorElement>('a[href*="plan=Business"]') ?? assert.fail("no Business join link")
   act(() => join.click())
   await pub.lands("/start?plan=Business&points=400&cadence=year")
-  await pub.shows("Free includes 10 prompts and 2 hours of machine builds.")
-  await pub.shows("16.67 points for extra usage")
+  await pub.shows("Continue with Business")
+  await pub.shows("$2,000 / year")
+  assert.notMatch(pub.text(), /\bpoints?\b|Free includes|Start free/i)
   await pub.close()
+
+  const trial = open("/pricing")
+  await trial.shows("Start free")
+  const free = document.querySelector<HTMLAnchorElement>('a[href="/signin?mode=join"]') ?? assert.fail("no trial link")
+  act(() => free.click())
+  await trial.lands("/signin?mode=join")
+  await trial.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  await trial.shows("$5 of extra usage. The trial ends after 30 days or when that runs out.")
+  assert.notMatch(trial.text(), /\bpoints?\b/i)
+  await trial.close()
 }, journey)

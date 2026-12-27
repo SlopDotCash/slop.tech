@@ -1,8 +1,8 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Alert, Badge, Button, Card, EmptyState, Input, Label, Select, SelectOption, Textarea } from "@repo/ui"
-import { ReviewComment, ReviewGrant } from "@vc/kit"
+import { type IdemKey, ids, ReviewComment, ReviewGrant } from "@vc/kit"
 import { Effect, Option, Schema, Stream } from "effect"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { isPrototypeVersion, VersionSchema } from "../design/frames.ts"
 import { CommentThreads, PrototypeViewer } from "../design/Prototype.tsx"
 import { useLive } from "../../live.ts"
@@ -179,10 +179,12 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const [versionPick, setVersionPick] = useState<number | undefined>(undefined)
   const [pin, setPin] = useState<{ x: number; y: number }>()
   const [pinning, setPinning] = useState(false)
+  const commentFieldRef = useRef<HTMLTextAreaElement>(null)
+  const attemptsRef = useRef(new Map<string, { readonly signature: string; readonly key: IdemKey }>())
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const [draft, setDraft] = useState("")
   const [replies, setReplies] = useState<Readonly<Record<number, string>>>({})
-  const [notice, setNotice] = useState<{ readonly tone: "ok" | "destructive"; readonly text: string } | undefined>(undefined)
+  const [notice, setNotice] = useState<{ readonly tone: "ok" | "destructive"; readonly text: string; readonly checkReview?: boolean }>()
   const [busy, setBusy] = useState(false)
   if (!review || expired) {
     return <ReviewPassword runtime={runtime} link={link} expired={expired} onOpen={(next) => {
@@ -191,6 +193,8 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
         setDraft("")
         setReplies({})
         setPin(undefined)
+        setPinning(false)
+        attemptsRef.current.clear()
         setSelected(undefined)
         setVersionPick(undefined)
       }
@@ -217,19 +221,36 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
 
   const send = async (tool: string, input: Record<string, unknown>, ok: string, subscribed?: boolean) => {
     setBusy(true)
-    const outcome = await attempt(runtime, callTool(tool, { link, ...(review.grant && { grant: review.grant }), ...input }))
+    const slot = tool === "review_comment" ? "comment"
+      : tool === "review_reply" && typeof input.comment === "number" ? `reply/${input.comment}` : undefined
+    let key: IdemKey | undefined
+    if (slot) {
+      const previous = attemptsRef.current.get(slot)
+      const signature = JSON.stringify(input)
+      key = previous?.signature === signature ? previous.key : ids.make("IdemKey")
+      attemptsRef.current.set(slot, { signature, key })
+    }
+    const outcome = await attempt(runtime, callTool(tool, { link, ...(review.grant && { grant: review.grant }), ...input }, key))
     setBusy(false)
-    if (review.grant && outcome.kind === "ok" && outcome.value.kind === "refused" &&
-        outcome.value.why.kind === "Rejected" && outcome.value.why.event === "reviewGrantExpired") {
+    const rejection = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "Rejected"
+      ? outcome.value.why.event : undefined
+    if (review.grant && rejection === "reviewGrantExpired") {
       setExpired(true)
+      return undefined
+    }
+    if (slot && rejection === "review") {
+      setNotice({ tone: "destructive", text: "That did not go through. The version may have changed, or the link or thread may have closed. Your draft is still here.", checkReview: true })
       return undefined
     }
     const result = outcome.kind === "ok" && outcome.value.kind === "done"
       ? Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(outcome.value.value)) : undefined
     if (!result?.me || (subscribed !== undefined && result.me.subscribed !== subscribed)) {
-      setNotice({ tone: "destructive", text: "That did not go through. Reopen the link to check whether it is still available." })
+      setNotice({ tone: "destructive", text: slot
+        ? "We couldn’t confirm delivery. Your draft is still here. Try sending it again."
+        : "That did not go through. Reopen the link to check whether it is still available." })
       return undefined
     }
+    if (slot) attemptsRef.current.delete(slot)
     setReview(result)
     const posted = tool === "review_comment" ? result.posted ?? result.comments.at(-1)?.n : undefined
     setNotice({ tone: "ok", text: posted ? `Comment ${posted} posted` : ok })
@@ -247,7 +268,10 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h1 className="text-lg font-semibold tracking-tight wrap-anywhere">{review.project}</h1>
-          <Select aria-label="Version" value={String(version.n)} onValueChange={(v) => setVersionPick(Number(v))} className="w-24">
+          <Select aria-label="Version" value={String(version.n)} onValueChange={(v) => {
+            setPinning(false)
+            setVersionPick(Number(v))
+          }} className="w-24">
             {versions.map((v) => <SelectOption key={v.n} value={String(v.n)}>v{v.n}</SelectOption>)}
           </Select>
         </div>
@@ -272,12 +296,21 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
           {review.since.fixed.length > 0 ? ` · fixed comment ${review.since.fixed.join(", ")}` : ""}
         </Alert>
       ) : null}
-      {notice ? <Alert variant={notice.tone}>{notice.text}</Alert> : null}
+      {notice ? (
+        <Alert variant={notice.tone}>
+          {notice.text}
+          {notice.checkReview ? <> <a href={`/r/${link}`} target="_blank" rel="noopener noreferrer" className="underline">Check the current review in a new tab</a></> : null}
+        </Alert>
+      ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <PrototypeViewer version={version} comments={comments} selected={selected} onSelect={setSelected}
           draftPin={version.n === newest.n ? pin : undefined}
-          onPin={pinning ? (point) => { setPin(point); setPinning(false) } : undefined} />
+          onPin={pinning && version.n === newest.n ? (point) => {
+            setPin(point)
+            setPinning(false)
+            commentFieldRef.current?.focus()
+          } : undefined} />
         <aside aria-label="Comments" className="flex min-w-0 flex-col gap-4">
           {!me ? (
             <Identify
@@ -301,12 +334,20 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
               }}
             >
               <Label htmlFor="review-comment">Comment {nextN}</Label>
-              <Textarea id="review-comment" maxLength={4000} placeholder="What should change here?" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <Textarea ref={commentFieldRef} id="review-comment" maxLength={4000} placeholder="What should change here?" value={draft} onChange={(e) => setDraft(e.target.value)} />
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button type="button" size="sm" variant="outline" aria-pressed={pinning} disabled={busy} onClick={() => pin ? setPin(undefined) : setPinning(!pinning)}>
-                  {pin ? "Remove pin" : pinning ? "Choose a spot on the preview" : "Pin on preview"}
+                <Button type="button" size="sm" variant="outline" aria-pressed={pinning} disabled={busy} onClick={() => {
+                  if (pin || pinning) commentFieldRef.current?.focus()
+                  if (pin) setPin(undefined)
+                  else setPinning(!pinning)
+                }}>
+                  {pin ? "Remove pin" : pinning ? "Cancel pin" : "Pin on preview"}
                 </Button>
-                <Button type="submit" size="sm" disabled={busy || pinning || !draft.trim()}>Post</Button>
+                <Button
+                  type="submit" size="sm" disabled={busy || pinning || !draft.trim()}
+                  data-story='spec/review/index.md, "Story: Comment and approve as a client"'
+                  data-quint="comment"
+                >Post</Button>
               </div>
             </form>
           ) : null}
@@ -342,7 +383,8 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
 }
 
 export function ReviewScreen({ runtime, link }: { readonly runtime: AppRuntime; readonly link: string }) {
-  const loaded = useLive(runtime, `review/${link}`, () => loadReview(link))
+  const [retry, setRetry] = useState(0)
+  const loaded = useLive(runtime, `review/${link}/${retry}`, () => loadReview(link))
   return (
     <div aria-label="Review">
       {loaded.kind === "waiting" ? (
@@ -351,7 +393,9 @@ export function ReviewScreen({ runtime, link }: { readonly runtime: AppRuntime; 
           <EmptyState title="Opening the review" />
         </>
       ) : loaded.kind === "failed" || loaded.value.kind === "unavailable" ? (
-        <EmptyState title="Could not load the review. Reload the page to try again." />
+        <EmptyState title="Could not load the review.">
+          <Button onClick={() => setRetry((n) => n + 1)}>Try again</Button>
+        </EmptyState>
       ) : loaded.value.kind === "ended" ? (
         <>
           <h1 className="sr-only">Review</h1>

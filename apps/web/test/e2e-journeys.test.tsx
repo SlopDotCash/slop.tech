@@ -37,7 +37,7 @@ interface LoopbackOptions {
   readonly failFirstSession?: boolean
   readonly stallFirstWatchError?: boolean
   readonly anotherWorkspace?: boolean
-  readonly billingOrgs?: ReadonlyArray<Required<OrgLink>>
+  readonly billingOrgs?: ReadonlyArray<OrgLink & { readonly slug: string }>
   readonly membershipReady?: (subscriptions: ReadonlyArray<string>) => Promise<void>
   readonly role?: Role
   readonly staff?: boolean
@@ -53,6 +53,7 @@ interface LoopbackOptions {
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
   readonly sharedComments?: ReviewState["comments"]
+  readonly interruptReview?: boolean
   readonly failCreateProject?: string
   readonly failCreateOrg?: string
   readonly interruptAcceptance?: boolean
@@ -158,6 +159,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       summary: "Slop staff suspended the organization", occurred_at: 1_750_020_000_000 },
   ]
   const exportDelays = new Array<Promise<void>>()
+  const activityDelays = new Array<Promise<void>>()
   const visits = new Map<string, { org_id: string; project_id: string; event_id: string; actor: string; event_kind: string; summary: string; occurred_at: number }>()
   let replacement: typeof organization
   const joinedOrg = { id: ids.make("OrgId"), slug: "harbor-group", name: "Harbor Group" }
@@ -249,7 +251,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     { thread: "t2", title: "Berth calendar", harness: "Codex CLI", where: "Cloud box", minutes: 3 },
   ]
 
-  const replyResponses: Array<Promise<boolean>> = []
+  const replyResponses: Array<Promise<200 | 409 | "disconnect">> = []
   const stopEmailResponses: Array<{ status: number; stopped: boolean }> = []
   const reviewState: ReviewState = {
     project: "Harbor Booking",
@@ -746,6 +748,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { kind: "running", org: orgParam, items: runningRows, limit: 50, offset: 0 })
       }
       if (path === "/api/v1/lists/activity" && url.searchParams.get("org") === organizationId) {
+        await activityDelays.shift()
         const threadStart = {
           org_id: organizationId, event_kind: "chat_startThread", actor: "mara",
           summary: "Started a thread · Booking deposits", occurred_at: 1_750_010_000_000,
@@ -1139,6 +1142,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq, value: opens ? { linkOpens: true, ...published } : { linkOpens: false } })
         }
         if (tool === "review_openLink") {
+          if (options.interruptReview && toolCalls.filter((call) => call.tool === tool).length === 1) {
+            return writeJson(req, res, 503, { kind: "refused", why: { kind: "Rejected", event: "reviewUnavailable" } })
+          }
           if (body.link === "b".repeat(64)) return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
@@ -1167,9 +1173,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (tool === "review_reply") {
           const index = reviewState.comments.findIndex((c) => c.n === body.comment)
           const comment = reviewState.comments[index]
-          const response = replyResponses.shift()
-          if (!comment || !reviewState.me || typeof body.text !== "string" || (response && !(await response))) {
-            return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+          const response = await replyResponses.shift()
+          if (response === "disconnect") {
+            res.destroy()
+            return
+          }
+          if (!comment || !reviewState.me || typeof body.text !== "string" || response === 409) {
+            return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: "review" } })
           }
           const n = reviewState.comments.reduce((total, pin) => total + pin.replies.length, 1)
           const reply = { n, by: reviewState.me.name, text: body.text }
@@ -1218,6 +1228,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     toolCalls,
     suspensionHistory,
     exportDelays,
+    activityDelays,
     decisions,
     connections,
     invalidateCallback: () => { invalidCallback = true },
@@ -1281,6 +1292,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     replyResponses,
     stopEmailResponses,
     publish,
+    updateWithoutPush: (sub: string, rows: ReadonlyArray<unknown>) => {
+      rowsBySub.set(sub, rows)
+      seq += 1
+    },
     setSignedIn: (next: boolean) => { signedIn = next },
     switchAccount: (next: typeof user) => {
       user = next
@@ -1491,8 +1506,10 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     update({ ...checkout, checkoutUrl: "https://checkout.stripe.com@untrusted.example/pay" })
     await owner.shows("Stripe Checkout is unavailable")
     assert.isEmpty(planControls())
-    update(checkout)
+    owner.srv.updateWithoutPush(channel, [checkout])
+    await clickButton("Refresh billing")
     await owner.shows("Open Stripe Checkout")
+    assert.deepStrictEqual(attempts(), [initialApproval, approval, { ...approval, ask: owner.srv.checkoutAsk() }])
     assert.isEmpty(redirect.mock.calls)
     await clickButton("Open Stripe Checkout")
     assert.deepStrictEqual(redirect.mock.calls, [[checkout.checkoutUrl]])
@@ -1689,8 +1706,14 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     assert.isEmpty(calls("billing_quotePlan"))
     assert.isEmpty(calls("billing_approvePlan"))
     select("workspace-plan", "Pro")
+    assert.strictEqual(document.querySelector<HTMLSelectElement>("#workspace-points")?.value, "400")
     select("workspace-points", "100")
     select("workspace-cadence", "month")
+    select("workspace-plan", "Business")
+    await page.shows("$100.00/month")
+    select("workspace-points", "100")
+    await page.shows("$50.00/month")
+    select("workspace-plan", "Pro")
     select("workspace-cadence", "year")
     await page.shows("$250.00/year")
     await page.shows("12 monthly installments")
@@ -2177,7 +2200,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   assert.includeMembers(doors, ["GitHub", "Google", "Email me a link"])
   assert.notInclude(doors, "Apple")
   await page.shows("Free includes 10 prompts and 2 hours of machine builds.")
-  await page.shows("16.67 points for extra usage")
+  await page.shows("$5 of extra usage. The trial ends after 30 days or when that runs out.")
   await page.shows("No card")
 
   const emailField = document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field")
@@ -2530,7 +2553,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   header.srv.setSignedIn(true)
   clickLink("Continue with my draft")
   await header.lands(`/${org}`)
-  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]')?.value, pinnedPrompt))
+  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]')?.value, pinnedPrompt))
   assert.isEmpty(header.srv.toolCalls.filter(({ tool }) => tool === "projects_create" || tool === "chat_startThread"))
   await header.close()
   clearHomeDraft()
@@ -2629,7 +2652,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
 
   const authed = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false })
   await authed.shows("Harbor Booking")
-  const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no project prompt")
+  const promptInput = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no project prompt")
   setInput(promptInput, "Kayak Rental")
   await clickButton("Start")
   await waitForUi(() => assert.isTrue(authed.srv.toolCalls.some((c) => c.tool === "projects_create")))
@@ -2704,7 +2727,9 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
 }, journeyTimeout)
 
 it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts pinned comment, builder sends to agent, v3 publishes, client approves (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
-  const client = await mountLoopback(`/r/${sharedLink}`, { signedIn: false })
+  const client = await mountLoopback(`/r/${sharedLink}`, { signedIn: false, interruptReview: true })
+  await client.shows("Could not load the review.")
+  await clickButton("Try again")
   await client.shows("Harbor Booking")
   const nameField = document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no review name")
   setInput(nameField, "Ines Ortega")
@@ -2727,13 +2752,24 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.deepEqual(client.srv.toolCalls.find((c) => c.tool === "review_addEmail")?.input, { link: sharedLink, email })
   assert.notInclude(client.text(), email)
   assert.strictEqual(commentBox.value, "Show tide times beside arrivals")
+  const post = commentBox.form?.querySelector<HTMLButtonElement>('button[data-quint="comment"]') ?? assert.fail("no Post action")
+  assert.strictEqual(post.dataset.story, 'spec/review/index.md, "Story: Comment and approve as a client"')
+  assert.strictEqual(post.textContent?.trim(), "Post")
   await clickButton("Post")
   await waitForUi(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_comment")))
   await client.shows("Comment 2 posted")
-  await clickButton("Pin on preview")
-  const place = document.querySelector<HTMLButtonElement>('button[aria-label="Place a comment pin on the preview"]') ?? assert.fail("no pin placement")
-  act(() => place.click())
   setInput(commentBox, "Include the port time zone")
+  await clickButton("Pin on preview")
+  const picker = () => document.querySelector<HTMLButtonElement>('button[aria-label="Place a comment pin on the preview"]') ?? assert.fail("no pin placement")
+  assert.strictEqual(document.activeElement, picker())
+  act(() => { picker().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })) })
+  assert.strictEqual(document.activeElement, commentBox)
+  assert.strictEqual(commentBox.value, "Include the port time zone")
+  assert.lengthOf(client.srv.toolCalls.filter((c) => c.tool === "review_comment"), 1)
+  await clickButton("Pin on preview")
+  act(() => picker().click())
+  assert.strictEqual(document.activeElement, commentBox)
+  assert.strictEqual(commentBox.value, "Include the port time zone")
   await clickButton("Post")
   await client.shows("Comment 3 posted")
   const comments = client.srv.reviewState.comments
@@ -2753,18 +2789,26 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   setInput(reply(3), zone)
   choose(2)
   assert.strictEqual(reply(2).value, tide)
-  const accepted = Promise.withResolvers<boolean>()
-  client.srv.replyResponses.push(Promise.resolve(false), accepted.promise)
+  const accepted = Promise.withResolvers<200>()
+  client.srv.replyResponses.push(Promise.resolve("disconnect" as const), accepted.promise)
   await clickButton("Reply")
-  await client.shows("That did not go through")
+  await client.shows("We couldn’t confirm delivery")
+  await client.shows("Try sending it again")
+  assert.isNull(document.querySelector('[role="alert"] a'))
   assert.strictEqual(reply(2).value, tide)
   assert.deepEqual(comments[1]?.replies, [])
+  const nextVersion = { n: 3, minutesAgo: 0, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"3".repeat(40)}/` }
+  client.srv.reviewState.versions.unshift(nextVersion)
+  await clickButton("Stop emailing me")
+  await client.shows("Version emails stopped")
+  assert.strictEqual(document.querySelector<HTMLSelectElement>('select[aria-label="Version"]')?.value, "3")
+  assert.strictEqual(reply(2).value, tide)
   try {
     await clickButton("Reply")
     await waitForUi(() => assert.lengthOf(client.srv.toolCalls.filter((c) => c.tool === "review_reply"), 2))
     choose(3)
   } finally {
-    accepted.resolve(true)
+    accepted.resolve(200)
   }
   await client.shows("Reply posted")
   assert.strictEqual(reply(3).value, zone)
@@ -2777,6 +2821,22 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await clickButton("Reply")
   await waitForUi(() => assert.strictEqual(reply(2).value, ""))
   assert.deepEqual(comments[1]?.replies.map((r) => [r.n, r.text]), [[1, tide], [2, tide]])
+  const attempts = client.srv.toolCalls.filter((call) => call.tool === "review_reply").map((call) => call.idem)
+  assert.lengthOf(attempts, 3)
+  assert.isString(attempts[0])
+  assert.strictEqual(attempts[0], attempts[1])
+  assert.notStrictEqual(attempts[1], attempts[2])
+  choose(3)
+  client.srv.replyResponses.push(Promise.resolve(409 as const))
+  await clickButton("Reply")
+  await client.shows("That did not go through")
+  await client.shows("Check the current review in a new tab")
+  assert.notInclude(client.text(), "Try sending it again")
+  assert.strictEqual(reply(3).value, zone)
+  assert.deepEqual(comments[2]?.replies, [])
+  const checkReview = document.querySelector<HTMLAnchorElement>('[role="alert"] a') ?? assert.fail("no review recovery link")
+  assert.strictEqual(checkReview.getAttribute("href"), `/r/${sharedLink}`)
+  assert.strictEqual(checkReview.target, "_blank")
   await client.close()
 
   const org = ids.make("OrgId")
@@ -2792,7 +2852,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.strictEqual(builder.srv.toolCalls.find((c) => c.tool === "review_sendToAgent")?.input.comment, 2)
   await builder.lands(`${project}/chat/t-rev`)
 
-  builder.srv.reviewState.versions.unshift({ n: 3, minutesAgo: 0, url: `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"3".repeat(40)}/` })
+  builder.srv.reviewState.versions.unshift(nextVersion)
   builder.srv.reviewState.since = { versions: [3], fixed: [1] }
 
   act(() => navigate(`/r/${sharedLink}`))
@@ -3136,11 +3196,16 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   const pub = await mountLoopback("/pricing", { signedIn: false, firstOrg })
   await pub.shows("Pro")
   await pub.shows("Business")
-  await pub.shows("100 points per workspace each month")
+  assert.strictEqual(document.querySelector('[aria-label="Pro price"]')?.textContent, "$25")
+  assert.strictEqual(document.querySelector('[aria-label="Business price"]')?.textContent, "$100")
+  assert.notMatch(document.body.textContent ?? "", /\bpoints?\b/i)
+  assert.isNull(document.querySelector("details, summary, select"))
+  clickLink("Estimate usage")
+  await pub.lands("/pricing/usage")
   await pub.shows("2.5× actual Surplus cost")
-  await pub.shows("GitHub Actions costs 0 points to Slop")
-  await pub.shows("Generating in Studio uses your workspace’s free prompts or points")
-  await pub.shows("$15 per 50 points")
+  await pub.shows("No Slop charge")
+  await pub.shows("Generation in Studio is additional")
+  assert.notMatch(document.body.textContent ?? "", /\bpoints?\b/i)
   const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
   const example = (name: string) => {
     const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Examples"] button')].find((b) => b.textContent?.startsWith(name))
@@ -3152,17 +3217,17 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     if (!control) assert.fail(`no pricing disclosure for ${name}`)
     act(() => control.click())
   }
-  assert.strictEqual(total(), "19.57 points")
-  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "0.00 points")
+  assert.strictEqual(total(), "$5.87")
+  assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$0.00")
   example("Busy app")
-  assert.strictEqual(total(), "874.90 points")
-  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "774.90 points")
+  assert.strictEqual(total(), "$262.47")
+  assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$232.47")
   example("First version")
-  assert.strictEqual(total(), "25.23 points")
+  assert.strictEqual(total(), "$7.57")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
-  assert.include(receipt.textContent ?? "", "1.17 points")
+  assert.include(receipt.textContent ?? "", "$0.35")
   expand("Every line")
-  assert.include(receipt.textContent ?? "", "1.23 points")
+  assert.include(receipt.textContent ?? "", "$0.37")
   expand("Adjust")
   const adjust = (name: string, value: string) => {
     const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
@@ -3172,25 +3237,27 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "44.80 points")
-  const tier = document.querySelector<HTMLSelectElement>('[aria-label="Workspace plans"] select') ?? assert.fail("Missing points tier")
+  assert.strictEqual(total(), "$13.44")
+  const tier = document.querySelectorAll<HTMLSelectElement>('[aria-label="Estimate"] select')[1] ?? assert.fail("Missing monthly plan")
   setSelect(tier, "400")
-  assert.strictEqual(total(), "44.80 points")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−44.80 points")
+  assert.strictEqual(total(), "$13.44")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$13.44")
   example("Busy app")
   assert.strictEqual(receipt.querySelector('output[aria-label="Workspace payment"]')?.textContent, "$100.00")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−400.00 points")
-  assert.strictEqual(total(), "874.90 points")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$120.00")
+  assert.strictEqual(total(), "$262.47")
   setSelect(tier, "100")
   assert.strictEqual(receipt.querySelector('output[aria-label="Workspace payment"]')?.textContent, "$25.00")
-  assert.strictEqual(total(), "874.90 points")
+  assert.strictEqual(total(), "$262.47")
   expand("Full price list")
   const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
   assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
-    ["0.12000 points", "0.23333 points"], ["0.24000 points", "0.43333 points"], ["0.06000 points", "0.13333 points"],
+    ["$0.03600", "$0.07000"], ["$0.07200", "$0.13000"], ["$0.01800", "$0.04000"],
   ])
   clickLink("Get started")
   await pub.lands("/start?plan=Pro&points=100&cadence=month")
+  await pub.shows("Continue with Pro")
+  await pub.shows("$25 / month")
   await pub.throughProvider("GitHub")
   await pub.shows("Name your organization")
   setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("Missing organization name"), "Riverside Studio")
@@ -3201,23 +3268,41 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
 
   const offer = "plan=Business&points=200&cadence=year"
   const returning = await mountLoopback(`/start?${offer}`, { signedIn: false, checkoutOrg: firstOrg, anotherWorkspace: true })
-  await returning.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  await returning.shows("Continue with Business")
+  await returning.shows("$1,000 / year")
+  assert.notInclude(document.body.textContent ?? "", "Free includes")
   clickLink("Sign in")
   await returning.lands(`/start?${offer}&mode=in`)
+  await returning.shows("Continue with Business")
+  await returning.shows("$1,000 / year")
   await returning.shows("Sign up")
   clickLink("Sign up")
   await returning.lands(`/start?${offer}`)
-  await returning.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  await returning.shows("Continue with Business")
+  await returning.shows("$1,000 / year")
+  assert.notInclude(document.body.textContent ?? "", "Free includes")
   clickLink("Sign in")
   await returning.shows("Sign in with passkey")
   await clickButton("Sign in with passkey")
   await returning.lands(`/${firstOrg}/billing?${offer}`)
+  await returning.shows("Add domain funds")
+  act(() => returning.srv.publish(`org:${firstOrg}/billing/`, { ...initialWallet, made: true }, [{
+    kind: "builderPlan", revision: 20, seats: [{ person: "mara", name: "Mara Okafor", covered: false }], renewing: 0, phase: "quoted",
+    quote: { quoteId: returning.srv.planQuote(), offer: { plan: "Pro", points: 100, cadence: "month" }, change: "start",
+      amount: 2500, credit: 3000, builders: 1, added: 1, periodEnd: 0, expiresAt: Date.now() + 300_000 },
+  }]))
+  await returning.shows("$1,000.00/year")
+  assert.isNull(document.querySelector('[aria-label="Workspace quote"]'))
   assert.isEmpty(returning.srv.toolCalls)
+  await clickButton("Review workspace plan")
+  await waitForUi(() => assert.deepStrictEqual(returning.srv.toolCalls.find(({ tool }) => tool === "billing_quotePlan")?.input,
+    { org: firstOrg, revision: 20, offer: { plan: "Business", points: 200, cadence: "year" } }))
   await returning.close()
 
   const reader = await mountLoopback("/pricing", { checkoutOrg: firstOrg, role: "Admin", anotherWorkspace: true })
   await reader.shows("Open billing")
-  setSelect(document.querySelector<HTMLSelectElement>('[aria-label="Workspace plans"] select') ?? assert.fail("Missing points tier"), "200")
+  assert.isNull(document.querySelector('[aria-label="Workspace plans"] select'))
+  assert.strictEqual(document.querySelector('[aria-label="Business price"]')?.textContent, "$100")
   await clickButton("Annual · 2 months free")
   const business = document.querySelector<HTMLAnchorElement>('[aria-label="Business plan"] a') ?? assert.fail("Missing Business billing link")
   act(() => business.click())
@@ -3401,6 +3486,8 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Wallet information is unavailable.")
     assert.isUndefined(wallet())
     assert.notInclude(checkout.text(), "$50.00")
+    await clickButton("Try again")
+    await checkout.shows("Wallet information is unavailable.")
 
     act(() => checkout.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, domainCash: 1851 }, [{ kind: "walletRefunds", refundableCents: 1234 }]))
     await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$12.34"))
@@ -3799,6 +3886,8 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   await page.shows("Make another member an Owner before you leave.")
   assert.isNull(document.querySelector('button[aria-label="Leave Harbor Group"]'))
   assert.strictEqual(page.here(), "/account")
+  clickLink("Open Team")
+  await page.lands("/tidewater/team")
   await page.close()
 
   const billing = await mountLoopback("/account", { role: "Billing", checkoutOrg: ids.make("OrgId") })
@@ -3809,6 +3898,24 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   await billing.shows("Sign in with passkey")
   assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
   await billing.close()
+
+  const closed = { id: ids.make("OrgId"), name: "Old Dock", slug: "old-dock" }
+  const open = { id: ids.make("OrgId"), name: "New Dock", slug: "new-dock" }
+  for (const billingOrgs of [[closed, open], [closed]]) {
+    const member = await mountLoopback("/account", { role: "Developer", checkoutOrg: ids.make("OrgId"), billingOrgs })
+    act(() => member.srv.publish(`org:${closed.id}/identity/mara`, { name: closed.name, role: "Billing", phase: "Deleted", suspended: false, daysDeleted: 1 }))
+    await member.shows("Closed · Review")
+    assert.isNull(document.querySelector('button[aria-label="Leave Old Dock"]'))
+    assert.strictEqual(document.querySelector(`a[href="/account/closed?org=${closed.id}"]`)?.textContent, "Closed · Review")
+    await leaveOrg("Tidewater Studio")
+    if (billingOrgs.includes(open)) await member.lands(`/${open.id}`)
+    else {
+      await member.lands("/signin?mode=in")
+      act(() => navigate("/account"))
+      await member.shows("Sign in with passkey")
+    }
+    await member.close()
+  }
 
   const invitation = "/signin?invite=inv-99"
   const guest = await mountLoopback(invitation, { signedIn: false, interruptAcceptance: true })
@@ -4389,12 +4496,26 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   }
   await clickButton("Members")
   const unredacted = page.srv.suspensionHistory[0] ?? assert.fail("No staff history")
+  const previousActor = unredacted.actor
   unredacted.actor = "individual@staff.example"
   await clickButton("Activity")
   await page.shows("Recent activity is unavailable.")
   assert.notInclude(page.text(), unredacted.actor)
   assert.notInclude(page.text(), "Export activity")
   assert.isNull(document.querySelector("a[download]"))
+  unredacted.actor = previousActor
+  const retry = Promise.withResolvers<void>()
+  page.srv.activityDelays.push(retry.promise)
+  try {
+    await clickButton("Try again")
+    await waitForUi(() => assert.isEmpty(page.srv.activityDelays))
+    assert.isNotNull(document.querySelector('[aria-label="Loading activity"]'))
+    assert.notInclude(page.text(), "Recent activity is unavailable.")
+  } finally {
+    retry.resolve()
+  }
+  await page.shows("Export activity")
+  assert.notInclude(page.text(), "individual@staff.example")
   await clickButton("Members")
   await clickButton("Close organization")
   const confirmation = () => dialog().querySelector<HTMLInputElement>("input") ?? assert.fail("No organization name confirmation")

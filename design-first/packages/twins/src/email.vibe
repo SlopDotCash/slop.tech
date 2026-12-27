@@ -279,7 +279,7 @@ effect function sendEmail(world: EmailWorld, request: HttpServerRequest.HttpServ
   const response =
     rejectStatus !== undefined && delivered.length === 0
       ? try cfError(rejectStatus, 10042, `Recipient suppressed: ${permanentBounces.map((b) => b.address).join(", ")}`)
-      : try cfOk({ id, delivered, permanent_bounces: permanentBounces, queued: [], status, sent_at: sentAt })
+      : try cfOk({ message_id: id, delivered, permanent_bounces: permanentBounces.map((bounce) => bounce.address), queued: [], suppressed_recipients: [] })
 
   if (idemKey !== undefined) {
     const tagged = HttpServerResponse.setHeader(response, "idempotency-key", idemKey)
@@ -428,7 +428,7 @@ export const email: Twin = {
       if (parts[0] === "__twin") return try handleEmailControl(world, request, parts.slice(1).join("/"))
       if (parts[0] === "client" && parts[1] === "v4" && parts[2] === "accounts" && parts.length >= 6 && parts[4] === "email") {
         const account = parts[3]
-        if (request.method === "POST" && parts[5] === "send" && parts.length === 6) return try sendEmail(world, request, account)
+        if (request.method === "POST" && parts[5] === "sending" && parts[6] === "send" && parts.length === 7) return try sendEmail(world, request, account)
         if (request.method === "GET" && parts[5] === "messages" && parts.length === 7) {
           const token = bearer(request)
           if (token === undefined) return try cfError(401, 9106, "Missing Authorization header")

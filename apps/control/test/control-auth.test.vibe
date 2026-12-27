@@ -579,6 +579,43 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         const lines = frame?.rows?.filter(Schema.is(line)) ?? []
         try Effect.try(() => assert.deepStrictEqual(lines.map((row) => [row.project, row.seconds, row.includedSeconds]), [[project, 600, 50], [project, 1200, 1200]]))
         try Effect.try(() => assert.isAbove(lines.reduce((amount, row) => amount + row.charged, 0), 0))
+
+        const personal = try boat.createSandbox({ name: "personal", noEnv: true, ttlSeconds: 600 })
+        const other = try boat.createSandbox({ name: "other", noEnv: true, ttlSeconds: 600 })
+        const person = ids.make("PersonId")
+        try meter.open({ ...register, sandbox: personal.id, person, owner: "agent:" + person })
+        offline = true
+        try isTrue(Result.isFailure(try Effect.result(meter.close(other.id))))
+        try isTrue(Result.isFailure(try Effect.result(meter.close(personal.id))))
+        offline = false
+        try isTrue((try boat.getUsage(other.id)).running)
+        try isTrue((try boat.getUsage(personal.id)).running)
+        try boat.deleteSandbox(other.id)
+
+        const expirePersonal = () => promise(() => mem.db.prepare("UPDATE control_boat_meter SET expires = 1 WHERE sandbox = ?").bind(personal.id).run())
+        try expirePersonal()
+        try promise(() => mem.db.prepare(`CREATE TRIGGER renew_during_sweep AFTER UPDATE OF checked ON control_boat_meter
+          WHEN NEW.expires = 1 BEGIN UPDATE control_boat_meter SET expires = unixepoch() + 600 WHERE sandbox = NEW.sandbox; END`).run())
+        try reopen().drain()
+        try promise(() => mem.db.prepare("DROP TRIGGER renew_during_sweep").run())
+        try isTrue((try boat.getUsage(personal.id)).running)
+
+        try expirePersonal()
+        try promise(() => sendHttp("POST", `${new URL(endpoints.boat).origin}/__control/fault`, {
+          body: { method: "POST", path: `/boat/sandboxes/${personal.id}/stop`, status: 503, count: 1 },
+        }))
+        try isTrue(Result.isFailure(try Effect.result(reopen().drain())))
+        const resume = try Effect.result(meter.wake(personal.id, 600))
+        try isTrue(Result.isFailure(resume) && resume.failure.retryable)
+        try isTrue(Result.isFailure(try Effect.result(meter.close(personal.id))))
+        try reopen().drain()
+        try isTrue((try boat.getUsage(personal.id)).running)
+        try promise(() => mem.db.prepare("UPDATE control_boat_meter SET checked = unixepoch() - 1 WHERE sandbox = ?").bind(personal.id).run())
+        try meter.wake(personal.id, 600)
+        try reopen().drain()
+        try isTrue((try boat.getUsage(personal.id)).running)
+        try meter.close(personal.id)
+        try isUndefined(try boat.getSandbox(personal.id))
       }
       const usage = reopenUsage()
       const attempt = { org, project, key: "inference-1", model: "gpt-6.2-sol" as const }
@@ -792,7 +829,9 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const billingInterrupted = try promise(() => httpCall(billingInterruptedWorker, `${base}/auth/organization/list`, { headers: { cookie } }))
     const restarted = try control()
     const orgs = try promise(() => httpCall(restarted, `${base}/auth/organization/list`, { headers: { cookie } }))
-    const listed = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String, slug: Schema.String })))(orgs.body)
+    const listed = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
+      id: Schema.String, slug: Schema.String, soleOwner: Schema.Literal(true), soleMember: Schema.Literal(true),
+    })))(orgs.body)
     const firstOrg = listed.find((entry) => entry.slug === "first-studio")?.id ?? ""
     const second = try create(restarted, "Second Studio", "second-studio")
     const secondOrg = (try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(second.body)).id
@@ -882,6 +921,11 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await post("accept-invitation", invitation, joinedCookie, restarted)).status, 500)
       const recover = () => httpCall(recovered, `${base}/auth/organization/list`, { headers: { cookie: joinedCookie } })
       assert.strictEqual((await recover()).status, 200)
+      const ownership = async (auth: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        id: Schema.String, soleOwner: Schema.Boolean, soleMember: Schema.Boolean,
+      })))((await getTeam("list", auth)).body).find((item) => item.id === organizationId)
+      assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: true, soleMember: false })
+      assert.deepStrictEqual(await ownership(joinedCookie), { id: organizationId, soleOwner: false, soleMember: false })
       const list = await getTeam(`list-members?organizationId=${organizationId}`)
       const { members } = Schema.decodeUnknownSync(Schema.Struct({
         members: Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.NonEmptyString, role: Schema.String })),
@@ -898,6 +942,9 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         httpCall(recovered, `${base}/api/v1/generation?${query}`, { headers })
       const founderAccess = { cookie, "x-slop-person": founder.userId }
       const developerAccess = { cookie: joinedCookie, "x-slop-person": joined.userId }
+      const switchedList = await httpCall(recovered, `${base}/auth/organization/list`, { headers: { ...developerAccess, cookie } })
+      assert.strictEqual(switchedList.status, 403)
+      assert.notInclude(switchedList.text, secondOrg)
       const expectAccess = async (headers: typeof founderAccess, access: object, org = firstOrg) => {
         const response = await generation(headers, `org=${org}`)
         assert.strictEqual(response.status, 200)
@@ -1082,14 +1129,16 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual(new Set(discounts.map((event) => event.summary)).size, 2)
       assert.lengthOf((await readLogs({ category: "discount", org: firstOrg })).items, 0)
       assert.deepStrictEqual((await httpCall(recovered, `${base}/auth/organization/list`, { headers: operatorHeaders })).body, [])
-      const directory = (offset: number, headers = operatorHeaders) =>
-        httpCall(recovered, `${base}/api/v1/lists/orgs?limit=1&offset=${offset}`, { headers })
+      const directory = (offset: number, headers = operatorHeaders, search = "") =>
+        httpCall(recovered, `${base}/api/v1/lists/orgs?limit=1&offset=${offset}${search ? `&q=${uriPart(search)}` : ""}`, { headers })
       const missing = ids.make("OrgId")
       await mem.db.batch([
         mem.db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, 'Missing', 'missing', CURRENT_TIMESTAMP)").bind(missing),
         mem.db.prepare("INSERT INTO control_organization_bootstrap (org_id, founder_id, slug, email_key, ready) VALUES (?, ?, 'missing', 'missing@slop.test', 1)").bind(missing, founder.userId),
       ])
       assert.strictEqual((await directory(0, { cookie, "x-slop-person": founder.userId })).status, 403)
+      assert.strictEqual((await directory(0, { cookie, "x-slop-person": founder.userId }, "First Studio")).status, 403)
+      assert.strictEqual((await directory(0, operatorHeaders, repeatText("q", 201))).status, 400)
       const firstPage = await directory(0)
       assert.strictEqual(firstPage.status, 200)
       assert.deepStrictEqual(firstPage.body, {
@@ -1104,6 +1153,14 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         kind: "orgs", items: [{ id: missing, name: "Missing", slug: "missing", builders: 0 }],
         limit: 1, offset: 2,
       })
+      for (const query of ["  SECOND studio  ", "second-stu", secondOrg]) {
+        assert.deepStrictEqual((await directory(0, operatorHeaders, query)).body, {
+          kind: "orgs", items: [{ id: secondOrg, name: "Second Studio", slug: "second-studio", builders: 1, suspended: false, revenueCents: 0, costCents: 0, marginCents: 0 }],
+          limit: 1, offset: 0,
+        })
+      }
+      assert.deepStrictEqual((await directory(1, operatorHeaders, "Studio")).body, (await directory(1)).body)
+      assert.deepStrictEqual((await directory(0, operatorHeaders, "%")).body, { kind: "orgs", items: [], limit: 1, offset: 0 })
       assert.deepStrictEqual(await listStaffAudit(mem.db, missing), [])
       const opening = { ...operatorHeaders, "x-vibecloud-support": "1", "idempotency-key": "first-studio-support" }
       assert.strictEqual((await tool("identity_openSupportView", { ...opening, "idempotency-key": "missing-support" }, { org: missing })).status, 503)
@@ -1432,6 +1489,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.Literal("NeedsBrowser") }) }))((await challenge()).body)
       const colleague = "colleague@vibecloud.test"
       assert.strictEqual((await role("owner")).status, 200)
+      assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: false, soleMember: false })
       const ownerInvite = await invite(colleague, "owner", joinedCookie)
       const colleagueCookie = await signIn(colleague)
       const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
@@ -1470,6 +1528,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.notStrictEqual((await post("remove-member", { organizationId, memberIdOrEmail: founder.id }, joinedCookie)).status, 200)
       assert.strictEqual((await post("update", { organizationId, data: { name: "Forbidden rename" } }, joinedCookie)).status, 403)
       assert.strictEqual((await post("invite-member", { organizationId, email: "owner@vibecloud.test", role: "owner" }, joinedCookie)).status, 403)
+      assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: true, soleMember: false })
       assert.notStrictEqual((await post("leave", { organizationId })).status, 200)
       assert.isTrue(await memberLink() === originalLink)
       assert.strictEqual((await role("billing")).status, 200)
@@ -3657,6 +3716,8 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
   const fakeCells: Cells.Shape = {
     command: (ref, cmd) => effect {
+      if (cmd.kind === "outside" && cmd.id === "offline") return try Effect.die("Cell offline")
+      if (cmd.kind === "outside" && cmd.id === "refused") return { kind: "refused", why: { kind: "NoLease" } }
       if (cmd.kind === "outside") sent.push({ cell: cellName(ref), type: cmd.type, id: cmd.id })
       return { kind: "done", value: undefined, before: undefined, after: undefined, seq: 1 }
     },
@@ -3679,8 +3740,22 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
     })
     const summary = try dispatchQueue([
       msg("m1", { kind: "cron", sweep: "daily_orphan_sweep", now }),
-      msg("m2", { kind: "list_projection", update: { kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Queued Proj", slug: "queued", status: "active", seq: 1, updatedAt: now } }),
+      msg("m2", { kind: "list_projection", update: { kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Queued Proj", slug: "queued", status: "active", seq: 1, updatedAt: now, data: { prompt: "Design", flags: ["ready", "new"] } } }),
       msg("m3", { kind: "cell_event", cell: { kind: "org", org } as CellRef, type: "billing.sync", body: { ok: true }, id: "ev-sync-1" }),
+    ])
+    const prior = sent.length
+    const mixed = try dispatchQueue([
+      msg("unknown", { kind: "unknown" }),
+      msg("bad-sweep", { kind: "cron", sweep: "unheard", now }),
+      msg("bad-time", { kind: "cron", sweep: "daily_orphan_sweep", now: -1 }),
+      msg("bad-org", { kind: "cron", sweep: "thirty_day_purge", now, targets: { orgs: [""] } }),
+      msg("bad-project", { kind: "cron", sweep: "preview_expiry_7d", now, targets: { projects: [{ org, project: "" }] } }),
+      msg("bad-cell", { kind: "cell_event", type: "billing.sync", id: "missing-cell", body: {} }),
+      msg("bad-row", { kind: "list_projection", update: { kind: "projects", op: "delete", orgId: org, projectId: project, seq: 2 } }),
+      msg("bypass", { kind: "cell_event", cell: { kind: "org", org }, type: "cron.prod_stop_grace_72h", body: { hours: 72 }, id: "accelerate" }),
+      msg("offline", { kind: "cell_event", cell: { kind: "org", org }, type: "billing.sync", body: {}, id: "offline" }),
+      msg("refused", { kind: "cell_event", cell: { kind: "org", org }, type: "billing.sync", body: {}, id: "refused" }),
+      msg("last", { kind: "cell_event", cell: { kind: "project", org, project }, type: "billing.sync", body: {}, id: "ev-sync-2" }),
     ])
     const rows = try promise(() => lists.query({ kind: "projects", orgId: org, limit: 10, offset: 0, now }))
     try Effect.try(() => mem.close())
@@ -3692,9 +3767,12 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
         assert.ok(types.has(expected), `missing dispatched event ${expected}`)
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })
-      assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3"])
-      assert.deepStrictEqual(retriedIds, [])
+      assert.deepStrictEqual(results.find((r) => r?.sweep === "prod_stop_grace_72h")?.delivered.map((d) => d.cell), ["platform"])
+      assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3", "last"])
+      assert.deepStrictEqual(retriedIds, ["unknown", "bad-sweep", "bad-time", "bad-org", "bad-project", "bad-cell", "bad-row", "bypass", "offline", "refused"])
+      assert.deepStrictEqual([mixed, sent.slice(prior).map((event) => event.id)], [{ acked: 1, retried: 10 }, ["ev-sync-2"]])
       assert.strictEqual(rows[0]?.name, "Queued Proj")
+      assert.deepStrictEqual(rows[0]?.data, { prompt: "Design", flags: ["ready", "new"], running: 0, waiting: 0 })
     })
   }
 })

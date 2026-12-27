@@ -3872,6 +3872,7 @@ const chatAccepts = [
 
 const GitHubMerge = Schema.Struct({ thread: Schema.String, expected: SourceRevisionSchema.fields.sha, source: SourceRevisionSchema })
 
+// spec/chat/index.md, "Story: Wire and tool bindings for chat"
 export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: AttachmentReader, activeBuilds?: ActiveBuilds) => defineArea({
   name: "chat",
   hosts: [threadHost(admit, readFile)],

@@ -13,7 +13,7 @@ interface CommentSelection {
 interface ViewerProps extends CommentSelection {
   readonly version: Pick<VersionRow, "n" | "url">
   readonly draftPin?: { readonly x: number; readonly y: number }
-  readonly onPin?: (point: { x: number; y: number }) => void
+  readonly onPin?: (point?: { x: number; y: number }) => void
 }
 
 const pinPosition = (percent: number) => `clamp(4 * var(--spacing), ${percent}%, 100% - 4 * var(--spacing))`
@@ -23,7 +23,7 @@ export function PrototypeViewer({ version, comments, selected, onSelect, onPin, 
     <div className="relative isolate aspect-video w-full shrink-0 self-start overflow-hidden rounded-lg border border-border bg-muted">
       <PreviewFrame title={`Prototype version ${version.n}`} url={version.url} className="absolute inset-0 size-full border-0 bg-background" />
       {onPin ? (
-        <PreviewPicker label="Place a comment pin on the preview" onPick={({ x, y }) => onPin({ x, y })} />
+        <PreviewPicker label="Place a comment pin on the preview" onCancel={() => onPin()} onPick={({ x, y }) => onPin({ x, y })} />
       ) : null}
       {draftPin ? <span aria-hidden="true" className="pointer-events-none absolute z-20 size-5 -translate-1/2 rounded-full border-2 border-background bg-primary ring-2 ring-ring"
         style={{ left: pinPosition(draftPin.x), top: pinPosition(draftPin.y) }} /> : null}

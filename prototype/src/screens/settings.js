@@ -176,6 +176,7 @@
   VC.screen("settings", {
     shell: "app", title: "Project settings",
     enter: (s, r) => {
+      if (r.seg === "code" && r.params.history === "open") VC.remember(`settings-history-${s.here}`, true);
       s.ui.settingsSection = SECTIONS[r.seg] ? r.seg : "general";
       s.ui.reveal = r.seg && SECTIONS[r.seg] ? `settings-${r.seg}` : null;
     },

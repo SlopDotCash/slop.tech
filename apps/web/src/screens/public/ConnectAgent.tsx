@@ -1,7 +1,5 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
-import { Button } from "@repo/ui"
-import { useState } from "react"
-import { Icon } from "../../Icon.tsx"
+import { Button, CopyButton } from "@repo/ui"
 import { Link } from "../../Link.tsx"
 import { href } from "../../routes.ts"
 import { productionAgentOrigin, trustedAgentOrigin } from "./agentLinks.ts"
@@ -32,29 +30,10 @@ export function VendorPicker({ vendor, onPick, disabled }: { readonly vendor: Ve
 }
 
 export function Command({ text }: { readonly text: string }) {
-  const [copy, setCopy] = useState<{ readonly text: string; readonly done: boolean }>()
-  const done = copy?.text === text && copy.done
-  const copyText = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopy({ text, done: true })
-    } catch {
-      setCopy({ text, done: false })
-    }
-  }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md bg-card py-1.5 pr-2 pl-3 text-sm">
       <code className="min-w-0 flex-1 text-xs wrap-anywhere select-all sm:text-sm">{text}</code>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="size-9"
-        aria-label={done ? "Copied" : `Copy ${text}`}
-        onClick={() => void copyText()}
-      >
-        <Icon name={done ? "check" : "copy"} className="size-3.5" />
-      </Button>
-      {copy?.text === text && !copy.done ? <span role="status" className="w-full text-xs text-muted-foreground">Select the command to copy it manually.</span> : null}
+      <CopyButton value={text} label={`Copy ${text}`} title={`Copy ${text}`} className="size-9" />
     </div>
   )
 }

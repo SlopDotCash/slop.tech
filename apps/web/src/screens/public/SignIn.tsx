@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/handoff/index.md, "Story: Connect the agent I already use"
 import { Alert, Button, Input, Skeleton } from "@repo/ui"
+import { offerPrice } from "@vc/billing"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
@@ -9,7 +10,7 @@ import { trackVisit, useHere } from "../../location.ts"
 import { useHomeDraft, useHomeFiles } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
-import { points } from "../../money.ts"
+import { usd } from "../../money.ts"
 import { startHref } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, refreshViewer, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
@@ -163,7 +164,7 @@ export function TrialFacts() {
   return (
     <div className="grid gap-1 text-sm">
       <p className="font-medium">{freeAllowance}</p>
-      <p className="text-muted-foreground">Your first workspace gets {points(trial.cents)} for extra usage. Free ends after {trial.days} days or when those points run out. No card required.</p>
+      <p className="text-muted-foreground">Your first workspace includes {usd(trial.cents, 0)} of extra usage. The trial ends after {trial.days} days or when that runs out. No card required.</p>
     </div>
   )
 }
@@ -231,18 +232,24 @@ interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
 
 export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }: SignInProps) {
   const join = mode === "join"
+  const offer = typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? returnTo.offer : undefined
   const joinTo = returnTo === "/signin?mode=in" ? "/signin?mode=join"
-    : typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" && returnTo.offer
-      ? startHref({ place: "start", offer: returnTo.offer }) : undefined
+    : offer ? startHref({ place: "start", offer }) : undefined
   const { prompt, attachments } = useHomeDraft()
 
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
-      <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Accept invitation" : join ? "Start free" : "Sign in"}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Accept invitation" : offer ? "Continue with " + offer.plan : join ? "Start free" : "Sign in"}</h1>
+      {offer ? (
+        <div data-story='spec/billing/index.md, "Story: Know what everything costs"'>
+          <p className="text-lg font-medium">{usd(offerPrice(offer), 0)} / {offer.cadence}</p>
+          <p className="text-sm text-muted-foreground">Review your plan before any payment.</p>
+        </div>
+      ) : null}
       {invite ? (
         <Alert variant="info">You have been invited to join an organization on slop.tech. Sign in with the email address that received the invitation to review it.</Alert>
       ) : <Said text={prompt} attachments={attachments} />}
-      {join && !invite ? <TrialFacts /> : null}
+      {join && !invite && !offer ? <TrialFacts /> : null}
       <Doors
         key={invite || mode}
         runtime={runtime}

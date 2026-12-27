@@ -107,7 +107,12 @@ const comment = async (w, id, words) => {
   await w.fill("#design-note", words);
   await w.press("Add comment", w.popover());
 };
-const say = async (w, words) => { await w.side("chat"); await w.fill("#chat-input", words); await w.press("Send"); };
+const send = async (w, estimate = "Est. 0.3333333 points") => {
+  await w.text("#send-estimate", estimate);
+  await w.expect('button[type="submit"][aria-describedby="send-estimate"]');
+  await w.press("Send");
+};
+const say = async (w, words) => { await w.side("chat"); await w.fill("#chat-input", words); await send(w); };
 
 const buildMeter = async (w, before) => {
   const actual = await w.page.evaluate(() => {
@@ -120,6 +125,19 @@ const buildMeter = async (w, before) => {
   await w.text('.calls', `${Math.floor(actual.balance / 6000) / 100} points left`);
 };
 
+// spec/web/index.md, "Story: Choose a plan and know what is left"
+const planRegion = `[data-story='spec/web/index.md, "Story: Choose a plan and know what is left"'][data-quint="choiceOn"]`;
+const publicPlans = async (w, annual = false) => {
+  await w.count(`${planRegion} .plans-grid > li`, 3);
+  await w.count("#app select, #app details, #app dl", 0);
+  await w.gone("points", "Points", "What each message uses", "messages a month", "Generation with your own key", "×");
+  await w.expect(`${planRegion} [aria-pressed="true"][data-value="${annual ? "year" : "month"}"]`);
+  await w.text('.plan[aria-label="Free"] .plan-price', /^\$0$/);
+  await w.text('.plan[aria-label="Pro"] .plan-price', annual ? /^\$250\s*a year$/ : /^\$25\s*a month$/);
+  await w.text('.plan[aria-label="Business"] .plan-price', annual ? /^\$1,000\s*a year$/ : /^\$100\s*a month$/);
+  await w.see("Try designing an app.", "More usage to build and publish.", "Extra usage for larger projects.");
+};
+
 const JOURNEYS = [
   ["First design from the home prompt", "projects", async (w) => {
     w.at("signed out on Home");
@@ -128,7 +146,17 @@ const JOURNEYS = [
     await w.see("What do you want to make?", "Free trial. No card.");
     await w.press("Start");
     await w.route("home");
+    await w.tap(".home-example");
+    await w.route("home");
+    await w.value("#home-prompt", "A booking page for my yoga studio, with class passes");
     await w.fill("#home-prompt", "A booking page for my hair salon, Linden Lane");
+    await w.count(".plans, .pricing", 0);
+    await w.gone("$25", "$100", "Choose Pro", "Choose Business");
+    await w.press("Pricing");
+    await w.route("pricing");
+    await publicPlans(w);
+    await w.goto("#home");
+    await w.value("#home-prompt", "A booking page for my hair salon, Linden Lane");
     await w.press("Start");
     w.at("sign up with the prompt kept");
     await w.route("signin");
@@ -204,7 +232,7 @@ const JOURNEYS = [
     await w.text(".chat-chips > li:nth-child(2) .chip-n", "2");
     await w.see("125 points left");
     w.at("one Send carries both");
-    await w.press("Send");
+    await send(w);
     await w.count(".chat-chips > li", 0);
     await w.count(".msg.ask:last-of-type .chip, .msg-chips .chip", 2);
     await w.wait(6);
@@ -260,13 +288,19 @@ const JOURNEYS = [
     await w.tap('.popover [data-act="design-delete"]');
     await w.side("chat");
     await w.see("This part was removed", "Make this green");
-    await w.press("Send");
+    await send(w);
     await w.wait(4);
     await w.count(".chat-chips > li", 0);
     await w.see("Sign up was removed, so its comment changed nothing.", "0.3333333 points used", "124.66 points left");
   }],
 
   ["Edit a story and the design follows", "project/stories", async (w) => {
+    w.at("follow a story link to its focused card");
+    await w.side("canvas");
+    await w.tap(".st-card h2 a");
+    await w.expect(".st-card:focus");
+    const target = await w.page.evaluate(() => document.activeElement.id);
+    await w.route(`project/stories?story=${target.slice(6)}`);
     w.at("add a step to Book a table");
     await w.side("canvas");
     await w.press("Edit Book a table");
@@ -355,6 +389,15 @@ const JOURNEYS = [
 
   ["Keep my projects in order", "projects", async (w) => {
     const id = "pr-book-club";
+    w.at("Find a project without switching shelves");
+    await w.fill("#find-project", "hARBOUR");
+    await w.count(".pcard", 1);
+    await w.see("Harbour Table");
+    await w.fill("#find-project", "no such project");
+    await w.see("No projects match this name.");
+    await w.press("Clear");
+    await w.value("#find-project", "");
+    await w.see("Harbour Table");
     w.at("New project asks only what to make, and names it from that");
     await w.press("New project");
     await w.count("#new-name", 0);
@@ -383,12 +426,21 @@ const JOURNEYS = [
     await cardMenu(w, id, "Duplicate");
     await w.toast("Copy of Book Club Picks is in My projects");
     await w.text(".pcard >> nth=0", "Copy of Book Club Picks");
+    await w.tap("#toasts .toast-act");
+    await w.route("project/design");
+    await w.see("Copy of Book Club Picks");
+    await w.tap('[aria-label="Back to Projects"]');
     w.at("Delete");
     await cardMenu(w, id, "Delete");
     await w.see("Delete Book Club Picks?", "You can bring it back from Deleted for 30 days.");
     await w.press("Delete", w.dialog());
     await w.toast("Deleted Book Club Picks");
     await w.count(`[data-act="open-project"][data-id="${id}"]`, 0);
+    await w.press("Restore");
+    await w.toast("Restored Book Club Picks");
+    await w.expect(`[data-act="open-project"][data-id="${id}"]`);
+    await cardMenu(w, id, "Delete");
+    await w.press("Delete", w.dialog());
     w.at("Restore from Deleted");
     await w.tap('.ptabs a[href="#projects/deleted"]');
     await w.route("projects/deleted");
@@ -418,8 +470,15 @@ const JOURNEYS = [
     await w.toast("Anyone with the link can open the design");
     await w.expect('.share-access [data-value="link"][aria-pressed="true"]', "Anyone with the link is not chosen");
     await w.see("https://slop.tech/s/d-pr-harbour");
+    await w.page.context().grantPermissions([]);
+    await w.press("Copy link");
+    await w.toast("Copy failed. Select the text and copy it manually.");
+    await w.see("https://slop.tech/s/d-pr-harbour");
+    await w.page.context().grantPermissions(["clipboard-write", "clipboard-read"]);
     await w.press("Copy link");
     await w.toast("Copied");
+    const copied = await w.page.evaluate(() => navigator.clipboard.readText());
+    if (copied !== "https://slop.tech/s/d-pr-harbour") throw new Error("The clipboard did not receive the design link");
     await w.press("Done");
     await w.route("project/design");
     w.at("the stakeholder opens it with no account");
@@ -446,7 +505,7 @@ const JOURNEYS = [
     await w.side("chat");
     await w.count(".chat-chips > li", 1);
     await w.see("Tom on Confirm booking", "Make this say Reserve");
-    await w.press("Send");
+    await send(w);
     await w.wait(5);
     await w.count(".chat-chips > li", 0);
     await w.see('Changed the Confirm booking button to say "Reserve".', "124.66 points left");
@@ -455,6 +514,7 @@ const JOURNEYS = [
     await w.text(el("b-confirm"), "Reserve");
   }],
 
+  // spec/web/index.md, "Story: Choose a plan and know what is left"
   ["Run out of free credits and choose a plan", "project/design", async (w) => {
     w.at("a new person on Free");
     await w.demo("new-person");
@@ -494,11 +554,9 @@ const JOURNEYS = [
     await w.side("chat");
     await w.press("See plans");
     await w.route("pricing");
-    await w.see("100 points a month", "Your plan", "0 points left", "Back to Yoga Studio", "What each message uses");
-    await w.gone("messages a month");
-    await w.see("One point covers $0.30 in usage", "actual buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Slop supplies the models through Surplus.");
-    await w.gone("Generation with your own key");
-    await w.press("Choose Pro");
+    await publicPlans(w);
+    await w.see("Your plan", "Plan and billing", "Back to Yoga Studio");
+    await w.press("Choose Pro", w.page.locator(planRegion));
     await w.route("checkout?for=plan&plan=pro-100-month");
     await w.see("$25", "a month", "100 points released monthly. All builders included.", "This page stands in for Stripe's.");
     await w.press("Pay $25");
@@ -512,10 +570,10 @@ const JOURNEYS = [
     await w.tap('[data-act="menu"][data-id="size-chat"]');
     await w.gone("On paid plans");
     await w.count(".size-menu [data-value]:not([disabled])", 2);
-    await w.see("Est. 0.3333333 points", "Est. 1 points");
+    await w.see("Est. 0.3333333 points", "Est. 1 point");
     await w.gone("messages left");
     await w.tap('.size-menu [data-value="high"]');
-    await w.see("Send · Est. 1 points");
+    await w.text("#send-estimate", "Est. 1 point");
     w.at("Plan and billing: the receipt is its date, what it was for and the amount");
     await w.account("Plan and billing");
     await w.route("billing");
@@ -616,18 +674,29 @@ const JOURNEYS = [
     await w.see("Linden Hair", "App preview shared by Mara Lind", "linden-hair--preview.slop.tech", "Fresh cut, no waiting");
     await w.tap(".shared-app .proto [data-to]");
     await w.see("Stylist");
-    w.at("Publish");
+    w.at("a failed publication leaves the preview available for retry");
     await w.demo("back-as-owner");
     await w.tab("app");
     await w.tap('.ap-track [data-act="app-publish"]');
+    await w.expect('.ap-track [data-act="app-publish"]:disabled[aria-busy="true"]');
+    await w.demo("offline");
+    await w.wait(1);
+    await w.toast("Couldn’t confirm the change");
+    await w.demo("offline");
+    await w.see("Not published");
+    w.at("Publish");
+    await w.tap('.ap-track [data-act="app-publish"]');
+    await w.wait(1);
     await w.toast("Published at linden-hair.slop.tech");
     await w.see("linden-hair.slop.tech", "Version 1 · published", "Open to anyone");
     await w.gone("Go back to the previous version");
     w.at("stop publishing, and Undo");
     await w.press("Stop publishing");
+    await w.wait(1);
     await w.toast("linden-hair.slop.tech is offline. The preview stays");
     await w.see("Not published", "Publishing opens it to anyone at linden-hair.slop.tech");
     await w.tap("#toasts .toast-act");
+    await w.wait(1);
     await w.see("Version 1 · published", "Open to anyone");
     w.at("a second version goes live");
     await w.tab("design");
@@ -644,10 +713,12 @@ const JOURNEYS = [
     await w.demo("finish-build");
     await w.see("Version 2 · built", "The preview is newer.");
     await w.tap('.ap-track [data-act="app-publish"]');
+    await w.wait(1);
     await w.see("Version 2 · published");
     w.at("go back to the previous version");
     await w.see("Going back changes the app, not what its users have saved.");
     await w.press("Go back to the previous version");
+    await w.wait(1);
     await w.toast("The previous version is live again");
     await w.toast("Put version 2 back");
     await w.see("Version 1 · published", "The preview is newer.");
@@ -672,7 +743,7 @@ const JOURNEYS = [
     await w.see("couldn't reach the design helper", "ready to send again", "0.3333333 points used", "124.66 points left");
     await w.count(".msg.failed .btn", 0);
     await w.value("#chat-input", "Show what people say about us");
-    await w.press("Send");
+    await send(w);
     await w.wait(4);
     await w.see("Added what people say to the home screen and the story 'Trust the place'.", "124.33 points left");
     await w.side("canvas");
@@ -699,6 +770,7 @@ const JOURNEYS = [
     await w.tab("design");
     await w.expect('.pbar [data-act="app-publish"] .dot', "the primary button is not Publish with a dot");
     await w.tap('.pbar [data-act="app-publish"]');
+    await w.wait(1);
     await w.toast("Published at pocketplants.example");
     await w.tab("app");
     await w.see("Version 4 · published");
@@ -717,11 +789,12 @@ const JOURNEYS = [
     await openProject(w, "Linden Hair");
     await w.tab("app");
     await w.tap('.ap-track [data-act="app-publish"]');
+    await w.wait(1);
     await w.press("Add a domain");
     await w.route("project/app/domain");
     w.at("search, see the price, pay");
     await w.fill("#app-domain-q", "lindenhair");
-    await w.see("lindenhair.com", "$12 a year", "lindenhair.app", "$16 a year", "It is registered in your name, and you can move it elsewhere at any time.");
+    await w.see("lindenhair.com", "$12 a year", "lindenhair.app", "$16 a year", "It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.");
     await w.press("Buy lindenhair.com for $12 a year");
     await w.route("checkout?for=domain&name=lindenhair.com");
     await w.see("lindenhair.com", "$12", "a year", "Renews at cost price on this day each year.");
@@ -736,8 +809,10 @@ const JOURNEYS = [
     await w.route("project/app");
     await w.text('.ap-track [data-act="app-open"][data-which="live"].link', "lindenhair.com");
     await w.press("Stop publishing");
+    await w.wait(1);
     await w.see("Publishing opens it to anyone at lindenhair.com");
     await w.tap("#toasts .toast-act");
+    await w.wait(1);
     w.at("or connect one I own");
     await w.press("Manage the domain");
     await w.press("Stop using this domain");
@@ -746,6 +821,13 @@ const JOURNEYS = [
     await w.see("Disconnecting");
     await w.wait(4);
     await w.see("Yours already", "lindenhair.com", "Find a new one", "Use one I own", "Renew every year · $12", "Move it to another company");
+    await w.tap('summary:has-text("Move it to another company")');
+    await w.see("registrar’s transfer lock");
+    await w.gone("Copy code");
+    await w.press("Get the transfer code");
+    await w.see("Copy code");
+    await w.press("Hide code");
+    await w.gone("Copy code");
     await w.tap("#app-domain-renew-lindenhair-com");
     await w.toast("lindenhair.com won't renew");
     await w.tap('[data-path="ui.app.way"][data-value="own"]');
@@ -806,7 +888,13 @@ const JOURNEYS = [
     await w.account("Sign out");
     await w.tap('.public-nav [data-go="signin"]');
     await w.fill("#signin-email", "tom@harbourtable.example");
+    await w.demo("challenge");
+    await w.expect('form[data-submit="signin-email"] button[type="submit"]:disabled');
+    await w.press("Retry check");
+    await w.value("#signin-email", "tom@harbourtable.example");
     await w.press("Email me a link");
+    await w.see("Use another way");
+    await w.press("Send it again");
     await w.see("Check your email", "tom@harbourtable.example");
     await w.demo("email");
     await w.route("projects");
@@ -879,6 +967,13 @@ const JOURNEYS = [
     await w.side("chat");
     await w.see("124.83 points left", "0.1666667 points used");
     await w.value("#chat-input", "Show what people say about us");
+    await w.count('[data-act="chat-reuse"]', 0);
+    await w.fill("#chat-input", "");
+    await w.count('[data-act="chat-reuse"]', 2);
+    await w.tap('.msg:has-text("Generation stopped") [data-act="chat-reuse"]');
+    await w.value("#chat-input", "Make it dark");
+    await w.expect("#chat-input:focus");
+    await w.count('[data-act="chat-stop"]', 0);
   }],
 
   ["High estimates release the difference from actual provider usage", "project/design", async (w) => {
@@ -887,14 +982,28 @@ const JOURNEYS = [
     await w.count('.size-menu [role="menuitemradio"]', 2);
     await w.tap('.size-menu [data-value="high"]');
     await w.fill("#chat-input", "Make it dark");
-    await w.press("Send · Est. 1 points");
+    await send(w, "Est. 1 point");
     await w.see("124 points left");
     await w.wait(4);
     await w.see("124.66 points left", "0.3333333 points used");
     await w.account("Plan and billing");
     await w.see("Builder", "Next renewal: 125 points", "124.66 points in your retained prior balance", "$25");
+    await w.text('section[aria-label="Usage"]', '0.3333333 points used');
     const settled = await w.page.evaluate(() => ({ units: VC.state.me.plan.units, held: VC.model.creditsHeld() }));
     if (settled.units !== 74_800_000 || settled.held !== 0) throw new Error("High estimate did not settle at the provider cost and release the unused reservation");
+    w.at("show older charges without losing the newest entries");
+    await w.goto("#project/design");
+    await w.side("chat");
+    for (let i = 0; i < 20; i += 1) {
+      await w.fill("#chat-input", `What about option ${i + 1}?`);
+      await send(w, "Est. 1 point");
+      await w.wait(4);
+    }
+    await w.account("Plan and billing");
+    await w.count('section[aria-label="Usage"] li', 20);
+    await w.press("Show older usage");
+    await w.count('section[aria-label="Usage"] li', 21);
+    await w.gone("Show older usage");
   }],
 
   ["Stopped and failed builds keep actual charges and release reservations", "project/app", async (w) => {
@@ -945,8 +1054,11 @@ const JOURNEYS = [
   // spec/billing/index.md, "A larger plan changes access at once, and credits arrive only after payment"
   ["Approve a workspace upgrade and schedule a smaller plan", "billing", async (w) => {
     await w.press("Change plan");
+    await w.route("billing?change=1");
+    await w.see("Monthly points", "100 points a month", "50 extra points for $15", "50 extra points for $30");
+    if (await w.page.locator(`${planRegion} #plan-points option`).count() !== 11) throw new Error("Billing must offer all eleven monthly allowances");
     await w.page.locator("#plan-points").selectOption("200");
-    await w.press("Choose Pro");
+    await w.press("Move to Pro", w.page.locator(planRegion));
     const quote = await w.page.evaluate(() => structuredClone(VC.state.ui.account.quote));
     const balance = await w.page.evaluate(() => VC.state.me.plan.units);
     await w.press("Move to $50");
@@ -960,7 +1072,7 @@ const JOURNEYS = [
     await w.reload();
     await w.press("Change plan");
     await w.page.locator("#plan-points").selectOption("100");
-    await w.press("Choose Pro");
+    await w.press("Move to Pro", w.page.locator(planRegion));
     await w.press("Move to $25");
     await w.press("Approve with passkey");
     await w.route("billing");
@@ -969,7 +1081,7 @@ const JOURNEYS = [
     if (await w.page.evaluate(() => VC.state.me.plan.next) !== null) throw new Error("Keep plan did not clear the scheduled change");
     await w.press("Change plan");
     await w.page.locator("#plan-points").selectOption("100");
-    await w.press("Choose Business");
+    await w.press("Move to Business", w.page.locator(planRegion));
     await w.press("Move to $50");
     await w.press("Approve with passkey");
     await w.route("billing");
@@ -1035,8 +1147,8 @@ const JOURNEYS = [
     await w.demo("new-person");
     await w.account("Plan and billing");
     await w.press("Change plan");
-    await w.page.locator("#plan-cadence").selectOption("year");
-    await w.press("Choose Business");
+    await w.press("Yearly", w.page.locator(planRegion));
+    await w.press("Choose Business", w.page.locator(planRegion));
     await w.press("Pay $500");
     await w.press("Not now");
     if (await w.page.evaluate(() => VC.state.me.plan.id) !== "free") throw new Error("Dismissed approval charged the account");
@@ -1051,13 +1163,14 @@ const JOURNEYS = [
     await w.press("Add 50 points · $30");
     await w.press("Pay $30");
     await w.press("Cancel plan");
+    await w.see("Unexpired paid points are suspended");
     await w.press("Cancel plan");
     for (let i = 0; i < 11; i += 1) await w.demo("next-cycle");
     const stopped = await w.page.evaluate(() => ({ id: VC.state.me.plan.id, points: VC.model.creditsLeft(), lots: VC.model.pointLots() }));
     if (stopped.id !== "free" || stopped.points !== 33.33 || stopped.lots.length !== 13) throw new Error("Unexpired paid points were lost or remain spendable after cancellation");
     await w.press("Resume a plan");
-    await w.page.locator("#plan-cadence").selectOption("month");
-    await w.press("Choose Pro");
+    await w.press("Monthly", w.page.locator(planRegion));
+    await w.press("Choose Pro", w.page.locator(planRegion));
     await w.press("Pay $25");
     await w.press("Approve with passkey");
     await w.account("Plan and billing");
@@ -1068,8 +1181,8 @@ const JOURNEYS = [
     if (remaining.some((lot) => lot.expiresAt === initial.lots[0].expiresAt)) throw new Error("Expired annual points remained available");
     await w.press("Change plan");
     await w.page.locator("#plan-points").selectOption("400");
-    await w.page.locator("#plan-cadence").selectOption("year");
-    await w.press("Choose Pro");
+    await w.press("Yearly", w.page.locator(planRegion));
+    await w.press("Move to Pro", w.page.locator(planRegion));
     await w.press("Move to $1000");
     await w.press("Approve with passkey");
     await w.route("billing");
@@ -1079,8 +1192,8 @@ const JOURNEYS = [
     if (yearly.lots.at(-13).expiresAt !== remaining.at(-1).expiresAt) throw new Error("Switching to annual billing changed the prior monthly expiry");
     await w.press("Change plan");
     await w.page.locator("#plan-points").selectOption("3000");
-    await w.page.locator("#plan-cadence").selectOption("month");
-    await w.press("Choose Business");
+    await w.press("Monthly", w.page.locator(planRegion));
+    await w.press("Move to Business", w.page.locator(planRegion));
     await w.press("Move to $1410");
     await w.press("Approve with passkey");
     await w.route("billing");
@@ -1099,27 +1212,109 @@ const JOURNEYS = [
 
   // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"
   ["Chosen offer survives cancelled passkey sign-in", "pricing", async (w) => {
+    const pricing = w.page.locator(planRegion);
+    await publicPlans(w);
+    await w.press("Move to Free", pricing);
+    await w.see("Cancel your plan?", "Building and publishing need a paid plan.");
+    await w.gone("points");
+    await w.press("Keep my plan");
+    if (await w.page.evaluate(() => VC.state.me.plan.next)) throw new Error("Dismissed confirmation still cancelled the plan");
+    await w.goto("#pricing?plan=business-100-year");
+    await publicPlans(w);
+    await w.gone("Continue to Stripe", "$500");
     await w.account("Settings");
     await w.press("Add a passkey");
-    await w.page.evaluate(() => { VC.model.signOut(); VC.go("pricing"); VC.render(); });
-    await w.page.locator("#plan-points").selectOption("200");
-    await w.page.locator("#plan-cadence").selectOption("year");
-    await w.press("Choose Business");
+    await w.account("Sign out");
+    await w.fill("#home-prompt", "Draft only");
+    await w.press("Pricing");
+    await publicPlans(w);
+    await w.press("Yearly", pricing);
+    await publicPlans(w, true);
+    await w.press("Choose Business", pricing);
+    await w.see("Business · $1,000 a year");
+    await w.gone("points");
+    await w.press("Back to Pricing");
+    await publicPlans(w, true);
+    await w.press("Choose Business", pricing);
     await w.demo("cancel-passkey");
     await w.press("Sign in with a passkey");
     if (await w.page.evaluate(() => VC.state.signedIn || VC.state.ui.wantPlan !== "business-200-year")) throw new Error("Cancelled sign-in lost the chosen offer or signed in");
     await w.press("Sign in with a passkey");
     await w.route("pricing?plan=business-200-year");
-    await w.value("#plan-points", "200");
-    await w.value("#plan-cadence", "year");
-    await w.page.locator("#plan-cadence").selectOption("month");
+    await publicPlans(w, true);
+    await w.see("Business · $1,000 a year", "Continue to Stripe");
+    await w.press("Monthly", pricing);
+    await publicPlans(w);
     await w.gone("Continue to Stripe");
-    await w.page.locator("#plan-cadence").selectOption("year");
-    await w.press("Continue to Stripe");
+    await w.press("Yearly", pricing);
+    await w.press("Continue to Stripe", pricing);
     await w.route("portal?plan=business-200-year");
+    await w.see("$1,000 charged", "200 points added");
     if (await w.page.evaluate(() => VC.state.me.plan.id) !== "builder") throw new Error("Signing in changed the plan before approval");
   }],
 
+  ["Keep a support question through a failed send", "help", async (w) => {
+    await w.tap('[data-disclosure="help-call"] summary');
+    await w.see("One point covers $0.30 in usage", "actual Surplus buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Slop supplies the models through Surplus.");
+    const message = "How do I move my domain?";
+    await w.fill("#help-text", message);
+    await w.demo("offline");
+    await w.press("Send");
+    await w.see("help@slop.tech");
+    await w.expect('a[href="mailto:help@slop.tech"]');
+    await w.value("#help-text", message);
+    const attempt = await w.page.evaluate(() => VC.state.ui.account.request.id);
+    await w.demo("offline");
+    await w.press("Send");
+    await w.see("A person will reply");
+    const sent = await w.page.evaluate(() => VC.state.outbox.filter((mail) => mail.to === "help@slop.tech"));
+    if (sent.length !== 1 || sent[0].id !== attempt || sent[0].text !== message || !sent[0].replyTo) throw new Error("Missing support question or return address");
+    await w.press("Write another");
+    await w.fill("#help-text", "How can I change my plan?");
+    await w.demo("queue-help");
+    await w.press("Send");
+    await w.see("Your question is queued for delivery");
+    await w.gone("Thanks. A person will reply");
+    if (await w.page.evaluate(() => VC.state.outbox[0].id) === attempt) throw new Error("A new question reused the first request ID");
+  }],
+
+  ["Check support access", "staff/log", async (w) => {
+    await w.see("Opened the record tr_pr-harbour_r3", "she asked why the menu page changed");
+    await w.gone("Dev Anand", "Reserved the name", "tr_pr-trail_b1");
+    await w.tap(".staff-row.is-log");
+    await w.expect('.staff-why button[type="submit"]:disabled');
+    await w.press("Check a failure");
+    await w.value("#staff-why-note", "Check a failure");
+    await w.fill("#staff-why-note", "Check a failure on ticket 421");
+    await w.press("Open the record");
+    await w.gone("Why are you opening this?");
+    await w.tap("#staff-tab-log");
+    await w.count(".staff-row.is-log", 2);
+    await w.see("Check a failure on ticket 421");
+    await w.gone("Dev Anand", "tr_pr-trail_b1");
+    await w.goto("#staff");
+    await w.fill("#staff-q", "mara@example.com");
+    await w.demo("offline");
+    await w.see("Couldn’t load results");
+    await w.gone("Nothing matches");
+    await w.demo("offline");
+    await w.fill("#staff-q", "u-mara");
+    await w.page.keyboard.press("Enter");
+    await w.settle();
+    await w.route("staff/person?id=u-mara");
+    await w.gone("Suspend account");
+    await w.fill("#staff-why-note", "Answer a billing question");
+    await w.press("Open the person");
+    await w.see("Suspend account");
+    await w.tap(".staff-row.is-project");
+    await w.expect('.staff-why button[type="submit"]:disabled');
+    await w.press("Help this person");
+    await w.press("Open the project");
+    await w.gone("Why are you opening this?");
+    await w.tap("#staff-tab-log");
+    await w.count(".staff-row.is-log", 4);
+    await w.see("Answer a billing question", "Opened the project");
+  }],
 ];
 
 const browser = await chromium.launch();

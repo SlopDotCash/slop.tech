@@ -1,7 +1,7 @@
 /*
   Public pages, signed out or in: Home, Pricing, Sign in, Privacy. The public shell (core.js) draws the Privacy link under each. PRD: Product map, Identity, Sharing and teams 8 and 9, Plans, Privacy and records.
     #home     one prompt box. Start keeps the prompt in state.ui.prompt through sign-in; an example fills the box.
-    #pricing  the plans (VC.parts.planCards from account.js), what one message at each size and each build uses, what is never charged.
+    #pricing  the plans (VC.parts.planCards from account.js).
               Signed in it has the slim top bar, and a way back to the project the person came from (state.ui.back).
     #signin   GitHub, Google or a link by email. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=github|google stands in for the provider's own account page;
               ?step=sent is "Check your email" (the email is in state.outbox, opened from the Demo tray); ?link=<id> is that link, good once for 15 minutes;
@@ -27,83 +27,63 @@
 
   VC.screen("home", {
     shell: "public", title: "", ownPrimary: true,
+    enter: (s) => { s.ui.homeDraft ??= s.ui.prompt; s.ui.prompt = ""; s.ui.wantPlan = null; },
     render: (s) => `<div class="page home">
         <section class="home-hero">
           <h1 class="display">What do you want to make?</h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">Free trial. No card.</span>' })}
+          ${ui.composer({ id: "home-prompt", model: "ui.homeDraft", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">Free trial. No card.</span>' })}
         </section>
         <ul class="home-examples" aria-label="Examples to start from">
           ${EXAMPLES.map((x, i) => `<li><button type="button" class="plain home-example" data-act="home-example" data-n="${i}">${ui.thumb(null, null, x.doc)}<span>${esc(x.prompt)}</span></button></li>`).join("")}
         </ul>
       </div>`,
   });
-  VC.on("home-example", (el) => { Object.assign(VC.state.ui, { prompt: EXAMPLES[Number(el.dataset.n)].prompt, focus: "home-prompt" }); });
+  VC.on("home-example", (el) => { Object.assign(VC.state.ui, { homeDraft: EXAMPLES[Number(el.dataset.n)].prompt, focus: "home-prompt" }); });
   VC.on("home-start", () => {
     const s = VC.state;
-    if (!s.ui.prompt.trim()) { s.ui.focus = "home-prompt"; return; }
-    if (!s.signedIn) { VC.go("signin"); return; }
-    if (!m.createProject({ prompt: s.ui.prompt })) { VC.toast(m.blocked()); return; }
-    s.ui.prompt = "";
+    if (!s.ui.homeDraft.trim()) { s.ui.focus = "home-prompt"; VC.toast("Describe what you want to make or choose an example."); return; }
+    if (!s.signedIn) { s.ui.prompt = s.ui.homeDraft; VC.go("signin"); return; }
+    if (!m.createProject({ prompt: s.ui.homeDraft })) { VC.toast(m.blocked()); return; }
+    s.ui.homeDraft = "";
     VC.go("project/design");
   });
 
-  /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
-  const NEVER = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions"];
-  const ANSWERS = [
-    ["How are points priced?", "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 points per workspace each month. All builders are included. Annual billing costs ten monthly prices, paid now, for twelve monthly releases. The existing Free trial allowance is unchanged."],
-    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Slop supplies the models through Surplus. Failed, stopped and repair attempts still use points."],
-    ["What does compute cost?", "Slop Boat and native compute use provider cost × 1.80, on every operating system. External GitHub Actions have no Slop charge."],
-    ["What if points run out?", "Paid work stops. Existing designs and artifacts remain available."],
-    ["Do points carry over?", "Monthly points expire two billing cycles after issue. Annual points expire one month after the annual term. Top-ups last twelve months. Unexpired paid points are suspended when your plan ends and resume when you subscribe again. Prior paid balances are honored."],
-  ];
-  const uses = () => {
-    const free = m.PLANS[0];
-    const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span><span class="tiny quiet">${esc(sub)}</span></span>${right}</li>`;
-    const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet nowrap">${word}</span></span>`;
-    const per = (z) => count(Number((z.units / m.POINT_UNITS).toFixed(2)), "estimated points; actual usage billed");
-    return `<ul class="list price-list">
-        ${m.SIZES.map((z) => row(z.name, z.hint, free.sizes.includes(z.id) ? "On every plan" : "On paid plans", per(z))).join("")}
-        ${row("Create app", "Turns your design into a real app. Generation and compute are metered.", "On paid plans", '<span class="small quiet">Estimate before you start</span>')}
-        ${row("Update app", "Brings the app up to date with the design. Includes repair attempts.", "On paid plans", '<span class="small quiet">Estimate before you start</span>')}
-      </ul>`;
-  };
   const backTo = (s) => {
     const p = s.signedIn && s.ui.back && VC.project();
     return p ? `<a class="row tight small price-back" href="#${esc(s.ui.back)}" data-go="${esc(s.ui.back)}">${ui.icon("back", 14)}<span>Back to ${esc(p.name)}</span></a>` : "";
   };
-  const offerText = (plan) => `${plan.name} ${plan.points.toLocaleString("en-US")} points a month · ${ui.usd(plan.price * 100)} a ${plan.cadence}`;
+  const offers = m.OFFERS.filter((p) => p.points === (p.name === "Pro" ? 100 : 200));
+  const offerText = (plan) => `${plan.name} · ${ui.usd(plan.price * 100)} a ${plan.cadence}`;
   const pendingOffer = (s, id) => {
-    const plan = s.signedIn && m.OFFERS.find((p) => p.id === id);
-    if (!plan || plan.id === m.planOf().id || plan.cadence !== s.ui.planCadence || plan.points !== Number(s.ui.planPoints)) return "";
+    const plan = s.signedIn && offers.find((p) => p.id === id && p.cadence === s.ui.priceCadence);
+    if (!plan || plan.id === m.planOf().id || plan.id === s.me.plan.next) return "";
     return `<div class="card row wrap" role="status"><span class="grow">${esc(offerText(plan))}</span>${ui.btn("Continue to Stripe", null, { go: m.planRoute(id) })}</div>`;
   };
   VC.screen("pricing", {
     shell: "public", signedIn: "app", title: "Pricing", ownPrimary: (s) => s.signedIn,
-    render: (s, r) => `<div class="page pricing">
-        <div class="stack tight">${backTo(s)}<h1 class="display">Pricing</h1></div>
+    enter: (s, r) => {
+      const chosen = offers.find((p) => p.id === (r.params.plan || s.ui.wantPlan));
+      s.ui.priceCadence = chosen?.cadence || (s.signedIn && m.planOf().cadence) || "month";
+      s.ui.wantPlan = null;
+    },
+    render: (s, r) => `<div class="page pricing" data-story='spec/web/index.md, "Story: Choose a plan and know what is left"' data-quint="choiceOn">
+        <div class="stack tight">${backTo(s)}<div class="row between wrap">
+          <h1 class="display">Pricing</h1>
+          ${ui.seg("ui.priceCadence", [["month", "Monthly"], ["year", "Yearly"]], { label: "Billing interval" })}
+        </div></div>
         ${pendingOffer(s, r.params.plan)}
-        ${VC.parts.planCards(s, { current: s.signedIn ? m.planOf().id : null })}
-        <div class="price-cols">
-          <section class="card stack loose" aria-labelledby="price-call">
-            <h2 id="price-call">What each message uses</h2>
-            ${uses()}
-          </section>
-          <section class="stack" aria-labelledby="price-free">
-            <h2 id="price-free">Never uses points</h2>
-            <ul class="stack price-never">${NEVER.map((x) => `<li class="row top"><span class="tone-ok">${ui.icon("check", 16)}</span><span>${esc(x)}</span></li>`).join("")}</ul>
-          </section>
-        </div>
-        <dl class="price-answers">${ANSWERS.map(([q, a]) => `<div class="stack tight"><dt>${esc(q)}</dt><dd class="quiet">${esc(a)}</dd></div>`).join("")}</dl>
+        ${VC.parts.planCards(s, offers.filter((p) => p.cadence === s.ui.priceCadence))}
       </div>`,
   });
 
   /* Privacy, in the PRD's words. */
   const HOPS = [["You", "write a message"], ["slop.tech", "keeps the record"], ["surplusintelligence.ai", "picks a trusted provider"], ["A model provider", "writes the answer"]];
   const privacy = (s) => [
-    ["What we keep", "Every message you send, the design and stories that went to the model with it, and everything the model sent back, with how long it took and what it used. The same for every call made while your app is being built. A record of each build and of how our own systems ran."],
+    ["What we keep", "Every message you send to the model, the design and stories that went to the model with it, and everything the model sent back, with how long it took and what it used. The same for every call made while your app is being built. A record of each build and of how our own systems ran."],
     ["Why", "To explain a result when you ask why it came out as it did, to repair failures, to measure what a plan really costs, and to make slop.tech better."],
-    ["Where it travels", "Each message passes through surplusintelligence.ai, a marketplace that sends it on to a model provider. We use its trusted providers only, and ask for your content to be kept from whoever sells the capacity. We do not promise that no provider keeps anything: the marketplace does not offer that promise today.",
+    ["Where it travels", "Each model request passes through surplusintelligence.ai, a marketplace that sends it on to a model provider. We use its trusted providers only, and ask for your content to be kept from whoever sells the capacity. We do not promise that no provider keeps anything: the marketplace does not offer that promise today.",
       `<ol class="privacy-hops" aria-label="Where a message travels">${HOPS.map(([who, what]) => `<li><strong>${esc(who)}</strong><span class="small quiet">${esc(what)}</span></li>`).join("")}</ol>`],
+    ["When you ask for help", "Help emails your question and account address to help@slop.tech through Cloudflare. To prevent duplicate sends, a receipt keeps the submission ID, fingerprint and delivery state for 24 hours. Leave passwords and payment details out of your message."],
     ["Who can read it", "You read your own conversation and versions. Our staff read records only to help you, or to look into a failure or abuse. Each reading is itself recorded, and you can see the list in Settings. Records are never sold."],
     ["What is masked", "Anything that looks like a card number or a secret key is masked in the copy we store."],
     ["How long we keep it", "Records are kept while their project exists. Our own system records are kept for 30 days."],
@@ -147,18 +127,17 @@
       s.ui.prompt = "";
       if (prompt) first = m.createProject({ prompt });
     } else first = m.signUp({ name: name || nameFrom(email), email });
-    Object.assign(view(), { email: "", problem: "", sent: null, bad: null, filled: null });
+    if (first) s.ui.homeDraft = "";
+    Object.assign(view(), { email: "", problem: "", challengeFailed: false, sent: null, bad: null, filled: null });
     VC.toast(`Signed in as ${email}`);
     const inv = inviteId && m.invitation(inviteId);
-    const want = m.OFFERS.find((x) => x.id === s.ui.wantPlan);
+    const want = offers.find((x) => x.id === s.ui.wantPlan);
     s.ui.wantPlan = null;
     if (inv && works(inv) && inv.email === email) openInvite(inv);
     else if (inv) VC.go(`signin?invite=${inviteId}`);
     else if (first) VC.go("project/design");
-    else if (want) {
-      Object.assign(s.ui, { planCadence: want.cadence, planPoints: want.points });
-      VC.go(`pricing?plan=${want.id}`);
-    } else VC.go("projects");
+    else if (want) VC.go(`pricing?plan=${want.id}`);
+    else VC.go("projects");
   };
   const sendLink = (email, invite) => {
     const v = view();
@@ -173,16 +152,15 @@
   const doors = (s, r, inv) => {
     const v = view();
     const kept = s.ui.prompt.trim();
-    const want = m.OFFERS.find((x) => x.id === s.ui.wantPlan);
+    const want = offers.find((x) => x.id === s.ui.wantPlan);
     const head = inv ? `${inviteHead(inv)}<p class="quiet">Sign in as ${esc(inv.email)} to open it. ${inv.role === "edit" ? "Looking and commenting are free; editing needs a plan of your own." : "Looking and commenting are free."}</p>`
       : kept ? `<div class="stack signin-head"><h1>Sign in to make it</h1><blockquote class="well signin-kept">${esc(kept)}</blockquote></div>`
-      : want ? `<h1>Sign in</h1><p class="quiet">${esc(offerText(want))}</p>`
+      : want ? `<h1>Sign in</h1><p class="quiet">${esc(offerText(want))}</p><a href="#pricing" data-go="pricing">Back to Pricing</a>`
       : "<h1>Sign in</h1>";
     const keys = m.passkeys();
     return card(`${head}
       <div class="stack">
         ${!keys.length ? ui.btn("Sign in with a passkey", "signin-passkey", { size: "lg", icon: "key" }) : ""}
-        ${v.problem ? `<p class="small tone-fail" role="alert">${esc(v.problem)}</p>` : ""}
         ${keys.map((x) => `<button type="button" class="btn lg primary" data-act="signin-passkey" data-email="${esc(x.email)}">${ui.icon("key", 18)}<span>${keys.length > 1 ? `Sign in as ${esc(x.name)} with a passkey` : "Sign in with a passkey"}</span></button>`).join("")}
         ${Object.entries(PROVIDERS).map(([id, provider], index) => {
           const target = esc(here(r, { with: id }));
@@ -192,7 +170,8 @@
       <form class="stack" data-submit="signin-email" novalidate>
         ${ui.field("Or get a link by email", ui.input({ id: "signin-email", model: "ui.public.email", type: "email", placeholder: "you@example.com", autocomplete: "email", invalid: !!v.problem }))}
         ${v.problem ? `<p class="small tone-fail" role="alert">${esc(v.problem)}</p>` : ""}
-        <button type="submit" class="btn lg">${ui.icon("mail")}<span>Email me a link</span></button>
+        ${v.challengeFailed ? `<p role="alert" class="small tone-fail">The sign-in check failed. Try again to get your link.</p>${ui.btn("Retry check", "signin-retry")}` : ""}
+        <button type="submit" class="btn lg"${v.challengeFailed ? " disabled" : ""}>${ui.icon("mail")}<span>Email me a link</span></button>
       </form>
       <p class="small quiet">New here? Signing in makes your account. There is no password.</p>`);
   };
@@ -207,7 +186,7 @@
   };
   const sent = (r) => card(`<div class="stack signin-head"><span class="signin-badge">${ui.icon("mail", 22)}</span><h1>Check your email</h1>
         <p>We sent a link to <strong>${esc(view().sent)}</strong>. It signs you in once and lasts ${LINK_MINUTES} minutes.</p></div>
-      <div class="row wrap">${ui.btn("Send it again", "signin-resend")}${ui.btn("Use another address", null, { go: here(r), kind: "ghost" })}</div>`);
+      <div class="row wrap">${ui.btn("Send it again", "signin-resend")}${ui.btn("Use another way", null, { go: here(r), kind: "ghost" })}</div>`);
   const BAD = { used: "This link has already been used", expired: "This link has run out", missing: "This link does not work" };
   const badLink = (bad) => card(`<div class="stack signin-head"><h1>${BAD[bad.why]}</h1><p class="quiet">A link signs you in once and lasts ${LINK_MINUTES} minutes.</p></div>
       <div class="row wrap">${bad.email ? ui.btn("Email me a new link", "signin-relink", { kind: "primary", icon: "mail" }) : ui.btn("Back to sign in", null, { go: "signin", kind: "primary" })}</div>`);
@@ -251,7 +230,10 @@
   VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (view().cancelPasskey) { view().cancelPasskey = false; view().problem = "Passkey sign-in was cancelled. Try again or use another sign-in method."; return; } if (who) arrive(who.email, who.name, VC.route().params.invite); else view().problem = "No passkey is saved in this prototype. Sign in by email or a provider, then add one in Settings."; });
   VC.demo("cancel-passkey", () => "Cancel the next passkey sign-in", (s, at) => !s.signedIn && at === "signin", () => { view().cancelPasskey = true; });
   VC.on("signin-as", (el) => arrive(el.dataset.email, el.dataset.name, VC.route().params.invite));
+  VC.demo("challenge", () => "Sign-in check fails", (s, at) => !s.signedIn && at === "signin", () => { view().challengeFailed = true; });
+  VC.on("signin-retry", () => { view().challengeFailed = false; VC.state.ui.focus = "signin-email"; });
   VC.on("signin-email", () => {
+    if (view().challengeFailed) return;
     const v = view();
     const r = VC.route();
     const email = v.email.trim().toLowerCase();

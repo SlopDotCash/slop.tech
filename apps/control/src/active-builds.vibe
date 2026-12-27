@@ -75,20 +75,25 @@ const fingerprint = (publication: EditorPublication) => query(() =>
 
 const Meter = Schema.Struct({
   sandbox: SandboxId, org: Schema.NonEmptyString, project: Schema.NonEmptyString,
-  person: Schema.NullOr(Schema.NonEmptyString), expires: Schema.Int, expired: Schema.Literals([0, 1]), final: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  owner: Schema.NullOr(Schema.String), person: Schema.NullOr(Schema.NonEmptyString), expires: Schema.Int, expired: Schema.Literals([0, 1]), final: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
-const meterFields = "sandbox, org, project, person, expires, expires <= unixepoch() AS expired, final"
+const meterFields = "sandbox, org, project, owner, person, expires, expires <= unixepoch() AS expired, final"
+const operationDeadline = "unixepoch() + 120"
 type Admission = ProviderInputsShape["admitUsage"]
 const offerPrefix = (org: string, project: string, thread: string) => `warm:${org}/${project}/${thread}/`
 
+// spec/system/index.md, "Story: Pay once for what was used"
 function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage: UsageSink, admit?: Admission) {
+  const localEphemerals = new Set<string>()
   const open: BoatMeter["open"] = ({ sandbox, org, project, ttlSeconds, owner, person }) => effect {
     if (!Schema.is(SandboxId)(sandbox) || !org || !project || !Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0) throw denied
     const row = try query(() => db.prepare(`INSERT INTO control_boat_meter (sandbox, org, project, expires, owner, person)
       VALUES (?, ?, ?, unixepoch() + ?, ?, ?) ON CONFLICT(sandbox) DO UPDATE SET sandbox = excluded.sandbox
-      WHERE org = excluded.org AND project = excluded.project AND owner IS excluded.owner AND person IS excluded.person RETURNING sandbox`)
-      .bind(sandbox, org, project, ttlSeconds, owner ?? null, person ?? null).first())
+      WHERE org = excluded.org AND project = excluded.project AND owner IS excluded.owner AND person IS excluded.person
+      RETURNING NOT EXISTS (SELECT 1 FROM control_active_build WHERE sandbox = ?) AS standalone`)
+      .bind(sandbox, org, project, ttlSeconds, owner ?? null, person ?? null, sandbox).first())
     if (!row) throw denied
+    if (owner === undefined && person === undefined && row.standalone === 1) localEphemerals.add(sandbox)
   }
 
   effect function collect(row: typeof Meter.Type) {
@@ -102,10 +107,15 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
         const access = try Effect.result(admit(org, project, row.person ?? undefined))
         expired = Result.isFailure(access) && !access.failure.retryable
       }
-      if (expired && !keep && seconds === null && row.expires !== 0) {
-        const locked = try query(() => db.prepare("UPDATE control_boat_meter SET expires = 0 WHERE sandbox = ? AND expires = ? AND final IS NULL RETURNING sandbox")
-          .bind(sandbox, row.expires).first())
-        if (!locked) return
+      let claim: number | null = null
+      if (expired && seconds === null && row.expires !== 0) {
+        claim = try query(() => db.prepare(`UPDATE control_boat_meter SET
+          checked = CASE WHEN person IS NULL THEN checked ELSE ${operationDeadline} END,
+          expires = CASE WHEN person IS NULL THEN 0 ELSE expires END
+          WHERE sandbox = ? AND org = ? AND project = ? AND owner IS ? AND person IS ? AND expires = ?
+            AND final IS NULL AND checked <= unixepoch() RETURNING checked`)
+          .bind(sandbox, org, project, row.owner, row.person, row.expires).first<number>("checked"))
+        if (claim === null) return
       }
       if (seconds === null) {
         if (expired) try boat.stopSandbox(sandbox)
@@ -120,31 +130,41 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
           }
         }
       }
-      if (expired && !keep) try boat.deleteSandbox(sandbox)
+      if (expired && !keep) {
+        localEphemerals.delete(sandbox)
+        try boat.deleteSandbox(sandbox)
+      }
       if (seconds > 0) try usage({ kind: "boat", receipt: "boat:" + sandbox, org, project, seconds })
-      if (expired && keep) try query(() => db.prepare("UPDATE control_boat_meter SET expires = -1 WHERE sandbox = ? AND expires = ?")
-        .bind(sandbox, row.expires).run())
+      if (expired && keep) try query(() => db.prepare(`UPDATE control_boat_meter SET expires = -1, checked = unixepoch()
+        WHERE sandbox = ? AND expires = ? AND checked = ?`).bind(sandbox, row.expires, claim).run())
       if (expired && !keep) try query(() => db.prepare("DELETE FROM control_boat_meter WHERE sandbox = ? AND final = ?")
         .bind(sandbox, seconds).run())
     }
   }
 
   const close: BoatMeter["close"] = (sandbox) => effect {
-    const expire = query(() => db.prepare(`UPDATE control_boat_meter SET expires = 0 WHERE sandbox = ? RETURNING ${meterFields}`)
+    const local = localEphemerals.delete(sandbox)
+    const expire = query(() => db.prepare(`UPDATE control_boat_meter
+      SET expires = CASE WHEN checked <= unixepoch() THEN 0 ELSE expires END WHERE sandbox = ? RETURNING ${meterFields}`)
       .bind(sandbox).first())
     const row = expire catch effect () => {
-      provide provider {
-        const boat = try BoatProvider
-        try Effect.ignore(boat.stopSandbox(sandbox))
+      if (local) {
+        provide provider {
+          const boat = try BoatProvider
+          try Effect.ignore(boat.stopSandbox(sandbox))
+        }
       }
       return try expire
     }
-    if (row) try collect(Schema.decodeUnknownEffect(Meter)(row) catch effect () => { throw retryLater })
+    if (!row) return
+    const box = Schema.decodeUnknownEffect(Meter)(row) catch effect () => { throw retryLater }
+    if (box.expires !== 0) throw retryLater
+    try collect(box)
   }
 
   effect function drain(org?: string) {
     const rows = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = unixepoch()
-      WHERE sandbox IN (SELECT sandbox FROM control_boat_meter WHERE expires <> -1 AND (? IS NULL OR org = ?)
+      WHERE sandbox IN (SELECT sandbox FROM control_boat_meter WHERE expires <> -1 AND checked <= unixepoch() AND (? IS NULL OR org = ?)
         ORDER BY checked, expires LIMIT 20) RETURNING ${meterFields}`).bind(org ?? null, org ?? null).all())
     const meters = Schema.decodeUnknownEffect(Schema.Array(Meter))(rows.results) catch effect () => { throw retryLater }
     let failed = false
@@ -155,9 +175,14 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
   }
   const wake: BoatMeter["wake"] = (sandbox, ttl) => effect {
     if (!Number.isSafeInteger(ttl) || ttl < 1) throw denied
-    const row = try query(() => db.prepare(`UPDATE control_boat_meter SET expires = unixepoch() + ?
-      WHERE sandbox = ? AND person IS NOT NULL AND expires <> 0 RETURNING sandbox`).bind(ttl, sandbox).first())
-    if (!row) throw denied
+    const claim = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = ${operationDeadline}, expires = unixepoch() + ?
+      WHERE sandbox = ? AND person IS NOT NULL AND expires <> 0 AND final IS NULL AND checked <= unixepoch() RETURNING checked`)
+      .bind(ttl, sandbox).first<number>("checked"))
+    if (claim === null) {
+      const resumable = try query(() => db.prepare(`SELECT 1 FROM control_boat_meter WHERE sandbox = ? AND person IS NOT NULL
+        AND expires <> 0 AND final IS NULL`).bind(sandbox).first())
+      throw resumable ? retryLater : denied
+    }
     provide provider {
       const boat = try BoatProvider
       const current = try boat.getSandbox(sandbox)
@@ -165,6 +190,9 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
       if (current.state === "archiving") throw retryLater
       if (current.state === "archived") try boat.resumeSandbox(sandbox)
       try boat.extendSandbox(sandbox, ttl)
+      const released = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = unixepoch()
+        WHERE sandbox = ? AND checked = ? AND expires > unixepoch() RETURNING sandbox`).bind(sandbox, claim).first())
+      if (!released) throw retryLater
     }
   }
   const find: BoatMeter["find"] = (owner) => effect {

@@ -12,7 +12,7 @@ import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Consent } from "./screens/public/Consent.tsx"
 import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
-import { Pricing } from "./screens/public/Pricing.tsx"
+import { Pricing, UsageEstimator } from "./screens/public/Pricing.tsx"
 import { Bare, NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
 import { Start } from "./screens/public/Start.tsx"
@@ -133,7 +133,13 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
     </Suspense>
   )
   const layout = (page: ReactNode) => <PublicLayout place={route.place} viewer={viewer}>{page}</PublicLayout>
-  return layout(route.place === "pricing" ? <Pricing viewer={viewer} /> : signIn)
+  if (route.place !== "pricing") return layout(signIn)
+  const Plans = route.pattern === "/pricing/usage" ? UsageEstimator : Pricing
+  return layout(<Plans
+    viewer={viewer}
+    initialCadence={route.query.get("cadence") === "year" ? "year" : "month"}
+    onCadence={(value) => navigate(value === "year" ? route.pattern + "?cadence=year" : route.pattern, { replace: true })}
+  />)
 }
 
 export default function SessionPage({ runtime, here, viewer, retry }: {

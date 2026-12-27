@@ -149,8 +149,8 @@
         "ee46d01d2963"
       ],
       "Story: Bring my own subscriptions / Work by a key spends up to a cap that only I set, and never past it": [
-        "084887e1e6e9",
-        "f9ddc3be5e34",
+        "0aa25d43673f",
+        "71913284c7db",
         "793359d3e750"
       ],
       "Story: Bring my own subscriptions / I can work in my cloud box on my subscription, or by my key": [
@@ -381,7 +381,7 @@
         "a9469d9e65b0"
       ],
       "Story: Remove someone completely / Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave": [
-        "ccf89dce6efc",
+        "8ec8fb3dd028",
         "49c581802779",
         "73fbf5fc72f7"
       ],
@@ -470,7 +470,7 @@
         "f6a40a4cd519"
       ],
       "## Story: Answer a support question": [
-        "3d4da7b269cb"
+        "d45ca5d47183"
       ],
       "Story: Answer a support question / Staff open an organization only in a read-only support view, and every opening is recorded": [
         "954731219461",
@@ -736,7 +736,7 @@
         "9feea6ed5e23"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
-        "21a7b3f797a2",
+        "4ba5a07290f1",
         "77796a38e941",
         "7584292c957b"
       ],
@@ -761,7 +761,7 @@
         "7584292c957b"
       ],
       "Story: Know what everything costs / Each paid builder includes generation and shared infrastructure credit": [
-        "e7157a098f3b",
+        "1659ac160d5d",
         "94d07ed80665",
         "7584292c957b"
       ],
@@ -1254,7 +1254,7 @@
         "ddefdb752078"
       ],
       "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
-        "ddb6e5fd0a35",
+        "398ade677039",
         "4fd39895c6f4",
         "ddefdb752078"
       ],
@@ -1354,7 +1354,7 @@
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can steer a thread that is working or ready for review, and it goes back to work": [
-        "3b632c3c3b7a",
+        "e858a5dbe86b",
         "fcbd59a58b37",
         "08a75e89b8d0"
       ],
@@ -1384,7 +1384,7 @@
         "39d527e405bc"
       ],
       "## Story: See what is running": [
-        "93da1900290e"
+        "0e39417df040"
       ],
       "Story: See what is running / A thread has one agent at most": [
         "ab11f499058e",
@@ -2019,8 +2019,8 @@
         "20b5954f0475"
       ],
       "Story: Clean up after me / A project snapshot goes away after 14 days unused, and never sooner": [
-        "a6aa894926c1",
-        "4f34d1dcce80",
+        "19cd6de6d381",
+        "6a2112092c08",
         "d6fd1a3bd731"
       ],
       "Story: Clean up after me / On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason": [
@@ -2050,7 +2050,7 @@
         "262c5fcb7429"
       ],
       "Story: Start the next thread on a warm spare / A thread that starts takes the spare when there is one": [
-        "1d0459090802",
+        "20ddcfc8e410",
         "77b9a9aa1704",
         "2f30378ad84b"
       ],
@@ -2226,7 +2226,7 @@
         "6254e5380e96"
       ],
       "## Story: Connect the agent I already use": [
-        "d1e0d07c8f5d"
+        "3c3efc741990"
       ],
       "Story: Connect the agent I already use / The person's terminal is signed out, showing a code or signed in, and a thread is driven by nobody, my computer or the cloud": [
         "d5d8f52b8f04",
@@ -2662,8 +2662,8 @@
         "c112cd34f493"
       ],
       "Story: Take it back / The database is SQLite until an Owner, an Admin or a Developer asks for Postgres, after accepting its monthly fee, and the move keeps every change": [
-        "db7f2a8d4410",
-        "53d97114f8c2",
+        "49852e126dc8",
+        "96000fece429",
         "a48ae99e414d"
       ],
       "Story: Take it back / Data, restore points, a restored copy and rollbacks exist only once a version has shipped": [
@@ -2685,7 +2685,7 @@
         "901e007ea953"
       ],
       "Story: Run a long-lived backend / A fixed fee is accepted, once its monthly price was shown, by whoever may start what it pays for": [
-        "379f00c6b4bf",
+        "d15099c7845c",
         "7c9a126e3f93",
         "a48ae99e414d"
       ],
@@ -2695,7 +2695,7 @@
         "c112cd34f493"
       ],
       "Story: Run a long-lived backend / A backend that declares a long-running process runs as a service only after its monthly fee was accepted, sleeps when idle and wakes on a request": [
-        "196617d7add2",
+        "c77b355adaae",
         "2e7e05392cdd",
         "a48ae99e414d"
       ],
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "b03159857412"
+        "6a50c7dba12f"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3215,7 +3215,7 @@
         "1a22d087d767"
       ],
       "## Story: Share a prototype with a client": [
-        "22ba18c4ac6f"
+        "3e93c10c2d29"
       ],
       "Story: Share a prototype with a client / A prototype has a newest version, a share link, named reviewers, comments and verdicts": [
         "f987a3d21a15",
@@ -3267,7 +3267,7 @@
         "f616d4a5ff37"
       ],
       "## Story: Comment and approve as a client": [
-        "679b6cf04d94"
+        "dced2e9eca0b"
       ],
       "Story: Comment and approve as a client / Only a reviewer who gave a name comments": [
         "e3b0c44298fc",
@@ -3358,7 +3358,7 @@
         "89f9a55b13d6"
       ],
       "## Story: Give a goal and let it run": [
-        "faedd1a2ce9d"
+        "56ae70952a5a"
       ],
       "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
         "ce5f6a44c11d",
@@ -3426,8 +3426,8 @@
         "e10f95d3f79e"
       ],
       "Story: Give a goal and let it run / The checks run on the result once no task is left, and adding a task discards what they said": [
-        "973a223dd9f2",
-        "c3f547cda912",
+        "f60774c0aa07",
+        "a5487e9123d4",
         "e10f95d3f79e"
       ],
       "Story: Give a goal and let it run / While a goal runs, a blocked task has another ahead of it that is ready, running, ready for review or waiting on me": [

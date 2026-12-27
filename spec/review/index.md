@@ -37,6 +37,9 @@ in this tab only for the same visitor, link and version. Compare an opaque
 visitor key scoped to this link after unlocking. Never replay feedback
 or a verdict after the visitor unlocks the review.
 
+If the review cannot load, offer another attempt on the same page. Keep a
+closed or expired link distinct from a temporary failure.
+
 When a builder opens a saved Design review, its thread and revision select
 one checked preview. Every supplied selector must match. An unqualified
 review opens the active share or, when sharing is off, the newest preview.
@@ -237,6 +240,19 @@ builder controls. Reply as a reviewer opens the client link.
 Clients can leave a general comment or pin it to a spot. Show a pin only
 on the version where it was placed. Earlier feedback stays in the discussion
 with its original version, without covering the current preview.
+
+Starting a pin focuses the preview. Click a spot, or use the arrow keys
+to move by five percent of the preview and Shift with an arrow to move
+by one percent. Announce the position. Enter or Space places the pin and
+Escape cancels. Either returns to the unsent comment. Selecting another
+version cancels placement without moving the draft onto that version.
+Only Post sends a comment. Keep the draft and pin when a submission fails.
+If the review refuses feedback, offer to check the current review in a
+new tab so the reviewer keeps their draft. If delivery is uncertain, offer
+to retry. The same comment on the same version and spot, or the same
+reply to the same thread, reuses its request identifier until confirmed.
+Changing the displayed version does not change which thread a reply answers.
+A later, intentional repeat gets its own identifier.
 
 ### Only a reviewer who gave a name comments
 

@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
-import { ids, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport, uriPart } from "@vc/kit"
+import { ids, type IdemKey, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport, uriPart } from "@vc/kit"
 import { Schemas as BillingSchemas, toolTopUp, toolCancelPlan, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
 import { toolDownload } from "../gen/design.effect.vibe"
 import type { PaidPlan } from "../gen/billing__prices.ts"
@@ -18,7 +18,7 @@ import {
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
 import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
-import { listed, mine, read } from "./lists.vibe"
+import { listed, mine, posted, read } from "./lists.vibe"
 import { Session, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
 import { asked, reasonOf, Refused } from "./transport.vibe"
@@ -39,6 +39,16 @@ export function awayLayer(redirect?: (url: string) => void) {
 export effect function goTo(url: string) {
   const away = try Away
   try away.go(url)
+}
+
+const questionAccepted = Schema.is(Schema.Struct({ sent: Schema.Literal(true) }))
+const questionQueued = Schema.is(Schema.Struct({ queued: Schema.Literal(true) }))
+
+export effect function askSupport(question: string, idem: IdemKey) {
+  const reply = try posted("/api/v1/support/questions", { question }, idem)
+  if (questionAccepted(reply)) return "sent" as const
+  if (questionQueued(reply)) return "queued" as const
+  throw { kind: "Unavailable" as const, status: 502 }
 }
 
 const AccountShape = Schema.Struct({ account: BillingSchemas.Account, credits: Schema.Number, allowance: Schema.Number })

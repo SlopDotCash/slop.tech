@@ -100,6 +100,7 @@ const orgRoles = { owner: ownerAc, admin: adminAc, developer: memberAc, billing:
 schema OrganizationTarget { readonly organizationId?: string; readonly organizationSlug?: string; readonly userId?: string }
 schema ActiveOrganization { readonly activeOrganizationId: string }
 schema OrganizationReference { readonly organizationId: string }
+schema ListedOrganization { readonly id: string }
 schema InvitationGrant { readonly id: string; readonly organizationId: string; readonly inviterId: string; readonly role: string }
 const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role", "/organization/list-invitations"])
 
@@ -697,6 +698,18 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
         }),
       }],
       after: [{
+        matcher: (context) => context.path === "/organization/list",
+        handler: createAuthMiddleware(async (context) => {
+          const listed: unknown = context.context.returned
+          if (!Schema.is(Schema.Array(ListedOrganization))(listed) || !listed.length) return
+          const session = await getSessionFromCtx(context)
+          if (!session?.user.emailVerified) return
+          const ownership = await bootstrap.soleOwnership(session.user.id)
+          return context.json(listed.map((org) => ({
+            ...org, soleOwner: ownership.has(org.id), soleMember: ownership.get(org.id)?.soleMember ?? false,
+          })))
+        }),
+      }, {
         matcher: (context) => context.path === "/organization/leave",
         handler: createAuthMiddleware(async (context) => {
           const member = Schema.decodeUnknownOption(OrganizationReference)(context.context.returned)

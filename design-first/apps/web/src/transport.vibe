@@ -62,6 +62,23 @@ export function subscribeInvalidation(listener: (area: string) => void) {
   }
 }
 
+const rotationListeners = new Set<() => void>()
+
+export function sessionRotated() {
+  for (const listener of [...rotationListeners]) listener()
+}
+
+function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array> | undefined) {
+  if (reader !== undefined) void reader.cancel().catch(() => undefined)
+}
+
+function subscribeRotation(listener: () => void) {
+  rotationListeners.add(listener)
+  return () => {
+    rotationListeners.delete(listener)
+  }
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
 const toolErrorKinds: ReadonlyArray<string> = ["Rejected", "NotAnInput", "NotPermitted", "NoLease"]
@@ -102,10 +119,19 @@ export function sseEvents(url: string, options: HttpOptions = {}, extra: Readonl
   const backoff = (attempt: number) => Duration.millis(Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6))))
   return Stream.callback<SseEvent, Forbidden>((queue) => effect {
     let closed = false
+    let rotated = false
     let controller: AbortController | undefined
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    const stopRotation = subscribeRotation(() => {
+      rotated = true
+      controller?.abort()
+      cancelReader(activeReader)
+    })
     const fiber = try Effect.forkDetach(effect {
       let attempt = 0
       while (!closed) {
+        const rejoining = attempt > 0 || rotated
+        rotated = false
         controller = new AbortController()
         const signal = controller.signal
         const response = Effect.tryPromise({
@@ -113,6 +139,7 @@ export function sseEvents(url: string, options: HttpOptions = {}, extra: Readonl
           catch: () => "network" as const,
         }) catch () => "network" as const
         if (closed) break
+        if (rotated) continue
         if (response !== "network" && (response.status === 401 || response.status === 403)) {
           try Queue.fail(queue, { kind: "Forbidden" as const })
           break
@@ -124,23 +151,30 @@ export function sseEvents(url: string, options: HttpOptions = {}, extra: Readonl
           try Effect.sleep(backoff(attempt))
           continue
         }
+        activeReader = reader
         attempt = 0
         setConnectionState("connected")
+        if (rejoining) try Queue.offer(queue, { event: "reconnected", data: "" })
         const decoder = new TextDecoder()
         let buffer = ""
         let forbidden = false
-        while (!closed && !forbidden) {
+        while (!closed && !forbidden && !rotated) {
           const chunk = Effect.tryPromise({ try: () => reader.read(), catch: () => "dropped" as const }) catch () => "dropped" as const
-          if (chunk === "dropped" || chunk.done) break
+          if (closed || rotated || chunk === "dropped" || chunk.done) break
           buffer += decoder.decode(chunk.value, { stream: true })
           const parsed = parseSseChunk(buffer)
           buffer = parsed.rest
           for (const item of parsed.events) {
-            if (item.event === "forbidden") forbidden = true
-            else try Queue.offer(queue, item)
+            if (item.event === "forbidden") {
+              forbidden = true
+              break
+            }
+            try Queue.offer(queue, item)
           }
         }
+        activeReader = undefined
         Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
+        if (rotated) continue
         if (forbidden) {
           try Queue.fail(queue, { kind: "Forbidden" as const })
           break
@@ -153,7 +187,9 @@ export function sseEvents(url: string, options: HttpOptions = {}, extra: Readonl
     })
     try Effect.addFinalizer(() => effect {
       closed = true
+      stopRotation()
       controller?.abort()
+      cancelReader(activeReader)
       try Fiber.interrupt(fiber)
     })
   })
@@ -185,7 +221,7 @@ export function httpTransport(options: HttpOptions = {}) {
       const headers: Record<string, string> = { ...visitorHeaders(try visiting), ...supportHeaders(try supporting), "content-type": "application/json", "idempotency-key": idem, accept: "application/json" }
       if (csrf !== undefined) headers["x-csrf-token"] = csrf
       const response = try Effect.tryPromise({
-        try: () => fetcher(`${baseUrl}/api/v1/tools/${encodeURIComponent(fullName)}`, { method: "POST", credentials: "include", headers, body: JSON.stringify(input ?? {}) }),
+        try: () => fetcher(`${baseUrl}/api/v1/tools/${uriPart(fullName)}`, { method: "POST", credentials: "include", headers, body: JSON.stringify(input ?? {}) }),
         catch: (): ToolError => ({ kind: "Rejected", event: fullName }),
       })
       const raw = Effect.tryPromise({ try: () => response.json(), catch: () => undefined }) catch () => undefined

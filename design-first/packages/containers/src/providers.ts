@@ -180,6 +180,15 @@ export async function verifyBoatSignature(
   return timingSafeEqualHex(presented, expected);
 }
 
+const SnapshotReceipt = Schema.Struct({
+  snapshot: Schema.Struct({ name: Schema.NonEmptyString, sourceSandboxId: Schema.NonEmptyString, status: Schema.NonEmptyString }),
+});
+
+const SandboxPage = Schema.Struct({
+  sandboxes: Schema.Array(Schema.Unknown),
+  pageInfo: Schema.Struct({ hasMore: Schema.Boolean, nextCursor: Schema.NullOr(Schema.NonEmptyString) }),
+});
+
 const sandboxLabels = Schema.Record(Schema.String, Schema.String);
 const decodeSandboxLabels = Schema.decodeUnknownOption(sandboxLabels);
 const webhookFields = {
@@ -375,18 +384,32 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         Effect.map(({ status, data }) => (status === 404 ? undefined : parseSandbox(data))),
       ),
 
-    listSandboxes: (labels) => {
-      const filters = Object.entries(labels ?? {}).map(([k, v]): [string, string] => ["label", `${k}=${v}`]);
-      const from = (cursor: string | undefined, found: ReadonlyArray<BoatSandboxInfo>): Effect.Effect<ReadonlyArray<BoatSandboxInfo>, { readonly retryable: boolean }> =>
-        requestJson("GET", `/sandboxes?${new URLSearchParams([["limit", "200"], ...(cursor === undefined ? [] : [["cursor", cursor] as [string, string]]), ...filters]).toString()}`).pipe(
-          Effect.flatMap(({ data }) => {
-            const all = [...found, ...(Array.isArray(data.sandboxes) ? data.sandboxes.map(parseSandbox) : [])];
-            const next = typeof data.pageInfo === "object" && data.pageInfo !== null ? (data.pageInfo as Record<string, unknown>).nextCursor : undefined;
-            return typeof next === "string" && next !== "" ? from(next, all) : Effect.succeed(all);
-          }),
-        );
-      return from(undefined, []);
-    },
+    listSandboxes: (labels) => Effect.gen(function* () {
+      const query = new URLSearchParams({ limit: "200" });
+      const filters = Object.entries(labels ?? {});
+      for (const [key, value] of filters) query.append("label", `${key}=${value}`);
+      const items: BoatSandboxInfo[] = [];
+      const cursors = new Set<string>();
+      const seen = new Set<string>();
+      while (true) {
+        const { data } = yield* requestJson("GET", `/sandboxes?${query.toString()}`);
+        const parsed = Schema.decodeUnknownOption(SandboxPage)(data);
+        if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
+        const { sandboxes, pageInfo } = parsed.value;
+        for (const raw of sandboxes) {
+          const sandbox = parseSandbox(raw);
+          if (!sandbox.id || !sandbox.name || seen.has(sandbox.id) || filters.some(([key, value]) => sandbox.labels?.[key] !== value)) {
+            return yield* Effect.fail({ retryable: true });
+          }
+          seen.add(sandbox.id);
+          items.push(sandbox);
+        }
+        if (!pageInfo.hasMore) return items;
+        if (!pageInfo.nextCursor || cursors.has(pageInfo.nextCursor)) return yield* Effect.fail({ retryable: true });
+        cursors.add(pageInfo.nextCursor);
+        query.set("cursor", pageInfo.nextCursor);
+      }
+    }),
 
     relabelSandbox: (sandboxId, labels, ttlSeconds) =>
       requestJson("PATCH", `/sandboxes/${encodeURIComponent(sandboxId)}`, { labels, ttlSeconds }, undefined, [404]).pipe(
@@ -439,10 +462,20 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       );
     },
 
-    saveSnapshot: (sandboxId, name) =>
-      requestJson("POST", "/saved-snapshots", { sandboxId, name }, undefined, [404]).pipe(
-        Effect.map(() => ({ name })),
-      ),
+    saveSnapshot: (sandboxId, name) => Effect.gen(function* () {
+      const read = requestJson("GET", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]);
+      let receipt = yield* read;
+      if (receipt.status === 404) {
+        yield* requestJson("POST", "/saved-snapshots", { sandboxId, name });
+        receipt = yield* read;
+      }
+      const parsed = Schema.decodeUnknownOption(SnapshotReceipt)(receipt.data);
+      if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
+      const { snapshot } = parsed.value;
+      if (snapshot.name !== name || snapshot.sourceSandboxId !== sandboxId) return yield* Effect.fail({ retryable: false });
+      if (snapshot.status !== "ready") return yield* Effect.fail({ retryable: snapshot.status === "saving" });
+      return { name };
+    }),
 
     listSavedSnapshots: (olderThanDays) => {
       const suffix = olderThanDays === undefined ? "" : `?olderThanDays=${olderThanDays}`;

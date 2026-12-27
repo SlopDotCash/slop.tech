@@ -1,4 +1,5 @@
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, useRef, useState } from "react";
+import { writeClipboard } from "../lib/clipboard.ts";
 import { cn } from "../lib/cn.ts";
 import { Button, type ButtonProps } from "./Button.tsx";
 
@@ -31,25 +32,29 @@ export function CopyButton({
   className,
   ...props
 }: CopyButtonProps) {
-  const [copiedFor, setCopiedFor] = useState<string | null>(null);
-  const copied = copiedFor === value;
+  const [receipt, setReceipt] = useState<{ value: string; ok: boolean }>();
+  const attemptRef = useRef(0);
+  const copied = receipt?.value === value && receipt.ok;
+  const failed = receipt?.value === value && !receipt.ok;
 
   const handleClick: ComponentProps<"button">["onClick"] = (event) => {
     onClick?.(event);
     if (event.defaultPrevented || disabled) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value).catch(() => undefined);
-    }
-    setCopiedFor(value);
-    onCopy?.(value);
+    const request = ++attemptRef.current;
+    setReceipt(undefined);
+    void writeClipboard(value).then((ok) => {
+      if (attemptRef.current === request) setReceipt({ value, ok });
+      if (ok) onCopy?.(value);
+    });
   };
 
   const handleReset = () => {
-    if (copiedFor !== null) setCopiedFor(null);
+    attemptRef.current++;
+    setReceipt(undefined);
   };
 
   const resolvedSize = size ?? (showLabel ? "sm" : "icon");
-  const currentLabel = copied ? copiedLabel : label;
+  const currentLabel = copied ? copiedLabel : failed ? "Copy failed. Try again" : label;
 
   return (
     <>
@@ -67,7 +72,7 @@ export function CopyButton({
         }}
         onMouseLeave={(event) => {
           onMouseLeave?.(event);
-          handleReset();
+          if (copied) handleReset();
         }}
         className={cn(copied && "text-ok", className)}
         {...props}
@@ -102,8 +107,8 @@ export function CopyButton({
         )}
         {showLabel ? <span>{currentLabel}</span> : null}
       </Button>
-      <span className="sr-only" role="status" aria-live="polite">
-        {copied ? copiedLabel : ""}
+      <span className={failed && !showLabel ? "text-xs text-destructive" : "sr-only"} role="status" aria-live="polite">
+        {copied ? copiedLabel : failed ? "Copy failed. Try again" : ""}
       </span>
     </>
   );

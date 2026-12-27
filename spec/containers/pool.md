@@ -46,6 +46,11 @@ and removing its offer are one transaction. Retries use the same reservation,
 and the machine keeps one cumulative usage receipt from warming until deletion.
 An unclaimed offer expires at the original idle limit. A delayed stop or
 replacement may release only its own spare, never the editor or a later spare.
+A local pool without a metering handoff deletes only its own empty spare.
+It derives the expected creation operation from its own allocation marker
+and checks the machine's current role, organization, project, marker and
+operation again before deletion. Ambiguous matches and temporary provider
+failures retry the release.
 
 ```quint
 pure def canStartThread(p: Pool): bool = not(p.stopped)

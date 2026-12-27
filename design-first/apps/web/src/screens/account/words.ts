@@ -5,10 +5,12 @@ export const priceText = (plan: Plan): string => (plan === "Free" ? "Free" : `$$
 
 export const periodText = (plan: Plan): string => annualPlan(plan) ? "a year" : "a month"
 
-export const planName = (plan: Plan): string => plan === "Free" ? "Free"
-  : listedPlan(plan) ? `${businessPlan(plan) ? "Business" : "Pro"} ${count(tierOf(plan).points)}` : `the legacy ${priceText(plan)} plan`
+export const planLabel = (plan: Plan): string => plan === "Free" ? "Free" : businessPlan(plan) ? "Business" : "Pro"
 
-export const offerText = (plan: PaidPlan): string => `${planName(plan)} points a month · ${priceText(plan)} ${periodText(plan)}`
+export const planName = (plan: Plan): string => plan === "Free" ? "Free"
+  : listedPlan(plan) ? `${planLabel(plan)} ${count(tierOf(plan).points)}` : `the legacy ${priceText(plan)} plan`
+
+export const offerText = (plan: PaidPlan): string => `${planLabel(plan)} · ${priceText(plan)} ${periodText(plan)}`
 
 export const count = (n: number): string => n.toLocaleString("en-US")
 

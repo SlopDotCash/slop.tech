@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { Button, cn, Input, Textarea } from "@repo/ui"
+import { Button, cn, Input, Textarea, writeClipboard } from "@repo/ui"
 import type { PersonId } from "@vc/kit"
 import { useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
@@ -25,25 +25,28 @@ import { Assembly } from "./Assembly.tsx"
 import { Showcase } from "./Showcase.tsx"
 import { useProjectDraft } from "./useProjectDraft.tsx"
 
-const copyPrompt = (text: string) => {
-  if (typeof navigator === "undefined" || navigator.clipboard === undefined) return
-  void navigator.clipboard.writeText(text).then(undefined, () => undefined)
-}
-
-function AgentBar({ draft }: { readonly draft: string }) {
+function AgentBar({ draft, files }: { readonly draft: string; readonly files: boolean }) {
+  const [receipt, setReceipt] = useState<{ readonly prompt: string; readonly ok?: boolean }>()
   const { prompt, links } = agentLaunchers(draft, browserOrigin())
+  const copyPrompt = async () => {
+    const request = { prompt }
+    setReceipt(request)
+    const ok = await writeClipboard(prompt)
+    setReceipt((current) => current === request ? { prompt, ok } : current)
+  }
   return (
-    <section aria-labelledby="open-in-agent-heading" className="mx-auto flex w-full max-w-3xl flex-col items-center gap-3">
+    <section data-story='spec/handoff/index.md, "Story: Connect the agent I already use"' aria-labelledby="open-in-agent-heading" className="mx-auto flex w-full max-w-3xl flex-col items-center gap-3">
       <h2 id="open-in-agent-heading" className="text-sm font-medium text-muted-foreground">
         Open in your agent
       </h2>
-      <ul className="flex flex-wrap items-center justify-center gap-2.5">
+      <ul className="grid w-full max-w-sm grid-cols-2 gap-2.5 sm:flex sm:max-w-none sm:flex-wrap sm:justify-center">
         {links.map((link) => (
           <li key={link.id}>
             <a
               href={link.href}
-              onClick={() => copyPrompt(prompt)}
-              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-medium text-foreground no-underline shadow-sm transition-colors hover:border-input hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              aria-describedby="agent-handoff"
+              onClick={() => void copyPrompt()}
+              className="flex h-full min-h-11 items-center justify-center gap-2 rounded-lg border border-border bg-card p-2 text-sm font-medium text-foreground no-underline shadow-sm transition-colors hover:border-input hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:px-3.5"
             >
               <AgentMark agent={link.id} />
               <span>{link.label}</span>
@@ -51,6 +54,20 @@ function AgentBar({ draft }: { readonly draft: string }) {
           </li>
         ))}
       </ul>
+      <p id="agent-handoff" className="text-center text-sm text-muted-foreground">
+        Grok Build opens Cursor. ChatGPT Desktop opens Codex. We’ll try to copy your prompt.
+        {files ? " Only text goes to your agent. Attach your files again there." : null}
+      </p>
+      {receipt?.prompt === prompt && receipt.ok !== undefined ? (
+        <div role="status" className="w-full text-center text-sm">
+          {receipt.ok ? "Prompt copied. If your agent didn’t open, paste it there." : (
+            <label>
+              Couldn’t copy automatically. Select this prompt and paste it in your agent.
+              <Textarea readOnly value={prompt} onFocus={(event) => event.currentTarget.select()} className="mt-2" />
+            </label>
+          )}
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -174,6 +191,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
               accept={ALLOWED_ATTACHMENT_ACCEPT}
               multiple
               aria-label="Add files"
+              disabled={busy}
               onChange={handleFileChange}
             />
           </span>
@@ -195,7 +213,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
             }}
             className="min-h-20 resize-none border-0 bg-transparent px-1 py-1 text-lg font-medium shadow-none focus-visible:ring-0"
           />
-          <AttachmentChips attachments={attachments} onRemove={removeAttachment} className="px-1 pt-0.5" />
+          <AttachmentChips attachments={attachments} onRemove={removeAttachment} disabled={busy} className="px-1 pt-0.5" />
           {previous ? (
             <div className="flex flex-wrap items-center gap-2 px-1">
               <span className="text-xs text-muted-foreground">Choose which draft to keep.</span>
@@ -234,11 +252,11 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
               Start <Icon name="arrow" className="size-4" />
             </Button>
           </div>
-          {!person && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
+          {!person && !busy && !attachError && (prompt.trim() || attachments.length > 0) ? <p className="px-1 text-xs text-muted-foreground">We’ll keep your draft in this tab while you sign in.</p> : null}
         </form>
       </section>
+      <AgentBar draft={prompt} files={attachments.length > 0} />
       <Showcase />
-      <AgentBar draft={prompt} />
     </div>
   )
 }

@@ -99,6 +99,7 @@ effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, ope
   return try interactiveWork(cells, org, project, operation, id)
 }
 
+// spec/system/index.md, "Story: Pay once for what was used"
 export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
   const deliver: UsageSink = (reading) => effect {
     const org = ids.parse("OrgId", reading.org)

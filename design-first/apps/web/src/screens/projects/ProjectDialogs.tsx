@@ -2,7 +2,7 @@
 import { Alert, Button, Dialog, DialogClose, DialogContent, DialogTitle, Input, Label, useToast } from "@repo/ui"
 import { type FormEvent, type ReactNode, useState } from "react"
 import type { ProjectCard } from "../../lists.vibe"
-import { deleteProject, renameProject } from "../../projects.vibe"
+import { deleteProject, renameProject, restoreProject } from "../../projects.vibe"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 
@@ -28,7 +28,7 @@ export function FormDialog({ title, open, busy, problem, submit, dismiss = "Canc
           className="flex flex-col gap-4"
           onSubmit={(event: FormEvent) => {
             event.preventDefault()
-            onSubmit()
+            if (!busy) onSubmit()
           }}
         >
           {problem ? <Alert variant="destructive">{problem}</Alert> : null}
@@ -69,10 +69,24 @@ export function RenameProject({ runtime, card, onClose }: CardProps) {
     <FormDialog title={`Rename ${card.name}`} open busy={busy} problem={problem} submit="Rename" onClose={onClose} onSubmit={() => void submit()}>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="rename-name">Name</Label>
-        <Input id="rename-name" value={name} onChange={(event) => setName(event.target.value)} />
+        <Input id="rename-name" value={name} readOnly={busy} onChange={(event) => { setName(event.target.value); setProblem(undefined) }} />
       </div>
     </FormDialog>
   )
+}
+
+export function RestoreButton({ runtime, card }: { readonly runtime: AppRuntime; readonly card: ProjectCard }) {
+  const { toast } = useToast()
+  const [busy, setBusy] = useState(false)
+  const restore = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, restoreProject(card.org, card.project))
+    setBusy(false)
+    toast(outcome.kind === "failed"
+      ? { title: outcome.error?.reason ?? `${card.name} was not restored. Try again.`, variant: "danger" }
+      : { title: `${card.name} is back in My projects`, variant: "success" })
+  }
+  return <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void restore()} aria-label={`Restore ${card.name}`}>Restore</Button>
 }
 
 export function DeleteProject({ runtime, card, onClose }: CardProps) {
@@ -85,7 +99,7 @@ export function DeleteProject({ runtime, card, onClose }: CardProps) {
     setBusy(false)
     if (outcome.kind === "failed") return setProblem(outcome.error?.reason ?? "The project was not deleted. Try again.")
     onClose()
-    toast({ title: `${card.name} is in Deleted`, variant: "success" })
+    toast({ title: `${card.name} is in Deleted`, variant: "success", action: <RestoreButton runtime={runtime} card={card} /> })
   }
   return (
     <FormDialog title={`Delete ${card.name}?`} open busy={busy} problem={problem} submit="Delete" destructive onClose={onClose} onSubmit={() => void submit()}>

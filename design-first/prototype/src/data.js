@@ -96,7 +96,7 @@ VC.model = (() => {
   const canAfford = (units) => free() >= units;
   const creditWords = (units) => ui.credits(units / CREDIT_UNITS);
   const costWords = (units) => `Est. ${creditWords(units)}`;
-  const spendCredits = (units, who = me()) => {
+  const spendCredits = (units, who, project, build) => {
     if (available(who) < units) return false;
     const total = units;
     for (const lot of spendableLots(who)) {
@@ -106,6 +106,12 @@ VC.model = (() => {
     }
     who.plan.units -= units;
     who.plan.spentUnits = (who.plan.spentUnits || 0) + total;
+    if (total > 0) {
+      const usage = who.usage ||= [];
+      const row = build && usage.find((entry) => entry.build === build);
+      if (row) row.units += total;
+      else usage.unshift({ at: billingNow(), project: project.name, build, units: total });
+    }
     return true;
   };
   const periodEnd = () => {
@@ -235,7 +241,11 @@ VC.model = (() => {
     s.ui.prompt = "";
     return prompt ? createProject({ prompt }) : null;
   };
-  const signOut = () => { S().signedIn = false; };
+  const signOut = () => {
+    S().signedIn = false;
+    Object.assign(S().ui, { prompt: "", homeDraft: "" });
+    if (S().ui.account) Object.assign(S().ui.account, { help: "", request: null, helpError: false, helpSent: false, queueHelp: false });
+  };
   /* Deleting an account takes its projects, its teams and its place in other people's; signing in again starts empty. */
   const deleteAccount = () => {
     const s = S();
@@ -883,7 +893,7 @@ VC.model = (() => {
   const back = (p, item) => {
     p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = "queued"; });
     p.messages = p.messages.filter((m) => m.id !== item.ask && m.id !== item.reply);
-    if (item.draft && !p.draft) p.draft = item.text;
+    if (item.draft && item.by === S().meId && !p.draft) p.draft = item.text;
   };
   const stopSend = (pid, askId) => {
     const p = project(pid);
@@ -891,9 +901,9 @@ VC.model = (() => {
     const [item] = at < 0 ? [] : p.sends.splice(at, 1);
     if (!item) return null;
     item.chargedUnits = item.reply ? generationUnits(BUYER_COST_MICRO / 2) : 0;
-    spendCredits(item.chargedUnits, person(item.by));
+    spendCredits(item.chargedUnits, person(item.by), p);
     back(p, item);
-    if (item.chargedUnits) note(p, { by: "slop", text: "Generation stopped. Your message is kept.", state: "stopped", units: item.chargedUnits, size: item.size, billedTo: item.by });
+    note(p, { by: "slop", text: item.reply ? "Generation stopped. Your message is kept." : "Queued message cancelled.", state: item.reply ? "stopped" : "cancelled", units: item.chargedUnits, size: item.size, billedTo: item.by, retry: item.draft && item.text });
     begin(p);
     return item;
   };
@@ -901,16 +911,16 @@ VC.model = (() => {
     const item = p.sends.shift();
     const reply = p.messages.find((m) => m.id === item.reply);
     const units = generationUnits(BUYER_COST_MICRO);
-    if (!spendCredits(units, person(item.by))) {
+    if (!spendCredits(units, person(item.by), p)) {
       back(p, item);
-      note(p, { by: "slop", text: "Not enough points. Your message is kept; no new work started.", state: "failed", kind: item.kind });
+      note(p, { by: "slop", text: "Not enough points. Your message is kept; no new work started.", state: "failed", kind: item.kind, billedTo: item.by, retry: item.draft && item.text });
       begin(p);
       return;
     }
     if (S().ui.failSend) {
       S().ui.failSend = false;
       back(p, item);
-      note(p, { by: "slop", text: FAILED, state: "failed", kind: item.kind, units, size: item.size, billedTo: item.by });
+      note(p, { by: "slop", text: FAILED, state: "failed", kind: item.kind, units, size: item.size, billedTo: item.by, retry: item.draft && item.text });
     } else if (item.plan.question) {
       Object.assign(reply, { state: "question", units, size: item.size, billedTo: item.by, suggest: item.plan.suggest });
       p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = commentGone(p, c) ? "done" : "queued"; });
@@ -1085,7 +1095,7 @@ VC.model = (() => {
     const buyerCostMicro = b.buyerCostMicro + attempts * BUYER_COST_MICRO;
     const computeCostMicro = b.computeCostMicro + BUILD_SECS * 10;
     const chargedUnits = generationUnits(buyerCostMicro) + computeUnits(computeCostMicro);
-    if (chargedUnits > b.units || !spendCredits(chargedUnits - b.chargedUnits, person(b.by))) {
+    if (chargedUnits > b.units || !spendCredits(chargedUnits - b.chargedUnits, person(b.by), p, b.trace)) {
       Object.assign(b, { state: "failed", helpers: 0, why: "Paid work stopped at the point balance or build estimate. Add points before trying again." });
       archiveBuild(p);
       return true;

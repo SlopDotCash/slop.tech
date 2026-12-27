@@ -1,4 +1,4 @@
-import { expect, userEvent, within } from "storybook/test";
+import { expect, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { CodeBlockProps } from "./CodeBlock.tsx";
 
@@ -29,7 +29,8 @@ export const meta: ComponentMeta<CodeBlockProps> = {
       await expect(canvas.getByText("Formal model")).toBeTruthy();
       const copy = canvas.getByRole("button", { name: "Copy code" });
       await userEvent.click(copy);
-      await expect(copy.getAttribute("data-copied")).toBe("true");
+      await waitFor(() => expect(copy.getAttribute("data-copied")).toBe("true"));
+      await expect(await navigator.clipboard.readText()).toBe(sampleCode);
     },
   },
 };

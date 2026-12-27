@@ -2,6 +2,7 @@
 import { Alert, Button, Input, useToast } from "@repo/ui"
 import { useState } from "react"
 import type { PaidPlan } from "../../../gen/billing__prices.ts"
+import { linkLifeMinutes } from "../../../gen/identity.ts"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
@@ -38,7 +39,7 @@ export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }
   const [tries, setTries] = useState(0)
   const gate = check.kind === "value" ? check.value.check : undefined
   const enter = async (door: Door) => {
-    if (step.kind !== "choose") return
+    if (step.kind !== "choose" && !(step.kind === "sent" && door.kind === "email")) return
     const shared = returnTo.callbackURL === to.sharedWithMe ? invitedAs : undefined
     if (shared !== undefined && door.kind === "email" && shared.toLowerCase() !== door.email.toLowerCase()) {
       return setStep({ kind: "choose", note: `Use ${shared} to open what was shared with you.` })
@@ -51,13 +52,27 @@ export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }
     setStep({ kind: "busy" })
     const callbackURL = door.kind === "provider" && invitation !== undefined ? invitation : returnTo.callbackURL
     const outcome = await attempt(runtime, signIn(door, { callbackURL, retry: invitation ?? returnTo.retry }))
-    if (door.kind === "email") setTries((done) => done + 1)
+    if (door.kind === "email") {
+      setProof({ kind: "waiting" })
+      setTries((done) => done + 1)
+    }
     if (outcome.kind === "failed") return setStep({ kind: "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
     if (outcome.value.kind === "redirecting") return setStep({ kind: "redirecting" })
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
     if (shared === undefined) onEntered()
   }
   const busy = step.kind !== "choose"
+  const challenge = check.kind === "value" && check.value.check === "turnstile" ? (
+    <>
+      <TurnstileCheck key={tries} siteKey={check.value.siteKey} script={check.value.script} onProof={setProof} />
+      {proof.kind === "failed" ? (
+        <div role="alert" className="flex flex-col items-start gap-2 text-sm text-destructive">
+          The check that you are a person did not work, so no link can be sent.
+          <Button type="button" variant="outline" size="sm" onClick={() => setTries((done) => done + 1)}>Retry check</Button>
+        </div>
+      ) : null}
+    </>
+  ) : null
   const proven = gate === "none" ? "" : gate === "turnstile" && proof.kind === "passed" ? proof.token : undefined
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
@@ -68,8 +83,12 @@ export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }
       {step.kind === "sent" ? (
         <div role="status" className="flex flex-col gap-2">
           <strong>Check your email</strong>
-          <span className="truncate text-sm text-muted-foreground">We sent a sign-in link to {step.email}.</span>
-          <Button variant="ghost" className="self-start" onClick={() => setStep({ kind: "choose" })}>Use another way</Button>
+          <span className="text-sm wrap-anywhere text-muted-foreground">We sent a sign-in link to {step.email}. It works once and expires in {linkLifeMinutes} minutes.</span>
+          {challenge}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={proven === undefined} onClick={() => void enter({ kind: "email", email: step.email, ...(proven ? { proof: proven } : {}) })}>Send it again</Button>
+            <Button variant="ghost" onClick={() => setStep({ kind: "choose" })}>Use another way</Button>
+          </div>
         </div>
       ) : (
         <div className="flex flex-col gap-4">
@@ -107,14 +126,13 @@ export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }
                 value={email}
                 aria-invalid={typo || undefined}
                 aria-describedby={typo ? "email-note" : undefined}
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => { setEmail(event.target.value); setTypo(false) }}
                 className="min-w-0 flex-1"
               />
               <Button type="submit" variant="secondary" disabled={busy || proven === undefined}>Email me a link</Button>
             </div>
-            {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">Type your email first</span> : null}
-            {check.kind === "value" && check.value.check === "turnstile" ? <TurnstileCheck key={tries} siteKey={check.value.siteKey} script={check.value.script} onProof={setProof} /> : null}
-            {gate === "turnstile" && proof.kind === "failed" ? <span role="alert" className="text-sm text-destructive">The check that you are a person did not work, so no link can be sent. Reload the page, or sign in with a passkey, Google or GitHub.</span> : null}
+            {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">{email.trim() ? "Enter an email address like you@example.com." : "Type your email first"}</span> : null}
+            {challenge}
             {gate === "unready" ? <span role="status" className="text-sm text-muted-foreground">Email links are off for now. Sign in with a passkey, Google or GitHub.</span> : null}
             {check.kind === "failed" ? (
               <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">

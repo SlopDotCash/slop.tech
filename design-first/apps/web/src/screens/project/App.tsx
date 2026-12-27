@@ -1,14 +1,14 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "Story: Give the app a domain"; spec/builds/index.md, "Story: Download the app's code"
 import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, EmptyState, Input, Label, Skeleton } from "@repo/ui"
 import type { Effect } from "effect"
-import { type ReactNode, useState } from "react"
+import { createContext, type ReactNode, use, useRef, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { addressBytesOf, costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import { anyVersionExportable, behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
-import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, fullAt, type Gate, heldFor, largerPlanOffered, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, protectionAt, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf, updateIsPaidFor } from "../../../gen/web.effect.vibe"
-import { type AppView, createApp, primaryNow, dismissBuild, goBack, type Kept, keptOf, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
+import { answersAt, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, fullAt, type Gate, heldFor, largerPlanOffered, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, protectionAt, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf, updateIsPaidFor } from "../../../gen/web.effect.vibe"
+import { type AppView, appViewOf, createApp, primaryNow, dismissBuild, goBack, type Kept, keptOf, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -17,7 +17,7 @@ import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime, AppServices } from "../../runtime.vibe"
-import { Refused } from "../../transport.vibe"
+import { invalidated, Refused } from "../../transport.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import type { Place } from "./acting.tsx"
 import { NativeReleases } from "./NativeReleases.tsx"
@@ -79,6 +79,72 @@ async function done(place: Place, program: AppEffect, said?: string): Promise<bo
   return true
 }
 
+type Release = "publish" | "stop" | "again" | "previous" | number
+type SubmitRelease = (action: Release, view: AppView) => Promise<void>
+const ReleaseContext = createContext<{ readonly pending?: Release; readonly run: (action: Release) => void } | null>(null)
+
+function ReleaseStatus({ place, before, action, submit }: { readonly place: Place; readonly before: AppView["hosting"]; readonly action: Release; readonly submit: SubmitRelease }) {
+  const { runtime, org, project } = place
+  const live = useLive(runtime, `app/${org}/${project}`, () => appViewOf(org, project))
+  if (live.kind === "failed") return <Button size="sm" variant="outline" onClick={live.retry}>Check the published version again</Button>
+  if (live.kind !== "value" || live.value.hosting === before) return "Checking the published version…"
+  const view = live.value
+  const { app } = view.hosting
+  const address = addressesOf(view).answers
+  if (action === "stop" && !app.online && app.published === before.app.published) return (
+    <span className="flex flex-wrap items-center gap-2">
+      Stopped publishing version {app.published}
+      {canRepublish(app, "Editor") ? <Button size="sm" variant="ghost" onClick={() => void submit("again", view)}>Undo</Button> : null}
+    </span>
+  )
+  if (!publishedOffered(app)) return "The app is offline. Check App for details."
+  const expected = action === "publish" ? before.app.preview : action === "previous" ? before.app.previous : typeof action === "number" ? action : before.app.published
+  if (action === "stop" || app.published !== expected) return (
+    <span className="flex flex-wrap items-center gap-2">
+      {`Version ${app.published} is online. Check the latest status.`}
+      <Button size="sm" variant="outline" onClick={() => invalidated("hosting")}>Refresh</Button>
+    </span>
+  )
+  const receipt = action === "publish" ? `Published version ${app.published}`
+    : action === "again" ? `Published again · Version ${app.published}`
+    : app.published < before.app.published ? `Back to version ${app.published}` : `Version ${app.published} is published again`
+  return <span className="wrap-anywhere">{address ? `${receipt} at ${address}` : receipt}</span>
+}
+
+export function ReleaseControls({ place, view, children }: { readonly place: Place; readonly view?: AppView; readonly children: ReactNode }) {
+  const busyRef = useRef(false)
+  const [request, setRequest] = useState<{ readonly action: Release; readonly waitingForRefresh?: AppView["hosting"] }>()
+  const pending = request?.waitingForRefresh && request.waitingForRefresh !== view?.hosting ? undefined : request?.action
+  const submit: SubmitRelease = async (action, current) => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setRequest({ action })
+    const { org, project } = place
+    const { app } = current.hosting
+    const program = action === "stop" ? stopPublishing(org, project)
+      : action === "publish" ? publishApp(org, project)
+      : action === "again" ? republish(org, project)
+      : action === "previous" ? goBack(org, project, app.previous, app.published)
+      : restoreRelease(org, project, action, app.published)
+    place.toast({ id: "app", title: action === "stop" ? "Stopping publication…" : "Updating the published app…" })
+    const outcome = await attempt(place.runtime, program)
+    busyRef.current = false
+    if (outcome.kind === "failed") {
+      setRequest(undefined)
+      place.toast({ id: "app", title: "Could not confirm the release change.", description: outcome.error?.reason ?? "Check the published version before trying again.", variant: "danger" })
+      return
+    }
+    setRequest({ action, waitingForRefresh: current.hosting })
+    place.toast({ id: "app", title: <ReleaseStatus place={place} before={current.hosting} action={action} submit={submit} /> })
+  }
+  return <ReleaseContext value={{ pending, run: (action) => { if (view && pending === undefined) void submit(action, view) } }}>{children}</ReleaseContext>
+}
+
+function ReleaseButton({ action, variant, children }: { readonly action: Release; readonly variant?: "outline" | "primary" | "ghost"; readonly children: ReactNode }) {
+  const release = use(ReleaseContext)
+  return <Button size="sm" variant={variant} disabled={!release || release.pending !== undefined} loading={release?.pending === action} onClick={() => release?.run(action)}>{children}</Button>
+}
+
 export function PrimaryAction({ place, view, account, shown, onOpen }: { readonly place: Place; readonly view: AppView; readonly account: Account | undefined; readonly shown: Shown | undefined; readonly onOpen: (dialog: AppDialog) => void }) {
   const primary = primaryNow(view)
   if (primary === "NoAction" || (primary === "CreateTheApp" && (shown?.view.doc.screens.length ?? 0) === 0)) return null
@@ -86,9 +152,9 @@ export function PrimaryAction({ place, view, account, shown, onOpen }: { readonl
   if (account !== undefined && seePlansFor(account, primary)) return <SeePlans project={place.project} size="sm" />
   if (primary === "OpenTheApp") return <Button asChild size="sm" variant="outline"><a href={`https://${addressesOf(view).answers}`} target="_blank" rel="noreferrer"><Icon name="arrow" />Open app</a></Button>
   if (primary === "BuildingIt") return <Button asChild size="sm" variant="outline"><Link to={to.tab(place.project, "app")}>{primarySaid.BuildingIt}</Link></Button>
-  const filled = primary === "PublishIt" || (account !== undefined && heldFor(account, primary))
-  const act = () => (primary === "PublishIt" ? void done(place, publishApp(place.org, place.project), "Published") : onOpen(primary === "CreateTheApp" ? "create" : "update"))
-  return <Button size="sm" variant={filled ? "primary" : "outline"} onClick={act}>{primarySaid[primary]}{dot}</Button>
+  if (primary === "PublishIt") return <ReleaseButton action="publish">Publish{dot}</ReleaseButton>
+  const filled = account !== undefined && heldFor(account, primary)
+  return <Button size="sm" variant={filled ? "primary" : "outline"} onClick={() => onOpen(primary === "CreateTheApp" ? "create" : "update")}>{primarySaid[primary]}{dot}</Button>
 }
 
 export function BuildNotice({ place, view, onApp, opensPreview, onOpen }: { readonly place: Place; readonly view: AppView; readonly onApp: boolean; readonly opensPreview: boolean; readonly onOpen: (dialog: AppDialog) => void }) {
@@ -231,13 +297,9 @@ function Track({ place, view, canEdit, owner, opensPreview, updatePaid }: { read
   const previewOpens = previewOffered(app, opensPreview)
   const addresses = addressesOf(view)
   const building = running(view.build.builds.current)
-  const publish = <Button size="sm" onClick={() => void done(place, publishApp(place.org, place.project), "Published")}>Publish{behind(app) ? <Dot label="The preview is newer" /> : null}</Button>
+  const publish = <ReleaseButton action="publish">Publish{behind(app) ? <Dot label="The preview is newer" /> : null}</ReleaseButton>
   const again = app.published > 0 && app.published === app.preview
-  const publishAgain = <Button size="sm" variant={again ? "primary" : "outline"} onClick={() => void done(place, republish(place.org, place.project), "Published again")}>{again ? "Publish" : `Publish version ${app.published} again`}</Button>
-  const stop = async () => {
-    if (!(await done(place, stopPublishing(place.org, place.project)))) return
-    place.toast({ id: "app", title: "Stopped publishing", ...(bringsBackATakedown(app) ? {} : { action: <Button size="sm" variant="ghost" onClick={() => void done(place, republish(place.org, place.project), "Published again")}>Undo</Button> }) })
-  }
+  const publishAgain = <ReleaseButton action="again" variant={again ? "primary" : "outline"}>{again ? "Publish" : `Publish version ${app.published} again`}</ReleaseButton>
   return (
     <div className="flex flex-col gap-2">
       <ol aria-label={owner ? "Your app" : "This app"} className="grid gap-3 md:grid-cols-2">
@@ -277,7 +339,7 @@ function Track({ place, view, canEdit, owner, opensPreview, updatePaid }: { read
               <div className="flex flex-wrap gap-2">
                 {canEdit && canPublish(app, "Owner") ? publish : null}
                 {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
-                {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
+                {canEdit ? <ReleaseButton action="stop" variant="ghost">Stop publishing</ReleaseButton> : null}
                 {canEdit && publishedOffered(app) ? <KeptData address={addresses.answers} /> : null}
               </div>
               {canEdit && publishedOffered(app) ? <SignInProtection view={view} part="ThePublished" updatePaid={updatePaid} /> : null}
@@ -336,7 +398,7 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
             <span>{`Version ${app.previous}`}</span>
             <span className="text-sm text-muted-foreground">Going back changes the app, not what its users have saved.</span>
           </span>
-          {canEdit ? <Button size="sm" variant="outline" onClick={() => void done(place, goBack(place.org, place.project, app.previous, app.published), `Back to version ${app.previous}`)}>Go back to the previous version</Button> : null}
+          {canEdit ? <ReleaseButton action="previous" variant="outline">Go back to the previous version</ReleaseButton> : null}
         </li>
       ) : null}
     </ul>
@@ -397,14 +459,8 @@ function Technical({ builds, stories, canEdit, exportable, onExport }: { readonl
   )
 }
 
-function Releases({ place, view, onExport }: { readonly place: Place; readonly view: AppView; readonly onExport: () => void }) {
+function Releases({ view, onExport }: { readonly view: AppView; readonly onExport: () => void }) {
   const { app } = view.hosting
-  const [switching, setSwitching] = useState<number>()
-  const restore = async (version: number) => {
-    setSwitching(version)
-    await done(place, restoreRelease(place.org, place.project, version, app.published), version < app.published ? `Back to version ${version}` : `Version ${version} is published again`)
-    setSwitching(undefined)
-  }
   const previousOffered = app.previous > 0 && view.hosting.takenDown.published === ""
   const others = [...app.released].reverse().filter((version) => !(previousOffered && version === app.previous))
   return (
@@ -422,7 +478,7 @@ function Releases({ place, view, onExport }: { readonly place: Place; readonly v
                 <span className="grow">Version {version}</span>
                 {version === app.published ? <span>{app.online && !app.paused && app.publishedDown === "" ? "Live" : "Offline"}</span> : null}
                 {canRestoreRelease(app, version, app.published, "Editor") ? (
-                  <Button size="sm" variant="outline" disabled={switching !== undefined} loading={switching === version} onClick={() => void restore(version)}>{version < app.published ? `Go back to version ${version}` : `Publish version ${version} again`}</Button>
+                  <ReleaseButton action={version} variant="outline">{version < app.published ? `Go back to version ${version}` : `Publish version ${version} again`}</ReleaseButton>
                 ) : null}
               </li>
             ))}
@@ -469,16 +525,19 @@ export function AppPane({ place, view, failed, shown, account, canEdit, opensPre
           <>
             <h2 className="sr-only">{owner ? "Your app" : "This app"}</h2>
             {canEdit && primary === "UpdateTheApp" ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="grow text-sm">The design has changed since the app was built.</p>
-                {account !== undefined && seePlansFor(account, primary) ? <SeePlans project={place.project} size="sm" /> : (
-                  <Button size="sm" variant={account !== undefined && heldFor(account, primary) ? "primary" : "outline"} disabled={account === undefined} onClick={() => onOpen("update")}>{costSaid("UpdateApp")}<Dot label="The design is newer" /></Button>
-                )}
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="grow text-sm">The design has changed since the app was built.</p>
+                  {account !== undefined && seePlansFor(account, primary) ? <SeePlans project={place.project} size="sm" /> : (
+                    <Button size="sm" variant={account !== undefined && heldFor(account, primary) ? "primary" : "outline"} disabled={account === undefined || !heldFor(account, primary)} onClick={() => onOpen("update")}>{costSaid("UpdateApp")}<Dot label="The design is newer" /></Button>
+                  )}
+                </div>
+                {account !== undefined && !seePlansFor(account, primary) && !heldFor(account, primary) ? <Short project={place.project} work="UpdateApp" account={account} /> : null}
               </div>
             ) : null}
             <Track place={place} view={view} canEdit={canEdit} owner={owner} opensPreview={opensPreview} updatePaid={account !== undefined && updateIsPaidFor(account)} />
             <Details place={place} view={view} canEdit={canEdit} onOpen={onOpen} />
-            {canEdit ? <Releases place={place} view={view} onExport={onExport} /> : null}
+            {canEdit ? <Releases view={view} onExport={onExport} /> : null}
             {owner ? <NativeReleases place={place} view={view} /> : null}
           </>
         ) : running(build) ? null : screens === 0 ? (

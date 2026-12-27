@@ -27,12 +27,14 @@ export function StepIcon({ status }: { readonly status: BuildStep["status"] }) {
   )
 }
 
-export function StepList({ steps }: { readonly steps: ReadonlyArray<BuildStep> }) {
+type StepRow = Pick<BuildStep, "id" | "label"> & { readonly status: BuildStep["status"] | undefined }
+
+export function StepList({ steps }: { readonly steps: ReadonlyArray<StepRow> }) {
   return (
     <ol className="flex flex-col gap-2.5 text-sm">
       {steps.map((step) => (
         <li key={step.id} className={cn("flex items-center gap-2", step.status !== "running" && "text-muted-foreground")}>
-          <StepIcon status={step.status} />
+          {step.status ? <StepIcon status={step.status} /> : null}
           {step.label}
         </li>
       ))}
@@ -40,7 +42,7 @@ export function StepList({ steps }: { readonly steps: ReadonlyArray<BuildStep> }
   )
 }
 
-const stageStatus = { ok: "done", fail: "failed", wait: "pending", run: "running", off: "pending" } as const
+const stageStatus = { ok: "done", fail: "failed", wait: "pending", run: "running", off: undefined } as const
 
 export function ConnectionRequest({ request }: { readonly request: AppAccessRequest }) {
   const groups = Map.groupBy(request.requirements, item => item.kind)
@@ -64,9 +66,20 @@ export function ConnectionRequest({ request }: { readonly request: AppAccessRequ
 
 export function CheckResults({ checks }: { readonly checks: ResolvedChecks }) {
   if (!checks.stages.length) return null
+  const count = `${checks.passed} of ${checks.total}`
+  const summary = checks.result === "Passed" && checks.passed === checks.total ? `All ${checks.total} stages passed`
+    : checks.result === "Cancelled" ? `Checks cancelled · ${count} passed`
+    : checks.failedStage ? `${checks.failedStage} failed · ${count} passed`
+    : `${count} checks passed`
+  const finished = checks.result !== "Idle" && checks.result !== "Running"
+  const steps = checks.stages.map(({ name, label = name, state }) => {
+    const reason = state === "off" ? checks.result === "Cancelled" ? "Cancelled" : "Skipped"
+      : finished && (state === "wait" || state === "run") ? "Not run" : undefined
+    return { id: name, label: reason ? `${label} · ${reason}` : label, status: reason ? undefined : stageStatus[state] }
+  })
   return (
-    <Disclosure summary={checks.result === "Passed" ? `All ${checks.total} stages passed` : `${checks.passed} of ${checks.total} checks passed`}>
-      <StepList steps={checks.stages.map(({ name, label, state }) => ({ id: name, label: label ?? name, status: stageStatus[state] }))} />
+    <Disclosure summary={summary}>
+      <StepList steps={steps} />
       {checks.checkLog ? <CodeBlock code={checks.checkLog} language="log" showLineNumbers /> : null}
     </Disclosure>
   )
@@ -81,11 +94,12 @@ const previewStatus = {
   None: "Waiting for a published preview.",
 } as const
 
-export function DesignPreview({ preview, memberLink, registration, point, onPoint, onRefresh }: {
+export function DesignPreview({ preview, memberLink, registration, point, onPoint, onRefresh, onRefreshChecks }: {
   readonly preview: ResolvedPreview
   readonly memberLink: string
   readonly registration: string | undefined
   readonly onRefresh: () => void
+  readonly onRefreshChecks: (() => void) | undefined
   readonly point?: PreviewPoint
   readonly onPoint?: (point: PreviewPoint) => void
 }) {
@@ -196,8 +210,10 @@ export function DesignPreview({ preview, memberLink, registration, point, onPoin
           </div>
         </div>
       ) : (
-        <EmptyState title={previewStatus[preview.state]}>
-          {preview.state === "NeedsLink" ? (
+        <EmptyState title={onRefreshChecks ? "Check results unavailable" : previewStatus[preview.state]}>
+          {onRefreshChecks ? (
+            <Button type="button" size="sm" variant="outline" onClick={onRefreshChecks}>Refresh check results</Button>
+          ) : preview.state === "NeedsLink" ? (
             <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Refresh access</Button>
           ) : null}
           {preview.previous ? (

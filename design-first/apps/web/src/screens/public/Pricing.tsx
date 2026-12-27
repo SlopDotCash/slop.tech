@@ -2,47 +2,45 @@
 import { Alert, Button, Select, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { addressBytesOf, allowed, annualPlan, businessPlan, allowanceOf, pointCents, costOf, type PaidPlan, type Plan, plans, tierOf, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
-import { sizes } from "../../../gen/models__sizes.ts"
+import { addressBytesOf, annualPlan, businessPlan, allowanceOf, pointCents, type PaidPlan, type Plan, plans, tierOf, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
-import { to } from "../../routes.ts"
+import { useOnPricing } from "../../location.ts"
+import { featuredPlans, to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { ids, type ProjectId } from "@vc/kit"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
-import { count, offerText, priceText, periodText } from "../account/words.ts"
-import { roomSaid, sizeHints, usesSaid } from "../project/words.ts"
+import { count, offerText, planLabel, priceText, periodText } from "../account/words.ts"
+import { roomSaid } from "../project/words.ts"
+
+const binding = { "data-story": 'spec/web/index.md, "Story: Choose a plan and know what is left"', "data-quint": "choiceOn" }
 
 const gives = (plan: Plan) => plan === "Free"
-  ? ["Surplus Normal", "Design, stories and version history", "Share with anyone"]
-  : ["Normal and High", "Build, publish and use your own domain",
-    annualPlan(plan) ? "Points expire one month after your year ends" : "Unused points carry over one month",
-    `${topUpPoints} extra points for $${topUpCents(plan) / 100}`]
+  ? ["Normal generation", "Design, stories and version history", "Share with anyone"]
+  : ["Normal and High generation", "Build, publish and use your own domain", `${roomSaid(addressBytesOf(plan))} per app address`]
 
-const never = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions"]
-
-const answers: ReadonlyArray<readonly [string, string]> = [
-  ["What happens when points run out?", "Paid work stops. Your designs, stories and existing artifacts stay available."],
-  ["How are points priced?", "One point covers $0.30 of metered usage. Each paid plan releases points monthly. Paying yearly costs ten monthly payments for twelve releases."],
-  ["What does generation cost?", "2.5 times Surplus actual buyer cost. Normal and High prices vary with usage and current market prices. Failed, stopped and repair attempts are charged for actual usage."],
-  ["What does compute cost?", "Slop Boat and native runners on all operating systems use provider cost × 1.80. External GitHub Actions have no Slop charge."],
-  ["Do points carry over?", "Monthly points last two months from issue. Yearly points last until one month after the term. Top-ups last twelve months. Paid points lock when your plan ends. Resubscribing unlocks any that have not expired. Older cash purchases keep their value."],
-  ["How do I cancel?", "In Plan and billing, choose Cancel plan. Your access lasts through the paid period."],
+const privateTerms = (plan: Plan) => plan === "Free" ? [] : [
+  annualPlan(plan) ? "Points expire one month after your year ends" : "Unused points carry over one month",
+  `${topUpPoints} extra points for $${topUpCents(plan) / 100}`,
 ]
 
+const usage = (plan: Plan) => plan === "Free" ? "Try designing an app."
+  : businessPlan(plan) ? "Extra usage for larger projects." : "More usage to build and publish."
+
+const levels = plans.filter((p) => p !== "Free" && !annualPlan(p) && !businessPlan(p))
 
 function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice, back: string) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const go = async () => {
-    if (viewer === undefined || plan === "Free") return
+    if (busy || viewer === undefined || plan === "Free") return
     setBusy(true)
     const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, back) : openPortal(viewer.id, plan))
     setBusy(false)
@@ -56,17 +54,17 @@ function PlanButton({ runtime, viewer, account, plan, choice, back }: { readonly
   const [cancelling, setCancelling] = useState(false)
   switch (choice) {
     case "SignInFirst":
-      return <Button asChild variant={plan === "Free" ? "outline" : "primary"}><Link to={plan === "Free" ? to.signin : to.choose(plan)}>{plan === "Free" ? "Start free" : `Choose ${priceText(plan)}`}</Link></Button>
+      return <Button {...binding} asChild variant={plan === "Free" ? "outline" : "primary"}><Link to={plan === "Free" ? to.signin : to.choose(plan)}>{plan === "Free" ? "Start free" : `Choose ${planLabel(plan)}`}</Link></Button>
     case "Yours":
       return <span className="flex items-center gap-1.5 text-sm font-medium"><Icon name="check" />Your plan</span>
     case "Checkout":
-      return <Button loading={busy} disabled={busy} onClick={() => void go()}>Choose {priceText(plan)}</Button>
+      return <Button {...binding} loading={busy} disabled={busy} onClick={() => void go()}>Choose {planLabel(plan)}</Button>
     case "Portal":
-      return <Button variant="outline" loading={busy} disabled={busy} onClick={() => void go()}>Move to {priceText(plan)}</Button>
+      return <Button {...binding} variant="outline" loading={busy} disabled={busy} onClick={() => void go()}>Move to {planLabel(plan)}</Button>
     case "EndPlan":
       return (
         <>
-          <Button variant="outline" onClick={() => setCancelling(true)}>Move to {priceText(plan)}</Button>
+          <Button {...binding} variant="outline" onClick={() => setCancelling(true)}>Move to {planLabel(plan)}</Button>
           {cancelling && viewer !== undefined && account !== undefined ? <CancelPlan runtime={runtime} viewer={viewer} account={account} onClose={() => setCancelling(false)} /> : null}
         </>
       )
@@ -85,7 +83,7 @@ function Chosen({ runtime, viewer, plan, choice }: { readonly runtime: AppRuntim
     <Alert role="status">
       <div className="flex flex-wrap items-center gap-3">
         <span className="grow">{offerText(plan)}</span>
-        <Button size="sm" loading={busy} disabled={busy} onClick={() => void go()}>Continue to Stripe</Button>
+        <Button {...binding} size="sm" loading={busy} disabled={busy} onClick={() => void go()}>Continue to Stripe</Button>
       </div>
     </Alert>
   )
@@ -107,78 +105,53 @@ function YourPlans({ runtime, viewer, chosen, from }: { readonly runtime: AppRun
 }
 
 export function Pricing({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
-  return viewer === undefined ? <Plans runtime={runtime} viewer={undefined} account={undefined} notice={undefined} back={undefined} returnTo="" /> : <YourPlans runtime={runtime} viewer={viewer} chosen={chosen} from={from} />
+  return viewer === undefined ? <Plans runtime={runtime} viewer={undefined} chosen={chosen} account={undefined} notice={undefined} back={undefined} returnTo="" /> : <YourPlans runtime={runtime} viewer={viewer} chosen={chosen} from={from} />
 }
 
 const choiceFor = (viewer: Viewer | undefined, account: Account | undefined, plan: Plan): PlanChoice =>
   viewer === undefined ? "SignInFirst" : account === undefined ? "NoChoice" : choiceOn(account, true, plan)
 
 function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly chosen?: PaidPlan; readonly notice: ReactNode; readonly back: ReactNode; readonly returnTo: string }) {
+  const pricing = useOnPricing()
   const initial = tierOf(chosen ?? account?.plan ?? "Free")
   const [yearly, setYearly] = useState(initial.annual)
   const [points, setPoints] = useState(initial.points || 100)
-  const shown = plans.filter((p) => p === "Free" || (annualPlan(p) === yearly && tierOf(p).points === points))
+  const shown: ReadonlyArray<Plan> = pricing
+    ? ["Free", ...(yearly ? featuredPlans.yearly : featuredPlans.monthly)]
+    : plans.filter((p) => p === "Free" || (annualPlan(p) === yearly && tierOf(p).points === points))
   const pending = chosen && shown.includes(chosen) ? choiceFor(viewer, account, chosen) : undefined
-  const levels = plans.filter((p) => p !== "Free" && !annualPlan(p) && !businessPlan(p))
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
-      <div className="flex flex-col gap-4">
-        {back}
-        <h1 className="text-3xl font-semibold tracking-tight">Pricing</h1>
-        {notice}
-        {viewer && chosen && (pending === "Checkout" || pending === "Portal") ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} choice={pending} /> : null}
+    <div {...binding} className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+      {pricing ? back : <Link to={to.place("billing")} className="flex items-center gap-1.5 self-start text-sm text-muted-foreground hover:text-foreground"><Icon name="back" />Plan and billing</Link>}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <h1 className="text-3xl font-semibold tracking-tight">{pricing ? "Pricing" : "Change plan"}</h1>
+        {pricing ? null : (
+          <label className="flex flex-col gap-2 text-sm font-medium">Monthly points
+            <Select id="plan-points" value={String(points)} onValueChange={(next) => setPoints(Number(next))}>
+              {levels.map((p) => <option key={p} value={tierOf(p).points}>{count(tierOf(p).points)}</option>)}
+            </Select>
+          </label>
+        )}
+        <div role="group" aria-label="Billing interval" className="flex gap-1 rounded-lg bg-muted p-1">
+          <Button size="sm" variant={yearly ? "ghost" : "outline"} aria-pressed={!yearly} onClick={() => setYearly(false)}>Monthly</Button>
+          <Button size="sm" variant={yearly ? "outline" : "ghost"} aria-pressed={yearly} onClick={() => setYearly(true)}>Yearly</Button>
+        </div>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="flex flex-col gap-2 text-sm font-medium">Monthly points
-          <Select id="plan-points" value={String(points)} onValueChange={(next) => setPoints(Number(next))}>
-            {levels.map((p) => <option key={p} value={tierOf(p).points}>{count(tierOf(p).points)}</option>)}
-          </Select>
-        </label>
-        <label className="flex flex-col gap-2 text-sm font-medium">Billing
-          <Select id="plan-interval" value={yearly ? "year" : "month"} onValueChange={(next) => setYearly(next === "year")}>
-            <option value="month">Monthly</option>
-            <option value="year">Yearly · two months free</option>
-          </Select>
-        </label>
-      </div>
+      {notice}
+      {viewer && chosen && (pending === "Checkout" || pending === "Portal") ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} choice={pending} /> : null}
       <ul aria-label="Plans" className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {shown.map((plan) => (
-          <li key={plan} aria-label={plan === "Free" ? plan : businessPlan(plan) ? "Business" : "Pro"} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>
-            <strong>{plan === "Free" ? plan : businessPlan(plan) ? "Business" : "Pro"}</strong>
-            <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{plan === "Free" ? "$0" : priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">{periodText(plan)}</span>}</h2>
-            <p><strong className="tabular-nums">{count(pointCents(allowanceOf(plan)) / 100)}</strong> points a month</p>
-            <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives(plan).map((give) => <li key={give}>{give}</li>)}<li>{roomSaid(addressBytesOf(plan))} per app address</li></ul>
+          <li key={plan} aria-label={planLabel(plan)} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>
+            <h2 className="text-lg font-semibold">{planLabel(plan)}</h2>
+            <p className="flex items-baseline gap-1.5"><span className="text-3xl font-semibold tracking-tight">{plan === "Free" ? "$0" : priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">{periodText(plan)}</span>}</p>
+            <p>{pricing ? usage(plan) : `${count(pointCents(allowanceOf(plan)) / 100)} points a month`}</p>
+            <ul className="flex flex-1 flex-col gap-2 text-sm text-muted-foreground">
+              {(pricing ? gives(plan) : [...gives(plan), ...privateTerms(plan)]).map((give) => <li key={give} className="flex items-start gap-2"><Icon name="check" className="mt-0.5 shrink-0" />{give}</li>)}
+            </ul>
             <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} back={returnTo} /></div>
           </li>
         ))}
       </ul>
-      <p className="text-sm text-muted-foreground">Design Studio plans belong to individuals. Projects, viewers and team members are unlimited. Each person spends their own points.</p>
-      <div className="grid grid-cols-1 gap-8 md:grid-cols-2">
-        <section aria-labelledby="price-call" className="flex flex-col gap-3">
-          <h2 id="price-call" className="text-lg font-semibold tracking-tight">What each message uses</h2>
-          <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
-            {sizes.map((size) => (
-              <li key={size} className="flex items-center gap-3 p-3">
-                <span className="flex grow flex-col"><strong>{size}</strong><span className="text-sm text-muted-foreground">{sizeHints[size]}</span><span className="text-xs text-muted-foreground">{allowed("Free", "Send", size) ? "On every plan" : "On paid plans"}</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">Actual provider cost × 2.5</span>
-              </li>
-            ))}
-            {(["CreateApp", "UpdateApp"] as const).map((work) => (
-              <li key={work} className="flex items-center gap-3 p-3">
-                <span className="flex grow flex-col"><strong>{work === "CreateApp" ? "Create app" : "Update app"}</strong><span className="text-sm text-muted-foreground">{work === "CreateApp" ? "Turns your design into a real app." : "Brings the app up to date with the design."}</span><span className="text-xs text-muted-foreground">On paid plans</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">{usesSaid(costOf(work, "Normal"))} at estimated usage</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <section aria-labelledby="price-free" className="flex flex-col gap-3">
-          <h2 id="price-free" className="text-lg font-semibold tracking-tight">No Slop usage charge</h2>
-          <ul className="flex flex-col gap-2">{never.map((item) => <li key={item} className="flex items-start gap-2"><Icon name="check" className="mt-1 text-ok" />{item}</li>)}</ul>
-        </section>
-      </div>
-      <dl className="grid grid-cols-1 gap-6 md:grid-cols-2">
-        {answers.map(([question, answer]) => <div key={question} className="flex flex-col gap-1"><dt className="font-medium">{question}</dt><dd className="text-muted-foreground">{answer}</dd></div>)}
-      </dl>
     </div>
   )
 }

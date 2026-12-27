@@ -161,22 +161,25 @@ function ManageAccess({ self, action, close }: {
   )
 }
 
-function Directory({ self, offset, page, open }: {
+function Directory({ self, offset, page, query, search, open }: {
   readonly self: Self
   readonly offset: number
   readonly page: (offset: number) => void
+  readonly query: string
+  readonly search: (query: string) => void
   readonly open: (org: OrgId) => void
 }) {
   const [retry, setRetry] = useState(false)
-  const [query, setQuery] = useState("")
+  const [draft, setDraft] = useState(query)
   const [action, setAction] = useState<Suspension>()
   const [error, setError] = useState<string>()
   const person = self.viewer.id
-  const result = useLive(self.runtime, `staff/orgs/${person}/${offset}/${retry}`, () => Stream.fromEffect(staffOrganizations(person, offset)))
+  const result = useLive(self.runtime, `staff/orgs/${person}/${offset}/${retry}/${query}`, () => Stream.fromEffect(staffOrganizations(person, offset, query)))
   if (result.kind === "waiting") return <div role="status" aria-label="Loading organizations"><Skeleton className="h-28" /></div>
   if (result.kind === "failed") return result.error?.reason === "denied" ? <NotFound viewer={self.viewer} /> : (
     <EmptyState title="Could not load organizations">
       <Button onClick={() => setRetry(!retry)}>Try again</Button>
+      {query ? <Button variant="ghost" onClick={() => search("")}>Clear search</Button> : null}
     </EmptyState>
   )
   if (action) return <ManageAccess self={self} action={action} close={(reason) => {
@@ -185,16 +188,22 @@ function Directory({ self, offset, page, open }: {
     setRetry(!retry)
   }} />
   const { rows, more } = result.value
-  const needle = query.trim().toLowerCase()
-  const matches = rows.filter((row) => [row.name, row.slug, row.id].some((text) => text.toLowerCase().includes(needle)))
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Input aria-label="Find an organization on this page" placeholder="Search this page" value={query} onChange={(event) => setQuery(event.target.value)} className="max-w-xs" />
+        <form role="search" className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
+          event.preventDefault()
+          search(draft.trim())
+        }}>
+          <Input aria-label="Find an organization" type="search" placeholder="Name, slug or organization ID" maxLength={200} value={draft} onChange={(event) => setDraft(event.target.value)} className="max-w-xs" />
+          <Button type="submit" size="sm" disabled={query === draft.trim() && !offset}>Search</Button>
+          {query ? <Button type="button" variant="ghost" size="sm" onClick={() => search("")}>Clear search</Button> : null}
+        </form>
         <Button variant="outline" size="sm" onClick={() => setRetry(!retry)}>Refresh</Button>
       </div>
       {error ? <Alert variant="warn">{error}</Alert> : null}
-      {matches.length === 0 ? <EmptyState title={rows.length ? "No matching organizations on this page" : "No organizations found"} /> : (
+      {query ? <p role="status" className="text-sm wrap-anywhere">Results for “<bdi>{query}</bdi>”</p> : null}
+      {rows.length === 0 ? <EmptyState title={query ? "No matching organizations" : "No organizations found"} /> : (
         <>
           <p className="text-sm text-muted-foreground">This month · Lowest known margin first</p>
           <Card className="overflow-x-auto p-0">
@@ -210,7 +219,7 @@ function Directory({ self, offset, page, open }: {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {matches.map((row) => (
+                {rows.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell>
                       <div className="font-medium">{row.name}</div>
@@ -395,6 +404,7 @@ function Discounts({ self }: { readonly self: Self }) {
 
 function Organizations({ self }: { readonly self: Self }) {
   const [offset, setOffset] = useState(0)
+  const [query, setQuery] = useState("")
   const [review, setReview] = useState<Review>()
   const [customer, setCustomer] = useState(false)
   const open = async (visit: Visit, prior?: SupportSummary) => {
@@ -410,7 +420,9 @@ function Organizations({ self }: { readonly self: Self }) {
       return { kind: "failed", visit, prior }
     })
   }
-  if (!review) return <Directory key={offset} self={self} offset={offset} page={setOffset} open={(org) => void open({ org, idem: ids.make("IdemKey") })} />
+  if (!review) return <Directory key={`${offset}/${query}`} self={self} offset={offset} page={setOffset}
+    query={query} search={(text) => { setOffset(0); setQuery(text) }}
+    open={(org) => void open({ org, idem: ids.make("IdemKey") })} />
   if (review.kind === "denied") return <NotFound viewer={self.viewer} />
   return (
     <div className="flex flex-col gap-4">

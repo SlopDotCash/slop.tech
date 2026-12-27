@@ -1,8 +1,8 @@
 // spec/billing/index.md, "Story: Know what everything costs"; "Story: Try before paying"
 (() => {
   const { ui, esc } = VC;
-  const { offerPrice, workspaceTiers, pointUnits } = Studio;
-  const initialOffer = () => ({ plan: "Pro", cadence: "month", points: 100 });
+  const { offerPrice, standardPoints, workspaceTiers, pointUnits } = Studio;
+  const initialOffer = () => ({ plan: "Pro", cadence: "month", points: standardPoints.Pro });
   const date = (instant) => new Date(instant).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
   const month = (instant, count) => {
     const d = new Date(instant);
@@ -25,7 +25,16 @@
   const discountLabel = ({ percent, months }) => `${percent}% off ${months ? "for " + ui.plural(months, "month") : "each term"}`;
   const availableCode = (s, discount) => s.builderCodes?.some((item) => item.promotion === discount.promotion && item.percent === discount.percent && item.months === discount.months);
   const firstPurchase = (s) => !s.billing.term && !s.billing.workspace;
-  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingOffer: initialOffer() });
+  VC_SEED.ui.workspaceOffer = initialOffer();
+
+  document.addEventListener("input", ({ target }) => {
+    if (target.dataset.model !== "ui.workspaceOffer.plan" || target.disabled) return;
+    const s = VC.state;
+    const selected = s.ui.workspaceOffer;
+    if (firstPurchase(s) && !s.billing.workspaceCheckout && Number(selected.points) === standardPoints[selected.plan]) {
+      selected.points = standardPoints[target.value];
+    }
+  }, true);
 
   VC.signinOffer = () => {
     if (!location.hash.startsWith("#signin?")) return;
@@ -47,7 +56,7 @@
       return;
     }
     if (org !== VC.state) VC.switchOrg(org.org.name);
-    Object.assign(VC.state.ui, { workspaceOffer: offer, workspaceOrder: null, dialogArg: null });
+    Object.assign(VC.state.ui, { workspaceOffer: offer, dialogArg: null });
     VC.go("usage");
   };
 
@@ -111,6 +120,7 @@
   const usableOrder = (s, order) => canPay(s) && !s.billing.planDeclined && order && order.actor === s.me.email && order.expires > Date.now() &&
     order.quote.org === s.org.slug && order.quote.revision === (s.billing.workspace?.revision ?? 0) && order.quote.roster === (s.billing.rosterRevision ?? 0) &&
     (order.quote.change !== "start" || !order.quote.discount || (firstPurchase(s) && availableCode(s, order.quote.discount)));
+  const reviewing = (s, order) => usableOrder(s, order) && same(order.quote.offer, offerOf(s.ui.workspaceOffer));
   const stale = () => { VC.state.ui.dialog = null; VC.toast("The quote expired or the plan changed. Review a fresh price."); };
   const details = (q) => `<div class="stack">
     <strong>${esc(label(q.offer))}</strong>
@@ -189,7 +199,7 @@
   });
   VC.on("workspace-enroll", (el) => {
     const s = VC.state;
-    if (!usableOrder(s, s.ui.workspaceOrder) || s.ui.workspaceOrder.id !== el.dataset.id) return stale();
+    if (!reviewing(s, s.ui.workspaceOrder) || s.ui.workspaceOrder.id !== el.dataset.id) return stale();
     s.ui.passkeyName = "This browser";
     VC.act("add-passkey", {});
     s.ui.dialog = "workspace-price";
@@ -198,7 +208,7 @@
     const s = VC.state;
     const order = s.ui.workspaceOrder;
     if (!el.dataset.confirmed || !order || order.id !== el.dataset.id) return;
-    if (!usableOrder(s, order)) return stale();
+    if (!reviewing(s, order)) return stale();
     s.ui.workspaceOrder = null;
     if (order.quote.change === "schedule") {
       s.billing.workspace.nextOffer = { ...order.quote.offer };

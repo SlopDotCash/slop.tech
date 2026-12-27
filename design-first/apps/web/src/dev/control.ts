@@ -51,6 +51,7 @@ export interface ControlTwin {
   readonly staffRead: (email: string, what: string, about: string, times?: number) => void
   readonly passkey: (email: string, id: string) => void
   readonly published: (email: string, times: number) => void
+  readonly recordUsage: (email: string, times: number) => void
   readonly teams: () => ReadonlyArray<Team>
   readonly advanceSetup: (project: string) => boolean
   readonly advanceBuild: (project: string) => boolean
@@ -285,10 +286,25 @@ function makeSetupTwin(kept: Kept, { next, now, tell }: TwinClock, ready: Return
   return { projectFrame, advanceSetup }
 }
 
+function helpTwin() {
+  const questions = new Map<string, string>()
+  return (who: Person, headers: Headers, body: unknown) => {
+    const idem = headers.get("idempotency-key") ?? ""
+    const question = isRecord(body) && Object.keys(body).length === 1 ? text(body.question).trim() : ""
+    if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(idem) || question === "" || question.length > 4000) return json({ error: "Invalid question" }, 400)
+    const key = `${who.id}:${idem}`
+    const previous = questions.get(key)
+    if (previous !== undefined && previous !== question) return json({ error: "A different question used that submission ID." }, 409)
+    questions.set(key, question)
+    return json({ sent: true }, 202)
+  }
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
   const links = new Map<string, ReturnType<typeof signInPaths>>()
+  const askSupport = helpTwin()
   const called: Array<string> = []
   const failing: Array<number> = []
   let refusedReads = 0
@@ -300,7 +316,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const { tell, watch } = makeWatchers()
 
   const clock = { now, next, save, tell }
-  const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription } = makeBillingTwin(kept, clock)
+  const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription, recordUsage } = makeBillingTwin(kept, clock)
   const { someone, addDevice, teamTool, lists, signOut, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
 
   const signIn = (email: string) => {
@@ -508,6 +524,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       return (at === undefined ? undefined : projectWatch(url.searchParams.get("sub") ?? "", [at], visitor, signal, () => false)) ?? json({ error: "forbidden" }, 403)
     }
     if (who === undefined) return json({ error: "unauthorized" }, 401)
+    if (path === "/api/v1/support/questions" && method === "POST") return askSupport(who, headers, body)
     if (path === "/api/v1/gateway/prices") return json({ prices: [{ size: "Normal", inputNano: 2000, outputNano: 10000, discount: 90 }, { size: "High", inputNano: 8000, outputNano: 40000, discount: 75 }] })
     if (path === "/auth/passkey/generate-register-options") return passkeyOptions(who)
     if (method === "POST") return staff.posted(path, body, who, headers) ?? passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
@@ -549,6 +566,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     failNextRead: () => void (refusedReads += 1),
     stripe: (url, picked) => domains.stripe(url) ?? stripe(url, picked),
     endSubscription: (email) => endSubscription(someone(email).id),
+    recordUsage: (email, times) => recordUsage(someone(email).id, times),
     teams: () => kept.teams,
     ...peopleControls,
     ...app.controls,

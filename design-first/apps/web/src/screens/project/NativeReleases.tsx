@@ -1,8 +1,8 @@
-// spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
+// spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Choose a runner and authorize native work"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
 import { pointUnits } from "../../../gen/billing__prices.ts"
 import { Alert, Badge, Button, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, Input, Label, Select, SelectOption } from "@repo/ui"
 import { ids, nativePrices, nativeArtifact, nativeDestinations, type IdemKey, type NativeJobView, type NativeRequest, type NativeResponse, type NativeTrack, validRunnerUrl } from "@vc/kit"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import type { AppView } from "../../building.vibe"
 import { delivery } from "../../native.vibe"
 import { attempt } from "../../run.ts"
@@ -24,21 +24,26 @@ const statuses = {
 }
 
 type Runner = "slop" | "github"
-function Destination({ place, version, target, runner, select }: {
+interface History {
+  readonly runner: Runner
+  readonly jobs: readonly NativeJobView[]
+}
+function Destination({ place, version, target, initial, busy, setBusy }: {
   place: Place
   version?: number
   target: Target
-  runner: Runner
-  select: (runner: Runner) => void
+  initial: History
+  busy: boolean
+  setBusy: (busy: boolean) => void
 }) {
+  const inFlightRef = useRef(false)
+  const [runner, setRunner] = useState(initial.runner)
   const [appId, setAppId] = useState("")
   const [reply, setReply] = useState<Details>()
-  const [history, setHistory] = useState<readonly NativeJobView[]>()
+  const [history, setHistory] = useState<readonly NativeJobView[] | undefined>(initial.jobs)
   const [track, setTrack] = useState<Track>()
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [file, setFile] = useState<Blob>()
-  const [stops, setStops] = useState<Stop[]>([])
   const [pending, setPending] = useState<{ request: string; key: IdemKey }>()
   const platform = nativeDestinations[target]
   const scope = { org: place.org, project: place.project, target, runner }
@@ -48,8 +53,12 @@ function Destination({ place, version, target, runner, select }: {
   const store = current && nativeArtifact(current, "store")
   const latest = (destination: Track) => reply?.receipts?.find((receipt) => receipt.track === destination)
   const selected = (item: NativeJobView) => ({ ...scope, appId: item.appId, version: item.build, jobId: item.id, ref: item.ref })
+  const stopsOf = (jobs: readonly NativeJobView[], on: Runner): Stop[] =>
+    jobs.flatMap((item) => item.preview ? [{ ...selected(item), runner: on, action: "stop" as const, sessionId: item.preview.id }] : [])
+  const [stops, setStops] = useState(() => stopsOf(initial.jobs, initial.runner))
   const send = async (request: NativeRequest) => {
-    if (busy) return
+    if (busy || inFlightRef.current) return
+    inFlightRef.current = true
     setBusy(true)
     setError(undefined)
     if (request.action === "history" || request.action === "refresh") {
@@ -60,25 +69,27 @@ function Destination({ place, version, target, runner, select }: {
     }
     const serialized = JSON.stringify(request)
     const key = pending?.request === serialized ? pending.key : ids.make("IdemKey")
-    setPending({ request: serialized, key })
+    const billable = request.action === "build" || request.action === "retry" || request.action === "preview" || request.action === "submit"
+    if (billable) setPending({ request: serialized, key })
     const outcome = await attempt(place.runtime, delivery(request, key))
+    inFlightRef.current = false
     setBusy(false)
     setTrack(undefined)
     if (outcome.kind === "failed") {
       setError(outcome.error?.reason ?? "Could not verify the build.")
       return
     }
-    setPending(undefined)
+    if (billable) setPending(undefined)
     if (outcome.value.file) {
       setFile(outcome.value.file)
       return
     }
     const value = outcome.value.value
     if ("jobs" in value) {
-      if (value.runner && value.runner !== runner) {
-        setStops([])
-        select(value.runner)
-      }
+      const active = value.runner ?? runner
+      setRunner(active)
+      const sessions = stopsOf(value.jobs, active)
+      setStops((prior) => [...sessions, ...prior.filter((stop) => stop.runner === active && !value.jobs.some((item) => item.id === stop.jobId))])
       setHistory(value.jobs)
       return
     }
@@ -87,7 +98,10 @@ function Destination({ place, version, target, runner, select }: {
       const other = prior.filter((stop) => stop.jobId !== value.job.id)
       return session ? [...other, { ...selected(value.job), action: "stop", sessionId: session.id }] : other
     })
-    if (request.action === "stop" && request.jobId !== job?.id) return
+    if (request.action === "stop" && request.jobId !== job?.id) {
+      setHistory((prior) => prior?.map((item) => item.id === value.job.id ? value.job : item))
+      return
+    }
     setFile(undefined)
     setAppId(value.job.appId)
     setReply({ job: value.job, receipts: value.receipts ?? (value.job.id === job?.id ? reply?.receipts : undefined) })
@@ -166,34 +180,38 @@ function Destination({ place, version, target, runner, select }: {
 
 export function NativeReleases({ place, view }: { place: Place; view: AppView }) {
   const [target, setTarget] = useState<Target>("ios")
-  const [runner, setRunner] = useState<Runner>()
+  const [initial, setInitial] = useState<History>()
   const [failure, setFailure] = useState<string>()
-  const checkRunner = async () => {
+  const [busy, setBusy] = useState(false)
+  const readingRef = useRef(0)
+  const checkHistory = async (platform: Target) => {
+    const request = ++readingRef.current
+    setTarget(platform)
     setFailure(undefined)
-    setRunner(undefined)
-    const result = await attempt(place.runtime, delivery({ org: place.org, project: place.project, target, action: "runner" }))
+    setInitial(undefined)
+    const result = await attempt(place.runtime, delivery({ org: place.org, project: place.project, target: platform, action: "history" }))
+    if (request !== readingRef.current) return
     if (result.kind === "failed") setFailure(result.error?.reason ?? "Could not verify the selected runner.")
-    else if (result.value.value && "jobs" in result.value.value && result.value.value.runner) setRunner(result.value.value.runner)
+    else if (result.value.value && "jobs" in result.value.value && result.value.value.runner) setInitial({ runner: result.value.value.runner, jobs: result.value.value.jobs })
     else setFailure("Could not verify the selected runner.")
   }
   const app = view.hosting.app
   if (!app.live || app.gone) return null
   const version = app.withdrawn || app.paused || app.previewDown || app.publishedDown || app.live !== app.preview || view.build.outOfDate ? undefined : app.live
-  return <Disclosure summary="Publish to stores" onOpenChange={(open) => { if (open) void checkRunner() }} className="rounded-xl border border-border p-3">
+  return <Disclosure summary="Publish to stores" disabled={busy} onOpenChange={(open) => { if (open) void checkHistory(target) }} className="rounded-xl border border-border p-3">
     <div className="flex flex-col gap-3 pt-3">
       <p className="text-sm text-muted-foreground">{version ? `Package preview ${version} with your publisher account. Set up the app listing and signing profile first. This leaves your website unchanged.` :
         view.build.outOfDate ? "Update the app to include your design changes." : "New packages need a current, available preview."}</p>
       <Label htmlFor="store-target">Platform</Label>
-      <Select id="store-target" value={target} onValueChange={(next) => {
-        if (Object.hasOwn(nativeDestinations, next)) setTarget(next as Target)
+      <Select id="store-target" value={target} disabled={busy} onValueChange={(next) => {
+        if (Object.hasOwn(nativeDestinations, next)) void checkHistory(next as Target)
       }}>
         {Object.entries(nativeDestinations).map(([key, item]) => <SelectOption key={key} value={key}>{item.name}</SelectOption>)}
       </Select>
-      {runner ? <Destination key={[place.org, place.project, version, target].join("/")} place={place} version={version} target={target}
-        runner={runner} select={setRunner} />
-        : failure ? <><Alert variant="destructive">{failure}</Alert>
-          <Button variant="outline" onClick={() => void checkRunner()}>Check runner</Button></>
-          : <p role="status" className="text-sm">Checking the project runner…</p>}
+      {initial ? <Destination key={target} place={place} version={version} target={target} initial={initial} busy={busy} setBusy={setBusy} />
+        : failure ? <><Alert variant="destructive">Build history is unavailable for {nativeDestinations[target].name}. {failure}</Alert>
+          <Button variant="outline" onClick={() => void checkHistory(target)}>Check build history again</Button></>
+          : <p role="status" className="text-sm">Checking the runner and build history…</p>}
     </div>
   </Disclosure>
 }

@@ -40,7 +40,7 @@ interface Twins {
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
 }
 
-const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans|rooms)$|calls\/|support\/)/
+const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans|rooms|activity)$|calls\/|support\/)/
 
 
 const namesSub = "platform/hosting__names/"
@@ -112,7 +112,7 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
   const buildRows = <A extends Place & { readonly who: string }>(rows: ReadonlyArray<A>) =>
     rows.map((row) => {
       const by = people().find((p) => p.id === row.who)
-      return { ...row, name: kept.projects.find((p) => p.project === row.project)?.name ?? "", whoName: by?.name || by?.email || "" }
+      return { ...row, name: kept.projects.find((p) => p.org === row.org && p.project === row.project)?.name ?? "", whoName: by?.name || by?.email || "" }
     })
 
   const lists = (url: URL, who: Person, headers: Headers): Response | undefined => {
@@ -134,13 +134,17 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
     if (path === "/api/v1/lists/margins") return page("margins", marginRows().filter((row) => person === "" || row.person === person))
     if (path === "/api/v1/lists/plans") return page("plans", planRows())
     if (path === "/api/v1/lists/rooms") return page("rooms", [])
+    if (path === "/api/v1/lists/activity") {
+      const own = kept.openings.filter((entry) => entry.person === who.id).toSorted((a, b) => b.at - a.at || a.id.localeCompare(b.id))
+      return page("activity", own.map(({ org, seen, why, at }) => ({ org, seen, why, at })))
+    }
     if (path === "/api/v1/lists/find") return page("find", foundRows((url.searchParams.get("q") ?? "").trim(), person, project))
     if (path === "/api/v1/lists/failures") return page("failures", buildRows(inPlace(kept.endings).filter((row) => row.outcome === "Failed").toSorted((a, b) => b.at - a.at)))
     if (path === "/api/v1/lists/builds") {
       const trace = url.searchParams.get("trace") ?? ""
       return page("builds", buildRows(inPlace(kept.endings).filter((row) => trace === "" || row.trace === trace).toSorted((a, b) => b.at - a.at)))
     }
-    if (path === "/api/v1/lists/reports") return page("reports", inPlace(kept.reports).toSorted((a, b) => b.at - a.at).map((row) => ({ ...row, name: kept.projects.find((p) => p.project === row.project)?.name ?? "" })))
+    if (path === "/api/v1/lists/reports") return page("reports", inPlace(kept.reports).toSorted((a, b) => b.at - a.at).map((row) => ({ ...row, name: kept.projects.find((p) => p.org === row.org && p.project === row.project)?.name ?? "" })))
     if (path === "/api/v1/lists/calls") {
       const trace = url.searchParams.get("trace") ?? ""
       const rows = inPlace(kept.calls).filter((c) => (trace === "" || c.trace === trace) && opened(who, headers, c.org, true)).toSorted((a, b) => b.openedAt - a.openedAt)

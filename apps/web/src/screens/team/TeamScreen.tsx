@@ -39,7 +39,7 @@ import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { changeTeam, roster } from "../../session.vibe"
 import { may, type Role } from "../../shell/may.ts"
-import { orgStatus, useFrame, valueOf } from "../../shell/watches.ts"
+import { orgStatus, refreshFrame, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
@@ -278,9 +278,12 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
 
 function ActivityView({ where, members }: ActivityContext) {
   const audit = useFrame(where.runtime, activityOf(where.org), "missing")
-  if (audit.kind === "waiting") return <Spinner aria-label="Loading activity" />
+  if (audit.kind === "waiting" || (audit.kind === "value" && audit.refreshing)) return <Spinner aria-label="Loading activity" />
   if (audit.kind === "value" && "activity" in audit.value) return <ActivityPanel key={`${where.viewer.id}/${where.org}`} entries={audit.value.activity.map(auditEntry)} where={where} members={members} />
-  return <Alert variant="destructive">Recent activity is unavailable. Reopen this tab to try again.</Alert>
+  return <Alert variant="destructive">
+    Recent activity is unavailable.
+    <Button size="sm" variant="outline" onClick={() => refreshFrame(where.runtime, activityOf(where.org))}>Try again</Button>
+  </Alert>
 }
 
 export function TeamScreen({ where }: { readonly where: Where }) {
@@ -354,7 +357,10 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
         <p className="max-w-prose text-sm text-muted-foreground">{builderApproval}</p>
       </div>
       {!inviteOpen && !renameOpen ? feedback : null}
-      {status.kind === "failed" ? <Alert variant="warn">Could not verify the organization’s status. Changes are unavailable.</Alert> : null}
+      {status.kind === "failed" ? <Alert variant="warn">
+        Could not verify the organization’s status. Changes are unavailable.
+        <Button size="sm" variant="outline" onClick={() => refreshFrame(where.runtime, orgStatus(where.org))}>Try again</Button>
+      </Alert> : null}
       {org?.phase === "Deleted" ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">

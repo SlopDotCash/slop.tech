@@ -1,10 +1,10 @@
 import { CellStore, Clock as CellClock, Permits, ProviderInputs, RevisionChecksSchema, accept, bindTools, boatAcceptsCommands, defineArea, emit, host, ids, wholeState } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
+import type { Acting, BoatMeter, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Pool } from "../gen/containers__pool.effect.vibe"
-import { BoatProvider, TRIAL_OUTBOUND_ALLOWLIST, boatNotice, makeBoatProviderLayer, snapshotNameOf, verifyBoatSignature } from "./providers.ts"
+import { BoatProvider, type BoatSandboxInfo, TRIAL_OUTBOUND_ALLOWLIST, boatNotice, makeBoatProviderLayer, snapshotNameOf, verifyBoatSignature } from "./providers.ts"
 import {
   SourceRevisionWithRunKey,
   legacyContainerJob,
@@ -190,7 +190,7 @@ function containerClock(state: Container, _last: Instant, _now: Instant, ticks: 
   }
   if (state.snapshotLive) {
     const remaining = gen.snapshotRetention - state.snapshotUnused
-    const restart = event?.type === "saveSnapshot" || event?.type === "provision" || event?.type === "restore"
+    const restart = event?.type === "snapshotSaved" || event?.type === "provision" || event?.type === "restore"
     const seconds = ticks("snapshot", SECOND_MS, { restart, wakeAfter: remaining })
     if (seconds > 0) events.push({ type: "ageSnapshot", seconds })
     if (seconds >= remaining) events.push({ type: "sweepSnapshot" })
@@ -198,6 +198,7 @@ function containerClock(state: Container, _last: Instant, _now: Instant, ticks: 
   return { events }
 }
 
+// spec/containers/pool.md, "Story: Let an unused spare sleep"
 function poolClock(state: Pool, _last: Instant, _now: Instant, ticks: TimerTicks, event?: PoolEvent) {
   const events: Array<PoolEvent> = []
   if (state.spares > 0 || state.quiet < gen.idleLimit) {
@@ -314,7 +315,7 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
     perform: (key, _accepted, _idem, { input }) => effect {
       const boat = try BoatProvider
       try boat.saveSnapshot(typeof input === "string" ? input : key, snapshotNameOf(key as string))
-      return []
+      return [{ type: "snapshotSaved" as const }]
     },
   },
   {
@@ -348,6 +349,28 @@ effect function spareMarker(key: InstanceKey) {
   return store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers__pool' AND kind = 'spare' AND id = ?", key)[0]?.body
 }
 
+function spareOperation(marker: string) {
+  return `spare:${marker}`
+}
+
+effect function releaseSpare(org: string, project: string, marker: string, meter: BoatMeter | undefined, thread?: string) {
+  if (meter) return try meter.handoff(org, project, marker, thread)
+  const boat = try BoatProvider
+  const name = `spare-${project}`
+  const matches = (box: BoatSandboxInfo) => box.name === name && box.labels?.role === "spare" &&
+    box.labels.org === org && box.labels.project === project && box.labels.slop === marker &&
+    box.labels.operation === spareOperation(marker)
+  const candidates = (try boat.listSandboxes(name)).filter(matches)
+  if (candidates.length > 1) throw { retryable: true }
+  const [candidate] = candidates
+  if (!candidate) return
+  const live = try boat.getSandbox(candidate.id)
+  if (!live || live.id !== candidate.id || !matches(live)) return
+  try boat.deleteSandbox(live.id)
+  if (try boat.getSandbox(live.id)) throw { retryable: true }
+}
+
+// spec/containers/pool.md, "Story: Start the next thread on a warm spare"
 const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
   {
     name: "pool_warm_spare",
@@ -366,11 +389,12 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
       const { org, project } = cell
       const { marker, previous, thread } = input
       const owner = `spare:${org}/${project}/${marker}`
-      if (previous && boatMeter) try boatMeter.handoff(org, project, previous, thread)
+      if (previous) try releaseSpare(org, project, previous, boatMeter, thread)
       if ((try currentState) !== marker) return []
       if (admitUsage) try admitUsage(org, project)
       const boat = try BoatProvider
       const name = boatMeter ? `spare-${marker.toLowerCase()}` : `spare-${project}`
+      const operation = boatMeter ? idem : spareOperation(marker)
       const existing = boatMeter ? try boatMeter.find(owner) : undefined
       let id = existing?.sandbox
       if (!id) {
@@ -378,10 +402,10 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
         if ((try currentState) !== marker) return []
         const sandbox = try boat.createSandbox({
           name, noEnv: true, ttlSeconds: gen.idleLimit,
-          labels: { role: "spare", project, operation: idem, slop: marker },
+          labels: { role: "spare", project, operation, slop: marker, ...(boatMeter ? {} : { org }) },
           idempotencyKey: idem as string,
         })
-        if (sandbox.name !== name || sandbox.labels?.slop !== marker || sandbox.labels.operation !== idem ||
+        if (sandbox.name !== name || sandbox.labels?.slop !== marker || sandbox.labels.operation !== operation ||
             sandbox.labels.project !== project || sandbox.labels.role !== "spare") throw { retryable: false }
         id = sandbox.id
         if (boatMeter) {
@@ -397,15 +421,16 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
       }
       for (let attempt = 0; ; attempt += 1) {
         if ((try currentState) !== marker) {
-          if (boatMeter) try boatMeter.handoff(org, project, marker)
+          try releaseSpare(org, project, marker, boatMeter)
           return []
         }
         const spare = try boat.getSandbox(id)
         if (!spare || spare.id !== id || spare.name !== name || spare.labels?.slop !== marker ||
-            spare.labels.project !== project || spare.labels.operation !== idem) throw { retryable: false }
+            spare.labels.project !== project || spare.labels.operation !== operation || spare.labels.role !== "spare" ||
+            (!boatMeter && spare.labels.org !== org)) throw { retryable: false }
         if (boatAcceptsCommands(spare.state)) return { events: [{ type: "warm" as const }], result: marker }
         if (!["provisioning", "provisioned", "cloning"].includes(spare.state)) {
-          if (boatMeter) try boatMeter.handoff(org, project, marker)
+          try releaseSpare(org, project, marker, boatMeter)
           return []
         }
         if (attempt >= 5) throw { retryable: true }
@@ -427,12 +452,13 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
       return marker ? { kind: "run" as const, input: marker } : { kind: "skip" as const }
     },
     perform: (_key, _accepted, _idem, { cell, boatMeter, input }) => effect {
-      if (cell.kind === "project" && boatMeter && typeof input === "string") try boatMeter.handoff(cell.org, cell.project, input)
+      if (cell.kind === "project" && typeof input === "string") try releaseSpare(cell.org, cell.project, input, boatMeter)
       return []
     },
   },
 ]
 
+// spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 const containerTools = bindTools(
   {
     readContainer: gen.toolReadContainer.instance,

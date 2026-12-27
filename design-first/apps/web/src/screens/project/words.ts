@@ -98,7 +98,24 @@ export const sizeHints: Readonly<Record<Size, string>> = {
   High: "GPT-6.3 Astra for difficult work.",
 }
 
-export const usesSaid = (units: number): string => `Est. ${(units / pointUnits).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${units === pointUnits ? "point" : "points"}`
+export const pointAmount = (units: number): string => {
+  const value = units / pointUnits
+  const places = value > 0 && value < 0.01 ? 7 : 2
+  return `${value.toLocaleString("en-US", { maximumFractionDigits: places })} ${units === pointUnits ? "point" : "points"}`
+}
+
+export const usesSaid = (units: number): string => `Est. ${pointAmount(units)}`
+
+export function turnUsage(receipt: (call: string) => number | undefined, turn: Pick<Turn, "who" | "calls">, viewer: string): string {
+  if (turn.who !== viewer) return "Another editor’s usage"
+  let total = 0
+  for (const call of turn.calls) {
+    const used = receipt(call)
+    if (used === undefined) return "Receipt pending"
+    total += used
+  }
+  return `${pointAmount(total)} used`
+}
 
 export const leftSaid = (cents: number): string => `${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} points left`
 
@@ -107,7 +124,7 @@ export function offerSaid(offer: Offer, account: Account, _size: Size): string |
     case "SendIt":
       return undefined
     case "CallsInUse":
-      return "Your remaining points are in use right now"
+      return account.usages.some((usage) => usage.pending) ? "Waiting for a provider receipt before more paid work can start." : "Your remaining points are in use right now"
     case "AccountClosed":
       return "Your account is closed, so nothing can be sent"
     case "TooFewAtThisSize":
@@ -135,11 +152,10 @@ export function endedSaid(turn: Pick<Turn, "phase" | "why" | "repairs">): string
       if (turn.why === "OutOfCalls" && turn.repairs > 0) return "There weren’t enough points for a repair. Only the first attempt’s usage counts."
       return turn.why === "NoReason" ? whySaid.Malformed : whySaid[turn.why]
     case "Stopped":
-      return "Stopped. Actual usage is charged."
+      return "Stopped."
     case "Cancelled":
       return "Taken back before it started."
     case "AskedBack":
-      return "Actual usage charged"
     case "Applied":
     case "Queued":
     case "Reserving":

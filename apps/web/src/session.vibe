@@ -18,6 +18,8 @@ export interface OrgLink {
   readonly id: OrgId
   readonly slug?: string
   readonly name: string
+  readonly soleOwner?: boolean
+  readonly soleMember?: boolean
 }
 
 export interface Viewer {
@@ -90,7 +92,7 @@ export service Session {
   readonly decideConsent?: (request: ConsentRequest, accept: boolean) => void!SignInRefused
   readonly roster?: (org: OrgId, role: Role, includeInvites: boolean) => ReadonlyArray<TeamRow>!SignInRefused
   readonly changeTeam?: (org: OrgId, change: TeamChange) => void!SignInRefused
-  readonly leaveOrganization?: (org: OrgId) => Viewer!SignInRefused
+  readonly leaveOrganization?: (org: OrgId, person: PersonId) => Viewer!SignInRefused
   readonly reviewInvite?: (inviteId: string) => InviteReview!SignInRefused
   readonly acceptInvite?: (review: InviteReview) => InviteAccepted!SignInRefused
 }
@@ -220,7 +222,7 @@ export effect function refreshViewer() {
 
 const staff = Session.use((session) => session.staff ? Effect.succeed(session.staff) : Effect.fail(new StaffUnavailable({ reason: "denied" })))
 export const staffAccess = (person: PersonId) => Stream.unwrap(Effect.map(staff, (directory) => directory.access(person)))
-export const staffOrganizations = (person: PersonId, offset: number) => Effect.flatMap(staff, (directory) => directory.organizations(person, offset))
+export const staffOrganizations = (person: PersonId, offset: number, query: string) => Effect.flatMap(staff, (directory) => directory.organizations(person, offset, query))
 export const staffInvites = (person: PersonId, action: InviteRequest, idem: IdemKey) =>
   Effect.flatMap(staff, (directory) => directory.invites(person, action, idem))
 export const staffLogs = (person: PersonId, query: typeof StaffLogQuery.Type) =>
@@ -235,13 +237,12 @@ export effect function changeTeam(org: OrgId, change: TeamChange) {
   try session.changeTeam(org, change)
 }
 
-export effect function leaveOrganization(org: OrgId) {
+export const soleOwnerMessage = "Make another member an Owner before you leave."
+
+export effect function leaveOrganization(org: OrgId, person: PersonId) {
   const session = try Session
   if (!session.leaveOrganization) throw new SignInRefused({ reason: "Leaving an organization is unavailable." })
-  const viewer = try session.leaveOrganization(org)
-  const next = viewer.orgs[0]
-  if (!next) try signOut()
-  return next
+  return try session.leaveOrganization(org, person)
 }
 
 export effect function reviewInvite(inviteId: string) {
@@ -307,6 +308,8 @@ const Organizations = Schema.Array(Schema.Struct({
   id: Schema.optional(Schema.NonEmptyString),
   slug: Schema.optional(Schema.NonEmptyString),
   name: Schema.optional(Schema.String),
+  soleOwner: Schema.optional(Schema.Boolean),
+  soleMember: Schema.optional(Schema.Boolean),
 }))
 
 const decodeSession = Schema.decodeUnknownOption(Authenticated)
@@ -398,7 +401,7 @@ function authRequests(options: HttpSessionOptions) {
     for (const item of "organizations" in list.value ? list.value.organizations : list.value) {
       const id = ids.parse("OrgId", item.id) ?? item.slug ?? item.id
       if (id === undefined) throw unavailable
-      orgs.push({ id: id as OrgId, slug: item.slug, name: item.name || id })
+      orgs.push({ ...item, id: id as OrgId, slug: item.slug, name: item.name || id })
     }
     return { ...user, orgs } satisfies Viewer
   }
@@ -478,7 +481,7 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
     if (Result.isFailure(result)) throw result.failure
     const response = result.success
     if (path === "leave" && !response.ok && isRecord(response.body) && response.body.code === "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER") {
-      throw new SignInRefused({ reason: "Make another member an Owner before you leave." })
+      throw new SignInRefused({ reason: soleOwnerMessage })
     }
     if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm this team change.") })
     return { who, response: response.body }
@@ -542,8 +545,9 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
       const { response } = try teamWrite(request.path, request.body)
       if (!request.confirms(response)) throw new SignInRefused({ reason: "Could not confirm the change. Check the refreshed team before retrying." })
     },
-    effect leaveOrganization(org: OrgId) {
+    effect leaveOrganization(org: OrgId, person: PersonId) {
       const before = try SubscriptionRef.get(ref)
+      if (before?.id !== person) throw changed
       const unavailable = new SignInRefused({ reason: "Could not confirm you left. Reload your account to check your organizations." })
       if (!before?.orgs?.some((item) => item.id === org)) throw unavailable
       const result = try Effect.result(teamWrite("leave", { organizationId: org }))

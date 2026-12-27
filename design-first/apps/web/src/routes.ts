@@ -1,4 +1,4 @@
-import { isPaid, type PaidPlan, plans } from "../gen/billing__prices.ts"
+import type { PaidPlan } from "../gen/billing__prices.ts"
 import type { Shelf } from "../gen/web.ts"
 
 export const tabs = [
@@ -19,6 +19,7 @@ export type StaffPage =
   | { readonly kind: "builds" }
   | { readonly kind: "reports" }
   | { readonly kind: "names" }
+  | { readonly kind: "log" }
   | { readonly kind: "person"; readonly person: string; readonly opening: string }
   | { readonly kind: "project"; readonly org: string; readonly project: string; readonly opening: string }
   | { readonly kind: "record"; readonly trace: string; readonly org: string; readonly project: string; readonly opening: string }
@@ -29,6 +30,7 @@ export const staffTabs = [
   ["builds", "Failed builds"],
   ["reports", "Reports"],
   ["names", "Reserved names"],
+  ["log", "Activity"],
 ] as const
 
 export type StaffTab = (typeof staffTabs)[number][0]
@@ -53,12 +55,14 @@ export type Route =
   | { readonly kind: "report"; readonly page: string }
   | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined; readonly from: string | undefined }
   | { readonly kind: "staff"; readonly page: StaffPage }
+  | { readonly kind: "changePlan" }
   | { readonly kind: "notFound" }
 
 const openingParam = (opening: string) => (opening === "" ? "" : `&opening=${encodeURIComponent(opening)}`)
 
 export const to = {
   home: "/",
+  changePlan: "/billing?change=1",
   signin: "/signin",
   invite: (org: string, invitedAs?: string) => `/signin?invite=${encodeURIComponent(org)}${invitedAs === undefined ? "" : `#for=${encodeURIComponent(invitedAs)}`}`,
   choose: (plan: PaidPlan) => `/signin?plan=${plan}`,
@@ -68,6 +72,7 @@ export const to = {
   team: (org: string) => (org === "" ? "/projects" : `/projects?team=${encodeURIComponent(org)}`),
   deleted: "/projects/deleted",
   sharedWithMe: "/projects/shared",
+  story: (project: string, id: number) => `/p/${encodeURIComponent(project)}/stories#story-${id}`,
   tab: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}`,
   share: (project: string, pane: Pane) => `/p/${encodeURIComponent(project)}/${panePath(pane)}?dialog=share`,
   shared: (org: string, project: string, link: string) => `/s/${encodeURIComponent(org)}/${encodeURIComponent(project)}/${encodeURIComponent(link)}`,
@@ -82,7 +87,7 @@ export const to = {
 
 const staffPageOf = (segment: string | undefined, search: string): StaffPage | undefined => {
   if (segment === undefined) return { kind: "find" }
-  if (segment === "cost" || segment === "builds" || segment === "reports" || segment === "names") return { kind: segment }
+  if (segment === "cost" || segment === "builds" || segment === "reports" || segment === "names" || segment === "log") return { kind: segment }
   const opening = param(search, "opening") ?? ""
   if (segment === "person") return { kind: "person", person: param(search, "id") ?? "", opening }
   if (segment === "project") return { kind: "project", org: param(search, "org") ?? "", project: param(search, "project") ?? "", opening }
@@ -104,7 +109,13 @@ const isPlace = (segment: string | undefined): segment is Place => segment !== u
 
 const param = (search: string, name: string) => new URLSearchParams(search).get(name) || undefined
 
-const isPaidPlan = (value: string | undefined): value is PaidPlan => plans.some((plan) => plan === value && isPaid(plan))
+export const featuredPlans = {
+  monthly: ["Pro100", "Business200"],
+  yearly: ["Pro100Annual", "Business200Annual"],
+} as const satisfies Record<string, ReadonlyArray<PaidPlan>>
+
+const isPaidPlan = (value: string | undefined): value is PaidPlan =>
+  Object.values(featuredPlans).some((offers) => offers.some((plan) => plan === value))
 
 const printable = (value: string) => [...value].every((char) => char.charCodeAt(0) > 0x1f && char.charCodeAt(0) !== 0x7f)
 
@@ -130,6 +141,7 @@ export function match(pathname: string, search = "", hash = ""): Route {
   }
   if (first === "s" && second !== undefined && third !== undefined && rest.length === 1 && rest[0] !== "") return { kind: "shared", org: second, project: third, link: rest[0] ?? "" }
   if (first === "report" && second === undefined) return { kind: "report", page: param(search, "page") ?? "" }
+  if (first === "billing" && second === undefined && param(search, "change") === "1") return { kind: "changePlan" }
   if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined, from: first === "pricing" ? param(search, "from") : undefined }
   if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share" }
   if (first === "p" && second !== undefined && third === "app" && rest.length === 1 && rest[0] === "domain") return { kind: "project", project: second, pane: "domain", sharing: param(search, "dialog") === "share" }
@@ -159,9 +171,10 @@ export function canonical(pathname: string, hash = ""): string | undefined {
 
 export const paneTitle = (pane: Pane): string => pane === "history" ? "Version history" : pane === "domain" ? "Domain" : tabs.find(([tab]) => tab === pane)?.[1] ?? "Project"
 
-const staffTitles: Readonly<Record<StaffPage["kind"], string>> = { find: "Find", cost: "Cost", builds: "Failed builds", reports: "Reports", names: "Reserved names", person: "Person", project: "Project", record: "Record" }
+const staffTitles: Readonly<Record<StaffPage["kind"], string>> = { find: "Find", cost: "Cost", builds: "Failed builds", reports: "Reports", names: "Reserved names", log: "Activity", person: "Person", project: "Project", record: "Record" }
 
 export function titleOf(route: Route): string {
+  if (route.kind === "changePlan") return "Change plan"
   if (route.kind === "signin") return "Sign in"
   if (route.kind === "projects") return route.shelf === "DeletedProjects" ? "Deleted projects" : route.shelf === "SharedWithMe" ? "Shared with me" : "Projects"
   if (route.kind === "shared") return "Shared design"

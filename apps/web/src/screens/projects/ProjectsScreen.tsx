@@ -21,10 +21,11 @@ import links from "../../../links.json" with { type: "json" }
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { ids, type OrgId, type SurplusTier } from "@vc/kit"
 import { Schema } from "effect"
-import { useState } from "react"
+import { useRef, useState, useSyncExternalStore } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
-import { clearSubmittedDraft, saveHomeDraft } from "../../attachments.ts"
-import { useHomeDraft, useHomeFiles } from "../public/useProjectDraft.tsx"
+import { ALLOWED_ATTACHMENT_ACCEPT, clearSubmittedDraft, draftOwner, hasPreviousHomeDraft } from "../../attachments.ts"
+import { Icon } from "../../Icon.tsx"
+import { useProjectDraft } from "../public/useProjectDraft.tsx"
 import { committedCents, type ProjectRow, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { waitingKey } from "../../lists.vibe"
@@ -73,8 +74,11 @@ export function ProjectGrid({ projects, stopped, org }: {
   readonly stopped?: boolean
   readonly org?: OrgId
 }) {
-  const sorted = [...projects].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || (b.running ?? 0) - (a.running ?? 0))
-  return (
+  const [query, setQuery] = useState("")
+  const searchRef = useRef<HTMLInputElement>(null)
+  const term = query.trim().toLowerCase()
+  const sorted = projects.filter((project) => project.name.toLowerCase().includes(term)).sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || (b.running ?? 0) - (a.running ?? 0))
+  const grid = (
     <section aria-label="Project list" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {sorted.map((project) => {
         const status = statusOf(project, stopped)
@@ -94,9 +98,89 @@ export function ProjectGrid({ projects, stopped, org }: {
       })}
     </section>
   )
+  if (projects.length < 2 && !query) return grid
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <Input
+          ref={searchRef}
+          type="search"
+          aria-label="Find a project by name"
+          placeholder="Find a project by name"
+          autoComplete="off"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          className="min-w-0 max-w-sm"
+        />
+        {query ? (
+          <Button variant="ghost" aria-label="Clear project search" onClick={() => {
+            setQuery("")
+            searchRef.current?.focus()
+          }}>Clear</Button>
+        ) : null}
+      </div>
+      {sorted.length ? grid : <p role="status" className="text-sm text-muted-foreground">No projects match this name.</p>}
+    </div>
+  )
+}
+
+interface ProjectRecovery {
+  readonly id: string
+  readonly person: string
+  readonly org: OrgId
+  readonly source: CreateSource
+  readonly name: string
+  readonly repoUrl: string
+  readonly prompt: string
+  readonly tier: SurplusTier
+  readonly message: string
+  readonly project?: string
+}
+
+const recoveries = new WeakMap<Where["runtime"], readonly ProjectRecovery[]>()
+const recoveryListeners = new Set<() => void>()
+function subscribeRecoveries(listener: () => void) {
+  recoveryListeners.add(listener)
+  return () => { recoveryListeners.delete(listener) }
+}
+
+function updateRecoveries(runtime: Where["runtime"], change: (items: readonly ProjectRecovery[]) => readonly ProjectRecovery[]) {
+  recoveries.set(runtime, change(recoveries.get(runtime) ?? []))
+  for (const listener of recoveryListeners) listener()
+}
+
+function ProjectRecoveryAlerts({ where, dialogOpen, busy, onRetry }: {
+  readonly where: Where
+  readonly dialogOpen: boolean
+  readonly busy: boolean
+  readonly onRetry: (item: ProjectRecovery) => void
+}) {
+  const failures = useSyncExternalStore(subscribeRecoveries, () => recoveries.get(where.runtime))
+  return failures?.filter((item) => item.org === where.org && item.person === where.viewer.id).map((item) => {
+    const dismiss = () => updateRecoveries(where.runtime, (items) => items.filter((other) => other !== item))
+    const review = () => {
+      dismiss()
+      if (item.project) {
+        navigate(to.chat(where.org, item.project), { kept: { prompt: item.prompt.trim(), tier: item.tier, threadError: item.message } })
+      } else {
+        onRetry(item)
+      }
+    }
+    return (
+      <Alert key={item.id} variant="warn">
+        <p className="break-words font-medium">{item.project ? `Created ${item.name}. Your first message didn’t send.` : item.name || item.repoUrl || "Project request"}</p>
+        <p>{item.message}</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" disabled={dialogOpen || busy} onClick={review}>{item.project ? "Open draft in Chat" : "Review and retry"}</Button>
+          <Button size="sm" variant="ghost" disabled={dialogOpen} onClick={dismiss}>Dismiss</Button>
+        </div>
+      </Alert>
+    )
+  })
 }
 
 interface NewProjectDialogProps {
+  readonly recovery?: ProjectRecovery
   readonly where: Where
   readonly pauseReason: string | undefined
   readonly open: boolean
@@ -104,14 +188,15 @@ interface NewProjectDialogProps {
   readonly source: CreateSource
 }
 
-function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: NewProjectDialogProps) {
+function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, recovery }: NewProjectDialogProps) {
   const { toast } = useToast()
-  const [name, setName] = useState("")
-  const [prompt, setPrompt] = useState("")
-  const [tier, setTier] = useState<SurplusTier>("Normal")
-  const [repoUrl, setRepoUrl] = useState("")
+  const dialogFormRef = useRef<HTMLFormElement>(null)
+  const [name, setName] = useState(recovery?.name ?? "")
+  const [prompt, setPrompt] = useState(recovery?.prompt ?? "")
+  const [tier, setTier] = useState<SurplusTier>(recovery?.tier ?? "Normal")
+  const [repoUrl, setRepoUrl] = useState(recovery?.repoUrl ?? "")
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [error, setError] = useState(recovery?.message)
 
   const submit = async () => {
     if (busy || pauseReason) return
@@ -122,6 +207,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
     }
     setBusy(true)
     setError(undefined)
+    const stillHere = trackVisit()
     const trimmedPrompt = prompt.trim()
     const outcome = await createProjectAndThread(where.runtime, {
       person: where.viewer.id,
@@ -133,6 +219,18 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
       repoUrl: source === "github" ? repoUrl.trim() : undefined,
     })
     setBusy(false)
+    if (!stillHere() || !dialogFormRef.current) {
+      const message = outcome.ok ? outcome.threadError : outcome.message
+      if (message && draftOwner() === where.viewer.id) {
+        const failed = {
+          id: ids.make("IdemKey"), person: where.viewer.id, org: where.org,
+          source, name, repoUrl, prompt, tier, message,
+          ...(outcome.ok ? { project: outcome.id, name: outcome.name } : {}),
+        }
+        updateRecoveries(where.runtime, (items) => [...items, failed])
+      }
+      return
+    }
     if (!outcome.ok) {
       setError(outcome.message)
       return
@@ -154,6 +252,9 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
       <DialogContent>
         <DialogTitle>{source === "github" ? "Import from GitHub" : "New project"}</DialogTitle>
         <form
+          ref={dialogFormRef}
+          data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
+          data-quint="create"
           className="flex flex-col gap-4"
           onSubmit={(event) => {
             event.preventDefault()
@@ -164,7 +265,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
           {source === "github" ? (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="project-repo">Public GitHub repository</Label>
-              <Input id="project-repo" required autoCapitalize="none" spellCheck={false} placeholder="owner/repository" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setError(undefined) }} />
+              <Input id="project-repo" disabled={busy} required autoCapitalize="none" spellCheck={false} placeholder="owner/repository" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setError(undefined) }} />
               <p className="text-sm text-muted-foreground">
                 Want outside help with it?{" "}
                 <a href={links.counted.list} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">List it on Slop Cash</a>, free.
@@ -172,22 +273,24 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
             </div>
           ) : null}
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="project-name">Project name{source === "github" ? " (optional)" : ""}</Label>
-            <Input id="project-name" placeholder={source === "github" ? "Use repository name" : "Harbor Booking"} value={name} onChange={(e) => setName(e.target.value)} />
+            <Label htmlFor="project-name">Project name (optional)</Label>
+            <Input id="project-name" disabled={busy} placeholder={source === "github" ? "Use repository name" : "Harbor Booking"} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="project-prompt">{source === "github" ? "What should change?" : "What do you want to build?"} (optional)</Label>
             <Textarea
               id="project-prompt"
+              disabled={busy}
               placeholder={source === "github" ? "Add a waitlist when a session fills up" : "A marina berth booking app with deposits and daily reports"}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
             {source === "prompt" || prompt.trim() ? <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} /> : null}
           </div>
+          {busy ? <p role="status" className="text-sm text-muted-foreground">You can close this window. Your request will continue.</p> : null}
           <CardFooter>
             <DialogClose asChild>
-              <Button type="button" variant="ghost">Cancel</Button>
+              <Button type="button" variant="ghost">{busy ? "Close" : "Cancel"}</Button>
             </DialogClose>
             <Button type="submit" disabled={busy || !!pauseReason} loading={busy}>{source === "prompt" ? "Create project" : prompt.trim() ? "Import and plan" : "Import project"}</Button>
           </CardFooter>
@@ -206,11 +309,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const waiting = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))?.waiting ?? []
   const trash = useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing")
   const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
-  const { prompt: quickPrompt, attachments: quickAttachments, tier: quickTier = "Normal" } = useHomeDraft(where.viewer.id)
   const [sending, setSending] = useState(false)
-  const files = useHomeFiles(where.viewer.id)
-  const quickBusy = files.reading || sending
-  const [modal, setModal] = useState<{ readonly open: boolean; readonly source: CreateSource }>({ open: false, source: "prompt" })
+  const [modal, setModal] = useState<{ readonly open: boolean; readonly source: CreateSource; readonly recovery?: ProjectRecovery }>({ open: false, source: "prompt" })
   const [restoring, setRestoring] = useState<string>()
 
   const projects = where.projects ?? []
@@ -222,12 +322,16 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     : meter?.buildsPaused ? "Builds are paused. Check Billing before starting a new project."
     : undefined
   const blocked = pauseReason !== undefined
+  const draft = useProjectDraft(where.runtime, where.viewer.id, blocked || sending)
+  const { prompt: quickPrompt, attachments: quickAttachments, tier: quickTier = "Normal", busy: quickBusy } = draft
   const projectNames = new Map(projects.map((p) => [p.id, p.name]))
   const orgWaits = waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
 
   const startFromPrompt = async () => {
     const trimmed = quickPrompt.trim()
-    if ((!trimmed && quickAttachments.length === 0) || blocked || quickBusy) return
+    if (quickBusy) return
+    if (!trimmed && !quickAttachments.length) return draft.fieldRef.current?.focus()
+    draft.setError(undefined)
     setSending(true)
     const stillHere = trackVisit()
     const carried = quickAttachments
@@ -243,7 +347,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     if (outcome.ok && outcome.threadStarted) clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
     if (!stillHere()) return
     if (!outcome.ok) {
-      toast({ title: outcome.message, variant: "danger" })
+      draft.setError(outcome.message)
       return
     }
     const sentTurn = outcome.threadStarted && (trimmed || carried.length > 0)
@@ -291,47 +395,73 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
 
       {canBuild ? (
         <section aria-label="Start a project" className="flex max-w-2xl flex-col gap-2">
+          <ProjectRecoveryAlerts
+            where={where}
+            dialogOpen={modal.open}
+            busy={quickBusy}
+            onRetry={(recovery) => setModal({ open: true, source: recovery.source, recovery })}
+          />
           <form
-            className="flex flex-wrap items-center gap-2"
+            data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
+            data-quint="create"
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-input bg-card p-3 focus-within:border-ring data-[dragging=true]:bg-accent"
+            data-dragging={draft.dragging}
+            onDragOver={(event) => {
+              event.preventDefault()
+              if (!quickBusy) draft.setDragging(true)
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) draft.setDragging(false)
+            }}
+            onDrop={draft.handleDrop}
             onSubmit={(event) => {
               event.preventDefault()
               void startFromPrompt()
             }}
           >
-            <Input
+            <Textarea
+              ref={draft.fieldRef}
               aria-label="What do you want to build?"
               placeholder="What do you want to build?"
               value={quickPrompt}
               disabled={blocked || sending}
-              onChange={(e) => {
-                saveHomeDraft({ person: where.viewer.id, prompt: e.target.value, tier: quickTier, attachments: quickAttachments })
+              onChange={(event) => draft.updatePrompt(event.target.value)}
+              onPaste={draft.handlePaste}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void startFromPrompt()
+                }
               }}
-              className="min-w-44 flex-1"
+              className="min-h-20 w-full border-0 bg-transparent px-1 shadow-none focus-visible:ring-0"
             />
-            <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || sending} side="bottom" onChange={(tier) => {
-              saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier, attachments: quickAttachments })
-            }} />
-            <Button type="submit" disabled={blocked || quickBusy} loading={quickBusy}>Start</Button>
-            <Button
-              variant="outline"
-              disabled={blocked}
-              onClick={() => setModal({ open: true, source: "prompt" })}
-            >
-              New project
+            <AttachmentChips attachments={quickAttachments} disabled={quickBusy} onRemove={draft.removeAttachment} className="w-full" />
+            {hasPreviousHomeDraft(where.viewer.id) ? (
+              <div className="flex w-full flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={quickBusy} onClick={() => draft.chooseDraft("restore")}>Restore saved draft</Button>
+                <Button type="button" size="sm" variant="ghost" disabled={quickBusy} onClick={() => draft.chooseDraft("keep")}>Keep current</Button>
+              </div>
+            ) : null}
+            {draft.error ? <Alert variant="warn" className="w-full">{draft.error}</Alert> : null}
+            <Input ref={draft.fileInputRef} type="file" multiple hidden accept={ALLOWED_ATTACHMENT_ACCEPT} aria-label="Choose files" disabled={quickBusy} onChange={draft.handleFileChange} />
+            <Button type="button" variant="ghost" disabled={quickBusy} onClick={() => draft.fileInputRef.current?.click()}>
+              <Icon name="paperclip" /> Add files
             </Button>
+            <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || sending} side="bottom" onChange={draft.updateTier} />
+            <Button className="ml-auto" type="submit" disabled={quickBusy} loading={quickBusy && !blocked}>Start</Button>
           </form>
-          {files.error ? <Alert variant="warn">{files.error} <Link className="underline" to="/">Edit draft</Link></Alert> : null}
-          <AttachmentChips
-            attachments={quickAttachments}
-            onRemove={(id) => {
-              const next = quickAttachments.filter((item) => item.id !== id)
-              saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier: quickTier, attachments: next })
-            }}
-          />
           <div className="flex flex-wrap gap-4 pl-1 text-xs text-muted-foreground">
             <button
               type="button"
-              disabled={blocked}
+              disabled={quickBusy}
+              className="cursor-pointer hover:text-foreground hover:underline disabled:opacity-50"
+              onClick={() => setModal({ open: true, source: "prompt" })}
+            >
+              New project
+            </button>
+            <button
+              type="button"
+              disabled={quickBusy}
               className="cursor-pointer hover:text-foreground hover:underline disabled:opacity-50"
               onClick={() => setModal({ open: true, source: "github" })}
             >
@@ -376,7 +506,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       {projects.length === 0 ? (
         <EmptyState title={canBuild ? "No projects yet" : "No projects yet. Owners, Admins and Developers start them."}>
           {canBuild ? (
-            <Button disabled={blocked} onClick={() => setModal({ open: true, source: "prompt" })}>
+            <Button disabled={quickBusy} onClick={() => setModal({ open: true, source: "prompt" })}>
               Start your first project
             </Button>
           ) : may(role, "billing") ? (
@@ -386,7 +516,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
           ) : null}
         </EmptyState>
       ) : (
-        <ProjectGrid projects={projects} stopped={stopped} org={where.org} />
+        <ProjectGrid key={where.org} projects={projects} stopped={stopped} org={where.org} />
       )}
 
       {canManage && trash.kind === "failed" ? <Alert variant="warn">Deleted projects are unavailable. Reload to try again.</Alert> : null}
@@ -422,6 +552,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         pauseReason={pauseReason}
         onOpenChange={(open) => setModal((prev) => ({ ...prev, open }))}
         source={modal.source}
+        recovery={modal.recovery}
       />
     </div>
   )

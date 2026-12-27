@@ -1,14 +1,14 @@
 /*
   The account menu's pages and the pieces other screens borrow. PRD: Plans and payments, Plans, Sharing and teams 14 to 18, Identity, Advanced mode.
     #billing    the plan, the credits left and when they return, a change that is waiting (cancelled, or moving to a smaller plan) with Keep my plan,
-                Change plan (to #pricing), receipts (date, what, amount, download), and Cancel plan: one press here and one in the dialog.
+                Change plan (to #billing?change=1), receipts (date, what, amount, download), and Cancel plan: one press here and one in the dialog.
     #people     the person's teams and their members: make, rename, delete, add by email, remove, make owner, leave.
     #settings   theme, Advanced mode, the passkey, signed-in devices, who has opened the person's records, Download a copy, Sign out, Delete account.
     #help       short answers in plain words, and a message to a person.
     #checkout   bare: the stand-in for Stripe's payment page. ?for=plan&plan=<id> ends in VC.model.choosePlan and returns to the project the person came from (state.ui.back), else #billing;
                 ?for=domain&name=<name> ends in VC.model.buyDomain for the open project and returns to #project/app/domain.
     #portal     bare: the stand-in for Stripe's billing page: the card, receipts to download, and a move between paid plans (#portal?plan=<id>).
-    part "planCards" (state, { current })   the four plans. It marks the signed-in person's plan; every other plan has the same plain button, Free's opening Cancel plan.
+    part "planCards" (state, offers)        the plans. It marks the signed-in person's plan; every other plan has the same plain button, Free's opening Cancel plan.
                 Signed out, a card's button goes to #signin and a paid choice is kept (state.ui.wantPlan) for the payment page after sign-in.
     part "sizePicker" (state, { id })       Normal and High as a small menu: the size and its hint first, then what one message at it uses
                 in calls, and the model's name. Sets state.ui.size. On Free the other sizes read "On paid plans". Two pickers on one page get menus of their own.
@@ -65,35 +65,40 @@
   const receipts = (sub) => `<ul class="card flush list receipts">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span>${esc(x.when)}</span><span class="small quiet clip">${esc(x.what)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt of ${x.when}, ${x.what}`, data: { i } })}</li>`).join("")}</ul>`;
 
   // spec/billing/prices.md, "Pro and Business have eleven monthly allowances and two billing intervals"
-  VC.part("planCards", (s, opts = {}) => {
+  VC.part("planCards", (s, offers) => {
     const at = s.signedIn ? model.planOf() : null;
-    const current = opts.current || at?.id;
+    const current = at?.id;
     const next = s.signedIn ? s.me.plan.next : null;
-    s.ui.planCadence ||= at?.cadence || "month";
-    s.ui.planPoints ||= at?.points || 100;
-    const shown = [PLANS[0], ...model.OFFERS.filter((p) => p.cadence === s.ui.planCadence && p.points === Number(s.ui.planPoints))];
     const foot = (p) => {
-      if (!s.signedIn) return ui.btn(p.price ? `Choose ${p.name}` : "Start free", "plan-want", { data: { plan: p.id } });
+      if (!s.signedIn) return ui.btn(p.price ? `Choose ${p.name}` : "Start free", "plan-want", { kind: p.price ? "primary" : "", data: { plan: p.id } });
       if (p.id === current) return mark("check", next ? `Yours until ${model.renewsOn()}` : "Your plan");
       if (p.id === next) return `<span class="small quiet">Starts ${model.renewsOn()}</span>`;
       if (!p.price) return ui.btn("Move to Free", "open-dialog", { data: { name: "cancel-plan" } });
-      return ui.btn(`Choose ${p.name}`, null, { go: model.planRoute(p.id) });
+      return ui.btn(`${model.paid() ? "Move to" : "Choose"} ${p.name}`, null, { go: model.planRoute(p.id), kind: model.paid() ? "" : "primary" });
     };
+    const cards = (plans, details) => `<ul class="plans-grid" aria-label="Plans">${[PLANS[0], ...plans].map((p) => `<li class="card plan${p.id === current ? " is-current" : ""}" aria-label="${p.name}"${p.id === current ? ' aria-current="true"' : ""}>
+        <h2>${p.name}</h2><p class="plan-price"><span class="big">${ui.usd(p.price * 100)}</span>${p.price ? `<span class="small quiet">a ${p.cadence}</span>` : ""}</p>
+        ${details(p)}
+        <div class="plan-foot">${foot(p)}</div>
+      </li>`).join("")}</ul>`;
+    const features = (items) => `<ul class="plan-gives small">${items.map((g) => `<li class="row tight">${ui.icon("check", 14)}<span>${esc(g)}</span></li>`).join("")}</ul>`;
+    if (offers) return `<div class="plans">${cards(offers, (p) => `
+      <p>${!p.price ? "Try designing an app." : p.name === "Pro" ? "More usage to build and publish." : "Extra usage for larger projects."}</p>
+      ${features(p.price ? ["Normal and High generation", "Build, publish and use your own domain", `${p.name === "Pro" ? 1 : 5} GiB per app address`] : ["Normal generation", "Design, stories and version history", "Share with anyone"])}`)}</div>`;
+    const shown = model.OFFERS.filter((p) => p.cadence === s.ui.planCadence && p.points === Number(s.ui.planPoints));
     return `<div class="plans">
       <div class="row wrap">
         <label class="stack tight grow" for="plan-points">Monthly points<select class="input" id="plan-points" data-model="ui.planPoints">${model.TIERS.map(([n]) => `<option value="${n}"${Number(s.ui.planPoints) === n ? " selected" : ""}>${count(n)}</option>`).join("")}</select></label>
-        <label class="stack tight grow" for="plan-cadence">Billing<select class="input" id="plan-cadence" data-model="ui.planCadence"><option value="month"${s.ui.planCadence === "month" ? " selected" : ""}>Monthly</option><option value="year"${s.ui.planCadence === "year" ? " selected" : ""}>Yearly · two months free</option></select></label>
+        ${ui.seg("ui.planCadence", [["month", "Monthly"], ["year", "Yearly"]], { label: "Billing interval" })}
       </div>
       ${at?.price && !at.cadence ? `<p class="small quiet">Your existing ${esc(at.name)} subscription and paid balance stay available. Choose a workspace offer when you want to change.</p>` : ""}
-      <ul class="plans-grid">${shown.map((p) => `<li class="card plan${p.id === current ? " is-current" : ""}"${p.id === current ? ' aria-current="true"' : ""}>
-        <strong>${p.name}</strong><h2 class="plan-price"><span class="big">${price(p)}</span>${p.price ? `<span class="small quiet">per workspace / ${p.cadence}</span>` : ""}</h2>
+      ${cards(shown, (p) => `
         <p><strong class="num">${countPoints(points(p))}</strong> points a month</p>
-        <ul class="plan-gives small">${(p.price ? ["All builders included", "Normal and High · app builds and publishing", p.cadence === "year" ? "Paid now · 12 monthly releases" : "Unused points carry over one month", p.cadence === "year" ? "Points expire one month after the term" : "Each release expires after two billing cycles", `50 extra points for $${p.name === "Business" ? 30 : 15} · valid 12 months`] : ["Existing trial allowance", "Normal size", "Design, stories and version history"]).map((g) => `<li>${esc(g)}</li>`).join("")}</ul>
-        <div class="plan-foot">${foot(p)}</div>
-      </li>`).join("")}</ul>
+        ${features(p.price ? ["All builders included", "Normal and High · app builds and publishing", p.cadence === "year" ? "Paid now · 12 monthly releases" : "Unused points carry over one month", p.cadence === "year" ? "Points expire one month after the term" : "Each release expires after two billing cycles", `50 extra points for $${p.name === "Business" ? 30 : 15} · valid 12 months`] : ["Existing trial allowance", "Normal size", "Design, stories and version history"])}`)}
       <p class="small quiet">Unlimited projects, viewers and team members. Paid points are suspended when the plan ends; resubscribe before expiry to use them.</p></div>`;
   });
   VC.on("plan-want", (el) => {
+    VC.state.ui.prompt = "";
     VC.state.ui.wantPlan = planBy(el.dataset.plan).price ? el.dataset.plan : null;
     VC.go("signin");
   });
@@ -125,10 +130,24 @@
   });
 
   /* Plan and billing. */
+  VC.on("older-usage", () => { view().usageLimit += 20; });
   VC.screen("billing", {
+    enter: (s, r) => {
+      view().usageLimit = 20;
+      if (r.params.change === "1") {
+        const plan = model.planOf();
+        s.ui.planCadence = plan.cadence || "month";
+        s.ui.planPoints = plan.points || 100;
+      }
+    },
     shell: "app", title: "Plan and billing",
-    render: (s) => {
-      const { plan: sub } = s.me;
+    render: (s, r) => {
+      if (r.params.change === "1") return `<div class="page billing" data-story='spec/web/index.md, "Story: Choose a plan and know what is left"' data-quint="choiceOn">
+        <div class="stack tight"><a href="#billing" data-go="billing">Back to Plan and billing</a><h1>Change plan</h1></div>
+        ${VC.parts.planCards(s)}
+      </div>`;
+      const { plan: sub, usage = [] } = s.me;
+      const { usageLimit } = view();
       const plan = model.planOf();
       const next = sub.next && planBy(sub.next);
       const left = model.creditsLeft();
@@ -147,10 +166,13 @@
           ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(next || plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
           <ul class="list">${model.pointLots().map((lot) => `<li class="row between wrap"><span>${lot.kind} · ${countPoints(lot.units / model.POINT_UNITS)} points${model.paid() ? lot.releasesAt > model.billingNow() ? " · upcoming" : lot.kind === "Plan" && lot.releasesAt < currentRelease ? " · rollover" : "" : " · suspended"}</span><span class="small quiet">${lot.releasesAt > model.billingNow() ? `Releases ${day(new Date(lot.releasesAt))} · ` : ""}Expires ${day(new Date(lot.expiresAt))}</span></li>`).join("")}</ul>
           ${sub.units > 0 ? `<p class="small quiet">${countPoints(sub.units / model.POINT_UNITS)} points in your retained ${plan.price ? "prior balance" : "trial allowance"}.</p>` : ""}
-          ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "pricing", size: "sm" })) : ""}
+          ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "billing?change=1", size: "sm" })) : ""}
           ${notices}
         </section>
-        <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}${model.paid() ? ui.btn(`Add 50 points · ${ui.usd(model.topUpPrice())}`, null, { go: "checkout?for=credits", icon: "plus" }) : ""}</div>
+        <div class="row wrap">${ui.btn("Change plan", null, { go: "billing?change=1", icon: "card" })}${model.paid() ? ui.btn(`Add 50 points · ${ui.usd(model.topUpPrice())}`, null, { go: "checkout?for=credits", icon: "plus" }) : ""}</div>
+        ${usage.length ? `<section class="stack" aria-label="Usage"><h2>Usage</h2><ul class="card list">
+          ${usage.slice(0, usageLimit).map((row) => `<li class="row between wrap"><span class="stack tight"><strong>${row.build ? "App build" : "Message"} · ${esc(row.project)}</strong><span class="small quiet">${day(new Date(row.at))}</span></span><span>${model.creditWords(row.units)} used</span></li>`).join("")}</ul>
+          ${usage.length > usageLimit ? ui.btn("Show older usage", "older-usage") : ""}</section>` : ""}
         ${sub.receipts.length ? `<section class="stack" aria-label="Receipts"><div class="row between"><h2>Receipts</h2>${plan.price ? ui.btn("Card and receipts", null, { go: "portal", size: "sm", icon: "card" }) : ""}</div>
           ${receipts(sub)}</section>` : ""}
         ${plan.price && sub.next !== "free" ? `<div class="row wrap">${ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } })}</div>` : ""}
@@ -161,9 +183,10 @@
     title: "Cancel your plan?",
     render: (s) => {
       const live = published(s);
+      const pricing = VC.current() === "pricing";
       const facts = [
-        `You keep ${called(model.planOf())} until ${model.renewsOn()}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`,
-        "Unexpired paid points are suspended after your plan ends. Resubscribe before their original expiry to use them.",
+        `You keep ${called(model.planOf())} until ${model.renewsOn()}. After that you're on Free${pricing ? "." : `, with ${countPoints(points(planBy("free")))} points a month.`}`,
+        pricing ? "You can still design and share. Building and publishing need a paid plan." : "Unexpired paid points are suspended after your plan ends. Resubscribe before their original expiry to use them.",
         "Your projects, designs, stories and versions all stay.",
         live.length ? `${ui.list(live.map((p) => p.name))} ${live.length === 1 ? "keeps" : "keep"} running until ${pausesOn()}, with reminders before. Then ${live.length === 1 ? "it is" : "they are"} paused, not deleted.` : "",
       ].filter(Boolean);
@@ -420,7 +443,7 @@
     ["undo", "Can I get back something I changed?", () => "Yes. Undo at the top of a project takes back the last change, to the design and its stories together. Version history, in the project's menu, lists every change and can bring any of them back."],
     ["see", "Who can see my project?", () => "Only you, until you press Share. People you invite can look and comment for free, for as long as you like. To change the design themselves they need their own paid plan."],
     ["app", "How does my design become a real app?", () => "On a paid plan, open App and press Create app. Building takes a while, so you can close the tab: we email you when the preview is ready. Publish puts it at its own address."],
-    ["domain", "Can my app have its own domain?", () => "Yes, on a paid plan. On App, open Domain and connect one you own or buy one there. A domain you buy is yours, and you can move it to another company at any time."],
+    ["domain", "Can my app have its own domain?", () => "Yes, on a paid plan. On App, open Domain and connect one you own or buy one there. A domain you buy is yours, and you can move it to another company once the registrar’s transfer lock expires."],
     ["cancel", "How do I cancel?", () => "In Plan and billing, press Cancel plan and confirm. Your plan runs to the end of the month you paid for, and nothing you made is deleted."],
   ];
   VC.screen("help", {
@@ -430,20 +453,28 @@
       return `<div class="page narrow"><h1>Help</h1>
         <div class="card flush faq">${ANSWERS.map(([id, q, answer]) => ui.disclosure(`help-${id}`, esc(q), `<p>${esc(answer())}</p>`)).join("")}</div>
         <section class="card stack" aria-label="Ask a person"><h2>Ask a person</h2>
-          ${a.helpSent ? `<p role="status">Thanks. A person will reply to ${esc(s.me.email)} within one working day.</p><div class="row">${ui.btn("Write another", "help-again")}</div>`
-    : `<form class="stack" data-submit="help-send" novalidate><label class="sr" for="help-text">Your question</label><textarea class="textarea" id="help-text" data-model="ui.account.help" placeholder="What are you trying to do?"${a.helpError ? ' aria-invalid="true"' : ""}>${esc(a.help)}</textarea>
-            ${a.helpError ? problem("Write a few words first.") : ""}
+          ${a.helpSent ? `<p role="status">${a.helpSent === "queued" ? `Your question is queued for delivery. We’ll reply to ${esc(s.me.email)}.` : `Thanks. A person will reply to ${esc(s.me.email)} within one working day.`}</p><div class="row">${ui.btn("Write another", "help-again")}</div>`
+    : `<form class="stack" data-submit="help-send" novalidate><label class="sr" for="help-text">Your question</label><textarea class="textarea" id="help-text" maxlength="4000" data-model="ui.account.help" placeholder="What are you trying to do?"${a.helpError ? ' aria-invalid="true"' : ""}>${esc(a.help)}</textarea>
+            ${a.helpError ? problem(a.helpError) : ""}
+            ${a.helpError && s.ui.offline ? '<a href="mailto:help@slop.tech">Email help@slop.tech</a>' : ""}
+            <p class="small quiet">Please leave out passwords and payment details.</p>
             <div class="row between wrap"><span class="small quiet">We reply to ${esc(s.me.email)} within one working day.</span>${ui.btn("Send", null, { submit: true, icon: "send" })}</div></form>`}
         </section>
         <p class="small quiet"><a href="#privacy" data-go="privacy">What we keep about your work</a></p>
       </div>`;
     },
   });
+  VC.demo("queue-help", () => "Queue the next question for delivery", (s, at) => at === "help" && !view().helpSent, () => { view().queueHelp = true; });
   VC.on("help-send", () => {
     const a = view();
-    a.helpError = !a.help.trim();
+    if (a.helpSent) return;
+    a.helpError = !a.help.trim() ? "Write a few words first." : false;
     if (a.helpError) { VC.state.ui.focus = "help-text"; return; }
-    Object.assign(a, { help: "", helpSent: true });
+    const question = a.help.trim();
+    if (a.request?.text !== question) a.request = { id: crypto.randomUUID(), text: question };
+    if (VC.state.ui.offline) { a.helpError = "We couldn’t confirm delivery. Try again when you’re online."; return; }
+    VC.state.outbox.unshift({ to: "help@slop.tech", subject: "Help request", ...a.request, replyTo: VC.state.me.email, go: "help" });
+    Object.assign(a, { help: "", request: null, helpSent: a.queueHelp ? "queued" : "sent", queueHelp: false });
   });
   VC.on("help-again", () => { view().helpSent = false; VC.state.ui.focus = "help-text"; });
 
@@ -458,7 +489,7 @@
     if (r.params.for === "domain") {
       const p = VC.project();
       const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
-      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company at any time.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
+      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
     if (!plan?.price || !plan.cadence) return null;

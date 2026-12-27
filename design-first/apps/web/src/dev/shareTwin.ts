@@ -2,7 +2,7 @@
 import { cellName, ids, type ReportedPart } from "@vc/kit"
 import { isPaid } from "../../gen/billing__prices.ts"
 import { type Access, accessTo, admits, type Can, emitReviewAudienceHosting, enabled, type Event, initial, linkAccess, type Part, previewOpensToAnyone, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
-import { type AccountKept, frameEvent, isRecord, json, type Person, text } from "./accountTwin.ts"
+import { type AccountKept, frameEvent, isRecord, json, pageOf, type Person, text } from "./accountTwin.ts"
 import type { Done } from "./designTwin.vibe"
 
 type Designed = (tool: string, input: Record<string, unknown>) => Done | undefined
@@ -185,7 +185,11 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
   const hereOf = (who: Person | Visitor): Here => ("id" in who ? { kind: "Person", person: who.id, name: who.name } : { kind: "Visitor", name: who.name })
 
   const lists = (url: URL, who: Person): Response | undefined => {
-    if (url.pathname === "/api/v1/lists/shared") return json({ kind: "shared", person: who.id, items: sharedRows(who).toSorted((a, b) => b.changedAt - a.changedAt), limit: 200, offset: 0 })
+    if (url.pathname === "/api/v1/lists/shared") {
+      const { limit, offset } = pageOf(url)
+      const items = sharedRows(who).toSorted((a, b) => b.changedAt - a.changedAt).slice(offset, offset + limit)
+      return json({ kind: "shared", person: who.id, items, limit, offset })
+    }
     if (url.pathname === "/api/v1/lists/kept") return json({ kind: "kept", items: [] })
     if (url.pathname !== "/api/v1/lists/grantees") return undefined
     const p = kept.projects.find((each) => each.org === url.searchParams.get("org") && each.project === url.searchParams.get("project"))

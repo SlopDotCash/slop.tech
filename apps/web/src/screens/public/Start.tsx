@@ -200,6 +200,7 @@ function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstPr
             accept={ALLOWED_ATTACHMENT_ACCEPT}
             multiple
             aria-label="Add files"
+            disabled={busy}
             onChange={handleFileChange}
           />
         </span>
@@ -213,14 +214,14 @@ function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstPr
           onChange={(event) => updatePrompt(event.target.value)}
           onPaste={handlePaste}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
               event.preventDefault()
               void onStart()
             }
           }}
           className="min-h-28 resize-none border-0 bg-transparent px-1 py-1 text-base focus-visible:ring-0"
         />
-        <AttachmentChips attachments={attachments} onRemove={removeAttachment} className="px-1 pt-0.5" />
+        <AttachmentChips attachments={attachments} onRemove={removeAttachment} disabled={busy} className="px-1 pt-0.5" />
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-2">
             <ModelPicker runtime={runtime} tier={tier} disabled={busy} onChange={updateTier} />

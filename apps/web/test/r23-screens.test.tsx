@@ -89,6 +89,10 @@ interface ServerOptions {
 
 function makeServer(options: ServerOptions = {}) {
   const windows = { target: "macos", version: "1.0.2" }
+  const starterQuote = { quotedMonthlyCents: 1026, providerMonthlyCents: 570, vCPUs: 0.025, memoryGB: 0.5 }
+  const serviceQuote = { ...starterQuote, resource: "ServiceFee" }
+  const providerSetup = { postgres: "unknown", service: "unconfirmed" }
+  const domain = { state: "AwaitingRecord", status: "pending" }
   let publishPreviews = (_previews: Previews): void => assert.fail("No preview subscription")
   let publishPrd = (_sections: unknown[], _orphans: unknown[]): void => assert.fail("No PRD subscription")
   let publishShare = (_link: string): void => assert.fail("No review subscription")
@@ -97,6 +101,7 @@ function makeServer(options: ServerOptions = {}) {
     ...(options.unsharedRevision ? { link: "", sha: "a".repeat(40) } : {}),
   }
   const role = options.role ?? "Owner"
+  const membership = { soleOwner: role === "Owner", soleMember: false }
   let reviewer: { name: string; subscribed: boolean; verdict?: "approved" } | undefined
   const privateAccess = { grant: reviewGrant, visitor: "visitor:" + "b".repeat(64) }
   const staff = {
@@ -274,7 +279,7 @@ function makeServer(options: ServerOptions = {}) {
     }
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
-      return jsonResponse(options.staff === true ? [] : [{ id: org, slug: "tidewater", name: "Tidewater Studio" }])
+      return jsonResponse(options.staff === true ? [] : [{ id: org, slug: "tidewater", name: "Tidewater Studio", ...membership }])
     }
     if (path === "/api/v1/generation") {
       if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
@@ -315,7 +320,9 @@ function makeServer(options: ServerOptions = {}) {
       }
       const limit = Number(url.searchParams.get("limit"))
       const offset = Number(url.searchParams.get("offset"))
-      return jsonResponse({ kind: "orgs", limit, offset, items: staff.organizations.slice(offset, offset + limit) }, staff.status)
+      const search = url.searchParams.get("q")?.toLowerCase()
+      const matches = search ? staff.organizations.filter((org) => org.name.toLowerCase().includes(search)) : staff.organizations
+      return jsonResponse({ kind: "orgs", limit, offset, items: matches.slice(offset, offset + limit) }, staff.status)
     }
 
     if (path.startsWith("/auth/")) {
@@ -412,12 +419,16 @@ function makeServer(options: ServerOptions = {}) {
 
       if (tool === "hosting_readHosting") {
         return jsonResponse({ kind: "done", seq: 1, value: {
-          app: { production: 12, shipped: [11, 12], previews: { 1: { state: "Live" } }, domain: "AwaitingRecord", hostname: "book.tidewater.example", paused: false, stopped: false },
+          app: {
+            production: 12, shipped: [11, 12], previews: { 1: { state: "Live" } }, domain: domain.state, hostname: "book.tidewater.example", paused: false, stopped: false,
+            engine: "Sqlite", service: "Running", fees: ["ServiceFee"],
+          },
           customDomainsAvailable: false,
-          customDomain: { hostname: "book.tidewater.example", status: "pending", records: [{ type: "CNAME", name: "book.tidewater.example", value: "apps.slop.example" }] },
+          customDomain: { hostname: "book.tidewater.example", status: domain.status, records: [{ type: "CNAME", name: "book.tidewater.example", value: "apps.slop.example" }] },
           previewDays: 7,
           logRetentionDays: 90,
-          quotes: {},
+          providerSetup,
+          quotes: { postgres: { ...starterQuote, resource: "PostgresFee" }, service: serviceQuote },
         } })
       }
 
@@ -515,7 +526,7 @@ function makeServer(options: ServerOptions = {}) {
     return response
   }
   return {
-    fetcher, toolCalls, watches, passkeys, sessions, staff, agents, windows, privateAccess,
+    fetcher, toolCalls, watches, passkeys, sessions, staff, agents, membership, windows, serviceQuote, providerSetup, domain, privateAccess,
     switchAccount: () => {
       userId = "sam"
       scenes[`org:${org}/identity/sam`] = scenes[`org:${org}/identity/mara`]
@@ -1026,6 +1037,36 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   await web.shows("14,200")
   await web.shows("Production publishing is unavailable")
   assert.deepStrictEqual(web.server.toolCalls.find(({ tool }) => tool === "hosting_readHosting")?.input, { org: "tidewater", project: "harbor" })
+  const fees = document.querySelector<HTMLElement>(`[data-story='spec/hosting/index.md, "Story: Run a long-lived backend"']`) ?? assert.fail("Missing service quotes")
+  clickByText("Database and service fees")
+  await web.shows("Railway Postgres · 34.20 points a month")
+  await web.shows("Railway estimate · 34.20 points a month")
+  assert.include(fees.textContent, "0.025 vCPU · 0.5 GB memory")
+  assert.include(fees.textContent, "$5.70 provider cost before markup")
+  assert.include(fees.textContent, "SQLite")
+  assert.include(fees.textContent, "Start requested")
+  assert.include(fees.textContent, "Railway setup is unconfirmed")
+  assert.include(fees.textContent, "Monthly fee accepted")
+  assert.include(fees.textContent, "Monthly fee not accepted")
+  assert.include(fees.textContent, "Provider health is unavailable")
+  assert.notInclude(fees.textContent, "Running")
+  assert.notInclude(fees.textContent, "Redis")
+  web.server.domain.state = "RenewalDue"
+  web.server.domain.status = "active"
+  web.server.serviceQuote.quotedMonthlyCents = -1
+  clickByText("Refresh")
+  await web.shows("Service settings and quotes are unavailable")
+  assert.notInclude(fees.textContent, "Railway estimate")
+  await web.shows("Certificate renewal is automatic")
+  assert.include(web.text(), "book.tidewater.example")
+  assert.notInclude(web.text(), "Add these records")
+  web.server.providerSetup.service = "confirmed"
+  web.server.serviceQuote.quotedMonthlyCents = 1200
+  clickByText("Retry")
+  await web.shows("Railway estimate · 40.00 points a month")
+  assert.include(fees.textContent, "Railway confirmed setup")
+  assert.notInclude(fees.textContent, "Railway setup is unconfirmed")
+  assert.isFalse(web.server.toolCalls.some(({ tool }) => ["hosting_acceptBuilderFee", "hosting_startService", "hosting_askForPostgres"].includes(tool)))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Deploy")))
 
   clickByText("Roll back")
@@ -1201,6 +1242,14 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.shows("MacBook Touch ID")
     await account.shows("presented in the last 5 minutes")
     await account.shows("iPhone · slop.tech")
+    await account.shows("Account deletion isn’t available yet.")
+    await account.shows("Make another member an Owner before you leave.")
+    assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
+    assert.strictEqual(document.querySelector('a[aria-label="Open Team for Tidewater Studio"]')?.getAttribute("href"), "/tidewater/team")
+    account.server.membership.soleOwner = false
+    clickByText("Refresh organizations")
+    await waitForUi(() => assert.isNotNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]')))
+    assert.notInclude(account.text(), "Make another member an Owner before you leave.")
     const clickAction = async (label: string) => {
       const action = await waitForUi(() => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
       act(() => action.click())
@@ -1310,7 +1359,27 @@ it(`Staff console sorts organizations lowest margin first, confirms suspension s
   clickByText("Previous")
   await page.shows("Trial Heavy")
 
+  const find = () => document.querySelector<HTMLInputElement>('input[aria-label="Find an organization"]') ?? assert.fail("Missing organization search")
+  setInput(find(), "  Workspace 22  ")
+  clickByText("Search")
+  await page.shows("Workspace 22")
+  assert.notInclude(page.text(), "Trial Heavy")
+  assert.strictEqual(find().value, "Workspace 22")
+  setInput(find(), "Workspace 22&offset=0")
+  clickByText("Search")
+  await page.shows("No matching organizations")
+  clickByText("Clear search")
+  await page.shows("Trial Heavy")
+
   const target = staff.organizations[0] ?? assert.fail("Missing organization")
+  if (!("marginCents" in target) || target.marginCents === undefined) assert.fail("Missing margin")
+  target.marginCents = 1
+  clickByText("Refresh")
+  await page.shows("Could not load organizations")
+  assert.notInclude(page.text(), "Trial Heavy")
+  target.marginCents = -450
+  clickByText("Try again")
+  await page.shows("Trial Heavy")
   const confirm = () => document.querySelector<HTMLInputElement>("main label input") ?? assert.fail("Missing name confirmation")
   assert.isNull(document.querySelector('[aria-label="Manage access for Anchor Labs"]'))
   clickByText("Manage access")
@@ -1336,7 +1405,11 @@ it(`Staff console sorts organizations lowest margin first, confirms suspension s
   assert.deepStrictEqual(staff.changes.slice(1), ["suspend", "reinstate"].map((kind) => ({ kind, org: target.id, name: target.name })))
   assert.isEmpty([...staff.visits])
 
+  setInput(find(), "Trial")
+  clickByText("Search")
+  await page.shows("Trial Heavy")
   const openButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Open read-only")
+  assert.lengthOf(openButtons, 1)
   staff.mismatch = true
   act(() => openButtons[0]?.click())
   await page.shows("Could not confirm the support view")
@@ -1356,6 +1429,9 @@ it(`Staff console sorts organizations lowest margin first, confirms suspension s
   assert.notInclude(page.text(), "$0.00")
   clickByText("Close support view")
   await page.shows("Trial Heavy")
+  assert.strictEqual(find().value, "Trial")
+  clickByText("Clear search")
+  await page.shows("Anchor Labs")
   staff.mismatch = true
   clickByText("Open read-only")
   await page.shows("Could not confirm the support view")

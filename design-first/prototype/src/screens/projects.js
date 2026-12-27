@@ -76,20 +76,26 @@
 
   VC.screen("projects", {
     shell: "app", title: "Projects", segs: ["shared", "deleted"],
-    enter: (s, r) => { if (r.seg) s.ui.team = null; },
+    enter: (s, r) => { if (r.seg) s.ui.team = null; view().query = ""; },
     render: (s, r) => {
       const v = view();
       const team = r.seg ? null : model.teams().find((t) => t.id === s.ui.team) || null;
       const scope = r.seg || (team ? team.id : "mine");
       const list = model.projects(scope);
+      if (v.scope !== scope) Object.assign(v, { scope, query: "" });
+      const name = v.query.trim().toLocaleLowerCase();
+      const matches = list.filter((p) => p.name.toLocaleLowerCase().includes(name));
       const starting = scope === "mine" && !list.length;
       return `<div class="page projects">
         <div class="row between"><h1>Projects</h1>${ui.btn("New project", "open-dialog", { kind: starting ? "" : "primary", icon: "plus", data: { name: "new-project" } })}</div>
         ${tabs(r.seg, team)}
-        ${list.length ? `<ul class="grid pgrid">${list.map(scope === "deleted" ? goneCard : card).join("")}</ul>` : empty(scope, team, v)}
+        ${list.length && (list.length > 1 || v.query) ? `<div class="row">${ui.input({ id: "find-project", type: "search", model: "ui.projects.query", label: "Find a project by name", placeholder: "Find a project by name", live: true })}${v.query ? ui.btn("Clear", "project-clear", { kind: "ghost" }) : ""}</div>` : ""}
+        ${!list.length ? empty(scope, team, v) : !matches.length ? '<p class="small quiet" role="status">No projects match this name.</p>' : `<ul class="grid pgrid">${matches.map(scope === "deleted" ? goneCard : card).join("")}</ul>`}
       </div>`;
     },
   });
+
+  VC.on("project-clear", () => { view().query = ""; VC.state.ui.focus = "find-project"; });
 
   VC.afterRender((s) => {
     const v = view();
@@ -196,7 +202,7 @@
     if (!p || !mine(p)) return;
     model.deleteProject(p.id);
     if (VC.route().name === "project" && VC.state.ui.project === p.id) VC.go("projects");
-    VC.toast(`Deleted ${p.name}`, { act: "project-restore", data: { id: p.id } });
+    VC.toast(`Deleted ${p.name}`, { act: "project-restore", label: "Restore", data: { id: p.id } });
   });
   VC.on("project-restore", (el) => {
     const p = model.project(el.dataset.id || null);

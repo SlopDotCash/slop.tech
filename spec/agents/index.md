@@ -301,7 +301,10 @@ I set it myself, signed in; an agent of mine never does: raising a limit is a
 cap raise, never an agent's own step
 ([Approvals](../approvals/index.md#story-step-up-for-anything-risky)).
 Once my signed-in subscription has room again, no new turn can spend
-from the key while work switches back.
+from the key while work switches back. When the other vendor regains room
+first and I put that vendor ahead of the key, new work switches to that
+vendor before another turn can spend. A turn already running finishes where
+it started.
 
 ```quint
 pure val centsValues = Set(0, 50, 500, 2000)
@@ -309,7 +312,7 @@ pure def canSetKeyCap(w: Work, by: Actor, cents: int): bool = by == Me and w.bui
 pure def setKeyCap(w: Work, by: Actor, cents: int): Work = { ...w, keyCap: cents }
 pure def canStartKeyTurn(w: Work, by: Actor, cents: int): bool =
   by == Me and w.builds and w.way == ByKey and not(w.turn) and cents > 0 and w.keySpend + cents <= w.keyCap and
-  keyUsable(w) and not(canResume(w, VibeCloud))
+  keyUsable(w) and not(canResume(w, VibeCloud)) and not(canReroute(w, VibeCloud))
 pure def startKeyTurn(w: Work, by: Actor, cents: int): Work = { ...w, turn: true, keySpend: w.keySpend + cents }
 pure def alwaysKeySpendIsWithinItsCap(w: Work): bool = 0 <= w.keySpend and w.keySpend <= w.keyCap
 ```

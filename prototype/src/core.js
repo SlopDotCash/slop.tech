@@ -41,7 +41,7 @@
     ui.btn(label, act, { kind: "primary" | "ghost" | "danger" | "destructive", size, icon, data, go, label }); one "primary" per view, "destructive" only on a dialog's last button.
     ui.stop(act, { data, label, word }) the filled-square Stop; ui.menu(id, { button, label, items, kind, align }) a menu under a button (items: { label, sub, go, act, data, danger, current } or "sep").
     ui.disclosure(id, summary, body, { open }) closed by default, its open state remembered per viewer; ui.strip({ label, lead, text, meta, actions, body, tone }) the pinned next action.
-    ui.waitRow(state, item, here) and ui.waitList(state, items, here) over VC.waiting(state, here), the sorted asks; ui.composer({ id, model, placeholder, verb, submit, mode, line });
+    ui.waitRow(state, item, here) and ui.waitList(state, items, here) over VC.waiting(state, here), the sorted asks; ui.composer({ id, model, placeholder, verb, submit, mode });
     ui.dealKey({ id, model, act }); ui.consequence({ text, button, act, data, key, cents }) the body of a remove or delete dialog;
     ui.vendorRow(state, key, { compact }), ui.connectAgent(state, key, { ways, steps, verb, paired }) and VC.waysFor(state, vendor), whose finished connection runs VC.on("connected-<key>").
   Helpers: ui.usd(cents) is the text of ui.money; ui.until(minutes) a countdown ("2h 08m", "3d 1h"); ui.plural(n, "day"); ui.stepper(act, valueHtml, label, { downDisabled, upDisabled, data })
@@ -356,11 +356,10 @@ const VC = (() => {
       return `<slop-studio view="model" side="${side}" data-scope="${esc(JSON.stringify(scope))}" data-model="${esc(path)}" value="${esc(get(path) ?? "Normal")}"></slop-studio>`;
     },
     composer: (o) => {
-      const picker = o.tier ? ui.modelPicker(o.tier, o.line ? "bottom" : "top") : "";
+      const picker = o.tier ? ui.modelPicker(o.tier) : "";
       const value = esc(get(o.model) ?? "");
       const verb = `<button type="submit" class="btn ${o.primary === false ? "" : "primary"}">${o.icon === false ? "" : ui.icon(o.icon || "arrow", 14)}<span>${esc(o.verb || "Send")}</span></button>`;
       const label = `<label class="sr" for="${o.id}">${esc(o.label || o.placeholder)}</label>`;
-      if (o.line) return `<form class="composer line" data-submit="${o.submit}">${label}<input id="${o.id}" data-model="${o.model}" value="${value}" placeholder="${esc(o.placeholder)}" autocomplete="off">${picker}${verb}</form>`;
       const attach = o.attachments
         ? `<input type="file" id="${o.id}-files" class="sr" multiple accept="${ATT_ACCEPT}" data-att-input="${esc(o.attachments)}" data-att-err="${esc(o.attachmentError || "")}"><button type="button" class="btn ghost sm composer-attach" data-att-pick="${o.id}-files">${ui.icon("paperclip", 14)}<span>Add files</span></button>`
         : "";
@@ -517,13 +516,13 @@ const VC = (() => {
       const tone = x.running ? ["run", "running"] : n ? ["wait", "waiting"] : ["off", "idle"];
       const current = here && x.id === p.id && name !== "settings";
       return `<a href="#chat" data-act="open-project" data-id="${x.id}"${current ? ' aria-current="page"' : ""}>${ui.dot(...tone)}<span class="clip grow">${esc(x.name)}</span>${n ? `<span class="num tiny tone-warn" role="img" aria-label="${n} waiting on you" title="${n} waiting on you">${n}</span>` : ""}</a>
-        ${here && x.id === p.id ? `<a class="nav-child" href="#settings" data-go="settings"${name === "settings" ? ' aria-current="page"' : ""}><span class="clip grow">Project settings</span></a>` : ""}`;
+        ${here && x.id === p.id ? `<a class="nav-child" href="#settings/code?history=open" data-go="settings/code?history=open">Version History</a><a class="nav-child" href="#settings" data-go="settings"${name === "settings" ? ' aria-current="page"' : ""}><span class="clip grow">Project settings</span></a>` : ""}`;
     };
     return `<aside class="rail" aria-label="Navigation">
       <button type="button" class="rail-org" data-act="open-dialog" data-name="orgs" aria-label="${esc(state.org.name)}, switch organization"><span class="clip grow">${esc(state.org.name)}</span>${ui.icon("down", 14)}</button>
       <div class="rail-scroll">
         <nav class="nav" aria-label="Projects">
-          <div class="nav-head"><span class="nav-label">Projects</span>${!may("build") ? "" : `<button type="button" class="btn ghost icon sm" data-act="new-project" aria-label="New project">${ui.icon("plus", 14)}</button>`}</div>
+          <div class="nav-head"><a class="nav-label" href="#projects" data-go="projects">Workspace</a>${!may("build") ? "" : `<button type="button" class="btn ghost icon sm" data-act="new-project" aria-label="New project">${ui.icon("plus", 14)}</button>`}</div>
           ${state.projects.map(row).join("")}
         </nav>
         <nav class="nav" aria-label="Organization">${ORG_NAV.filter(([n]) => may(n)).map(([n, l, i]) => `<a href="#${n}" data-go="${n}"${name === n ? ' aria-current="page"' : ""}>${ui.icon(i)}<span class="clip grow">${l}</span></a>`).join("")}</nav>
@@ -576,7 +575,7 @@ const VC = (() => {
     const switcher = ui.menu("project", {
       kind: "plain project-switch", align: "left", label: `${p.name}, switch project`,
       button: `<span class="clip">${esc(p.name)}</span>${ui.icon("down", 14)}`,
-      items: [...others.map((x) => ({ label: x.name, act: "open-project", data: { id: x.id } })), others.length && "sep", { label: "Project settings", go: "settings" }, may("build") && { label: "New project", act: "new-project" }],
+      items: [...others.map((x) => ({ label: x.name, act: "open-project", data: { id: x.id } })), others.length && "sep", { label: "Workspace", go: "projects" }, { label: "Version History", go: "settings/code?history=open" }, { label: "Project settings", go: "settings" }, may("build") && { label: "New project", act: "new-project" }],
     });
     return `<header class="topbar">${railButton}<h1 class="sr">${esc(p.name)} · ${esc(screen.title || "")}</h1>
       <div class="phone-project">${switcher}</div>
@@ -632,7 +631,7 @@ const VC = (() => {
     }
     if (state.ui.dialog && dialogs[state.ui.dialog]) {
       const d = dialogs[state.ui.dialog];
-      out += `<div class="overlay" data-act="close-dialog" data-self="1"><div class="dialog ${d.wide ? "wide" : ""}" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(d.title)}"><div class="row between"><h2>${esc(d.title)}</h2>${ui.btn("", "close-dialog", { kind: "ghost icon", icon: "x", label: "Close" })}</div>${d.render(state)}</div></div>`;
+      out += `<div class="overlay" data-act="close-dialog" data-self="1"><div class="dialog ${d.wide ? "wide" : ""}" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(d.title)}"><div class="row between"><h2>${esc(d.title)}</h2>${ui.btn("", "close-dialog", { kind: "ghost icon", icon: "x", label: d.closeLabel || "Close" })}</div>${d.render(state)}</div></div>`;
     }
     return out;
   };
@@ -800,8 +799,8 @@ const VC = (() => {
     const screen = screens[r.name];
     if (r.name !== "admin" && state.ui.adminOrg) Object.assign(state.ui, { adminOrg: null, supportActivity: [] });
     if (state.ui.failed !== r.name) state.ui.failed = null;
-    if (state.ui.failNext && screen && screen.shell !== "public" && screen.shell !== "bare") Object.assign(state.ui, { failNext: false, failed: r.name });
-    if (screen && screen.enter) screen.enter(state, r);
+    if (state.ui.failNext && screen && screen.shell !== "public" && (screen.shell !== "bare" || r.name === "review")) Object.assign(state.ui, { failNext: false, failed: r.name });
+    if (screen && screen.enter && state.ui.failed !== r.name) screen.enter(state, r);
   };
 
   let navigating = false;
@@ -860,7 +859,7 @@ const VC = (() => {
   });
   const clearViewer = () => Object.assign(state.ui, {
     prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
-    newProject: VC_PROJECT_DRAFT(), chatDrafts: {},
+    newProject: VC_PROJECT_DRAFT(), chatDrafts: {}, reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null,
     menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
     adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null, manageAccess: null, accessName: "", revoking: null,
     workspaceCode: "", inviteCode: "", inviteMonths: "", invitePercent: "",
@@ -878,11 +877,13 @@ const VC = (() => {
   on("deal-open", (el) => { state.ui.dealOpen = el.dataset.id; state.ui.focus = el.dataset.id; });
   on("banner-top-up", () => go("usage"));
   on("copy", (el) => {
-    toast("Copied");
-    try { navigator.clipboard.writeText(el.dataset.text).catch(() => {}); } catch (e) { /* no clipboard in this frame */ }
+    Studio.writeClipboard(el.dataset.text).then((ok) => toast(ok ? "Copied" : "Couldn’t copy. Select the text and copy it."));
   });
   on("toast", (el) => toast(el.dataset.text));
-  on("load-retry", () => { Object.assign(state.ui, { failed: null, loading: current() }); });
+  on("load-retry", () => {
+    Object.assign(state.ui, { failed: null, loading: current() });
+    enter();
+  });
   on("att-remove", (el) => attRemove(el.dataset.path, el.dataset.err, el.dataset.id));
   on("att-clear-error", (el) => { if (el.dataset.err) put(el.dataset.err, ""); });
 
@@ -1338,7 +1339,7 @@ const VC = (() => {
     get state() { return state; },
     free,
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, chooseWorkspace, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
-    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, harness, personal, vendorOf, boot, current, setText, refreshSpend, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
+    ui, esc, put, on, act, go, toast, render, remember, clearViewer, signOut, project, account, harness, personal, vendorOf, boot, current, setText, refreshSpend, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, memberships, keepHomeDraft, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),

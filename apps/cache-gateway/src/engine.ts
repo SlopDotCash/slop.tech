@@ -1,3 +1,4 @@
+// spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"
 import { createHash } from "node:crypto";
 import {
   canonicalManifestPayload,
@@ -10,7 +11,7 @@ import {
   BYTES_PER_GB,
   DEFAULT_GB_MONTH_MILLICENTS,
   DEFAULT_ORG_QUOTA_BYTES,
-  HOURS_PER_MONTH,
+  estimate,
   PART_BYTES,
   SHARED_NAMESPACE,
   isExpired,
@@ -32,6 +33,7 @@ import {
 } from "./types.ts";
 
 export interface EngineConfig {
+  readonly meteringSink?: string;
   readonly blobStore: BlobStore;
   readonly metadataIndex: MetadataIndex;
   readonly now: () => number;
@@ -164,7 +166,7 @@ export interface CacheEngine {
   put(input: PutInput): Promise<PutResult | EngineFailure>;
   read(input: ReadInput): Promise<ReadResult | EngineFailure>;
   remove(input: DeleteInput): Promise<DeleteResult | EngineFailure>;
-  sweep(nowMs?: number): Promise<SweepResult>;
+  sweep(nowMs?: number, origin?: "manual" | "scheduled"): Promise<SweepResult>;
   emitHourlyMetering(nowMs?: number): Promise<readonly MeteringRecord[]>;
   usageOf(input: UsageInput): Promise<OrgUsageSummary | ProjectUsageSummary | EngineFailure>;
 }
@@ -196,6 +198,7 @@ function checkWriteAuth(
 }
 
 interface ResolvedEngineConfig {
+  readonly meteringSink: string | undefined;
   readonly blobStore: BlobStore;
   readonly metadataIndex: MetadataIndex;
   readonly now: () => number;
@@ -614,21 +617,12 @@ async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promi
   return { ok: true, deleted: await purgeEntry(cfg, existing) };
 }
 
-function estimate(cfg: ResolvedEngineConfig, bytes: number, projects: ReadonlyMap<string, number>) {
-  let attributed = 0;
-  for (const size of projects.values()) attributed += size;
-  const billedGb = attributed / BYTES_PER_GB;
-  return {
-    exactGb: bytes / BYTES_PER_GB,
-    billedGb,
-    hourlyMillicents: billedGb * cfg.gbMonthMillicents / HOURS_PER_MONTH,
-    quotaGb: cfg.quotaGb,
-    gbMonthRateMillicents: cfg.gbMonthMillicents,
-    byProject: Object.fromEntries(projects),
-  };
+function usageEstimate(cfg: ResolvedEngineConfig, bytes: number, projects: ReadonlyMap<string, number>) {
+  const byProject = Object.fromEntries(projects);
+  return { ...estimate(bytes, byProject, cfg.gbMonthMillicents), quotaGb: cfg.quotaGb, gbMonthRateMillicents: cfg.gbMonthMillicents, byProject };
 }
 
-async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?: readonly CacheEntryRecord[]): Promise<readonly MeteringRecord[]> {
+async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?: readonly CacheEntryRecord[], origin: "manual" | "scheduled" = "manual"): Promise<readonly MeteringRecord[]> {
   const all = snapshot ?? await cfg.metadataIndex.listAll();
   const byOrg = new Map<string, { bytes: number; count: number; byProject: Map<string, number> }>();
   for (const entry of all) {
@@ -641,23 +635,33 @@ async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?:
     if (proj !== null) acc.byProject.set(proj, (acc.byProject.get(proj) ?? 0) + entry.sizeBytes);
     byOrg.set(entry.orgId, acc);
   }
+  const period = origin === "scheduled" ? `hour_${Math.floor(nowMs / 3_600_000)}` : String(nowMs);
   const records: MeteringRecord[] = [];
   for (const [orgId, acc] of byOrg.entries()) {
     const reading: MeteringRecord = {
-      id: `mtr_${orgId}_${String(nowMs)}`,
+      ...(cfg.meteringSink ? { delivery: "pending" as const } : {}),
+      id: `mtr_${orgId}_${period}`,
       orgId,
       recordedAtMs: nowMs,
       bytesUsed: acc.bytes,
-      ...estimate(cfg, acc.bytes, acc.byProject),
+      ...usageEstimate(cfg, acc.bytes, acc.byProject),
       entryCount: acc.count,
     };
-    await cfg.metadataIndex.recordMetering(reading);
     records.push(reading);
   }
+  if (origin === "scheduled" && cfg.metadataIndex.recordHourlyMetering) {
+    return cfg.metadataIndex.recordHourlyMetering(nowMs, records);
+  }
+  for (const record of records) await cfg.metadataIndex.recordMetering(record);
   return records;
 }
 
-async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<SweepResult> {
+async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number, origin: "manual" | "scheduled"): Promise<SweepResult> {
+  const captured = origin === "scheduled" ? await cfg.metadataIndex.captureHourlyUsage?.(nowMs, cfg.quotaBytes, {
+    quotaGb: cfg.quotaGb,
+    gbMonthRateMillicents: cfg.gbMonthMillicents,
+    ...(cfg.meteringSink ? { delivery: "pending" } : {}),
+  }) : undefined;
   const all = await cfg.metadataIndex.listAll();
   let expiredCount = 0;
   let expiredBytes = 0;
@@ -689,7 +693,7 @@ async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<S
     }
   }
   await deleteRetiredBlobs(cfg, await cfg.metadataIndex.pendingBlobDeletes(DELETE_BATCH_SIZE));
-  const metering = await emitMetering(cfg, nowMs, all.filter((entry) => !evicted.has(entry.r2Key)));
+  const metering = captured ?? await emitMetering(cfg, nowMs, all.filter((entry) => !evicted.has(entry.r2Key)), origin);
   return { ok: true, sweptAtMs: nowMs, expiredCount, expiredBytes, evictedCount: evicted.size, evictedBytes, metering };
 }
 
@@ -724,7 +728,7 @@ async function usageSummary(cfg: ResolvedEngineConfig, { orgId, principal }: Usa
   return {
     ...totals,
     quotaBytes: cfg.quotaBytes,
-    ...estimate(cfg, bytesUsed, byProject),
+    ...usageEstimate(cfg, bytesUsed, byProject),
     recentMetering,
   };
 }
@@ -733,6 +737,7 @@ export function createCacheEngine(config: EngineConfig): CacheEngine {
   const quotaBytes = Math.min(config.quotaBytes ?? DEFAULT_ORG_QUOTA_BYTES, DEFAULT_ORG_QUOTA_BYTES);
   const gbMonthMillicents = config.gbMonthMillicents ?? DEFAULT_GB_MONTH_MILLICENTS;
   const resolved: ResolvedEngineConfig = {
+    meteringSink: config.meteringSink,
     blobStore: config.blobStore,
     metadataIndex: config.metadataIndex,
     now: config.now,
@@ -748,7 +753,7 @@ export function createCacheEngine(config: EngineConfig): CacheEngine {
     put: (input) => putEntry(resolved, input),
     read: (input) => readEntry(resolved, input),
     remove: (input) => removeEntry(resolved, input),
-    sweep: (nowMs) => sweepEntries(resolved, nowMs ?? resolved.now()),
+    sweep: (nowMs, origin = "manual") => sweepEntries(resolved, nowMs ?? resolved.now(), origin),
     emitHourlyMetering: (nowMs) => emitMetering(resolved, nowMs ?? resolved.now()),
     usageOf: (input) => usageSummary(resolved, input),
   };

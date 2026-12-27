@@ -1191,13 +1191,16 @@ pure def stepRollbackKeepsTheDatabase(before: App, after: App): bool =
 Not while the project's builds are paused. Nothing but the request
 provisions Postgres, and it is not undone. It
 starts at the smallest size, 0.025 vCPU, 0.5 GB memory, 1 GB disk and 1 GB
-egress a month, quoted as that size's provider price from the
-[provider prices](../product/prd.md#pricing) times 1.80 in credits. VibeCloud runs
+egress a month. CPU, memory, disk and egress contribute 50, 500, 15 and 5
+cents respectively at the [listed prices](../product/prd.md#pricing).
+The monthly quote applies the 1.80 multiplier to their sum. VibeCloud runs
 Postgres on Railway, which Cloudflare cannot host, so an export carries it
 as a `pg_dump` file listed as needing a host of the person's own
 ([Projects](../projects/index.md#an-export-holds-the-repository-the-data-the-secrets-names-what-needs-another-host-and-a-deploy-file-and-leaves-none-of-them-out)).
 
 ```quint
+pure val starterMonthlyProviderCents = 50 + 500 + 15 + 5
+
 pure def canAskForPostgres(a: App, by: Role): bool =
   mayBuild(by) and a.engine == Sqlite and a.fees.contains(PostgresFee) and not(a.paused)
 pure def askForPostgres(a: App, by: Role): App = { ...a, engine: Postgres }
@@ -1261,7 +1264,10 @@ pure val eval_witness_sometimesSkippedBack = (
 Postgres and a long-running service by an Owner, an Admin or a Developer, a
 custom domain by an Owner or an Admin. Each is accepted once, and none while
 the project's builds are paused. On screen a fixed fee is called a monthly
-fee.
+fee. To accept a Postgres or service fee the caller echoes the monthly price
+in cents and the starter CPU and memory limits from the current quote for
+that resource. A missing or stale value requires a fresh quote. Reading an
+estimate does not grant permission to provision anything.
 
 ```quint
 pure def mayStart(fee: FixedFee, by: Role): bool = if (fee == DomainFee) mayApprove(by) else mayBuild(by)
@@ -1291,7 +1297,10 @@ pure def alwaysFixedFeesAcceptedFirst(a: App): bool =
 
 An Owner, an Admin or a Developer starts it, while the project's builds are
 not paused. Its size is what the agent
-declared for it, quoted the same way as Postgres: that size's provider price
+declared for it. Before the agent declares a size, Publish can show a
+starter-size estimate using the Postgres resources above. An estimate
+does not authorize provisioning or establish that the service is live.
+The actual quote uses the same calculation as Postgres, that size's provider price
 from the [provider prices](../product/prd.md#pricing) times 1.80 in credits. VibeCloud
 runs it on Railway, so an export lists it, with its Dockerfile, as needing
 a host of the person's own

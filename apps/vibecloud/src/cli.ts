@@ -29,39 +29,55 @@ interface ParsedFlags {
   readonly positionals: string[];
 }
 
-const VALUE_FLAGS = new Set([
-  "--dir", "--url", "--org", "--project", "--name", "--branch", "--remote",
-  "--thread", "--container", "--note", "--target", "--computer", "--cwd", "--run", "--tail",
-  "--confirm", "--poll-interval", "--agent", "--task",
-]);
+const commandOptions: Readonly<Record<string, readonly string[]>> = {
+  connect: ["all", "dir", "url", "dry-run", "status", "open"],
+  login: ["url", "org", "computer", "name", "poll-interval"],
+  logout: [],
+  whoami: [],
+  pair: ["url", "org", "project", "thread", "name", "computer", "poll-interval"],
+  unpair: ["url", "org", "project", "thread"],
+  push: ["dir", "org", "project", "name", "branch", "remote"],
+  handoff: ["target", "dir", "url", "org", "project", "thread", "note", "confirm", "agent", "task"],
+  status: ["org", "project", "run", "container"],
+  logs: ["org", "project", "run", "container", "tail"],
+  run: ["org", "project", "thread", "cwd", "watch"],
+  exec: ["org", "project", "thread", "cwd", "watch"],
+};
+const switches = new Set(["json", "all", "dry-run", "status", "open", "watch"]);
 
-function parseCommandArgs(args: readonly string[], stopAtFirstPositional = false): ParsedFlags {
+function parseCommandArgs(cmd: string, args: readonly string[]): ParsedFlags {
   const flags: Record<string, string | boolean> = {};
   const positionals: string[] = [];
+  const remote = cmd === "run" || cmd === "exec";
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i] ?? "";
-    if (token === "--") {
-      positionals.push(...args.slice(i + 1));
+    if (token === "--" || (remote && !token.startsWith("-"))) {
+      positionals.push(...args.slice(token === "--" ? i + 1 : i));
       break;
     }
-    if (stopAtFirstPositional && positionals.length > 0) {
+    if (!token.startsWith("--")) {
+      if (remote) throw new Error(`Unknown option for slop ${cmd}. Put -- before the command to pass its arguments through.`);
       positionals.push(token);
       continue;
     }
-    if (token.startsWith("--")) {
-      const eq = token.indexOf("=");
-      if (eq > 0) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
-      } else if (VALUE_FLAGS.has(token) && i + 1 < args.length) {
-        flags[token.slice(2)] = args[i + 1] ?? "";
-        i += 1;
-      } else {
-        flags[token.slice(2)] = true;
-      }
-      continue;
+    const eq = token.indexOf("=");
+    const key = token.slice(2, eq < 0 ? undefined : eq);
+    if (key !== "json" && !commandOptions[cmd].includes(key)) {
+      throw new Error(`Unknown option --${key} for slop ${cmd}. See slop --help.`);
     }
-    positionals.push(token);
+    if (switches.has(key)) {
+      if (Object.hasOwn(flags, key)) throw new Error(`Supply --${key} only once.`);
+      const value = eq < 0 ? "true" : token.slice(eq + 1);
+      if (value !== "true" && value !== "false") throw new Error(`Use --${key} or --${key}=false.`);
+      flags[key] = value === "true";
+    } else {
+      const value = eq < 0 ? args[++i] : token.slice(eq + 1);
+      if (!value?.trim() || value.startsWith("--")) throw new Error(`Supply a value for --${key}.`);
+      flags[key] = value;
+    }
   }
+  if (!remote && cmd !== "connect" && positionals.length) throw new Error(`Check the options for \`slop ${cmd}\` with \`slop --help\`.`);
+  if (remote && !positionals[0]?.trim()) throw new Error("Provide a command to run inside the container.");
   return { flags, positionals };
 }
 
@@ -74,11 +90,15 @@ function numFlag(flags: Record<string, string | boolean>, key: string): number |
   const raw = strFlag(flags, key);
   if (raw === undefined) return undefined;
   const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : undefined;
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Use a positive whole number for --${key}.`);
+  }
+  if (key === "poll-interval" && parsed > 2_147_483_647) throw new Error("Use at most 2147483647 milliseconds for --poll-interval.");
+  return parsed;
 }
 
 function boolFlag(flags: Record<string, string | boolean>, key: string): boolean {
-  return flags[key] === true || flags[key] === "true";
+  return flags[key] === true;
 }
 
 function printResult(io: CliIo, jsonMode: boolean, data: unknown, lines: readonly string[]): void {
@@ -94,6 +114,7 @@ function usageText(): string {
     "slop — configure agents, sign in and push projects to slop.tech",
     "",
     "Usage: slop <command> [options]",
+    "Use --json for structured output except when launching an agent or using git-credential.",
     "",
     "Commands:",
     "  connect <claude|codex|antigravity|grok|muse> [--all] [--dir <path>] [--url <url>] [--dry-run]",
@@ -112,23 +133,21 @@ function usageText(): string {
     "",
     "Additional tools for servers that stream logs or enable remote commands:",
     "  logs [--org <id>] [--project <id>] [--run <check-key>] [--tail <n>]",
-    "  run [--org <id>] [--project <id>] [--thread <id>] [--watch] <command...>",
-    "  exec [--org <id>] [--project <id>] [--thread <id>] <command...>",
+    "  run [--org <id>] [--project <id>] [--thread <id>] [--cwd <path>] [--watch] [--] <command...>",
+    "  exec [--org <id>] [--project <id>] [--thread <id>] [--cwd <path>] [--watch] [--] <command...>",
+    "  Put slop options first. Everything after the command name goes to that command.",
   ].join("\n");
 }
 
 function handleConnect(rest: readonly string[], options: RunCliOptions): number {
-  const { flags, positionals } = parseCommandArgs(rest);
+  const { flags, positionals } = parseCommandArgs("connect", rest);
   const jsonMode = boolFlag(flags, "json");
   const agents: AgentName[] = [];
-  if (boolFlag(flags, "all")) {
-    agents.push(...SUPPORTED_AGENTS);
-  } else {
-    for (const raw of positionals) {
-      if (!isAgentName(raw)) throw new Error(`Unknown agent '${raw}'. Expected one of: ${SUPPORTED_AGENTS.join(", ")}`);
-      agents.push(raw);
-    }
+  for (const raw of positionals) {
+    if (!isAgentName(raw)) throw new Error(`Unknown agent '${raw}'. Expected one of: ${SUPPORTED_AGENTS.join(", ")}`);
+    agents.push(raw);
   }
+  if (boolFlag(flags, "all")) agents.push(...SUPPORTED_AGENTS);
   const status = boolFlag(flags, "status");
   const launch = boolFlag(flags, "open");
   if ((launch || status) && (agents.length !== 1 || boolFlag(flags, "dry-run") || (launch && (jsonMode || status)))) {
@@ -168,7 +187,7 @@ function identityLines({ user, controlUrl, clientId, defaultOrg, savedComputer }
 }
 
 async function handleAuthCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
-  const { flags, positionals } = parseCommandArgs(rest);
+  const { flags } = parseCommandArgs(cmd, rest);
   const jsonMode = boolFlag(flags, "json");
 
   if (cmd === "login") {
@@ -206,12 +225,6 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
     return 0;
   }
 
-  const allowed = ["url", "org", "project", "thread", "json"];
-  if (cmd === "pair") allowed.push("name", "computer", "poll-interval");
-  if (positionals.length || Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Check the options for \`slop ${cmd}\` with \`slop --help\`.`);
-  for (const [key, value] of Object.entries(flags)) {
-    if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
-  }
   const target = { controlUrl: strFlag(flags, "url"), org: strFlag(flags, "org"), project: strFlag(flags, "project"), thread: strFlag(flags, "thread") };
   if (cmd === "pair") {
     const paired = await pairComputer({
@@ -251,7 +264,7 @@ async function handleAuthCommands(cmd: string, rest: readonly string[], options:
 async function handleGitCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
   if (cmd === "git-credential") {
     const action = rest[0] ?? "";
-    if (action !== "get" && action !== "store" && action !== "erase") {
+    if (rest.length !== 1 || (action !== "get" && action !== "store" && action !== "erase")) {
       throw new Error("Usage: slop git-credential <get|store|erase>");
     }
     const output = await handleGitCredential(action, options.stdin ?? "", {
@@ -263,7 +276,7 @@ async function handleGitCommands(cmd: string, rest: readonly string[], options: 
     return 0;
   }
 
-  const { flags } = parseCommandArgs(rest);
+  const { flags } = parseCommandArgs(cmd, rest);
   const jsonMode = boolFlag(flags, "json");
   const pushed = await pushRepository({
     dir: strFlag(flags, "dir") ?? options.cwd,
@@ -285,9 +298,9 @@ async function handleGitCommands(cmd: string, rest: readonly string[], options: 
 }
 
 async function handleContainerCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
+  const { flags, positionals } = parseCommandArgs(cmd, rest);
+  const jsonMode = boolFlag(flags, "json");
   if (cmd === "run" || cmd === "exec") {
-    const { flags, positionals } = parseCommandArgs(rest, true);
-    const jsonMode = boolFlag(flags, "json");
     const result = await runInContainer({
       mode: cmd,
       command: positionals,
@@ -314,14 +327,6 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
     return result.exitCode;
   }
 
-  const { flags, positionals } = parseCommandArgs(rest);
-  const allowed = ["org", "project", "run", "container", "json"];
-  if (cmd === "logs") allowed.push("tail");
-  if (positionals.length || Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Check the options for \`slop ${cmd}\` with \`slop --help\`.`);
-  for (const [key, value] of Object.entries(flags)) {
-    if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
-  }
-  const jsonMode = boolFlag(flags, "json");
   const target = {
     org: strFlag(flags, "org"),
     project: strFlag(flags, "project"),
@@ -344,11 +349,9 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
     return 0;
   }
 
-  const tail = numFlag(flags, "tail");
-  if (flags.tail !== undefined && (tail === undefined || !Number.isSafeInteger(tail) || tail <= 0)) throw new Error("Use a positive whole number for --tail.");
   const logs = await getContainerLogs({
     ...target,
-    tail,
+    tail: numFlag(flags, "tail"),
     onStdout: (chunk) => {
       if (!jsonMode) options.io.writeOut(chunk);
     },
@@ -363,12 +366,7 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
 
 async function handleHandoffCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
   if (cmd === "daemon") throw new Error("Automatic transfers are unavailable. To review changes before sharing them, use `slop handoff --note <message>`.");
-  const { flags, positionals } = parseCommandArgs(rest);
-  const allowed = ["json", "target", "dir", "url", "org", "project", "thread", "note", "confirm", "agent", "task"];
-  if (positionals.length || Object.keys(flags).some((key) => !allowed.includes(key))) throw new Error("Check the options for `slop handoff`.");
-  for (const [key, value] of Object.entries(flags)) {
-    if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
-  }
+  const { flags } = parseCommandArgs(cmd, rest);
   const target = flags.target ?? "cloud";
   if (target !== "local" && target !== "cloud") throw new Error("Choose --target local or --target cloud.");
   const agentName = strFlag(flags, "agent");

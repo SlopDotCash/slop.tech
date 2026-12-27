@@ -6,5 +6,5 @@ export { CallRecords, callsBucket, callsStoreOf, makeCallRecords, parts } from "
 export type { AttemptPlace, CallPlace, Failure, HelperPart, HelperPlace, HelperRun, HelperTrace, Part, StoredCall } from "./records.vibe";
 export { mayReadRecord } from "../gen/models.ts";
 export type { Call, Event, Origin, Party, Phase } from "../gen/models.ts";
-export { modelOf } from "../gen/models__sizes.ts";
+export { modelOf, sizes } from "../gen/models__sizes.ts";
 export type { Size } from "../gen/models__sizes.ts";

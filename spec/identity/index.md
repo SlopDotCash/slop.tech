@@ -852,7 +852,10 @@ Another member is dismissed, or the watched one is removed or leaves. Not in
 an organization that is not open. While it is suspended nobody is removed or
 dismissed, but a member may still leave. On screen, leaving takes them to
 Projects in their next open organization, or signs them out when they have
-none.
+none. Show the sole owner why they cannot leave and link to Team to
+appoint another owner. If they are also the only member, explain that they
+can close the organization there. Leaving, signing out and disconnecting
+agents do not delete the account.
 
 ```quint
 pure def cleared(role: Role, o: Org): Org =
@@ -1208,6 +1211,11 @@ pure val eval_witness_sometimesSuspended = ("suspend", Staff)
 > As staff, I want to open a read-only summary of an organization to answer
 > its question, so that I can help without changing anything, and its owners see
 > that I looked.
+
+Staff can find an organization by a literal part of its name, slug or ID.
+Search across the directory before paging, preserve the margin order and
+keep the search and page when a support view closes. Only staff may
+search the directory.
 
 Staff can page through the retained Activity of all current organizations
 in one log, newest first, and filter by organization, project, category or

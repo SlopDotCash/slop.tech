@@ -1,27 +1,41 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
 import { Layer, ManagedRuntime } from "effect"
-import type { ComponentProps } from "react"
+import type { ComponentProps, MouseEvent } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
 import brand from "../../apps/web/public/icon.svg?inline"
-import { spine } from "../../apps/web/src/routes.ts"
+import { PreviewPicker } from "../../apps/web/src/screens/PreviewPicker.tsx"
+import { WorkspaceTourOverview } from "../../apps/web/src/shell/WorkspaceTour.tsx"
+import { requestedOffer, spine } from "../../apps/web/src/routes.ts"
 import { modelName, previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
 import { CheckResults, ConnectionRequest, DesignPreview } from "../../apps/web/src/screens/chat/WorkProgress.tsx"
 import { CheckpointFiles } from "../../apps/web/src/screens/chat/CheckpointFiles.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
+import { AgentMark } from "../../apps/web/src/screens/public/AgentMark.tsx"
+import { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"
 import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
+import { Pricing, UsageEstimator } from "../../apps/web/src/screens/public/Pricing.tsx"
 import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
 export { modelName, spine }
+export { standardPoints } from "../../apps/web/src/screens/public/catalog.ts"
+export { writeClipboard } from "@repo/ui"
 export { storageNames } from "../../apps/web/src/screens/ship/frames.ts"
 export {
   creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
   liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,
 } from "@vc/billing"
-export { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"
+export { agentLaunchers }
+const desktopAgents = agentLaunchers("", "").links.map((link) => link.id)
 
-declare const VC: { act: (action: string, data: Record<string, string>) => void; render: () => void }
+declare const VC: {
+  act: (action: string, data: Record<string, string>) => void
+  render: () => void
+  go: (target: string) => void
+  memberships: () => ReadonlyArray<unknown>
+  openOffer: (offer: NonNullable<ReturnType<typeof requestedOffer>>) => void
+}
 export const sampleEdits = {
   note: "Keep table headings visible while scrolling",
   files: [{ path: "src/styles.css", content: "thead { position: sticky; top: 0; }" }],
@@ -70,6 +84,28 @@ const navigation: NonNullable<GuestProps["navigation"]> = {
     visit("?#made")
   }} />,
   select: (id) => visit("?example=" + id),
+}
+
+function publicLink(event: MouseEvent<HTMLDivElement>) {
+  if (!(event.target instanceof Element)) return
+  const link = event.target.closest("a")
+  if (!link || link.target) return
+  event.preventDefault()
+  const { pathname, search } = link
+  if (pathname === "/start") {
+    const offer = requestedOffer(new URLSearchParams(search))
+    if (!offer) return
+    const before = location.hash
+    VC.openOffer(offer)
+    if (location.hash === before) VC.render()
+    else window.scrollTo(0, 0)
+  } else if (pathname === "/" || pathname === "/signin" || pathname === "/pricing" || pathname === "/pricing/usage") {
+    window.scrollTo(0, 0)
+    VC.go(pathname === "/" ? "home" : pathname.slice(1) + search)
+  } else if (pathname.startsWith("/examples/")) {
+    if (location.protocol === "file:") window.open("https://slop.tech" + pathname, "_blank", "noopener")
+    else navigation.select(pathname.slice("/examples/".length))
+  }
 }
 
 function showSimulation(visible: boolean) {
@@ -148,25 +184,46 @@ class Studio extends HTMLElement {
       }
       case "model": return this.renderModel()
       case "brand": return this.root.render(<img src={brand} width={32} height={32} alt="" />)
+      case "agent-mark": {
+        const agent = desktopAgents.find((id) => id === this.dataset.agent)
+        if (agent) this.root.render(<AgentMark agent={agent} />)
+        return
+      }
+      case "tour": return this.root.render(<WorkspaceTourOverview />)
+      case "review-picker": return this.root.render(
+        <PreviewPicker label="Place a comment pin on the preview"
+          onCancel={() => {
+            VC.act("review-pin", {})
+            VC.render()
+          }}
+          onPick={({ x, y }) => {
+            VC.act("review-drop", { x: String(x), y: String(y) })
+            VC.render()
+          }} />
+      )
       case "assembly": return this.root.render(<Assembly />)
+      case "pricing":
+      case "estimator": {
+        const Page = this.getAttribute("view") === "pricing" ? Pricing : UsageEstimator
+        const viewer = this.hasAttribute("signed-in") ? { orgs: VC.memberships() } : undefined
+        const onCadence = (cadence: "month" | "year") => {
+          this.setAttribute("cadence", cadence)
+          const path = location.hash.split("?")[0]
+          history.replaceState(history.state, "", path + (cadence === "year" ? "?cadence=year" : ""))
+        }
+        return this.root.render(
+          <div onClickCapture={publicLink}>
+            <Page viewer={viewer} initialCadence={this.getAttribute("cadence") === "year" ? "year" : "month"} onCadence={onCadence} />
+          </div>,
+        )
+      }
       case "showcase": return this.root.render(
         <div className="flex flex-col gap-16 md:gap-24" ref={(view) => {
           if (location.hash !== "#home?at=made") return
           const gallery = view?.querySelector<HTMLElement>("#made")
           gallery?.focus({ preventScroll: true })
           gallery?.scrollIntoView()
-        }} onClickCapture={(event) => {
-          if (!(event.target instanceof Element)) return
-          const link = event.target.closest("a")
-          if (!link || link.target) return
-          event.preventDefault()
-          const href = link.getAttribute("href")
-          if (href === "/pricing") location.hash = "pricing"
-          else if (href?.startsWith("/examples/")) {
-            if (location.protocol === "file:") window.open("https://slop.tech" + href, "_blank", "noopener")
-            else navigation.select(href.slice("/examples/".length))
-          }
-        }}>
+        }} onClickCapture={publicLink}>
           <Showcase />
         </div>,
       )
@@ -193,7 +250,7 @@ class Studio extends HTMLElement {
 }
 customElements.define("slop-studio", Studio)
 
-const panel = 'slop-studio[data-inspection], slop-studio[view="model"]'
+const panel = 'slop-studio[data-inspection], slop-studio[view="model"], slop-studio[view="pricing"], slop-studio[view="estimator"]'
 
 function keepPanel(root: HTMLElement, current: Element, next: Element): boolean {
   const parent = current.parentElement

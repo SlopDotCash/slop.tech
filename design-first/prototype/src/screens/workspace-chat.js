@@ -28,7 +28,7 @@
     const stories = msg.links.stories.map((id) => m.story(p, id)).filter(Boolean);
     return [
       screen ? `<a class="msg-link" href="#project/design" data-act="chat-open-screen" data-id="${esc(screen)}" data-msg="${esc(msg.id)}">${ui.icon("eye", 14)}<span>Show changes</span></a>` : "",
-      ...stories.slice(0, 2).map((st) => `<a class="msg-link" href="#project/stories" data-act="chat-open-story" data-id="${esc(st.id)}">${ui.icon("story", 14)}<span class="clip">${esc(st.title)}</span></a>`),
+      ...stories.slice(0, 2).map((st) => `<a class="msg-link" href="#project/stories?story=${encodeURIComponent(st.id)}" data-go="project/stories?story=${encodeURIComponent(st.id)}">${ui.icon("story", 14)}<span class="clip">${esc(st.title)}</span></a>`),
       stories.length > 2 ? `<span class="tiny quiet">and ${ui.plural(stories.length - 2, "more story")}</span>` : "",
     ].join("");
   };
@@ -39,9 +39,20 @@
       ${msg.state === "waiting" ? `<span class="row tight tiny quiet">${ui.dot("wait", "Waiting")}<span>${m.setupText(p) ? "Waiting for project setup" : "Runs after the current change"}</span><button type="button" class="plain link" data-act="chat-cancel" data-id="${esc(msg.id)}">Cancel</button></span>` : ""}
     </li>`;
   const replied = (s, p, msg, last, chain) => {
-    if (msg.state === "failed") return last ? `<li class="msg failed" role="alert"><p class="row top">${ui.dot("fail", "Failed")}<span>${esc(msg.text)} ${msg.kind === "story" ? "Your story is kept in Stories." : "Your message is back in the box below, ready to send again."}</span></p>${msg.units ? `<span class="tiny quiet">${m.creditWords(msg.units)} used</span>` : ""}${msg.kind === "story" ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}</li>` : "";
+    const other = msg.billedTo && msg.billedTo !== s.meId;
+    const receipt = other ? "Another editor’s usage" : msg.units == null ? "Receipt pending" : `${m.creditWords(msg.units)} used`;
+    if (["failed", "stopped", "cancelled"].includes(msg.state)) {
+      const failed = msg.state === "failed";
+      const retry = msg.retry && !other && m.canEdit(p);
+      const story = msg.kind === "story" && !other;
+      const next = story ? " Your story is kept in Stories." : failed && retry && msg.retry === p.draft ? " Your message is back in the box below, ready to send again." : "";
+      return `<li class="msg${failed ? " failed" : ""}"${last && failed ? ' role="alert"' : ""}><p>${esc(msg.text)}${next}</p>
+        <span class="tiny quiet">${receipt}</span>
+        ${story ? ui.btn("Open Stories", "open-tab", { size: "sm", data: { tab: "stories" } }) : ""}
+        ${retry ? ui.btn("Use message again", "chat-reuse", { size: "sm", data: { id: msg.id } }) : ""}</li>`;
+    }
     if (msg.state === "streaming") return `<li class="msg" aria-busy="true"><p class="msg-text">${esc(m.streamed(p, msg))} ${ui.dot("run", "Writing")}</p></li>`;
-    const used = msg.units ? `${m.creditWords(msg.units)} used${msg.rev && !chain.has(msg.rev) ? " · undone" : ""}` : "";
+    const used = msg.units ? `${receipt}${msg.rev && !chain.has(msg.rev) ? " · undone" : ""}` : "";
     return `<li class="msg"><p class="msg-text">${esc(msg.text)}</p>
       <div class="msg-foot">${touched(p, msg)}${used ? `<span class="tiny quiet msg-used">${used}</span>` : ""}</div>
       ${last && msg.suggest.length ? ideas(msg.suggest) : ""}</li>`;
@@ -80,7 +91,7 @@
         <form data-submit="chat-send">
           <label class="sr" for="chat-input">Message</label>
           <textarea id="chat-input" data-model="projects.${s.projects.indexOf(p)}.draft" placeholder="${!p.doc.screens.length && !busy ? "Say what your app is for" : chips ? "Add anything else, or just send" : "Say what to change"}">${esc(p.draft)}</textarea>
-          <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.id === "normal" ? "Send" : `Send · ${m.costWords(size.units)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
+          <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}<span class="tiny quiet" id="send-estimate">${m.costWords(size.units)}</span>${ui.btn("Send", null, { submit: true, kind: "primary", icon: "arrow", disabled: !can, desc: "send-estimate" })}</span></div>
         </form>
       </div>
       ${held ? `<p class="tiny quiet chat-note">Your remaining points are reserved for work in progress</p>` : ""}
@@ -106,7 +117,13 @@
     Object.assign(s.ui, { screen: el.dataset.id, sel: null, flash: ids.length ? { ids, secs: 4 } : null });
     show("design");
   });
-  VC.on("chat-open-story", (el) => { VC.state.ui.reveal = `story-${el.dataset.id}`; show("stories"); });
+  VC.on("chat-reuse", (el) => {
+    const p = VC.project();
+    const msg = p.messages.find((entry) => entry.id === el.dataset.id);
+    if (p.draft || !m.canEdit(p) || !msg?.retry || msg.billedTo !== VC.state.meId) return;
+    p.draft = msg.retry;
+    VC.state.ui.focus = "chat-input";
+  });
   VC.on("chat-chip-edit", (el) => {
     const c = VC.project().comments.find((x) => x.id === el.dataset.id);
     if (!c) return;

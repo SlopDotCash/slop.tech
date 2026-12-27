@@ -2,6 +2,7 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
 import { type FormEvent, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
+import { weightOf } from "../../../gen/billing__prices.ts"
 import type { Builds } from "../../../gen/builds.ts"
 import type { Conversation } from "../../../gen/chat.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
@@ -16,7 +17,7 @@ import { to } from "../../routes.ts"
 import { acted, type Place, sent } from "./acting.tsx"
 import { StoryRules } from "./App.tsx"
 import { litDocument } from "./bridge.ts"
-import { capital, elementIn, endedSaid, offerSaid, partName } from "./words.ts"
+import { capital, elementIn, endedSaid, offerSaid, partName, usesSaid } from "./words.ts"
 
 interface StoriesProps {
   readonly place: Place
@@ -129,11 +130,20 @@ interface CardProps {
   readonly onEdit: () => void
 }
 
+function focusLinkedStory(element: HTMLElement | null) {
+  element?.focus()
+}
+
 function StoryCard({ place, shown, story, at, canEdit, cost, updating, rules, builds, lost, pointed, onPoint, onOpen, onEdit }: CardProps) {
   const { doc } = shown.view
   const said = (after: Shown) => capital(after.view.undo?.note ?? "Changed the stories")
   return (
-    <article aria-label={story.title} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+    <article
+      id={`story-${story.id}`}
+      tabIndex={-1}
+      ref={window.location.hash === `#story-${story.id}` ? focusLinkedStory : undefined}
+      aria-label={story.title}
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
       <header className="flex items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h2 className="text-base font-semibold tracking-tight">{story.title}</h2>
@@ -335,5 +345,5 @@ function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) 
 }
 
 function CostWhy({ cost }: { readonly cost: Cost }) {
-  return cost.why === undefined ? null : <p className="self-end text-xs text-muted-foreground">{cost.why}</p>
+  return <p className="self-end text-xs text-muted-foreground">{usesSaid(weightOf(cost.size))}{cost.why ? ` · ${cost.why}` : null}</p>
 }

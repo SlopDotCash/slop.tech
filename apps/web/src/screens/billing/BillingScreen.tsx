@@ -29,7 +29,7 @@ import {
 } from "@repo/ui"
 import { BusinessReport, cacheGbBytes, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
-import { hostedGeneration } from "../public/catalog.ts"
+import { hostedGeneration, standardPoints } from "../public/catalog.ts"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
@@ -43,7 +43,7 @@ import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { browserRedirect } from "../../shell/browser.ts"
 import { may, walletActive } from "../../shell/may.ts"
-import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
+import { meterOf, refreshFrame, useFrame, valueOf } from "../../shell/watches.ts"
 import { workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 
@@ -753,17 +753,18 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
   readonly declined: boolean
 }) {
   const { toast } = useToast()
+  const { phase, quote, offer, paidThrough } = plan
+  const firstTerm = !offer && !paidThrough && !plan.renewing && !plan.frozen
   const [selected, setSelected] = useState<WorkspaceOffer>(() => {
-    const linked = where.route.place === "billing" && !plan.endingAt && (plan.phase === "ready" || plan.phase === "failed")
+    const selectable = phase === "ready" || phase === "failed" || (firstTerm && phase === "quoted")
+    const linked = where.route.place === "billing" && !plan.endingAt && !plan.nextOffer && selectable
       ? requestedOffer(where.route.query) : undefined
-    return plan.quote?.offer ?? plan.nextOffer ?? linked ?? plan.offer ?? { plan: "Pro", cadence: "month", points: 100 }
+    return linked ?? quote?.offer ?? plan.nextOffer ?? offer ?? { plan: "Pro", cadence: "month", points: standardPoints.Pro }
   })
   const [request, setRequest] = useState<"requesting" | "uncertain" | "stopping" | { readonly quoteId: string; readonly approved: boolean; readonly sequence: number }>()
   const [submitting, setSubmitting] = useState(false)
-  const { phase, quote, offer, paidThrough } = plan
   const [code, setCode] = useState("")
   const [editing, setEditing] = useState(false)
-  const firstTerm = !offer && !paidThrough && !plan.renewing && !plan.frozen
   const invalidCode = firstTerm && !!code && !Schema.is(InviteCode)(code)
   const replaced = typeof request === "object" && sequence !== undefined && sequence > request.sequence &&
     (phase === "ready" || phase === "ending" || (quote !== undefined && quote.quoteId !== request.quoteId))
@@ -839,7 +840,9 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
           <Label htmlFor="workspace-plan">Plan</Label>
           <Select id="workspace-plan" value={selected.plan} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
             const value = event.target.value
-            if (value === "Pro" || value === "Business") setSelected({ ...selected, plan: value })
+            if (value !== "Pro" && value !== "Business") return
+            const standard = firstTerm && selected.points === standardPoints[selected.plan]
+            setSelected({ ...selected, plan: value, points: standard ? standardPoints[value] : selected.points })
           }}><SelectOption value="Pro">Pro</SelectOption><SelectOption value="Business">Business</SelectOption></Select>
         </div>
         <div className="flex flex-col gap-1.5">
@@ -1041,8 +1044,12 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const live = useFrame(where.runtime, canView ? meterOf(where.org) : undefined, "missing")
   if (role === undefined) return <EmptyState title="Loading billing…" />
   if (!canView) return <EmptyState title="Billing is only visible to Owners, Admins, and Billing members." />
-  if (live.kind === "waiting") return <EmptyState title="Loading billing…" />
-  if (live.kind === "failed" || live.value.made === false) return <EmptyState title="Wallet information is unavailable." />
+  if (live.kind === "waiting" || (live.kind === "value" && live.value.made === false && live.refreshing)) return <EmptyState title="Loading billing…" />
+  if (live.kind === "failed" || live.value.made === false) return (
+    <EmptyState title="Wallet information is unavailable.">
+      <Button variant="outline" onClick={() => refreshFrame(where.runtime, meterOf(where.org))}>Try again</Button>
+    </EmptyState>
+  )
 
   const meter = live.value
   const { spentCents, capCents, month, balanceCents: walletCents, cost } = meter
@@ -1066,7 +1073,10 @@ export function BillingScreen({ where }: { readonly where: Where }) {
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       {canCaps ? <DealKeyNotice where={where} /> : null}
       <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. {hostedGeneration} Metered Surplus generation uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
-      {active ? <p className="text-sm text-muted-foreground">Paid work pauses at zero points or a spending cap. {canTopUp ? "Add points, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add points, raise a reached cap, or pay a declined plan invoice."}</p> : null}
+      {active ? <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">Paid work pauses at zero points or a spending cap. {canTopUp ? "Add points, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add points, raise a reached cap, or pay a declined plan invoice."}</p>
+        <Button size="sm" variant="ghost" loading={live.refreshing} disabled={live.refreshing} onClick={() => refreshFrame(where.runtime, meterOf(where.org))}>Refresh billing</Button>
+      </div> : null}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">

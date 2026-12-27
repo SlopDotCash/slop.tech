@@ -5,9 +5,10 @@ import { to } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 
 const sections: ReadonlyArray<readonly [string, string]> = [
-  ["What we keep", "Every message you send, the design and stories that went to the model with it, and everything the model sent back, with how long it took and what it used. The same for every call made while your app is being built, and a record of each build."],
+  ["What we keep", "Every message you send in a project, the design and stories that went to the model with it, and everything the model sent back, with how long it took and what it used. The same for every call made while your app is being built, and a record of each build."],
   ["Why", "To explain a result when you ask why it came out as it did, to repair failures, to measure what a plan really costs, and to make slop.tech better."],
-  ["Where it travels", "Each message passes through surplusintelligence.ai, a marketplace that sends it on to a trusted model provider, asking for your content to be kept from whoever sells the capacity. We do not promise that no provider keeps anything: the marketplace does not offer that promise today."],
+  ["Where it travels", "Each project message passes through surplusintelligence.ai, a marketplace that sends it on to a trusted model provider, asking for your content to be kept from whoever sells the capacity. We do not promise that no provider keeps anything: the marketplace does not offer that promise today."],
+  ["When you ask for help", "Cloudflare emails your question and account address to help@slop.tech so a person can reply. A delivery receipt links your account and submission ID to a fingerprint of your question and its delivery status. It expires after 24 hours and helps prevent duplicate emails. Leave passwords and payment details out of your question."],
   ["Who can read it", "You read your own conversations and versions. Our staff read records only to help you, or to look into a failure or abuse. Each reading is itself recorded, and you can see the list in Settings. Records are never sold."],
   ["What is masked", "Anything that looks like a card number or a secret key is masked in the copy we store."],
   ["How long we keep it", "Records are kept while their project exists. Our own system records are kept for 30 days."],

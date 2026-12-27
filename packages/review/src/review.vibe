@@ -604,6 +604,7 @@ const reviewAccepts = [
   ),
 ]
 
+// spec/review/index.md, "Story: Wire and tool bindings for prototype and client review"
 export const reviewWithDirectory = (directory?: ReviewDirectory, origin?: string) => defineArea({
   name: "review",
   hosts: [reviewHost],

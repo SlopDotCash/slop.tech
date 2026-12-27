@@ -186,16 +186,18 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     if (!canReserve(a, held, work, size, party)) return "NoReason"
     const after = reserve(a, held, work, size, party)
     if (after === a) return a.closed ? "Closed" : allowed(a.plan, work, size) ? "OutOfCalls" : "NotOnPlan"
-    if (!canAuthorizeUsage(after, held, "dev-provider", party === "Chat" ? "SurplusChat" : "SurplusBuild", weightOf(size), "Platform")) return "OutOfCalls"
-    setAccount(id, authorizeUsage(after, held, "dev-provider", party === "Chat" ? "SurplusChat" : "SurplusBuild", weightOf(size), "Platform"))
+    const source = party === "Chat" ? held.slice(0, held.lastIndexOf("/")) : "dev-provider"
+    const kind = party === "Chat" ? "SurplusChat" : "SurplusBuild"
+    if (!canAuthorizeUsage(after, held, source, kind, weightOf(size), "Platform")) return "OutOfCalls"
+    setAccount(id, authorizeUsage(after, held, source, kind, weightOf(size), "Platform"))
     return "NoReason"
   }
 
   const settle = (id: string, held: string, used: boolean, party: Spender = "Chat") => {
     let a = accountOf(id)
     const usage = a.usages.find((u) => u.id === held)
-    if (usage && canSettleUsage(a, held, "dev-provider", usage.reserved / 5, held, true, "Platform")) {
-      a = settleUsage(a, held, "dev-provider", usage.reserved / 5, held, true, "Platform")
+    if (usage && canSettleUsage(a, held, usage.source, usage.reserved / 5, held, true, "Platform")) {
+      a = settleUsage(a, held, usage.source, usage.reserved / 5, held, true, "Platform")
       setAccount(id, a)
     }
     if (used && canCommit(a, held, party)) setAccount(id, commit(a, held, party))
@@ -210,7 +212,15 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     return true
   }
 
-  return { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription }
+  const recordUsage = (id: string, times: number) => {
+    for (let n = 0; n < times; n += 1) {
+      const operation = `project:${id}/${ids.make("IdemKey")}`
+      if (hold(id, operation, "Normal") !== "NoReason") break
+      settle(id, operation, true)
+    }
+  }
+
+  return { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription, recordUsage }
 }
 
 export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {

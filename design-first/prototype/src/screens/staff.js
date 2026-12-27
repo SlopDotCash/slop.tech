@@ -20,7 +20,7 @@
   const m = VC.model;
 
   const HOSTING = { published: 60, preview: 15 };
-  const WHY = { help: "To help this person", failure: "To look into a failure", abuse: "To look into abuse" };
+  const WHY = ["Help this person", "Check a failure", "Investigate abuse"];
   const RULES = [["pretend", "pretends to be another person or business"], ["trick", "tricks people into giving passwords or card details"], ["harm", "has harmful or illegal content"], ["spam", "is spam or a scam"]];
   const WHAT = { design: "Shared design", preview: "App preview", app: "Published app" };
   const BUILD = { create: "Create app", update: "Update app" };
@@ -52,17 +52,17 @@
     ].filter(Boolean);
     return {
       me: { name: "Ines Okoro", email: "ines@slop.tech" },
-      q: "", open: null, why: { reason: "help", note: "" }, down: { rule: "pretend" }, pause: { note: "", bad: false }, name: "", nameError: "",
+      q: "", open: null, why: { note: "" }, down: { rule: "pretend" }, pause: { note: "", bad: false }, name: "", nameError: "",
       failed,
       log: [
-        { kind: "read", by: "Ines Okoro", person: "u-mara", trace: "tr_pr-harbour_r3", minutesAgo: 2700, text: "Opened the record tr_pr-harbour_r3 of Mara Lind", why: "To help this person: she asked why the menu page changed", go: "staff/record?id=tr_pr-harbour_r3" },
+        { kind: "read", by: "Ines Okoro", staff: "ines@slop.tech", person: "u-mara", trace: "tr_pr-harbour_r3", minutesAgo: 2700, text: "Opened the record tr_pr-harbour_r3 of Mara Lind", why: "To help this person: she asked why the menu page changed", go: "staff/record?id=tr_pr-harbour_r3" },
         { kind: "read", by: "Dev Anand", person: "u-jonas", trace: "tr_pr-trail_b1", minutesAgo: 2880, text: "Opened the record tr_pr-trail_b1 of Jonas Weber", why: "To look into a failure", go: "staff/record?id=tr_pr-trail_b1" },
         { kind: "name", by: "Dev Anand", minutesAgo: 20160, text: "Reserved the name paypal", why: "" },
       ],
     };
   };
   const st = () => { const u = VC.state.ui; if (!u.staff) u.staff = fresh(); return u.staff; };
-  const log = (o) => { const x = st(); x.log.unshift({ by: x.me.name, minutesAgo: 0, why: "", ...o }); };
+  const log = (o) => { const x = st(); x.log.unshift({ by: x.me.name, staff: x.me.email, at: Date.now(), minutesAgo: 0, why: "", ...o }); };
   const capture = () => {
     const x = st();
     projects().forEach((p) => {
@@ -156,9 +156,11 @@
       <span class="row tight small staff-app">${appWords(p)}</span></a>`;
   const traceRow = (t, show = "project") => {
     const [tone, words] = stateOf(t);
-    const side = show === "project" ? m.project(t.project).name : show === "outcome" ? words : m.person(t.by).name;
+    const project = m.project(t.project);
+    const side = show === "project" ? project.name : show === "outcome" ? words : m.person(t.by).name;
+    const usage = show === "person" ? t.by === project.owner ? m.creditWords(t.units) : "See record" : "";
     return `<a class="staff-row is-trace" href="#staff/record?id=${t.id}" data-go="staff/record?id=${t.id}">${ui.dot(tone, words)}
-      <span class="stack tight"><span class="clip">${esc(cap(titleOf(t)))}</span><span class="tiny quiet mono clip">${esc(t.id)}</span></span>
+      <span class="stack tight"><span class="clip">${esc(t.kind === "send" ? "Message" : cap(titleOf(t)))}</span><span class="tiny quiet mono clip">${esc(t.id)}</span>${usage ? `<span class="tiny quiet">${esc(usage)}</span>` : ""}</span>
       <span class="small quiet clip staff-side">${esc(side)}</span><span class="small quiet nowrap">${ui.ago(t.minutesAgo)}</span></a>`;
   };
 
@@ -167,19 +169,21 @@
     const x = st();
     const q = x.q.trim().toLowerCase();
     const has = (...words) => !q || words.some((w) => String(w || "").toLowerCase().includes(q));
-    const who = people().filter((p) => has(p.name, p.email));
-    const what = projects().filter((p) => has(p.name, m.person(p.owner).name, p.app && m.addresses(p).preview, p.app && m.addresses(p).published, p.domain && p.domain.name));
-    const records = q.startsWith("tr") ? traces().filter((t) => t.id.toLowerCase().includes(q)) : [];
+    const who = people().filter((p) => has(p.id, p.name, p.email));
+    const what = projects().filter((p) => has(p.id, p.name, m.person(p.owner).name, p.app && m.addresses(p).preview, p.app && m.addresses(p).published, p.domain && p.domain.name));
+    const records = q.startsWith("tr") ? traces().filter((t) => t.id.toLowerCase().includes(q))
+      : /^build-\d+$/.test(q) ? traces().filter((t) => t.kind === "build" && t.id.endsWith(`_b${q.slice(6)}`)) : [];
     const nothing = !who.length && !what.length && !records.length;
     return `<form class="staff-find" data-submit="staff-find" role="search">${ui.input({ id: "staff-q", model: "ui.staff.q", live: true, type: "search", label: "Find a person, a project or a record", placeholder: "A name, an email, an app's address or a trace id" })}</form>
+      ${VC.state.ui.offline ? '<p role="alert">Couldn’t load results. Check your connection and try again.</p>' : `
       ${nothing ? none(`Nothing matches "${x.q.trim()}".`) : ""}
       ${records.length ? `<section class="stack">${label("Records")}${rows(records.map((t) => traceRow(t)))}</section>` : ""}
       ${who.length ? `<section class="stack">${label("People")}${rows(who.map(personRow))}</section>` : ""}
-      ${what.length ? `<section class="stack">${label("Projects")}${rows(what.map((p) => projectRow(p)))}</section>` : ""}`;
+      ${what.length ? `<section class="stack">${label("Projects")}${rows(what.map((p) => projectRow(p)))}</section>` : ""}`}`;
   };
   VC.on("staff-find", () => {
-    const q = st().q.trim();
-    if (traces().some((t) => t.id === q)) VC.go(`staff/record?id=${q}`);
+    const matches = document.querySelectorAll(".staff-row[data-go]");
+    if (st().q.trim() && matches.length === 1) VC.go(matches[0].dataset.go);
   });
 
   /* A person. */
@@ -320,7 +324,6 @@
       ].filter(Boolean))}</section>`;
   };
   const recordPage = (s, r) => {
-    const x = st();
     const t = traces().find((y) => y.id === r.params.id);
     if (!t) return ui.empty(`No record has the trace id ${r.params.id || ""}.`, ui.btn("Back to Find", null, { go: "staff" }));
     const p = m.project(t.project);
@@ -329,24 +332,48 @@
     const head = `<header class="stack staff-head"><h1>${esc(cap(titleOf(t)))}</h1>
         <div class="row wrap loose"><span class="row tight">${ui.dot(tone, words)}<span>${words}</span></span><span class="quiet">${personLink(who.id)} · ${projectLink(p.id)} · ${ui.ago(t.minutesAgo)}</span></div>
         <div class="staff-trace">${ui.copy(t.id, "Copy")}</div></header>`;
-    if (x.open !== t.id) {
-      return `${head}<form class="card stack staff-why" data-submit="staff-open-record" data-id="${esc(t.id)}">
-        <h2>Why are you opening this?</h2>
-        ${ui.seg("ui.staff.why.reason", [["help", "Help this person"], ["failure", "A failure"], ["abuse", "Abuse"]], { label: "Why" })}
-        ${ui.input({ id: "staff-why-note", model: "ui.staff.why.note", label: "A ticket or a few words", placeholder: "A ticket or a few words, if you have them" })}
-        <div class="row between wrap"><span class="small quiet">${esc(first(who.name))} sees who opened it, when and why, in Settings.</span>${ui.btn("Open the record", null, { kind: "primary", submit: true })}</div>
-      </form>`;
-    }
     return `${head}${t.kind === "send" ? sendRecord(t, p) : buildRecord(t, p)}`;
   };
-  VC.on("staff-open-record", (el) => {
+  const target = (r) => {
+    const id = r.params.id;
+    if (r.seg === "person") {
+      const who = people().find((person) => person.id === id);
+      return who && { owner: who, name: who.name };
+    }
+    if (r.seg === "project") {
+      const p = projects().find((project) => project.id === id);
+      return p && { owner: m.person(p.owner), name: p.name };
+    }
+    const t = traces().find((trace) => trace.id === id);
+    return t && { owner: m.person(t.by), name: t.id };
+  };
+  const detail = (s, r) => {
     const x = st();
-    const t = traces().find((y) => y.id === el.dataset.id);
-    if (!t) return;
-    const note = x.why.note.trim();
-    x.open = t.id;
-    log({ kind: "read", person: t.by, trace: t.id, text: `Opened the record ${t.id} of ${m.person(t.by).name}`, why: `${WHY[x.why.reason]}${note ? `: ${note}` : ""}`, go: `staff/record?id=${t.id}` });
-    x.why = { reason: "help", note: "" };
+    if (x.open?.page === r.hash && x.open.until > Date.now()) return PAGES[r.seg](s, r);
+    const hit = target(r);
+    if (!hit) return PAGES[r.seg](s, r);
+    return `<h1>${esc(cap(r.seg))} · ${esc(hit.name)}</h1><form class="card stack staff-why" data-submit="staff-open">
+        <h2>Why are you opening this?</h2>
+        <div class="row wrap">${WHY.map((why) => ui.btn(why, "staff-reason", { size: "sm", data: { why } })).join("")}</div>
+        ${ui.input({ id: "staff-why-note", model: "ui.staff.why.note", live: true, label: "Reason", placeholder: "A ticket or a few words" })}
+        <div class="row between wrap"><span class="small quiet">${esc(first(hit.owner.name))} sees who opened it, when and why, in Settings.</span>${ui.btn(`Open the ${r.seg}`, null, { kind: "primary", submit: true, disabled: !x.why.note.trim() })}</div>
+      </form>`;
+  };
+  VC.on("staff-reason", (el) => { st().why.note = el.dataset.why; VC.state.ui.focus = "staff-why-note"; });
+  VC.on("staff-open", () => {
+    const x = st();
+    const r = VC.route();
+    const hit = target(r);
+    const why = x.why.note.trim();
+    if (!why || !hit) return;
+    x.open = { page: r.hash, until: Date.now() + 12 * 60 * 60 * 1000 };
+    log({ kind: "read", person: hit.owner.id, view: r.seg, text: `Opened the ${r.seg} ${hit.name} · ${hit.owner.name}`, why, go: `staff/${r.seg}?id=${encodeURIComponent(r.params.id)}` });
+    x.why.note = "";
+  });
+  VC.tick(() => {
+    if (VC.route().name !== "staff" || !st().open || st().open.until > Date.now()) return false;
+    st().open = null;
+    return true;
   });
 
   /* Cost. */
@@ -482,14 +509,15 @@
   });
 
   /* Activity. */
-  const logPage = () => `<div class="card flush list">${st().log.map((e) => {
-    const body = `${ui.avatar(e.by)}<span class="stack tight"><span>${esc(e.text)}</span><span class="tiny quiet">${esc(e.by)}${e.why ? ` · ${esc(e.why)}` : ""}</span></span><span class="small quiet nowrap">${ui.ago(e.minutesAgo)}</span>`;
+  const logPage = () => rows(st().log.filter((e) => e.kind === "read" && e.staff === st().me.email).slice(0, 200).map((e) => {
+    const when = new Date(e.at ?? Date.now() - e.minutesAgo * 60000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+    const body = `${ui.avatar(e.by)}<span class="stack tight"><span>${esc(e.text)}</span><span class="tiny quiet">${esc(when)} · ${esc(e.why)}</span></span>`;
     return e.go ? `<a class="staff-row is-log" href="#${e.go}" data-go="${e.go}">${body}</a>` : `<div class="staff-row is-log">${body}</div>`;
-  }).join("")}</div>`;
+  }), "You haven’t opened any support records.");
 
   VC.part("staffReads", (state) => {
     const mine = st().log.filter((e) => e.kind === "read" && e.person === state.meId);
-    return mine.length ? `<ul class="card flush list">${mine.map((e) => `<li><span class="stack tight grow"><span>${esc(first(e.by))} from slop.tech opened a record of yours</span><span class="tiny quiet">${esc(e.why.replace("this person", "you"))}</span></span><span class="small quiet nowrap">${ui.ago(e.minutesAgo)}</span></li>`).join("")}</ul>` : "";
+    return mine.length ? `<ul class="card flush list">${mine.map((e) => `<li><span class="stack tight grow"><span>${esc(first(e.by))} from slop.tech opened your ${esc(e.view || "record")}</span><span class="tiny quiet">${esc(e.why.replace("this person", "you"))}</span></span><span class="small quiet nowrap">${ui.ago(e.minutesAgo)}</span></li>`).join("")}</ul>` : "";
   });
 
   /* The console's own frame: a bar, the six places, one page. */
@@ -505,7 +533,7 @@
       <main class="view" id="view"><div class="page">
         <nav class="tabs" aria-label="Staff console" data-scroll="staff-tabs">${TABS.map(([seg, text]) => `<a id="staff-tab-${seg || "find"}" href="#staff${seg ? `/${seg}` : ""}" data-go="staff${seg ? `/${seg}` : ""}"${seg === at ? ' aria-current="page"' : ""}>${text}${counts[seg] ? `<span class="num quiet">${counts[seg]}</span>` : ""}</a>`).join("")}</nav>
         ${DETAIL.includes(r.seg) ? "" : `<h1 class="sr">${TABS.find(([seg]) => seg === at)[1]}</h1>`}
-        ${(PAGES[r.seg] || findPage)(s, r)}
+        ${DETAIL.includes(r.seg) ? detail(s, r) : (PAGES[r.seg] || findPage)(s, r)}
       </div></main></div>`;
   };
   VC.screen("staff", {
@@ -514,7 +542,7 @@
     title: (s, r) => `${DETAIL.includes(r.seg) ? cap(r.seg) : TABS.find(([seg]) => seg === here(r))[1]} · Staff`,
     enter: (s, r) => {
       const x = st();
-      if (r.seg !== "record" || r.params.id !== x.open) x.open = null;
+      if (r.hash !== x.open?.page) { x.open = null; x.why.note = ""; }
       x.nameError = "";
       x.pause.bad = false;
       s.ui.reveal = `staff-tab-${here(r) || "find"}`;

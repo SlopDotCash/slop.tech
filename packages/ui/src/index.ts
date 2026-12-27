@@ -1,3 +1,4 @@
+export { writeClipboard } from "./lib/clipboard.ts";
 export * from "./lib/cn.ts";
 export * from "./lib/toast.ts";
 export * from "./components/Accordion.tsx";

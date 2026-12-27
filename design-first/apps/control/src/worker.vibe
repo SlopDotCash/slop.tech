@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "The design offers its reads and direct edits as tools"
+// spec/web/index.md, "Story: Choose what I see"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/design/index.md, "The design offers its reads and direct edits as tools"
 import type { Acting, AreaModule, BoundTool, CellRef, Evidence, IdemKey, InstanceKey, OrgId, Reply, ToolError } from "@vc/kit"
 import { Clock, ProviderInputs, Reason, answeredOutside, cellName, creditsFor, ids, parseCellName, spaceOf, unwiredEndpoints, jsonResponse, jsonText } from "@vc/kit"
 import { decodeAccount, recoverCharge } from "@vc/billing"
@@ -9,7 +9,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, Invites, MisnamedNeeds, StaffAudit, TakedownNotice, acting, openSupport, supportOpens, supportSeen, addressOf, belongsTo, invitesInto, misnamedNeeds, needsNothing, offers, opensAtAll, orgOf, ownSpaceTaken, paysToEdit, permits, readByReasonOnly } from "./edge.auth.vibe"
 import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall, readTrace, readModelPrices } from "./gateway.vibe"
-import { handleGitSmartHttp } from "./git.vibe"
+import { handleGitSmartHttp, readMeteredBody } from "./git.vibe"
 import { sourceCallback, sourceRequest, sourceWebhook, syncSource } from "./source.vibe"
 import { nativeDelivery, nativeClientDownload, nativeStoreStatus, nativeWorkflowApproval } from "./native.vibe"
 import { pageCard, pagePuzzle, reportPage } from "./page.auth.vibe"
@@ -368,6 +368,12 @@ effect function stillWatching(edge: Edge, subscription: CellSubscription, sequen
   return evidence !== undefined && (try watcher(edge, evidence, subscription))?.sequenceOnly === sequenceOnly
 }
 
+effect function watchesList(evidence: Evidence | undefined, subscription: ListSubscription) {
+  if (evidence === undefined) return false
+  if (subscription.scope === "platform") return try authorizeListRead(evidence, subscription.kind)
+  return try authorizeListRead(evidence, subscription.kind, ids.parse("OrgId", subscription.scope), ids.parse("PersonId", subscription.scope))
+}
+
 effect function watch(edge: Edge) {
   const evidence = try signedIn(edge)
   if (evidence === undefined) return unauthorized()
@@ -383,10 +389,7 @@ effect function watch(edge: Edge) {
   let allowed = 0
   for (const subscription of subscriptions) {
     if (subscription.tag === "list") {
-      const subOrg = subscription.scope === "platform" ? undefined : ids.parse("OrgId", subscription.scope)
-      const subPerson = subscription.scope === "platform" ? undefined : ids.parse("PersonId", subscription.scope)
-      const listAllowed = Option.isSome(listsSvc)
-        && (try authorizeListRead(evidence, subscription.kind, subOrg, subPerson))
+      const listAllowed = Option.isSome(listsSvc) && (try watchesList(evidence, subscription))
       if (!listAllowed) {
         streams.push(refusedWatch(subscription.sub))
         continue
@@ -394,7 +397,12 @@ effect function watch(edge: Edge) {
       allowed += 1
       streams.push(
         listsSvc.value.store.subscribe(subscription.scope, subscription.kind).pipe(
-          Stream.mapEffect((event) => sse("list_invalidated", { sub: subscription.sub, ...event })),
+          Stream.mapEffect((event) => effect {
+            const allowed = try Effect.provideContext(effect { return try watchesList(try signedIn(edge), subscription) }, context)
+            if (!allowed) throw { kind: "Forbidden" as const }
+            return try sse("list_invalidated", { sub: subscription.sub, ...event })
+          }),
+          Stream.catch(() => refusedWatch(subscription.sub)),
         ),
       )
       continue
@@ -464,6 +472,29 @@ effect function listReadModel(edge: Edge, matched: ReadonlyArray<string>) {
   if (evidence === undefined) return unauthorized()
   const kind = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   return try handleGetList(edge.url, evidence, kind)
+}
+
+const Question = Schema.Struct({ question: Schema.String.check(Schema.isMaxLength(4000), Schema.isPattern(/\S/)) })
+
+effect function askSupportRoute(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence?.kind !== "session") return unauthorized()
+  const idem = edge.request.headers["idempotency-key"] ?? ""
+  if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(idem) || edge.request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    return json({ error: "Send a JSON question with an idempotency key." }, 400)
+  }
+  const bytes = try readMeteredBody(edge.request, 24576)
+  if (bytes === "tooLarge") return json({ error: "Questions can be up to 4000 characters." }, 413)
+  const asked = Schema.decodeUnknownOption(Schema.fromJsonString(Question), { onExcessProperty: "error" })(new TextDecoder().decode(bytes))
+  if (Option.isNone(asked)) return json({ error: "Write a question of up to 4000 characters." }, 400)
+  const mail = try Effect.serviceOption(Invites)
+  const result = Option.isNone(mail) ? "unavailable" : try mail.value.mailQuestion(evidence.person, asked.value.question.trim(), idem, try (try Clock).now)
+  if (typeof result === "object") return json({ error: "Too many questions. Try again later." }, 429, { "retry-after": String(result.retryAfter) })
+  if (result === "conflict") return json({ error: "A different question used that submission ID." }, 409)
+  if (result === "pending") return json({ error: "delivery_pending" }, 503)
+  if (result === "queued") return json({ queued: true }, 202)
+  if (result !== "sent") return json({ error: "We couldn't send your question. Try again or email help@slop.tech." }, 503)
+  return json({ sent: true }, 202)
 }
 
 const SupportAsked = Schema.Struct({ org: Schema.String, seen: Schema.Literals(supportSeen), why: Reason })
@@ -537,6 +568,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/gateway\/helper-log$/, answer: (edge) => keepHelperLog(edge.request) },
   { method: "GET", under: "api", path: /^\/v1\/calls\/traces\/([^/]+)$/, answer: (edge, matched) => readTrace(edge.request, matched[1] ?? "") },
   { method: "GET", under: "api", path: /^\/v1\/calls\/([^/]+)$/, answer: (edge, matched) => readCall(edge.request, matched[1] ?? "") },
+  { method: "POST", under: "api", path: /^\/v1\/support\/questions$/, answer: (edge) => askSupportRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/support\/openings$/, answer: (edge) => openSupportRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
   { method: "GET", under: "api", path: /^\/v1\/preview-ticket$/, answer: (edge) => previewTicket(edge.request, edge.url) },

@@ -152,7 +152,7 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       const nsA = { [NAMESPACE_HEADER]: "email-ns-a" }
       const nsB = { [NAMESPACE_HEADER]: "email-ns-b" }
       const auth = { authorization: `Bearer ${emailTwinToken}` }
-      const sendUrl = `${endpoints.email}/client/v4/accounts/acc_1/email/send`
+      const sendUrl = `${endpoints.email}/client/v4/accounts/acc_1/email/sending/send`
 
       const noAuth = try promise(() => http("POST", sendUrl, { body: { from: "noreply@sloptech.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
       const badAuth = try promise(() => http("POST", sendUrl, { headers: { authorization: "Bearer wrong_token" }, body: { from: "noreply@sloptech.test", to: "ada@example.test", subject: "Hi", text: "Hello" } }))
@@ -191,22 +191,22 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       const msgsA = try promise(() => http("GET", `${endpoints.email}/__control/messages?to=ada@example.test`, { headers: nsA }))
       const msgsViaRoot = try promise(() => http("GET", `${origin}/__control/email/messages?to=ada@example.test`, { headers: nsA }))
       const msgsB = try promise(() => http("GET", `${endpoints.email}/__control/messages?to=ada@example.test`, { headers: nsB }))
-      const fetched = try promise(() => http("GET", `${endpoints.email}/client/v4/accounts/acc_1/email/messages/${String(magic.json.result.id)}`, { headers: { ...auth, ...nsA } }))
-      const fetchedInB = try promise(() => http("GET", `${endpoints.email}/client/v4/accounts/acc_1/email/messages/${String(magic.json.result.id)}`, { headers: { ...auth, ...nsB } }))
+      const fetched = try promise(() => http("GET", `${endpoints.email}/client/v4/accounts/acc_1/email/messages/${String(magic.json.result.message_id)}`, { headers: { ...auth, ...nsA } }))
+      const fetchedInB = try promise(() => http("GET", `${endpoints.email}/client/v4/accounts/acc_1/email/messages/${String(magic.json.result.message_id)}`, { headers: { ...auth, ...nsB } }))
 
       try same(
         {
-          magic: [magic.status, magic.json.success, magic.json.result.status, magic.json.result.delivered],
-          replay: [replay.status, replay.json.result.id === magic.json.result.id, replay.headers["idempotent-replayed"]],
+          magic: [magic.status, magic.json.success, msgsA.json.messages[0].status, magic.json.result.delivered, magic.json.result.queued, magic.json.result.permanent_bounces, magic.json.result.suppressed_recipients],
+          replay: [replay.status, replay.json.result.message_id === magic.json.result.message_id, replay.headers["idempotent-replayed"]],
           conflict: conflict.status,
           extractedLinks: msgsA.json.messages[0].links,
           extractedCodes: msgsA.json.messages[0].codes,
           viaRootCount: msgsViaRoot.json.count,
           nsBCount: msgsB.json.count,
-          fetched: [fetched.status, fetched.json.result.id === magic.json.result.id, fetchedInB.status],
+          fetched: [fetched.status, fetched.json.result.id === magic.json.result.message_id, fetchedInB.status],
         },
         {
-          magic: [200, true, "sent", ["ada@example.test"]],
+          magic: [200, true, "sent", ["ada@example.test"], [], [], []],
           replay: [200, true, "true"],
           conflict: 409,
           extractedLinks: ["https://sloptech.test/auth/magic?token=tok_abc123"],
@@ -229,6 +229,7 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
         headers: { ...auth, ...nsA },
         body: { from: "noreply@sloptech.test", to: ["ok@example.test", "bounced@example.test"], subject: "Mixed", text: "Hello" },
       }))
+      const mixed = try promise(() => http("GET", `${endpoints.email}/__control/messages?to=ok@example.test`, { headers: nsA }))
       const rejected = try promise(() => http("POST", sendUrl, {
         headers: { ...auth, ...nsA },
         body: { from: "noreply@sloptech.test", to: ["hardreject@example.test"], subject: "Blocked", text: "Nope" },
@@ -236,7 +237,7 @@ it.live(`Sign in and stay signed in: email emulator sends magic links and pairin
       const bounceDeliveries = inbox.deliveries.filter((d) => d.headers["x-cloudflare-email-event"] === "email.bounced")
       try same(
         {
-          partial: [partial.status, partial.json.result.status, partial.json.result.delivered, (partial.json.result.permanent_bounces as ReadonlyArray<{ readonly address: string }>).map((b) => b.address)],
+          partial: [partial.status, mixed.json.messages[0].status, partial.json.result.delivered, partial.json.result.permanent_bounces],
           rejected: [rejected.status, rejected.json.errors[0].code],
           bounceHooks: bounceDeliveries.length,
           bounceSigValid: bounceDeliveries.every((d) => verifySignedHeader(emailWebhookSecret, d.headers["x-email-routing-signature"], d.body)),

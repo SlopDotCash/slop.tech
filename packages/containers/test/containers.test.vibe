@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { Clock, ProviderInputs, cellName, ids, jsonText, repeatText } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId, SqlDriver } from "@vc/kit"
-import { fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
+import { fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import {
   BoatProvider,
   box,
@@ -10,6 +10,7 @@ import {
   createBoxRunner,
   hmacSha256Hex,
   makeBoatProviderLayer,
+  snapshotNameOf,
   sweepOrphanProviders,
 } from "../src/index.ts"
 import type { Container } from "../gen/containers.effect.vibe"
@@ -144,8 +145,25 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
         assert.isTrue(execOut.includes("runner-ok"))
       })
 
+      const missing = try (BoatProvider.use((boat) => boat.saveSnapshot("bx_missing", "snap-missing")) |> Effect.provide(%, boatLayer) |> Effect.flip(%))
+      try Effect.try(() => assert.isFalse(missing.retryable))
+      const armed = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+        body: { method: "GET", path: "/boat/saved-snapshots/snap-proj-1", status: 200,
+          body: { snapshot: { name: "snap-proj-1", sourceSandboxId: created.id, status: "saving" } } },
+      }))
+      const saving = try (BoatProvider.use((boat) => boat.saveSnapshot(created.id, "snap-proj-1")) |> Effect.provide(%, boatLayer) |> Effect.flip(%))
+      try Effect.try(() => {
+        assert.strictEqual(armed.status, 200)
+        assert.isTrue(saving.retryable)
+      })
       const saved = try (BoatProvider.use((boat) => boat.saveSnapshot(created.id, "snap-proj-1")) |> Effect.provide(%, boatLayer))
-      try Effect.try(() => assert.strictEqual(saved.name, "snap-proj-1"))
+      const wrongSource = try (BoatProvider.use((boat) => boat.saveSnapshot(forked.id, saved.name)) |> Effect.provide(%, boatLayer) |> Effect.flip(%))
+      const replayed = try (BoatProvider.use((boat) => boat.saveSnapshot(created.id, saved.name)) |> Effect.provide(%, boatLayer))
+      try Effect.try(() => {
+        assert.strictEqual(saved.name, "snap-proj-1")
+        assert.isFalse(wrongSource.retryable)
+        assert.deepStrictEqual(replayed, saved)
+      })
       const snapshotsBefore = try (BoatProvider.use((boat) => boat.listSavedSnapshots()) |> Effect.provide(%, boatLayer))
       try Effect.try(() => assert.isTrue(snapshotsBefore.some((s) => s.name === "snap-proj-1")))
 
@@ -218,10 +236,21 @@ effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCe
     assert.deepStrictEqual(empty, initial)
   })
 
+  const save = () => effect {
+    const reply = try cells.transport(memberActing(org, "Developer")).tool("containers_saveSnapshot", labels, ids.make("IdemKey"))
+    try Effect.try(() => assert.strictEqual(reply.kind, "done"))
+    try cells.settle()
+    return (try readContainer(cells, ref, container)).snapshotLive
+  }
+  const missing = try save()
+  try Effect.try(() => assert.isFalse(missing))
   const layer = makeBoatProviderLayer(cells.secrets, cells.endpoints)
   const box = try (BoatProvider.use((boat) => boat.createSandbox({ name: container, labels, trial: true, noEnv: true })) |> Effect.provide(%, layer))
   try Effect.try(() => stores.get(storage)!.run("update row set body = ? where area = 'containers' and kind = 'detail' and id = ?",
     JSON.stringify({ sandboxId: box.id, updatedAt: 1 }), container))
+  const confirmed = try save()
+  try Effect.try(() => assert.isTrue(confirmed))
+  try (BoatProvider.use((boat) => boat.deleteSavedSnapshot(snapshotNameOf(container))) |> Effect.provide(%, layer))
   const blocked = { type: "sandbox.egress_blocked", data: { sandbox: { id: box.id, name: container } } }
   try deliver("blocked", blocked)
   try cells.crash(ref)
@@ -329,7 +358,12 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
 
       try cells.advance(600 * 1000)
       const poolAfterIdle = try readPool(cells, projectRef, project)
-      try Effect.try(() => assert.strictEqual(poolAfterIdle.spares, 0))
+      const boatLayer = makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints)
+      const idle = try (BoatProvider.use((b) => b.listSandboxes(`spare-${project}`)) |> Effect.provide(%, boatLayer))
+      try Effect.try(() => {
+        assert.strictEqual(poolAfterIdle.spares, 0)
+        assert.deepStrictEqual(idle, [])
+      })
 
       const poolStopAck = try pRuntime.command({
         kind: "signal",
@@ -428,6 +462,12 @@ it.effect(`Clean up after me & Start the next thread on a warm spare: box defaul
     const c3 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "restore" }, "Owner")))
     const c4 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "requestOutbound", dest: "OtherHost" }, "Owner")))
     const c5 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "saveSnapshot" }, "Developer")))
+    const requested = try Effect.tryPromise(() => Promise.resolve(containerDriver.observe("b1")))
+    const confirmed = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "snapshotSaved" }, "Owner")))
+    try Effect.try(() => {
+      assert.isFalse(requested.snapshotLive)
+      assert.strictEqual(confirmed, "accepted")
+    })
     const c6 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "startRun" }, "Owner")))
     const c7 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "setStopped", stopped: true, halted: false }, "Owner")))
     const c8 = try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", { type: "elapse", seconds: 600 }, "Owner")))
@@ -471,24 +511,58 @@ it.live(`Start working in seconds & Start the next thread on a warm spare: pool_
       const project: ProjectId = ids.make("ProjectId")
       const projectRef: CellRef = { kind: "project", org, project }
       const pRuntime = try cells.at(projectRef)
-      try pRuntime.command({
-        kind: "signal",
-        signal: {
-          id: `chat:pool:${ids.make("IdemKey")}`,
-          from: projectRef,
-          to: projectRef,
-          key: "pool" as InstanceKey,
-          body: { kind: "wire", wire: "chatStartThreadPool", msg: { threadId: "thr_1" } },
-          cause: { cell: projectRef, area: "chat", key: "" as InstanceKey, seq: 1 },
-        },
-      })
-      try cells.settle()
+      const signalPool = (wire: string, msg: unknown, seq: number) => effect {
+        const ack = try pRuntime.command({
+          kind: "signal",
+          signal: {
+            id: `pool:${wire}:${ids.make("IdemKey")}`,
+            from: projectRef,
+            to: projectRef,
+            key: "pool" as InstanceKey,
+            body: { kind: "wire", wire, msg },
+            cause: { cell: projectRef, area: wire === "chatStartThreadPool" ? "chat" : "projects", key: "" as InstanceKey, seq },
+          },
+        })
+        try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
+        try cells.settle()
+      }
+      try signalPool("chatStartThreadPool", { threadId: "thr_1" }, 1)
       const boatLayer = makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints)
       const sandboxes = try (BoatProvider.use((b) => b.listSandboxes()) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
         assert.isTrue(sandboxes.some((s) => s.name === `spare-${project}`), "spare sandbox must be scoped to project")
         assert.isFalse(sandboxes.some((s) => s.name === "spare-pool"), "spare sandbox must never collide on spare-pool")
       })
+
+      const original = sandboxes.find((s) => s.name === `spare-${project}`)!
+      const sameName = try (BoatProvider.use((b) => b.createSandbox({
+        name: original.name, labels: { ...original.labels, role: "editor" },
+      })) |> Effect.provide(%, boatLayer))
+      const differentOperation = try (BoatProvider.use((b) => b.createSandbox({
+        name: original.name, labels: { ...original.labels, operation: ids.make("IdemKey") },
+      })) |> Effect.provide(%, boatLayer))
+      const list = BoatProvider.use((b) => b.listSandboxes(original.name)) |> Effect.provide(%, boatLayer)
+      try signalPool("chatStartThreadPool", { threadId: "thr_2" }, 2)
+      const replaced = try list
+      try Effect.try(() => {
+        assert.strictEqual(replaced.length, 3)
+        assert.isFalse(replaced.some((s) => s.id === original.id))
+        assert.isTrue(replaced.some((s) => s.id === sameName.id))
+        assert.isTrue(replaced.some((s) => s.id === differentOperation.id))
+        assert.isTrue(replaced.some((s) => s.labels?.role === "spare" && s.labels.slop !== original.labels?.slop))
+      })
+      const armed = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+        body: { method: "DELETE", path: "/boat/sandboxes/*", status: 503 },
+      }))
+      try Effect.try(() => assert.strictEqual(armed.status, 200))
+      try signalPool("projectsStopPool", { stopped: true }, 1)
+      const pending = try list
+      try Effect.try(() => assert.strictEqual(pending.length, 3))
+      try cells.advance(2_000)
+      const stopped = try list
+      try Effect.try(() => assert.deepStrictEqual(stopped.map((s) => s.id).sort(), [sameName.id, differentOperation.id].sort()))
+      try (BoatProvider.use((b) => b.deleteSandbox(differentOperation.id)) |> Effect.provide(%, boatLayer))
+      try (BoatProvider.use((b) => b.deleteSandbox(sameName.id)) |> Effect.provide(%, boatLayer))
 
       const containerId: ContainerId = ids.make("ContainerId")
       const containerRef: CellRef = { kind: "container", org, project, container: containerId }

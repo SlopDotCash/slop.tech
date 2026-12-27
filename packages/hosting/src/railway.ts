@@ -57,7 +57,8 @@ async function railwayGraphQL<T>(
   query: string,
   variables: Readonly<Record<string, unknown>> = {},
 ): Promise<T> {
-  const url = `${trimSlash(config.apiUrl)}/graphql/v2`;
+  const base = trimSlash(config.apiUrl);
+  const url = base.endsWith("/graphql/v2") ? base : `${base}/graphql/v2`;
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -95,8 +96,21 @@ export async function createRailwayProject(
     { input: { name, ...(config.workspaceId !== undefined ? { workspaceId: config.workspaceId } : {}) } },
   );
   const envId = data.projectCreate.environments?.edges?.[0]?.node.id;
-  if (envId === undefined) throw new Error("railway projectCreate returned no default environment");
+  if (!data.projectCreate.id || !envId) throw new Error("Railway did not confirm the project and environment");
   return { projectId: data.projectCreate.id, environmentId: envId };
+}
+
+export const starterSize = { vCPUs: 0.025, memoryGB: 0.5 } as const;
+
+async function applyStarterSize(config: RailwayConfig, serviceId: string, environmentId: string): Promise<void> {
+  const limits = await railwayGraphQL<{ readonly serviceInstanceLimitsUpdate: boolean }>(
+    config,
+    `mutation SetLimits($input: ServiceInstanceLimitsUpdateInput!) {
+      serviceInstanceLimitsUpdate(input: $input)
+    }`,
+    { input: { serviceId, environmentId, ...starterSize } },
+  );
+  if (limits.serviceInstanceLimitsUpdate !== true) throw new Error("Railway did not confirm the requested resource limits");
 }
 
 export async function provisionRailwayPostgres(
@@ -144,25 +158,24 @@ export async function provisionRailwayPostgres(
   );
   const payload = deployed.templateDeployV2;
   const serviceId = payload.serviceId;
-  await railwayGraphQL<unknown>(
-    config,
-    `mutation SetLimits($input: ServiceInstanceLimitsUpdateInput!) {
-      serviceInstanceLimitsUpdate(input: $input)
-    }`,
-    { input: { serviceId, environmentId, vCPUs: 0.25, memoryGB: 0.5 } },
-  );
+  const volumeId = payload.volumeInstanceId ?? payload.volumeId;
+  if (!serviceId || !volumeId) throw new Error("Railway did not confirm Postgres storage");
+  await applyStarterSize(config, serviceId, environmentId);
   const vars = payload.variables ?? {};
-  const host = payload.host ?? vars.PGHOST ?? "postgres.proxy.rlwy.net";
+  const host = payload.host ?? vars.PGHOST;
   const port = Number(payload.port ?? vars.PGPORT ?? 5432);
   const database = payload.database ?? vars.PGDATABASE ?? "railway";
   const user = payload.username ?? vars.PGUSER ?? "postgres";
-  const password = payload.password ?? vars.PGPASSWORD ?? "";
+  const password = payload.password ?? vars.PGPASSWORD;
+  if (!host || !password || !user || !database || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("Railway did not confirm the Postgres connection");
+  }
   const publicUrl = payload.connectionUrl ?? vars.DATABASE_PUBLIC_URL ?? `postgresql://${user}:${password}@${host}:${port}/${database}`;
   return {
     projectId,
     environmentId,
     serviceId,
-    volumeId: payload.volumeInstanceId ?? payload.volumeId ?? "",
+    volumeId,
     host,
     port,
     database,
@@ -185,6 +198,8 @@ export async function provisionRailwayService(
     }`,
     { input: { projectId, environmentId, name: serviceName } },
   );
+  if (!created.serviceCreate.id) throw new Error("Railway did not confirm service creation");
+  await applyStarterSize(config, created.serviceCreate.id, environmentId);
   return { projectId, environmentId, serviceId: created.serviceCreate.id };
 }
 
@@ -194,13 +209,14 @@ export async function setRailwayServiceSleep(
   environmentId: string,
   sleepApplication: boolean,
 ): Promise<void> {
-  await railwayGraphQL<unknown>(
+  const update = await railwayGraphQL<{ readonly serviceInstanceUpdate: boolean }>(
     config,
     `mutation UpdateSvc($serviceId: String!, $environmentId: String!, $input: ServiceInstanceUpdateInput!) {
       serviceInstanceUpdate(serviceId: $serviceId, environmentId: $environmentId, input: $input)
     }`,
     { serviceId, environmentId, input: { sleepApplication } },
   );
+  if (update.serviceInstanceUpdate !== true) throw new Error("Railway did not confirm service sleep settings");
 }
 
 export async function createRailwayBackup(
@@ -215,6 +231,7 @@ export async function createRailwayBackup(
     }`,
     { volumeInstanceId: volumeId, name },
   );
+  if (!data.volumeInstanceBackupCreate.id) throw new Error("Railway did not confirm backup creation");
   return { backupId: data.volumeInstanceBackupCreate.id };
 }
 

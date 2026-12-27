@@ -13,6 +13,12 @@ counted, not kept. Why:
 > command and a short code, so that I build on VibeCloud from where I
 > already work and my vendor login never leaves its harness.
 
+When opening an installed agent from Home, show which application will
+receive the text of the brief. Keep file attachments in the browser.
+When the application needs a pasted prompt, confirm the clipboard write
+before reporting success. If it fails, keep the text selectable and offer
+a retry without discarding the draft.
+
 Before granting terminal or agent access, explain that a request to
 generate in Studio uses the workspace's free prompts or points. The
 external agent's own work is billed by its provider.

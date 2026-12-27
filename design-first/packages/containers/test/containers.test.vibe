@@ -115,8 +115,25 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
         assert.isTrue(execOut.includes("runner-ok"))
       })
 
+      const missing = try (BoatProvider.use((boat) => boat.saveSnapshot("bx_missing", "snap-missing")) |> Effect.provide(%, boatLayer) |> Effect.flip(%))
+      try Effect.try(() => assert.isFalse(missing.retryable))
+      const armed = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+        body: { method: "GET", path: "/boat/saved-snapshots/snap-proj-1", status: 200,
+          body: { snapshot: { name: "snap-proj-1", sourceSandboxId: created.id, status: "saving" } } },
+      }))
+      const saving = try (BoatProvider.use((boat) => boat.saveSnapshot(created.id, "snap-proj-1")) |> Effect.provide(%, boatLayer) |> Effect.flip(%))
+      try Effect.try(() => {
+        assert.strictEqual(armed.status, 200)
+        assert.isTrue(saving.retryable)
+      })
       const saved = try (BoatProvider.use((boat) => boat.saveSnapshot(created.id, "snap-proj-1")) |> Effect.provide(%, boatLayer))
-      try Effect.try(() => assert.strictEqual(saved.name, "snap-proj-1"))
+      const wrongSource = try (BoatProvider.use((boat) => boat.saveSnapshot(forked.id, saved.name)) |> Effect.provide(%, boatLayer) |> Effect.flip(%))
+      const replayed = try (BoatProvider.use((boat) => boat.saveSnapshot(created.id, saved.name)) |> Effect.provide(%, boatLayer))
+      try Effect.try(() => {
+        assert.strictEqual(saved.name, "snap-proj-1")
+        assert.isFalse(wrongSource.retryable)
+        assert.deepStrictEqual(replayed, saved)
+      })
       const snapshotsBefore = try (BoatProvider.use((boat) => boat.listSavedSnapshots()) |> Effect.provide(%, boatLayer))
       try Effect.try(() => assert.isTrue(snapshotsBefore.some((s) => s.name === "snap-proj-1")))
 
@@ -205,6 +222,29 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         try cells.settle()
       }
       const boatLayer = try Effect.try(() => makeBoatProviderLayer(secrets, cells.endpoints))
+      const one = { id: "bx_one", name: "first", labels: { org, project } }
+      const two = { ...one, id: "bx_two", name: "second" }
+      const more = { hasMore: true, nextCursor: "next" }
+      const done = { hasMore: false, nextCursor: null }
+      const replies = [
+        { sandboxes: [] },
+        { sandboxes: [one], pageInfo: { hasMore: true, nextCursor: null } },
+        { sandboxes: [one], pageInfo: more }, { sandboxes: [two], pageInfo: more },
+        { sandboxes: [one], pageInfo: more }, { sandboxes: [one], pageInfo: done },
+        { sandboxes: [{ ...one, labels: { org, project: "other" } }], pageInfo: done },
+        { sandboxes: [one], pageInfo: more }, { sandboxes: [two], pageInfo: done },
+      ]
+      const armed = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+        namespace, body: { rules: replies.map((body) => ({ method: "GET", path: "/boat/sandboxes", status: 200, body })) },
+      }))
+      try Effect.try(() => assert.strictEqual(armed.status, 200))
+      const list = BoatProvider.use((boat) => boat.listSandboxes({ org, project })) |> Effect.provide(%, boatLayer)
+      for (const issue of ["missing page info", "missing cursor", "repeated cursor", "duplicate machine", "wrong project"]) {
+        const failure = try (list |> Effect.flip(%))
+        try Effect.try(() => assert.isTrue(failure.retryable, issue))
+      }
+      const complete = try list
+      try Effect.try(() => assert.deepStrictEqual(complete.map((s) => s.id), [one.id, two.id]))
       const sandboxesOf = (role: string, of: OrgId = org) =>
         BoatProvider.use((boat) => boat.listSandboxes({ role, org: of, project }))
           |> Effect.provide(%, boatLayer)
@@ -528,12 +568,19 @@ it.effect(`Clean up after me & Start the next task on a warm spare: box defaults
       { type: "requestOutbound", dest: "OtherHost" },
       { type: "requestOutbound", dest: "GatewayProxy" },
       { type: "saveSnapshot" },
+      { type: "snapshotSaved" },
       { type: "startRun" },
       { type: "ageSnapshot", seconds: 1209600 },
       { type: "sweepSnapshot" },
     ]
     const outcomes: Array<string> = []
-    for (const step of steps) outcomes.push(try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", step))))
+    for (const step of steps) {
+      outcomes.push(try Effect.tryPromise(() => Promise.resolve(containerDriver.dispatch("b1", step))))
+      if (step.type === "saveSnapshot") {
+        const requested = try Effect.tryPromise(() => Promise.resolve(containerDriver.observe("b1")))
+        try Effect.try(() => assert.isFalse(requested.snapshotLive))
+      }
+    }
     const observedC = try Effect.tryPromise(() => Promise.resolve(containerDriver.observe("b1")))
     try Effect.try(() => {
       assert.deepStrictEqual(outcomes, Array(steps.length).fill("accepted"))

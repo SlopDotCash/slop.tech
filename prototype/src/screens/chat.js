@@ -1667,7 +1667,7 @@
 
   VC.dialog("new-project", {
     title: "New project", wide: true,
-    render: (s) => ui.projectFrom(s, `<form class="stack loose" data-submit="create-project">
+    render: (s) => ui.projectFrom(s, `<form class="stack loose" data-submit="create-project" data-story='spec/projects/index.md, "Story: Start a project from a prompt"' data-quint="create">
         <div class="composer" data-drop-attachments="ui.newProject.attachments" data-drop-error="ui.newProject.attachmentError"><label class="sr" for="np-prompt">What do you want to build?</label><textarea id="np-prompt" data-model="ui.newProject.prompt" placeholder="What do you want to build?">${esc(s.ui.newProject.prompt)}</textarea>${ui.composerAttachments("ui.newProject.attachments", "ui.newProject.attachmentError")}<div class="row between wrap composer-foot"><div class="row composer-tools">${ui.modelPicker("ui.newProject.tier")}<input type="file" id="np-prompt-files" class="sr" multiple accept="${VC.attachments.accept}" data-att-input="ui.newProject.attachments" data-att-err="ui.newProject.attachmentError"><button type="button" class="btn ghost sm composer-attach" data-att-pick="np-prompt-files">${ui.icon("paperclip", 14)}<span>Add files</span></button></div></div></div>
         <label class="field"><span>Name (optional)</span><input class="input" id="np-name" data-model="ui.newProject.name" value="${esc(s.ui.newProject.name)}" autocomplete="off"></label>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("arrow", 14)}<span>Start</span></button></div>

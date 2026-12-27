@@ -381,8 +381,8 @@ effect function invokeTool(fullName: string, input: unknown, idem?: IdemKey, app
   return try (approval === undefined ? command : Effect.provideService(command, Approval, approval))
 }
 
-export function callTool(name: string, input: { readonly link: string; readonly org?: never; readonly project?: never; readonly [key: string]: unknown }) {
-  return invokeTool(name, input)
+export function callTool(name: string, input: { readonly link: string; readonly org?: never; readonly project?: never; readonly [key: string]: unknown }, idem?: IdemKey) {
+  return invokeTool(name, input, idem)
 }
 
 export effect function launchTool(person: PersonId, name: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {

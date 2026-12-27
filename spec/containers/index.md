@@ -704,15 +704,23 @@ pure val eval_witness_sometimesPausedRunCutOffAtTenMinutes = (
 
 ### A project snapshot goes away after 14 days unused, and never sooner
 
-The platform saves a project snapshot from a restored container so future
-containers start in seconds. Provisioning or restoring resets the snapshot's
-unused timer; once a snapshot sits unused for 14 days (`snapshotRetention`),
-the sweeper deletes it.
+The platform requests a project snapshot from a restored container so future
+containers start in seconds. Only a provider confirmation that the named
+snapshot is ready and came from the requested machine makes it live. A missing
+machine or failed save leaves the request open to a new attempt. Provisioning
+or restoring resets the unused timer. Once a live snapshot sits unused for 14
+days (`snapshotRetention`), the sweeper deletes it.
 
 ```quint
 pure def canSaveSnapshot(c: Container): bool =
   c.restored and not(c.snapshotLive) and (c.phase == Ready or c.phase == Hibernated)
-pure def saveSnapshot(c: Container): Container = { ...c, snapshotLive: true, snapshotUnused: 0 }
+pure def saveSnapshot(c: Container): Container = c
+
+pure def canSnapshotSaved(c: Container): bool = c.restored and not(c.snapshotLive)
+pure def snapshotSaved(c: Container): Container = { ...c, snapshotLive: true, snapshotUnused: 0 }
+
+pure def stepOnlyConfirmedSnapshotBecomesLive(before: Container, via: str, after: Container): bool =
+  (not(before.snapshotLive) and after.snapshotLive) implies via == "snapshotSaved"
 
 pure def canAgeSnapshot(c: Container, seconds: int): bool = c.snapshotLive and seconds > 0
 pure def ageSnapshot(c: Container, seconds: int): Container =
@@ -740,7 +748,7 @@ pure def sometimesSnapshotSwept(c: Container): bool = not(c.snapshotLive) and c.
 
 pure val eval_witness_sometimesSnapshotSwept = (
   ("provision", Developer), ("restore", Developer), ("saveSnapshot", Developer),
-  ("ageSnapshot", 1209600, Developer), ("sweepSnapshot", Developer)
+  ("snapshotSaved", Owner), ("ageSnapshot", 1209600, Developer), ("sweepSnapshot", Developer)
 )
 ```
 

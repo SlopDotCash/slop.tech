@@ -1,8 +1,10 @@
 // spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/billing/index.md, "Story: Use credits"
+import { weightOf } from "../../gen/billing__prices.ts"
 import { changesSomething, type Conversation, enabled, type Event, initial, type Sender, step, type Turn, type Why } from "../../gen/chat.ts"
 import type { Comment, Doc } from "../../gen/design.ts"
 import { sizes } from "../../gen/models__sizes.ts"
 import { sendTrace } from "@vc/kit"
+import { chatReceiptId } from "../chat.vibe"
 import { isRecord, type Person, text, type TwinClock } from "./accountTwin.ts"
 import type { CallKept } from "./appTwin.ts"
 
@@ -104,7 +106,8 @@ function scopeOf(doc: Doc, open: ReadonlyArray<Comment>, comments: ReadonlyArray
 }
 
 export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinClock, billing: Billing, designs: Designs, sub: (at: Where) => string, helper: Helper = unreachable) {
-  const holdOf = (at: Where, turn: number) => `${at.org}/${at.project}/turn-${turn}`
+  const callOf = (turn: number) => `turn-call-${turn}`
+  const holdOf = (at: Where, turn: number) => chatReceiptId(`project:${at.org}/${at.project}`, callOf(turn))
   const talkOf = (at: Where) => kept.talks[at.project] ?? initial
 
   const apply = (at: Where, event: Event, by: Sender): Conversation | undefined => {
@@ -155,14 +158,14 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
     }
     if (t.phase !== "Asked") return
     const { doc, comments, design } = designs.shown(at)
-    const call = `turn-call-${t.id}`
+    const call = callOf(t.id)
     const began = now()
     apply(at, { type: "open", turn: t.id, call, request: "", began }, "Helper")
     const script = helper({ turn: t, doc, design, comments: comments.filter((x) => t.comments.includes(x.id)), draft: kept.drafts[`${at.project}/${t.id}`] })
     const ending = script.kind === "fail" ? "Failed" : "Answered"
     const usage = { input: 1200, output: script.kind === "fail" ? 0 : 300, cached: 0 }
     apply(at, { type: "record", turn: t.id, call, ending, response: "", ...usage, began, ended: began }, "Helper")
-    kept.calls.push({ call, org: at.org, project: at.project, trace: sendTrace(at.project, t.id), phase: ending, size: t.modelSize, whose: t.who, openedAt: began, data: { attempts: 1, usage, ended: began }, asked: t.text, answered: script.kind === "change" ? script.change.summary : script.kind === "question" ? script.reply : "" })
+    kept.calls.push({ call, org: at.org, project: at.project, trace: sendTrace(at.project, t.id), phase: ending, size: t.modelSize, whose: t.who, openedAt: began, data: { attempts: 1, usage: { ...usage, buyerCostMicro: weightOf(t.modelSize) / 5 }, ended: began }, asked: t.text, answered: script.kind === "change" ? script.change.summary : script.kind === "question" ? script.reply : "" })
     answered(at, t, script)
     later(at)
   }

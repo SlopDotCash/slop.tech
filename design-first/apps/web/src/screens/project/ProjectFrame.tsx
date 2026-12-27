@@ -23,7 +23,7 @@ import { Shell } from "../../shell/Shell.tsx"
 import { DeleteProject, RenameProject } from "../projects/ProjectDialogs.tsx"
 import { useDuplicate } from "../projects/useDuplicate.ts"
 import { type Place, undoOrRedo } from "./acting.tsx"
-import { type AppDialog, AppDialogs, AppPane, BuildNotice, PrimaryAction } from "./App.tsx"
+import { type AppDialog, AppDialogs, AppPane, BuildNotice, PrimaryAction, ReleaseControls } from "./App.tsx"
 import { Composer } from "./Composer.tsx"
 import { DesignCanvas } from "./Design.tsx"
 import { DomainPane } from "./Domain.tsx"
@@ -132,9 +132,9 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const keys = useCallback((node: HTMLDivElement | null) => {
     if (node === null || !canEdit || expected === undefined) return
     const pressed = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return
+      if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return
       const target = event.target
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select") !== null)) return
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="dialog"], [role="alertdialog"]') !== null)) return
       event.preventDefault()
       void undoOrRedo(place, event.shiftKey ? "redo" : "undo", expected)
     }
@@ -252,7 +252,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     <DesignCanvas place={{ runtime, org, project, nameOf }} shown={shown} talk={talk} canEdit={canEdit} />
   )
 
-  return (
+  const workspace = (
     <Shell runtime={runtime} viewer={viewer} title={title} center={nav} actions={history} full>
       <div role="group" aria-label={`Chat or ${paneTitle(pane)}`} className="flex gap-1 border-b border-border p-1.5 md:hidden">
         {sidesOf(pane).map(([id, label, icon]) => (
@@ -290,4 +290,5 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} advanced={buildDetailOn(state?.gate ?? "Unread", "AppPage")} source={sourceShown(card.access, card.phase, state?.gate ?? "Unread")} free={account.kind === "value" && account.value.account.plan === "Free"} onClose={() => setOpen("none")} /> : null}
     </Shell>
   )
+  return <ReleaseControls key={`${org}/${project}`} place={place} view={view}>{workspace}</ReleaseControls>
 }

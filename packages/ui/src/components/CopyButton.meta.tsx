@@ -1,4 +1,4 @@
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { CopyButtonProps } from "./CopyButton.tsx";
 
@@ -15,7 +15,8 @@ export const meta: ComponentMeta<CopyButtonProps> = {
       const canvas = within(canvasElement);
       const button = canvas.getByRole("button", { name: "Copy" });
       await userEvent.click(button);
-      await expect(button.getAttribute("data-copied")).toBe("true");
+      await waitFor(() => expect(button.getAttribute("data-copied")).toBe("true"));
+      await expect(await navigator.clipboard.readText()).toBe("pnpm cli deploy");
       await expect(button.getAttribute("aria-label")).toBe("Copied");
       await expect(canvas.getByRole("status").textContent).toBe("Copied");
       await expect(onCopy).toHaveBeenCalledWith("pnpm cli deploy");

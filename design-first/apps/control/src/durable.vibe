@@ -427,7 +427,7 @@ export function controlWorker(
             ),
             ListsService,
             { store: listsStore },
-          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.ignoreCause)
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.tapCause(() => Effect.logError("Control sweep failed", controller.cron)), Effect.orDie)
         }
         if (event.type === "queue") {
           const batch = event.input as { readonly queue?: string; readonly messages: ReadonlyArray<QueueMessageLike> }
@@ -441,7 +441,7 @@ export function controlWorker(
             ),
             ListsService,
             { store: listsStore },
-          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.provideService(Clock, wired.clock), Effect.ignoreCause)
+          ).pipe(Effect.provideService(ProviderInputs, wired.inputs), Effect.provideService(Clock, wired.clock), Effect.tapCause(() => Effect.logError("Control queue batch failed")))
         }
         return undefined
       })

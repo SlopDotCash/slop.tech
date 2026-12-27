@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState, jsonText } from "@vc/kit"
+import { CellStore, cellName, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState, jsonText } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, LogPosition, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
@@ -17,6 +17,7 @@ import {
   canBillDomain,
   canSeeRecord,
   domainMonthlyProviderCents,
+  starterMonthlyProviderCents,
   emitHostingChargeBilling,
   emitHostingPromoteProjects,
   emitHostingRequestApprovals,
@@ -47,7 +48,7 @@ import {
   toolStartService,
   toolSwapIn,
 } from "../gen/hosting.ts"
-import type { App, Event as HostingEvent, FixedFee, Observability, Place, Role } from "../gen/hosting.ts"
+import type { App, Event as HostingEvent, Observability, Place, Role } from "../gen/hosting.ts"
 import type { Role as IdentityRole } from "../gen/identity.ts"
 import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/hosting.effect.vibe"
 import {
@@ -72,7 +73,7 @@ import {
   provisionRailwayPostgres,
   provisionRailwayService,
   quoteMonthlyFee,
-  restoreRailwayPitr,
+  starterSize,
   setRailwayServiceSleep,
   type ProvisionedPostgres,
   type ProvisionedService,
@@ -112,11 +113,16 @@ export interface HostingDetailRow {
   readonly release?: unknown
 }
 
+const ResourceId = Schema.NonEmptyString
+schema DatabaseTarget { volumeId: ResourceId; hyperdriveId: ResourceId }
+schema ServiceTarget { projectId: ResourceId; environmentId: ResourceId; serviceId: ResourceId }
+schema RailwayLinks { postgres?: DatabaseTarget | null; service?: ServiceTarget | null }
+
 export service HostingProvider {
   deployPreview(appKey: string, thread: number, version: number, options?: DeployPreviewOptions): WorkerUploadResult!HostingProviderError
   deletePreview(appKey: string, thread: number, scriptNameOverride?: string): boolean!HostingProviderError
   getPreviewDomain(): string!never
-  deployProduction(appKey: string, version: number): WorkerUploadResult!HostingProviderError
+  deployProduction(appKey: string, version: number, resourceKey?: string, hyperdriveId?: string): WorkerUploadResult!HostingProviderError
   rollbackProduction(appKey: string, version: number): { readonly deploymentId: string; readonly versionId: string }!HostingProviderError
   setSecret(appKey: string, env: "preview" | "production", name: string, value: string): void!HostingProviderError
   removeSecret(appKey: string, env: "preview" | "production", name: string): boolean!HostingProviderError
@@ -126,9 +132,9 @@ export service HostingProvider {
   provisionPostgres(appKey: string): { readonly postgres: ProvisionedPostgres; readonly hyperdriveId: string }!HostingProviderError
   startLongRunningService(appKey: string): ProvisionedService!HostingProviderError
   hasLongRunningService(appKey: string): boolean!HostingProviderError
-  toggleServiceSleep(appKey: string, sleep: boolean): void!HostingProviderError
-  takeDatabaseBackup(appKey: string, changes: number): (string | undefined)!HostingProviderError
-  restoreDatabaseCopy(appKey: string, point: number): (string | undefined)!HostingProviderError
+  toggleServiceSleep(appKey: string, sleep: boolean, service?: ServiceTarget): void!HostingProviderError
+  takeDatabaseBackup(appKey: string, changes: number, volumeId?: string): (string | undefined)!HostingProviderError
+  restoreDatabaseCopy(appKey: string, point: number, volumeId?: string): (string | undefined)!HostingProviderError
   queryObservability(appKey: string): CloudflareObservabilityResult!HostingProviderError
 }
 
@@ -570,20 +576,19 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
         if (cf.apiUrl.trim() === "") return false
         return deleteDispatchWorker(cf, scriptNameOverride ?? previewScriptName(appKey, thread))
       }),
-    deployProduction: (appKey, version) =>
+    deployProduction: (appKey, version, resourceKey, savedHyperdriveId) =>
       runCf(async () => {
         await ensureDispatchNamespace(cf)
         const scriptName = productionScriptName(appKey)
-        const tracked = getScopedProviderState(cf, appKey)
+        const tracked = getScopedProviderState(cf, resourceKey ?? appKey)
         const oldTag = tracked.productionMigrationTag ?? (version > 1 ? `v${version - 1}` : undefined)
         const newTag = `v${version}`
         const bindings: Array<Record<string, unknown>> = [
           { type: "durable_object_namespace", name: "APP_STATE", class_name: "AppState" },
           { type: "plain_text", name: "ENVIRONMENT", text: "production" },
         ]
-        if (tracked.hyperdriveId !== undefined) {
-          bindings.push({ type: "hyperdrive", name: "HYPERDRIVE", id: tracked.hyperdriveId })
-        }
+        const hyperdriveId = savedHyperdriveId ?? tracked.hyperdriveId
+        if (hyperdriveId !== undefined) bindings.push({ type: "hyperdrive", name: "HYPERDRIVE", id: hyperdriveId })
         const result = await uploadDispatchWorker(cf, {
           scriptName,
           mainModule: "index.mjs",
@@ -627,7 +632,10 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       }),
     provisionPostgres: (appKey) =>
       runCf(async () => {
-        const postgres = await provisionRailwayPostgres(rw, `${safeSlug(appKey)}-pg`)
+        const tracked = getScopedProviderState(cf, appKey)
+        const postgres = tracked.postgres ?? await provisionRailwayPostgres(rw, `${safeSlug(appKey)}-pg`)
+        tracked.postgres = postgres
+        if (tracked.hyperdriveId) return { postgres, hyperdriveId: tracked.hyperdriveId }
         const hyperdrive = await createHyperdriveConfig(cf, `${safeSlug(appKey)}-hd`, {
           host: postgres.host,
           port: postgres.port,
@@ -635,40 +643,35 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
           user: postgres.user,
           password: postgres.password,
         })
-        const tracked = getScopedProviderState(cf, appKey)
-        tracked.postgres = postgres
         tracked.hyperdriveId = hyperdrive.id
         return { postgres, hyperdriveId: hyperdrive.id }
       }),
     startLongRunningService: (appKey) =>
       runCf(async () => {
-        const service = await provisionRailwayService(rw, `${safeSlug(appKey)}-svc`, "backend")
-        getScopedProviderState(cf, appKey).service = service
+        const tracked = getScopedProviderState(cf, appKey)
+        const service = tracked.service ?? await provisionRailwayService(rw, `${safeSlug(appKey)}-svc`, "backend")
+        tracked.service = service
         return service
       }),
     hasLongRunningService: (appKey) =>
       Effect.succeed(scopedProviderState.get(providerStateKey(cf, appKey))?.service !== undefined),
-    toggleServiceSleep: (appKey, sleep) =>
+    toggleServiceSleep: (appKey, sleep, savedService) => {
+      const svc = savedService ?? getScopedProviderState(cf, appKey).service
+      if (!svc) return Effect.fail(new HostingProviderError({ retryable: false, message: "Railway service identity unavailable." }))
+      return runCf(() => setRailwayServiceSleep(rw, svc.serviceId, svc.environmentId, sleep))
+    },
+    takeDatabaseBackup: (appKey, changes, savedVolumeId) =>
       runCf(async () => {
-        const svc = getScopedProviderState(cf, appKey).service
-        if (svc === undefined) return
-        await setRailwayServiceSleep(rw, svc.serviceId, svc.environmentId, sleep)
-      }),
-    takeDatabaseBackup: (appKey, changes) =>
-      runCf(async () => {
-        const pg = getScopedProviderState(cf, appKey).postgres
-        if (pg === undefined) return undefined
-        const backup = await createRailwayBackup(rw, pg.volumeId, `pre-change-${changes}`)
+        const volumeId = savedVolumeId ?? getScopedProviderState(cf, appKey).postgres?.volumeId
+        if (volumeId === undefined) return undefined
+        const backup = await createRailwayBackup(rw, volumeId, `pre-change-${changes}`)
         getScopedProviderState(cf, appKey).latestBackupId = backup.backupId
         return backup.backupId
       }),
-    restoreDatabaseCopy: (appKey, point) =>
-      runCf(async () => {
-        const pg = getScopedProviderState(cf, appKey).postgres
-        if (pg === undefined) return undefined
-        const restored = await restoreRailwayPitr(rw, pg.volumeId, new Date().toISOString())
-        return `${restored.restoredId}@${point}`
-      }),
+    restoreDatabaseCopy: (appKey, _point, volumeId) =>
+      volumeId === undefined && getScopedProviderState(cf, appKey).postgres === undefined
+        ? Effect.succeed(undefined)
+        : Effect.fail(new HostingProviderError({ retryable: false, message: "Railway cannot verify an isolated restore target. Production was left unchanged." })),
     queryObservability: (appKey) =>
       runCf(() => queryCloudflareObservability(cf, productionScriptName(appKey))),
   }
@@ -890,6 +893,38 @@ const ensureReadyThreadPushedJob: Job<HostingEvent, App> = {
   ),
 }
 
+function railwayKey(cell: CellRef, key: InstanceKey): string {
+  return cell.kind === "project" ? jsonText([key, cell.project, cell.org]) : jsonText([key, cellName(cell)])
+}
+
+const storedRailway = Schema.fromJsonString(RailwayLinks)
+
+effect function railwayFor(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'hosting' and kind = 'railway' and id = ?", key)
+  return Option.getOrUndefined(Schema.decodeUnknownOption(storedRailway)(row?.body ?? "{}"))
+}
+
+effect function readyLinks(raw: unknown) {
+  const links = Schema.decodeUnknownOption(RailwayLinks)(raw)
+  if (Option.isNone(links)) throw { retryable: false }
+  return links.value
+}
+
+effect function saveRailway(key: InstanceKey, _input: unknown, result: unknown) {
+  const receipt = Schema.decodeUnknownOption(RailwayLinks)(result)
+  const previous = try railwayFor(key)
+  if (!previous || Option.isNone(receipt)) return { kind: "stale" as const }
+  const store = try CellStore
+  store.run(
+    "insert into row (area, kind, id, body) values ('hosting', 'railway', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
+    key, jsonText({ ...previous, ...receipt.value }),
+  )
+}
+
+const setupStatus = (target: ServiceTarget | DatabaseTarget | null | undefined) =>
+  target === undefined ? "unknown" : target === null ? "unconfirmed" : "confirmed"
+
 const hostingJobs = [
   makeDeployPreviewJob(),
   expirePreviewJob,
@@ -897,15 +932,17 @@ const hostingJobs = [
   {
     name: "hosting_deploy_production",
     when: (_accepted: App, event: HostingEvent) => event.type === "promote",
-    perform: (key: InstanceKey, accepted: App) =>
+    readForDelivery: railwayFor,
+    perform: (key, accepted, _idem, { cell, currentState }) =>
       effect {
         const provider = try HostingProvider
         if (accepted.production > 0) {
-          provider.deployProduction(key || "app", accepted.production) catch () => undefined
+          const links = try readyLinks(try currentState)
+          provider.deployProduction(key || "app", accepted.production, railwayKey(cell, key), links.postgres?.hyperdriveId) catch () => undefined
         }
         return [] as ReadonlyArray<HostingEvent>
       },
-  },
+  } satisfies Job<HostingEvent, App, HostingProvider>,
   {
     name: "hosting_rollback_production",
     when: (_accepted: App, event: HostingEvent) => event.type === "rollBack",
@@ -920,34 +957,39 @@ const hostingJobs = [
   },
   {
     name: "hosting_provision_postgres",
-    when: (_accepted: App, event: HostingEvent) => event.type === "askForPostgres",
-    perform: (key: InstanceKey) =>
-      effect {
-        const provider = try HostingProvider
-        provider.provisionPostgres(key || "app") catch () => undefined
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
+    when: (_accepted, event) => event.type === "askForPostgres",
+    readForDelivery: railwayFor,
+    perform: (key, _accepted, _idem, { cell, currentState }) => effect {
+      const links = try readyLinks(try currentState)
+      if (links.postgres !== undefined) return []
+      const provider = try HostingProvider
+      const created = provider.provisionPostgres(railwayKey(cell, key)) catch () => undefined
+      const postgres = created ? { volumeId: created.postgres.volumeId, hyperdriveId: created.hyperdriveId } : null
+      return { events: [], result: { postgres } }
+    },
+    complete: saveRailway,
+  } satisfies Job<HostingEvent, App, HostingProvider>,
   {
     name: "hosting_manage_service",
-    when: (_accepted: App, event: HostingEvent) =>
+    when: (_accepted, event) =>
       event.type === "startService" || event.type === "sleepService" || event.type === "wakeService",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.service === "Running") {
-          const hasSvc = provider.hasLongRunningService(key || "app") catch () => false
-          if (!hasSvc) {
-            provider.startLongRunningService(key || "app") catch () => undefined
-          } else {
-            provider.toggleServiceSleep(key || "app", false) catch () => undefined
-          }
-        } else if (accepted.service === "Asleep") {
-          provider.toggleServiceSleep(key || "app", true) catch () => undefined
-        }
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
+    prepare: ({ event }) => Effect.succeed({ kind: "run" as const, input: event.type }),
+    readForDelivery: railwayFor,
+    perform: (key, _accepted, _idem, { cell, input, currentState }) => effect {
+      const links = try readyLinks(try currentState)
+      const provider = try HostingProvider
+      const appKey = railwayKey(cell, key)
+      if (input === "startService" && links.service === undefined) {
+        const service = provider.startLongRunningService(appKey) catch () => null
+        return { events: [], result: { service } }
+      }
+      if (input === "sleepService" || input === "wakeService") {
+        try provider.toggleServiceSleep(appKey, input === "sleepService", links.service ?? undefined)
+      }
+      return []
+    },
+    complete: saveRailway,
+  } satisfies Job<HostingEvent, App, HostingProvider>,
   {
     name: "hosting_manage_domain",
     when: (_accepted: App, event: HostingEvent) => event.type === "addDomain" || event.type === "removeDomain",
@@ -965,18 +1007,22 @@ const hostingJobs = [
   },
   {
     name: "hosting_db_backup_restore",
-    when: (_accepted: App, event: HostingEvent) => event.type === "writeDatabase" || event.type === "restoreToCopy",
-    perform: (key: InstanceKey, accepted: App) =>
-      effect {
-        const provider = try HostingProvider
-        if (accepted.copy >= 0) {
-          provider.restoreDatabaseCopy(key || "app", accepted.copy) catch () => undefined
-        } else if (accepted.database > 0) {
-          provider.takeDatabaseBackup(key || "app", accepted.database) catch () => undefined
-        }
-        return [] as ReadonlyArray<HostingEvent>
-      },
-  },
+    when: (_accepted, event) => event.type === "writeDatabase" || event.type === "restoreToCopy",
+    prepare: ({ event }) => Effect.succeed({ kind: "run" as const, input: event.type }),
+    readForDelivery: railwayFor,
+    perform: (key, accepted, _idem, { cell, input, currentState }) => effect {
+      const provider = try HostingProvider
+      const appKey = railwayKey(cell, key)
+      const { postgres } = try readyLinks(try currentState)
+      if (input === "restoreToCopy") {
+        try provider.restoreDatabaseCopy(appKey, accepted.copy, postgres?.volumeId)
+      } else if (input === "writeDatabase") {
+        const point = accepted.points.at(-1)
+        if (point !== undefined) try (provider.takeDatabaseBackup(appKey, point.changes, postgres?.volumeId) |> Effect.mapError(%, () => ({ retryable: false })))
+      }
+      return [] as ReadonlyArray<HostingEvent>
+    },
+  } satisfies Job<HostingEvent, App, HostingProvider>,
 ]
 
 const recordCheckedRevision: Job<HostingEvent, App> = {
@@ -1083,6 +1129,9 @@ schema DomainReceipt {
 
 const storedDomain = Schema.fromJsonString(DomainReceipt)
 const domainOutcome = Schema.Literals(["pending", "active", "failed", "removed"])
+const builderQuote = (fee: "PostgresFee" | "ServiceFee") => ({
+  ...quoteMonthlyFee(fee, starterMonthlyProviderCents), ...starterSize,
+})
 const domainQuote = quoteMonthlyFee("DomainFee", domainMonthlyProviderCents)
 
 effect function domainFor(key: InstanceKey) {
@@ -1193,7 +1242,7 @@ schema OpenPreviewInput { org: string; project: string; key?: string; thread: nu
 schema BranchInput { org: string; project: string; key?: string; branch: number; revisionId?: string; sha?: string }
 schema RollBackInput { org: string; project: string; key?: string; version: number; current?: number }
 schema RestoreToCopyInput { org: string; project: string; key?: string; point: number }
-schema BuilderFeeInput { org: string; project: string; key?: string; fee: "PostgresFee" | "ServiceFee" }
+schema BuilderFeeInput { org: string; project: string; key?: string; fee: "PostgresFee" | "ServiceFee"; quotedMonthlyCents: number; vCPUs: number; memoryGB: number }
 schema DomainInput { org: string; project: string; key?: string; hostname: string; quotedMonthlyCents?: number }
 schema RemoveDomainInput { org: string; project: string; key?: string; hostname?: string }
 
@@ -1303,8 +1352,10 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
           const release = try withReleaseStore(readRelease(key, app, work), Effect.succeed(undefined))
           const inventory = input.inventory && key === "" && acting.role === "Owner" ? try hostedResources() : undefined
           const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
+          const links = try withReleaseStore(railwayFor(key), Effect.succeed(undefined))
           return {
             app,
+            providerSetup: { postgres: setupStatus(links?.postgres), service: setupStatus(links?.service) },
             ...(inventory ? { inventory } : {}),
             publication: !work || key !== "" ? "unavailable" : domains ? "platformAndCustom" : "platform",
             customDomainsAvailable: !!domains && domains !== "standalone" && key === "" && release?.production?.status === "live",
@@ -1313,8 +1364,8 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
             previewDays,
             logRetentionDays,
             quotes: {
-              postgres: quoteMonthlyFee("PostgresFee", 500),
-              service: quoteMonthlyFee("ServiceFee", 500),
+              postgres: builderQuote("PostgresFee"),
+              service: builderQuote("ServiceFee"),
               domain: domainQuote,
             },
           }
@@ -1417,8 +1468,13 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
     },
     acceptBuilderFee: {
       at: projectAt,
-      run: (acting, input, send) =>
-        send((input.key ?? "") as InstanceKey, { type: "acceptBuilderFee", fee: input.fee as FixedFee }, roleOf(acting)),
+      run: (acting, input, send) => effect {
+        const quote = builderQuote(input.fee)
+        if (input.quotedMonthlyCents !== quote.quotedMonthlyCents || input.vCPUs !== quote.vCPUs || input.memoryGB !== quote.memoryGB) {
+          throw { kind: "NotAnInput" as const, issues: "Review the current monthly price and size before accepting" }
+        }
+        return try send((input.key ?? "") as InstanceKey, { type: "acceptBuilderFee", fee: input.fee }, roleOf(acting))
+      },
     },
     askForPostgres: {
       at: projectAt,

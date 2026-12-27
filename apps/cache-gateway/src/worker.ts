@@ -10,6 +10,7 @@ import {
 import {
   DEFAULT_GB_MONTH_MILLICENTS,
   DEFAULT_ORG_QUOTA_BYTES,
+  METERING_PAGE,
   SHARED_NAMESPACE,
   isCacheKind,
   orgNamespace,
@@ -58,6 +59,7 @@ function runtimeFor(env: CacheGatewayEnv): Runtime {
     metadataIndex,
     now,
     quotaBytes: parsePositiveInt(env.QUOTA_BYTES, DEFAULT_ORG_QUOTA_BYTES),
+    meteringSink: env.METERING_SINK_URL,
     gbMonthMillicents: parsePositiveInt(env.GB_MONTH_MILLICENTS, DEFAULT_GB_MONTH_MILLICENTS),
     signingKey: env.TRUSTED_SIGNING_KEY,
     verifyKey: env.TRUSTED_VERIFY_KEY,
@@ -211,16 +213,44 @@ function resolveKind(url: URL, request: Request): CacheKind | null {
   return isCacheKind(raw) ? raw : null;
 }
 
+interface EstimateReceipt {
+  readonly ok: true;
+  readonly accepted?: number;
+}
+
+function isCompleteReceipt(value: unknown, count: number): value is EstimateReceipt {
+  return typeof value === "object" && value !== null && "ok" in value && value.ok === true &&
+    (!("accepted" in value) || value.accepted === count);
+}
+
+async function* estimateBatches(index: MetadataIndex, records: readonly MeteringRecord[]) {
+  let remaining = records.length + 2 * METERING_PAGE;
+  while (remaining > 0) {
+    const pending = await index.pendingMetering?.() ?? records;
+    for (let offset = 0; offset < pending.length; offset += 64) yield pending.slice(offset, offset + 64);
+    if (!index.pendingMetering || !index.settleMetering || pending.length < METERING_PAGE) return;
+    remaining -= pending.length;
+  }
+}
+
 async function flushMetering(records: readonly MeteringRecord[], env: CacheGatewayEnv, ctx?: ExecutionContextLike): Promise<void> {
-  if (records.length === 0) return;
+  const sink = env.METERING_SINK_URL;
+  if (!sink && (!env.onMetering || records.length === 0)) return;
   const deliver = async () => {
-    if (env.onMetering !== undefined) await env.onMetering(records);
-    if (env.METERING_SINK_URL !== undefined && env.METERING_SINK_URL !== "") {
-      await fetch(env.METERING_SINK_URL, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ records }),
-      }).catch(() => undefined);
+    if (records.length > 0) await env.onMetering?.(records);
+    if (!sink) return;
+    const index = runtimeFor(env).metadataIndex;
+    const token = env.METERING_TOKEN?.trim();
+    for await (const batch of estimateBatches(index, records)) {
+      const reply = await fetch(sink, {
+        method: "POST", redirect: "error",
+        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ records: batch }),
+      });
+      if (!reply.ok) throw new Error(`Cache estimates not delivered (HTTP ${reply.status})`);
+      if (reply.status !== 204 && !isCompleteReceipt(await reply.json(), batch.length)) throw new Error("Incomplete cache estimate receipt");
+      if (index.settleMetering) await index.settleMetering(batch);
+      else for (const estimate of batch) await index.recordMetering({ ...estimate, delivery: "delivered" });
     }
   };
   if (ctx !== undefined) ctx.waitUntil(deliver());
@@ -367,8 +397,7 @@ export async function handleFetch(request: Request, env: CacheGatewayEnv, ctx?: 
 export async function handleScheduled(event: ScheduledEventLike, env: CacheGatewayEnv, ctx?: ExecutionContextLike): Promise<void> {
   const runtime = runtimeFor(env);
   const atMs = event.scheduledTime ?? runtime.now();
-  await runtime.metadataIndex.captureHourlyUsage?.(atMs, runtime.engine.quotaBytes);
-  const swept = await runtime.engine.sweep(atMs);
+  const swept = await runtime.engine.sweep(atMs, "scheduled");
   await flushMetering(swept.metering, env, ctx);
 }
 

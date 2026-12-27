@@ -39,23 +39,15 @@ function scheduleForCron(cron: string): CronScheduleSpec | undefined {
   return controlSchedules.find((spec) => spec.cron === cron)
 }
 
-function scheduleForSweep(sweep: SweepKind): CronScheduleSpec {
-  return controlSchedules.find((spec) => spec.sweep === sweep) ?? controlSchedules[0]
-}
+error QueueStepFailed { cause: unknown }
 
-effect function spacesToSweep(sweep: SweepKind, now: number): ReadonlyArray<OrgId>!!(Cells) {
-  const lists = try Effect.serviceOption(ListsService)
-  if (sweep !== "thirty_day_purge" || Option.isNone(lists)) return []
-  const store = lists.value.store
+effect function spacesToSweep(store: ListsStore, now: number) {
   try carryOutHeldDeletions()
   try eraseLogsOfPurged()
   Effect.tryPromise(() => store.forgetExpired(now)) catch effect (cause) => {
     try (Effect.logWarning("expired list rows could not be forgotten") |> Effect.annotateLogs(%, { cause: String(cause) }))
   }
-  return Effect.tryPromise(() => store.spacesToSweep()) catch effect (cause) => {
-    try (Effect.logWarning("the spaces to sweep could not be read") |> Effect.annotateLogs(%, { cause: String(cause) }))
-    return [] as ReadonlyArray<OrgId>
-  }
+  return try Effect.tryPromise({ try: () => store.spacesToSweep(), catch: (cause) => new QueueStepFailed({ cause }) })
 }
 
 function targetsForSweep(orgs: ReadonlyArray<OrgId>): ReadonlyArray<CellRef> {
@@ -66,23 +58,27 @@ export effect function dispatchSweep(
   sweep: SweepKind,
   now: number,
   targets: ScheduledTargets = {},
-): DispatchedSweep!!(Cells) {
-  const spec = scheduleForSweep(sweep)
+) {
+  const spec = controlSchedules.find((entry) => entry.sweep === sweep)
+  if (!spec) throw new QueueStepFailed({ cause: "unknown schedule" })
   const cells = try Cells
   const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) throw new QueueStepFailed({ cause: "lists service unavailable" })
+  const store = lists.value.store
   const bucket = Math.floor(now / spec.bucketMs)
-  const recipients = targetsForSweep(targets.orgs ?? (try spacesToSweep(sweep, now)))
+  const recipients = targetsForSweep(targets.orgs ?? (try spacesToSweep(store, now)))
   const delivered: Array<{ readonly cell: string; readonly id: string }> = []
   for (const ref of recipients) {
-    if (targets.orgs !== undefined && ref.kind === "org" && Option.isSome(lists) && (try promise(() => lists.value.store.spaceGone(ref)))) continue
+    if (targets.orgs !== undefined && ref.kind === "org" && (try Effect.tryPromise({ try: () => store.spaceGone(ref), catch: (cause) => new QueueStepFailed({ cause }) }))) continue
     const name = cellName(ref)
     const id = `cron:${spec.sweep}:${bucket}:${name}`
-    try cells.command(ref, {
+    const reply = try cells.command(ref, {
       kind: "outside",
       type: spec.eventType,
       body: { sweep: spec.sweep, now, bucket, target: name },
       id,
     })
+    if (reply.kind === "refused") throw new QueueStepFailed({ cause: reply.why.kind })
     delivered.push({ cell: name, id })
   }
   return { sweep: spec.sweep, eventType: spec.eventType, bucket, delivered }
@@ -92,7 +88,7 @@ export effect function dispatchScheduled(
   cron: string,
   now: number,
   targets: ScheduledTargets = {},
-): (DispatchedSweep | undefined)!!(Cells) {
+) {
   const spec = scheduleForCron(cron)
   if (spec === undefined) return undefined
   return try dispatchSweep(spec.sweep, now, targets)
@@ -157,8 +153,6 @@ const Payload = Schema.Union([
 export type ControlQueuePayload = typeof Payload.Type
 const decodePayload = Schema.decodeUnknownOption(Payload, { onExcessProperty: "error" })
 
-error QueueStepFailed { cause: unknown }
-
 effect function step(body: unknown) {
   const decoded = decodePayload(body)
   if (Option.isNone(decoded)) throw new QueueStepFailed({ cause: "not a control message" })
@@ -174,8 +168,10 @@ effect function step(body: unknown) {
     try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
     return
   }
+  if (payload.type.startsWith("cron.")) throw new QueueStepFailed({ cause: "use a scheduled sweep" })
   if (Option.isSome(lists) && (try Effect.tryPromise({ try: () => lists.value.store.spaceGone(payload.cell), catch: (cause) => new QueueStepFailed({ cause }) }))) return
-  try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
+  const reply = try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
+  if (reply.kind === "refused") throw new QueueStepFailed({ cause: reply.why.kind })
 }
 
 export effect function dispatchQueue(

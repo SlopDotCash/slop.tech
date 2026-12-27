@@ -27,15 +27,17 @@ import {
 import type { InstanceKey, OrgId, PersonId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useReducer, useState, useSyncExternalStore } from "react"
-import type { Watch } from "../../frames.vibe"
-import { useLive } from "../../live.ts"
-import { navigate } from "../../location.ts"
+import { firstOpenWorkspace, type Watch, workspaceMemberships } from "../../frames.vibe"
+import { Link } from "../../Link.tsx"
+import { refreshLive, useLive } from "../../live.ts"
+import { navigate, readWorkspace, trackVisit } from "../../location.ts"
+import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
-import { accountAccess, changeAccess, leaveOrganization, type OrgLink, registerPasskey, signOut } from "../../session.vibe"
+import { accountAccess, changeAccess, leaveOrganization, type OrgLink, refreshViewer, registerPasskey, signOut, soleOwnerMessage } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
 import { BellDrawer } from "../../shell/Drawers.tsx"
 import { may } from "../../shell/may.ts"
-import { orgOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
+import { orgOf, refreshFrame, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
 import { to, useSignOut } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
@@ -166,7 +168,10 @@ function NotificationsSection({ self, org }: { readonly self: Self; readonly org
       <CardTitle>Questions and approvals</CardTitle>
       <p className="text-sm">Review requests in your Studio inbox. You can’t reply to approval requests by email, Telegram or push notification.</p>
       {membership.kind === "waiting" ? <Spinner aria-label="Checking inbox access" />
-        : membership.kind === "failed" ? <Alert variant="destructive">Couldn’t check inbox access. Reload to try again.</Alert>
+        : membership.kind === "failed" ? <Alert variant="destructive">
+          Couldn’t check inbox access.
+          <Button size="sm" variant="outline" onClick={() => refreshFrame(self.runtime, orgOf(org, self.viewer.id))}>Try again</Button>
+        </Alert>
         : !canReview ? <Alert variant="info">The inbox is unavailable for this organization.</Alert>
         : <>
           <Button className="self-start" onClick={() => setOpen(true)}>Open inbox</Button>
@@ -242,42 +247,96 @@ function Organizations({ self }: { readonly self: Self }) {
   const [target, setTarget] = useState<OrgLink>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
-  const left = self.viewer.orgs.length === 0
-  if (left && !target) return null
+  const { runtime, viewer } = self
+  const ids = viewer.orgs.map(({ id }) => id)
+  const key = `account/memberships/${viewer.id}/${ids.join("/")}`
+  const live = useLive(runtime, key, () => workspaceMemberships(viewer.id, ids))
+  const states = live.kind === "value" ? live.value : undefined
+  const targetIndex = target ? ids.indexOf(target.id) : -1
+  const left = target !== undefined && targetIndex < 0
+  const current = states?.frames[targetIndex]
+  const canLeave = current?.kind === "value" && current.value.phase === "Active" && !viewer.orgs[targetIndex]?.soleOwner
+  if (!ids.length && !target) return null
 
-  const leave = async () => {
-    if (!target || busy) return
-    const address = window.location.href
+  const refresh = async () => {
     setBusy(true)
     setError(undefined)
-    const result = left ? await attempt(self.runtime, signOut()) : await attempt(self.runtime, leaveOrganization(target.id))
+    const result = await attempt(self.runtime, refreshViewer())
     setBusy(false)
-    if (result.kind === "failed") {
-      setError(result.error?.reason ?? "Could not confirm you left the organization.")
-      return
+    if (result.kind === "failed") setError("Couldn’t refresh your organizations. Try again.")
+    else refreshLive(runtime, key)
+  }
+
+  const leave = async () => {
+    if (!target || busy || (!left && !canLeave)) return
+    const stillHere = trackVisit()
+    const go = (path: string) => { if (stillHere()) navigate(path, { replace: true }) }
+    setBusy(true)
+    setError(undefined)
+    try {
+      let remaining = viewer
+      if (!left) {
+        const result = await attempt(runtime, leaveOrganization(target.id, viewer.id))
+        if (!stillHere()) return
+        if (result.kind === "failed") {
+          setError(result.error?.reason ?? "Could not confirm you left the organization.")
+          return
+        }
+        remaining = result.value
+      }
+      if (remaining.id !== viewer.id) return
+      const next = await readWorkspace(runtime, firstOpenWorkspace(viewer.id, remaining.orgs.map(({ id }) => id), "open"), viewer.id)
+      if (next.kind === "left" || !stillHere()) return
+      if (next.kind === "failed" || next.value.kind === "unavailable") return go(href("/account/closed"))
+      if (next.value.kind === "open") return go(to.org(next.value.org))
+      const signedOut = await attempt(runtime, signOut(viewer.id))
+      if (signedOut.kind === "ok") go("/signin?mode=in")
+      else setError("Could not sign out. Try again.")
+    } finally {
+      setBusy(false)
     }
-    if (window.location.href === address) navigate(result.value ? to.org(result.value.id) : "/signin?mode=in", { replace: true })
   }
 
   return (
     <section aria-label="Organizations" className="flex flex-col gap-2">
-      <CardTitle>Organizations</CardTitle>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle>Organizations</CardTitle>
+        <Button size="sm" variant="ghost" disabled={busy} loading={busy && !target} onClick={() => void refresh()}>Refresh organizations</Button>
+      </div>
+      {error && !target ? <Alert variant="destructive">{error}</Alert> : null}
       <Card className="gap-0 p-0">
-        {self.viewer.orgs.map((org) => (
-          <div key={org.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
-            <span className="break-words">{org.name}</span>
-            <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${org.name}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>
+        {viewer.orgs.map((org, index) => {
+          const member = states?.frames[index]
+          const status = member?.kind === "value" ? member.value : undefined
+          return <div key={org.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
+            <div className="min-w-0 break-words">
+              {org.name}
+              {org.soleOwner && status?.phase === "Active" && !status.suspended ? <p className="text-muted-foreground">
+                You’re the only Owner. {org.soleMember
+                  ? "Invite someone to take ownership before leaving, or close this organization in Team."
+                  : soleOwnerMessage}
+              </p> : null}
+            </div>
+            {live.kind === "waiting" || (member?.kind === "waiting" && !states?.expired) ? <Spinner aria-label="Checking organization" />
+              : !status ? <span className="text-muted-foreground">Status unavailable</span>
+              : status.phase !== "Active" ? <Link className="shrink-0 underline" to={href("/account/closed", {}, { org: org.id })}>Closed · Review</Link>
+              : org.soleOwner && status.suspended ? <span className="text-muted-foreground">Suspended · Only Owner</span>
+              : org.soleOwner ? <Link className="shrink-0 underline" aria-label={`Open Team for ${org.name}`} to={to.orgPlace(org.id, "team")}>Open Team</Link>
+              : <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${org.name}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>}
           </div>
-        ))}
+        })}
       </Card>
-      <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) setTarget(undefined) }}>
+      <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) { setTarget(undefined); setError(undefined) } }}>
         <DialogContent>
           <DialogTitle>{left ? `You left ${target?.name}` : `Leave ${target?.name}?`}</DialogTitle>
-          {left ? null : <p className="text-sm text-muted-foreground">You’ll lose access to its projects and need a new invitation to rejoin. {self.viewer.orgs.length === 1 ? "Leaving your last organization will sign you out." : ""}</p>}
-          {error ? <Alert variant="destructive">{error}</Alert> : null}
+          {left ? null : <p className="text-sm text-muted-foreground">You’ll lose access to its projects and need a new invitation to rejoin. If this is your last open organization, you’ll be signed out.</p>}
+          {error ? <Alert variant="destructive">{error}</Alert>
+            : !left && !canLeave && !busy ? <Alert variant="warn">Check the organization’s status before leaving.</Alert> : null}
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-            <Button variant="destructive" disabled={busy} loading={busy} onClick={() => void leave()}>{left ? "Sign out" : "Leave organization"}</Button>
+            {!left && target && error === soleOwnerMessage
+              ? <Link className="text-sm underline" to={to.orgPlace(target.id, "team")}>Open Team</Link>
+              : <Button variant="destructive" disabled={busy || (!left && !canLeave)} loading={busy} onClick={() => void leave()}>{left ? "Sign out" : "Leave organization"}</Button>}
           </CardFooter>
         </DialogContent>
       </Dialog>
@@ -307,6 +366,10 @@ export function AccountScreen({ self }: { readonly self: Self }) {
             <AuthorizedAgents self={self} />
           </Disclosure>
           <Organizations key={self.viewer.id} self={self} />
+          <section className="flex flex-col gap-2 border-t border-border pt-4">
+            <CardTitle>Delete my account</CardTitle>
+            <p className="text-sm text-muted-foreground">Account deletion isn’t available yet. You can sign out devices, disconnect authorized agents and leave organizations here. Your account will stay active.</p>
+          </section>
         </TabsContent>
         {preferences ? (
           <TabsContent value={section} className="flex flex-col gap-4 pt-4">
@@ -321,7 +384,10 @@ export function AccountScreen({ self }: { readonly self: Self }) {
             {!org ? <Alert variant="info">Join an organization to view these settings.</Alert>
               : section === "notifications" ? <NotificationsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} />
               : live.kind === "waiting" ? <Spinner aria-label="Loading settings" />
-              : live.kind === "failed" ? <Alert variant="destructive">Couldn’t load these settings.</Alert>
+              : live.kind === "failed" ? <Alert variant="destructive">
+                Couldn’t load these settings.
+                <Button size="sm" variant="outline" onClick={() => refreshFrame(self.runtime, prefsOf(org.id, self.viewer.id))}>Try again</Button>
+              </Alert>
               : <ApprovalsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} prefs={live.value} />}
           </TabsContent>
         ) : null}
@@ -338,10 +404,6 @@ export function AccountScreen({ self }: { readonly self: Self }) {
           </div>
         </TabsContent>
       </Tabs>
-      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-6">
-        <Button variant="destructive" disabled>Delete my account</Button>
-        <span className="text-sm text-muted-foreground">Account deletion isn’t available yet.</span>
-      </div>
     </div>
   )
 }

@@ -108,7 +108,7 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
             setEditing(0)
             return
           }
-          void acted(placed, editText(org, project, message.element, message.words), (after) => capital(after.view.undo?.note ?? "Changed the words")).then(() => setEditing(0))
+          void acted(placed, editText(org, project, message.element, message.words), (after) => capital(after.view.undo?.note ?? "Changed the words")).then((saved) => { if (saved !== undefined) setEditing(0) })
           return
         }
         case "cancel":
@@ -334,7 +334,7 @@ function Picked({ place, shown, element, box, talk, canEdit, storiesAt, ask, edi
         <ul aria-label="Stories" className="flex flex-col gap-1 text-xs">
           {places.map((p) => (
             <li key={`${p.story}/${p.step}`} className="flex flex-col">
-              <Link to={storiesAt} className="font-medium">{p.title}</Link>
+              <Link to={storiesAt.startsWith("#") ? storiesAt : to.story(place.project, p.story)} className="font-medium">{p.title}</Link>
               <span className="text-muted-foreground">{`Step ${p.at} of ${p.of}: ${p.text}`}</span>
             </li>
           ))}

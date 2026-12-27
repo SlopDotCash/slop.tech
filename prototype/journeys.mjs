@@ -112,8 +112,9 @@ const walker = (page, errors) => {
 };
 
 const JOURNEYS = [
-  ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, fill, reach, dialog, demo, expect, open, nav, exportActivity }) => {
+  ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, fill, reach, dialog, demo, expect, open, nav, exportActivity, page }) => {
     at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude --url https://slop.tech --open", "HBRK-4471");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     at("copy the command"); await press("Copy command"); await toast("Copied");
     at("the page says what the terminal prints"); await see("Your terminal shows a link and a code");
     at("confirm the code"); await demo("confirm-code"); await route("connect"); await toast("Signed in by device code"); await see("Signed in as mara@tidewater.example");
@@ -147,7 +148,8 @@ const JOURNEYS = [
     at("signed-in home opens the workspace and offers agent links"); await open("home"); await see("Open in your agent", "Claude Desktop", "Antigravity Desktop", "Grok Build", "ChatGPT Desktop");
     if (await has('.public-nav [data-go="connect"]')) throw new Error("header still shows agent link");
     if (await has('.public-nav [data-go="pricing"]')) throw new Error("header still shows Pricing link");
-    if (await has(".home-fig, .home-price")) throw new Error("home still shows removed diagram or price card");
+    if (await has(".home-fig, .home-price, .home #plans") || await page.getByRole("heading", { name: "Pricing" }).count()) throw new Error("home still shows removed diagram or pricing section");
+    await expect('.home a[href="/pricing"]', "home has no link to Pricing");
     const homeOk = await page.evaluate(() => {
       const agents = document.querySelector(".home-agents");
       const prompt = document.querySelector("#home-prompt");
@@ -157,14 +159,15 @@ const JOURNEYS = [
       return !!(agents && prompt && showcase
         && !document.querySelector('.home [data-act="open-project"], .home [data-go="projects"]')
         && navItems.length === 1 && navItems[0] === "Open workspace"
-        && (prompt.compareDocumentPosition(showcase) & Node.DOCUMENT_POSITION_FOLLOWING)
-        && (showcase.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && (prompt.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
+        && (agents.compareDocumentPosition(showcase) & Node.DOCUMENT_POSITION_FOLLOWING)
         && links.claude?.startsWith("claude://claude.ai/new?q=") && links.claude.includes("slop.tech")
         && links.antigravity?.startsWith("antigravity://open?prompt=") && links.antigravity.includes("slop.tech")
         && links["grok-build"]?.startsWith("cursor://anysphere.cursor-deeplink/prompt?text=") && links["grok-build"].includes("slop.tech")
         && links.chatgpt?.startsWith("codex://threads/new?prompt=") && links.chatgpt.includes("slop.tech") && links.chatgpt.includes("mode=chat"));
     });
     if (!homeOk) throw new Error("agent deeplinks or header are missing, misordered, or malformed");
+    deepStrictEqual(await page.locator(".home-agent slop-studio svg path").count(), 4);
     at("hand the current brief to a desktop agent");
     const agentPrompts = () => page.locator("[data-agent-deeplink]").evaluateAll((links) => links.map((link) => {
       const query = new URL(link.href).searchParams;
@@ -175,9 +178,24 @@ const JOURNEYS = [
     await fill("#home-prompt", longBrief);
     const grok = '[data-agent-deeplink="grok-build"]';
     if (await page.locator(grok).getAttribute("href") !== "cursor://anysphere.cursor-deeplink/prompt") throw new Error("oversized agent link did not fall back to the clipboard");
+    const launch = async () => {
+      await page.locator(grok).evaluate((link) => link.addEventListener("click", (event) => event.preventDefault(), { once: true }));
+      await tap(grok);
+    };
+    at("keep the entire prompt available when clipboard access is denied");
+    await page.context().grantPermissions([]);
+    await launch();
+    const fallback = page.getByRole("textbox", { name: "Prompt for your agent" });
+    await fallback.waitFor({ timeout: 4000 });
+    await see("Couldn’t copy automatically. Select this prompt and paste it in your agent.");
+    if (await fallback.isEditable() || await fallback.inputValue() !== "Connect to https://slop.tech and build: " + longBrief) throw new Error("manual copy lost the original prompt");
+    await fallback.focus();
+    if (!await fallback.evaluate((field) => field.selectionStart === 0 && field.selectionEnd === field.value.length)) throw new Error("manual copy requires selecting the prompt by hand");
+    at("retry the same handoff after granting clipboard access");
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.locator(grok).evaluate((link) => link.addEventListener("click", (event) => event.preventDefault(), { once: true }));
-    await tap(grok);
+    await launch();
+    await fallback.waitFor({ state: "hidden", timeout: 4000 });
+    await see("Prompt copied.", "Grok Build opens Cursor.", "ChatGPT Desktop opens Codex.");
     if (await page.evaluate(() => navigator.clipboard.readText()) !== "Connect to https://slop.tech and build: " + longBrief) throw new Error("the clipboard lost the long brief");
     await fill("#home-prompt", "  Kayaks & canoes + 10%  ");
     if ((await agentPrompts()).some((value) => value !== "Connect to https://slop.tech and build: Kayaks & canoes + 10%")) throw new Error("an agent link lost the edited brief");
@@ -227,10 +245,20 @@ const JOURNEYS = [
       return ["Image", "HTML", "PDF", "Markdown", "Text"].every((k) => kinds.includes(k)) && !document.querySelector(".composer-att-error");
     });
     if (!homeKindsOk) throw new Error("home composer did not render all five attachment kind badges or did not clear error");
+    await see("Only text goes to your agent. Attach your files again there.");
     await press("Remove copy.txt");
     if (await has('.composer-attachments .att-chip:has-text("copy.txt")')) throw new Error("removed attachment chip stayed in home composer");
-    await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "10 prompts", "2 hours of machine builds", "16.67 points", "No card", "Google", "GitHub");
+    await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "10 prompts", "2 hours of machine builds", "$5 of extra usage", "The trial ends after 30 days or when that runs out.", "No card", "Google", "GitHub");
     at("sign up by email"); await fill("#signin-email", "sam@kayaks.example"); await press("Email me a link"); await see("Check your email", "sam@kayaks.example"); if (await has('#app [data-act="signin-join"]')) throw new Error("the page opens the link itself"); await demo("email-link"); await toast("sam@kayaks.example confirmed. Trial started"); await route("start"); await see("Connect your agent", "A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf");
+    at("explore the one-screen tour without losing the brief");
+    await page.getByRole("list", { name: "Project stages" }).waitFor({ timeout: 4000 });
+    await see("Your workspace");
+    deepStrictEqual(await page.locator('slop-studio[view="tour"] li strong').allTextContents(), ["Chat", "Plan", "Design", "Build", "Publish"]);
+    await tap('slop-studio[view="tour"] summary');
+    await expect('slop-studio[view="tour"] details[open] p:has-text("Connect computer")');
+    await expect('slop-studio[view="tour"] details[open] p:has-text("Version History")');
+    await press("Done", dialog());
+    if (await has('slop-studio[view="tour"]')) throw new Error("tour still blocks the brief");
     if (await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("sign-in lost the selected model");
     at("return from agent setup to edit the same brief");
     await press("Edit brief"); await route("start?step=project");
@@ -267,6 +295,12 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.state.goal?.tier === "High" && VC.state.threads.length === 2 && VC.state.threads.every((t) => t.tier === "High"))) throw new Error("the approved plan started work on a different model");
     at("the plan becomes threads with previews"); await wait(12); await see("Checking"); await wait(50); await see("Ready for review");
     at("each ready thread has its preview"); await thread("t11"); await expect('.chat-foot .strip a[target="_blank"]', "the ready thread has no Open preview"); await see("Open preview");
+    at("Publish waits for main even when thread previews pass");
+    await nav("ship");
+    await see("No release yet", "Once main passes its checks", "Open project chat");
+    if (await has('[data-act="ship-deploy"], [data-act="ship-ask"]')) throw new Error("A thread can bypass checked main");
+    await press("Open project chat");
+    await route("chat");
     at("merge all ready"); await thread("root"); await press("Merge all ready (2)"); await toast("Merged 2"); await see("2 of 2 done", "All 2 done. Checking");
     at("main goes to the project preview"); await wait(50); await see("Checks passed", "Goal done."); await expect('.chat-msgs a[target="_blank"][href*="preview.slop.tech"]', "no Open preview on main");
     at("credit the browser when a builder submits after connecting the terminal");
@@ -325,6 +359,20 @@ const JOURNEYS = [
     await expect('[data-go="usage"][aria-label*="monthly cap 166.67 points, 16.67 points left in trial"]', "the meter must distinguish trial points from the monthly cap");
     await nav("usage"); await see("Trial points", "Free prompts left", "Free build time left", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
+    at("account deletion is explicitly a simulation requiring the account email");
+    await avatar("Your account");
+    await see("Account deletion is unavailable.", "revoke agent access");
+    await press("Preview account deletion");
+    await see("Delete my account · prototype only");
+    await fill("#prefs-delete", "other@example.test");
+    const confirm = '.dialog [data-run="delete-account"], .dialog button[data-act="delete-account"]';
+    if (await has(confirm)) throw new Error("Wrong email enables deletion");
+    await fill("#prefs-delete", "  Sam@Kayaks.Example  ");
+    await expect(confirm);
+    await press("Cancel", dialog());
+    await press("Preview account deletion");
+    if (await has(confirm) || await page.locator("#prefs-delete").inputValue()) throw new Error("confirmation survived cancel");
+    await press("Cancel", dialog());
     at("signed-in home carries dropped attachment directly into chat");
     await open("home");
     await fill("#home-prompt", "Add a kayak weather banner");
@@ -370,6 +418,7 @@ const JOURNEYS = [
     await avatar("Sign out"); await open("home");
     await fill("#home-prompt", "A pottery workshop"); await press("Start");
     await route("signin?mode=join"); await press("Google"); await route("start");
+    await press("Skip tour", dialog());
     await press("Edit brief"); await fill("#start-prompt", "A pottery workshop calendar"); await press("Start");
     await route("chat"); await see("A pottery workshop calendar");
     if (!await page.evaluate(() => VC.state.projects.length === 1 && !VC.state.threads.length && !VC.state.accounts.length)) throw new Error("the browser draft started work before approval or added a personal agent");
@@ -465,6 +514,21 @@ const JOURNEYS = [
       await route("chat/t4");
       await expect('[data-act="remove-mark"]');
     };
+    at("place and cancel a keyboard mark");
+    await open("build/t4");
+    const spot = page.getByRole("button", { name: "Mark a spot" });
+    await spot.click();
+    const placement = page.getByRole("button", { name: "Place a mark on the preview" });
+    await placement.press("ArrowRight");
+    await placement.press("Shift+ArrowUp");
+    if (!(await placement.textContent()).includes("55% from the left, 49% from the top")) throw new Error("keyboard mark did not move");
+    await placement.press("Escape");
+    await spot.click();
+    await placement.press("ArrowLeft");
+    await placement.press("Enter");
+    await page.locator('[data-act="remove-mark"]').waitFor();
+    await see("45% from the left, 50% from the top");
+    await press("Remove mark");
     await markReport();
     if (await page.locator("#chat-input").inputValue() || await has(files)) throw new Error("berth draft carried into the report");
     await fill("#chat-input", report);
@@ -499,9 +563,44 @@ const JOURNEYS = [
     if (await has("#phone-input") || await has(".dialog " + files)) throw new Error("private draft visible in client review");
   }],
   ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page, project }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     at("copy the client link"); await press("Copy link"); await toast("Copied");
-    at("the client opens v4"); await open("review"); await see("v4", "Approve v4");
-    at("the client pins a comment"); await tap(".review-drop", [0.25, 0.38]); await fill("#review-new", "Show the tide time beside each arrival"); if (await visible("#review-name").count()) await fill("#review-name", "Ines Ortega"); await press("Post"); await toast("Comment 4 posted");
+    at("retry a failed review without marking it seen");
+    const views = () => page.evaluate(() => VC.state.design.share.views);
+    const beforeOpen = await views();
+    await demo("fail-load");
+    await open("review");
+    await see("Couldn't load Review");
+    deepStrictEqual(await views(), beforeOpen);
+    at("the client opens v4"); await press("Retry"); await wait(1); await see("v4", "Approve v4");
+    deepStrictEqual(await views(), beforeOpen + 1);
+    at("place and cancel a pin by keyboard while preserving the comment");
+    const draft = page.locator("#review-new");
+    await draft.fill("Keep the draft");
+    const placement = page.getByRole("button", { name: "Place a comment pin on the preview" });
+    await press("Pin on preview");
+    await placement.press("ArrowDown");
+    await placement.press("Shift+ArrowRight");
+    if (!(await placement.textContent()).includes("51% from the left, 55% from the top")) throw new Error("keyboard comment pin did not move");
+    await placement.press("Escape");
+    await expect("#review-new:focus");
+    deepStrictEqual(await draft.inputValue(), "Keep the draft");
+    await press("Pin on preview");
+    await placement.press("ArrowLeft");
+    await placement.press("Space");
+    await expect(".review-new");
+    await expect("#review-new:focus");
+    await press("Remove pin");
+    deepStrictEqual(await draft.inputValue(), "Keep the draft");
+    at("the client pins a comment"); await tap(".review-drop", [0.25, 0.38]); await fill("#review-new", "Show the tide time beside each arrival"); if (await visible("#review-name").count()) await fill("#review-name", "Ines Ortega");
+    at("keep the pin and comment when the connection drops");
+    await demo("offline");
+    await press("Post");
+    await toast("Comment not sent");
+    await expect(".review-new");
+    deepStrictEqual(await draft.inputValue(), "Show the tide time beside each arrival");
+    await demo("offline");
+    await press("Post"); await toast("Comment 4 posted");
     at("and leaves an email"); await fill("#review-email input, input#review-email", "ines@portofastoria.example"); await page.locator('form[data-submit="review-email"]').evaluate((f) => f.requestSubmit()); await toast("ines@portofastoria.example");
     at("stop and restart version emails"); await press("Stop emailing me"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     at("the builder selects the pin"); await demo("builder"); await route("design"); await tap('[data-act="design-pin"][data-n="4"]');
@@ -737,12 +836,53 @@ const JOURNEYS = [
     await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-0050"); await press("Apply");
     await see("VC-LAUNCH-0050 has no uses left");
   }],
-  ["Leaving", "chat", async ({ at, press, toast, see, route, wait, tap, nav, passkey, reach, avatar, has, dialog, demo }) => {
+  ["Leaving", "chat", async ({ at, press, toast, see, route, wait, tap, nav, passkey, reach, avatar, has, dialog, demo, fill, page }) => {
+    at("reopen version history through the project menu");
+    if (await has(".project-switch")) {
+      await tap(".project-switch");
+      await tap('.menu-pop [role="menuitem"]:has-text("Version History")');
+    } else await nav("settings/code?history=open");
+    await route("settings/code?history=open");
+    if (!await has('[data-disclosure="settings-history-harbor"][open] .set-commit')) throw new Error("Version History is still collapsed");
+    await reach('[data-act="open-project"][data-id="harbor"]');
     at("open Project settings"); if (await has(".project-switch")) { await tap(".project-switch"); await tap('.menu-pop [role="menuitem"]:has-text("Project settings")'); } else await nav("settings"); await route("settings"); await see("Project settings", "General", "Code");
     at("sync to GitHub"); await tap('[data-act="settings-sync"]'); await see("Merge in slop.tech turns off"); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await see("Repository"); await press("Turn on sync", dialog()); await toast("github.com/tidewater/harbor-booking");
     at("export a copy"); await tap('[data-act="settings-export"]'); await wait(6); await tap('[data-act="settings-download"]'); await toast("harbor-booking"); await see("pnpm cli deploy");
     at("delete the project"); await tap('[data-name="delete-project"]'); await passkey(); await toast("Harbor Booking deleted"); await route("projects"); await see("Deleted (1)");
+    at("find projects without hiding approvals or deleted projects");
+    const cards = page.locator(".projects-card .name");
+    const all = await cards.allTextContents();
+    await fill("#find-project", "  LeDg  ");
+    deepStrictEqual(await cards.allTextContents(), ["Ledgerline"]);
+    await fill("#find-project", "missing project");
+    await see("No projects match this name.", "Waiting on you", "Deleted (1)");
+    await tap('[data-act="project-clear"]');
+    deepStrictEqual(await cards.allTextContents(), all);
+    if (!await has("#find-project:focus")) throw new Error("Clearing the search lost focus");
     at("it can be restored"); await tap('.disclosure summary:has-text("Deleted (1)")'); await see("Restore", "30 days left");
+    at("switch organizations with an active search");
+    await fill("#find-project", "ledger");
+    await reach('[data-act="open-dialog"][data-name="orgs"]');
+    await press("Mara Okafor", dialog());
+    deepStrictEqual(await cards.allTextContents(), ["Tide clock"]);
+    if (await has("#find-project")) throw new Error("The single-project workspace inherited a search");
+
+    at("write a multiline project brief and attach files from the workspace");
+    const prompt = page.locator("textarea#projects-prompt");
+    await prompt.fill("A tide clock");
+    await prompt.press("Enter");
+    await prompt.pressSequentially("Show sunrise");
+    await page.locator("#projects-prompt-files").setInputFiles({ name: "tide.txt", mimeType: "text/plain", buffer: Buffer.from("Morning") });
+    await page.getByRole("button", { name: "Remove tide.txt" }).waitFor({ timeout: 4000 });
+    deepStrictEqual(await prompt.inputValue(), "A tide clock\nShow sunrise");
+    await press("Remove tide.txt");
+    deepStrictEqual(await prompt.inputValue(), "A tide clock\nShow sunrise");
+    at("start a project directly from a file");
+    await prompt.fill("");
+    await page.locator("#projects-prompt-files").setInputFiles({ name: "sunrise.txt", mimeType: "text/plain", buffer: Buffer.from("Show sunrise") });
+    await press("Start");
+    await route("chat");
+    await see("sunrise.txt", "Review plan");
   }],
   ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has, open, route }) => {
     at("open the failed reminder check on the affected stay");
@@ -876,6 +1016,12 @@ const JOURNEYS = [
     await see("v40 uses SQLite.", "Preview data stays separate");
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     await tap("#toasts .toast-undo"); await see("v42 uses SQLite and private files.");
+    at("review the starter estimate separately from the current request without accepting a fee");
+    const snapshot = () => page.evaluate(() => [VC.state.billing.fixed, VC.state.ship.service]);
+    const before = await snapshot();
+    await tap('summary:has-text("Database and service fees")');
+    await see("Railway Postgres · 34.20 points a month", "$5.70 provider cost", "Long-running service", "starter Postgres size", "Tide feed worker · 21.77 points a month", "Monthly fee not accepted", "Usage is extra.");
+    deepStrictEqual(await snapshot(), before);
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
     at("review the missing mail connection on the next merge");
     await open("build");
@@ -902,6 +1048,17 @@ const JOURNEYS = [
   }],
   ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, expect, page, nav, reach, demo, open, has, exportActivity, passkey }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
+    at("find a workspace by name, slug or stable ID");
+    for (const search of ["  KiTe.Dev  ", "kite-dev", "ORG-104"]) {
+      await fill("#admin-find", search);
+      await see("kite.dev", "org-104");
+      if (await has('[aria-label="Open Bay Works read-only"]')) throw new Error("staff search retained an unrelated workspace");
+    }
+    await fill("#admin-find", "no such workspace");
+    await see("No matching organizations");
+    await press("Clear search");
+    await expect("#admin-find:focus");
+    await see("Bay Works");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only and show only prior activity within the UTC year");
     await page.clock.setFixedTime(new Date("2026-12-04T18:30:00Z"));
@@ -1479,16 +1636,65 @@ const JOURNEYS = [
     };
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
     const before = await snapshot();
-    at("choose which of two owned workspaces receives an offer before reviewing any price");
+    const publicCopy = async () => {
+      const screen = page.locator('.public-body slop-studio');
+      const copy = await screen.locator("*").evaluateAll((nodes) => nodes.flatMap((node) =>
+        [node.ariaLabel, node.title, ...Array.from(node.childNodes).filter((item) => item.nodeType === Node.TEXT_NODE).map((item) => item.textContent)]
+      ).join(" "));
+      if (/\b(?:points?|credits?)\b/i.test(copy)) throw new Error("public pricing shows internal units");
+    };
+    const compare = async (pro, business) => {
+      await publicCopy();
+      if (await page.locator('.public-body details, .public-body select, .public-body table').count()) throw new Error("pricing includes an explainer, tier picker or price table");
+      deepStrictEqual(await page.getByRole("heading", { level: 2 }).allTextContents(), ["Free trial", "Pro", "Business"]);
+      if (!await page.getByText("$0", { exact: true }).isVisible()) throw new Error("missing free trial price");
+      deepStrictEqual(await page.getByLabel("Pro price").innerText(), pro);
+      deepStrictEqual(await page.getByLabel("Business price").innerText(), business);
+    };
+    at("start a project from the signed-in trial card");
     await open("pricing");
-    await press("Manage plan", page.getByLabel("Business plan"));
+    await compare("$25", "$100");
+    await press("Start a project");
+    await route("home");
+    at("choose which of two owned workspaces receives an offer before reviewing any price");
+    await press("Pricing");
+    await press("Open billing", page.getByLabel("Business plan"));
     await route("pricing");
     await see("Mara Okafor", "Tidewater Studio");
     await press("Mara Okafor", dialog());
-    await checkSelection("Business", "100", "month");
+    await checkSelection("Business", "200", "month");
     if (!await has("#workspace-code")) throw new Error("the trial workspace was not selected");
+    at("use standard prices for the first plan switch and keep a custom allowance");
+    await choose("plan", "Pro");
+    await checkSelection("Pro", "100", "month");
+    await see("$25.00/month");
+    await choose("plan", "Business");
+    await checkSelection("Business", "200", "month");
+    await see("$100.00/month");
+    await choose("points", "100");
+    await see("$50.00/month");
+    await choose("points", "400");
+    await choose("plan", "Pro");
+    await checkSelection("Pro", "400", "month");
+    await choose("points", "100");
+    await press("Review workspace price");
+    const draft = await page.evaluate(() => VC.state.ui.workspaceOrder);
+    await press("Cancel", dialog());
+    at("select a new offer without replacing an unapproved quote until review");
     await open("pricing");
-    await press("Manage plan", page.getByLabel("Pro plan"));
+    await press("Annual · 2 months free");
+    await press("Open billing", page.getByLabel("Business plan"));
+    await press("Mara Okafor", dialog());
+    await checkSelection("Business", "200", "year");
+    await see("$1,000.00/year");
+    deepStrictEqual(await page.evaluate(() => VC.state.ui.workspaceOrder), draft);
+    await press("Review workspace price");
+    const replacement = await page.evaluate(() => VC.state.ui.workspaceOrder);
+    deepStrictEqual(replacement.quote.offer, { plan: "Business", points: 200, cadence: "year" });
+    if (replacement.id === draft.id || replacement.quote.amount !== 100000) throw new Error("review did not replace the first quote with annual Business");
+    await press("Cancel", dialog());
+    await open("pricing");
+    await press("Open billing", page.getByLabel("Pro plan"));
     await press("Tidewater Studio", dialog());
     await checkSelection("Pro", "100", "month");
     deepStrictEqual(await snapshot(), before);
@@ -1502,15 +1708,17 @@ const JOURNEYS = [
     at("keep the approved checkout visible when a different plan is requested");
     await press("Close", dialog());
     await open("pricing");
-    await press("Manage plan", page.getByLabel("Business plan"));
+    await press("Open billing", page.getByLabel("Business plan"));
     await press("Tidewater Studio", dialog());
     await checkSelection("Pro", "100", "month", true);
     await press("Open Stripe Checkout");
     if (await page.evaluate(() => JSON.stringify(VC.state.billing.workspaceCheckout.quote)) !== quoted) throw new Error("pricing replaced an approved checkout");
     await press("Cancel checkout");
     if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) throw new Error("canceling checkout changed the plan");
-    await checkSelection("Business", "100", "month");
+    await checkSelection("Business", "200", "month");
     await choose("plan", "Pro");
+    await checkSelection("Pro", "200", "month");
+    await choose("points", "100");
     await press("Review workspace price"); await passkey();
     await press("Simulate payment of $25.00");
     const migrated = await snapshot();
@@ -1581,33 +1789,74 @@ const JOURNEYS = [
     at("create a workspace to review the offer when no current membership can manage billing");
     await demo("view-as");
     await open("pricing");
-    await press("Manage plan", page.getByLabel("Business plan"));
+    await press("Open billing", page.getByLabel("Business plan"));
     await press("Create", dialog());
-    await checkSelection("Business", "100", "month");
-    at("estimate annual Business for 200 points and keep the choice through sign-up");
+    await checkSelection("Business", "200", "month");
+    at("compare three plans from the home footer without showing billing units");
     await avatar("Sign out");
+    await open("home");
+    await press("Pricing");
+    await route("pricing");
+    deepStrictEqual(await page.evaluate(() => window.scrollY), 0);
+    await compare("$25", "$100");
+    await press("Start free"); await route("signin?mode=join");
+    await see("$5 of extra usage", "No card required");
+    if (/\b(?:points?|credits?)\b/i.test(await page.locator(".signin").innerText())) throw new Error("sign-up shows internal units");
     await open("pricing");
-    await press("Annual · 2 months free");
-    await page.getByLabel("Monthly points").selectOption("200");
+    await press("Estimate usage");
+    await route("pricing/usage");
+    deepStrictEqual(await page.evaluate(() => window.scrollY), 0);
     await page.getByLabel("Estimate for").selectOption("Business");
-    const receipt = page.getByLabel("Receipt");
-    if (!(await receipt.innerText()).includes("$1,000.00/year")) throw new Error("Business estimate did not follow the selected tier and cadence");
+    await press("Annual · 2 months free");
+    deepStrictEqual(await page.getByLabel("Annual plan").locator("option:checked").innerText(), "$1,000 / year");
+    deepStrictEqual(await page.getByLabel("Workspace payment").innerText(), "$1,000.00");
+    await tap('summary:has-text("Full price list")');
+    await publicCopy();
+    at("retain annual billing across the estimator, browser history and sign-up");
+    await route("pricing/usage?cadence=year");
+    await press("Compare plans");
+    await route("pricing?cadence=year");
+    await compare("$250", "$1,000");
+    await press("Estimate usage");
+    await route("pricing/usage?cadence=year");
+    deepStrictEqual(await page.getByLabel("Workspace payment").innerText(), "$250.00");
+    await page.goBack();
+    await page.getByLabel("Business price").waitFor({ timeout: 4000 });
+    await route("pricing?cadence=year");
+    await page.reload();
+    await page.getByLabel("Business price").waitFor({ timeout: 4000 });
+    await compare("$250", "$1,000");
+    await press("Monthly");
+    await route("pricing");
+    await compare("$25", "$100");
+    await press("Get started", page.getByLabel("Pro plan"));
+    await see("Continue with Pro", "$25 / month", "Review your plan before any payment.");
+    await page.goBack();
+    await page.getByLabel("Business price").waitFor({ timeout: 4000 });
+    await press("Annual · 2 months free");
     await press("Get started", page.getByLabel("Business plan"));
     await page.reload();
+    await see("Continue with Business", "$1,000 / year", "Review your plan before any payment.");
+    if (/Start free|Free includes|extra usage|No card required/.test(await page.locator(".signin").innerText())) throw new Error("paid signup shows free trial terms");
     await press("Google");
     await checkSelection("Business", "200", "year");
+    await see("$1,000.00/year");
     at("return to the selected plan when signing in with a passkey");
     await avatar("Sign out");
     await open("pricing");
     await press("Get started", page.getByLabel("Business plan"));
     await press("Sign in");
+    await see("Continue with Business", "$100 / month", "Review your plan before any payment.");
     if (await has('.public-nav [data-act="signin-mode"]')) throw new Error("the sign-in page links back to itself");
     await press("Sign in with passkey");
-    await checkSelection("Business", "100", "month");
-    at("open a different tier directly from signed-in pricing");
+    await checkSelection("Business", "200", "month");
+    at("open a different tier from the signed-in usage estimator");
     await open("pricing");
-    await page.getByLabel("Monthly points").selectOption("400");
-    await press("Manage plan", page.getByLabel("Pro plan"));
+    await press("Estimate usage");
+    const plan = page.getByLabel("Monthly plan");
+    await plan.selectOption({ label: "$100 / month" });
+    await publicCopy();
+    await press("Open billing");
     await checkSelection("Pro", "400", "month");
   }],
 ];

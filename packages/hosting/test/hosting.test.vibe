@@ -14,6 +14,7 @@ import {
   previewScriptName,
   previewScriptNameForCell,
   productionScriptName,
+  provisionRailwayPostgres,
   putWorkerSecret,
   queryCloudflareObservability,
   quoteMonthlyFee,
@@ -63,6 +64,49 @@ effect function setupCloudflareZone(cfUrl: string, namespace: string, accountId:
     }),
   )
   try check(res.status === 200, `zone setup failed (${res.status})`)
+}
+
+schema StarterQuote {
+  providerMonthlyCents: Schema.Int
+  quotedMonthlyCents: Schema.Int
+  vCPUs: number
+  memoryGB: number
+}
+schema RailwayVolume {
+  backups: ReadonlyArray<{ name: string }>
+  pitrRestores: ReadonlyArray<{ id: string }>
+}
+schema RailwayInstance {
+  vCPUs: number
+  memoryGB: number
+  sleeping: boolean
+  volumeInstances: { edges: ReadonlyArray<{ node: RailwayVolume }> }
+}
+schema RailwayEnvironment {
+  serviceInstances: { edges: ReadonlyArray<{ node: RailwayInstance }> }
+}
+schema RailwayProject {
+  id: string
+  environments: { edges: ReadonlyArray<{ node: RailwayEnvironment }> }
+}
+schema RailwayProjects {
+  data: { projects: { edges: ReadonlyArray<{ node: RailwayProject }> } }
+}
+
+effect function railwayInstances(apiUrl: string, token: string, namespace: string) {
+  const response = try Effect.tryPromise(() => sendHttp("POST", apiUrl, {
+    namespace, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: { query: `query { projects { edges { node {
+      id environments { edges { node { serviceInstances { edges { node {
+        vCPUs memoryGB sleeping volumeInstances { edges { node { backups { name } pitrRestores { id } } } }
+      } } } } } }
+    } } } }` },
+  }))
+  const result = try Schema.decodeUnknownEffect(RailwayProjects)(response.json)
+  return result.data.projects.edges.flatMap(({ node: project }) => project.environments.edges.flatMap(({ node }) =>
+    node.serviceInstances.edges.map(({ node: instance }) => ({
+      project: project.id, ...instance, volume: instance.volumeInstances.edges[0]?.node,
+    }))))
 }
 
 effect function sendJobEvent(
@@ -419,7 +463,7 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
       const zoneId = "zone_hosting_rw"
       try setupCloudflareZone(endpoints.cloudflare, namespace, accountId, zoneId)
 
-      const cells = try inCells([hosting], {
+      const open = (dispatch: string) => inCells([hosting], {
         dir,
         namespace,
         webhooks: false,
@@ -427,12 +471,13 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
           CLOUDFLARE_API_TOKEN: "cf_twin_token",
           CLOUDFLARE_ACCOUNT_ID: accountId,
           CLOUDFLARE_ZONE_ID: zoneId,
-          CLOUDFLARE_DISPATCH_NAMESPACE: "vc-rw-ns",
+          CLOUDFLARE_DISPATCH_NAMESPACE: dispatch,
           RAILWAY_API_TOKEN: "rw_workspace_twin_token",
           RAILWAY_WORKSPACE_ID: "ws_twin_default",
           TWIN_NAMESPACE: namespace,
         },
       })
+      let cells = try open("vc-rw-ns")
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const ref: CellRef = { kind: "project", org, project }
@@ -440,10 +485,25 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
 
       const quote = quoteMonthlyFee("PostgresFee", 500)
       try same(quote.quotedMonthlyCents, 900)
+      const starter = try callTool(cells, memberOf(org, "Owner"), "hosting_readHosting", { org, project, key })
+      if (!starter.ok || starter.reply.kind !== "done") return try Effect.die("Missing monthly estimates")
+      const estimates = try Schema.decodeUnknownEffect(Schema.Struct({
+        quotes: Schema.Struct({ postgres: StarterQuote, service: StarterQuote }),
+      }))(starter.reply.value)
+      try same(estimates.quotes.postgres, { providerMonthlyCents: 570, quotedMonthlyCents: 1026, vCPUs: 0.025, memoryGB: 0.5 })
+      try same(estimates.quotes.service, estimates.quotes.postgres)
 
-      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, fee: "PostgresFee" })
+      const apiUrl = `${endpoints.railway}/graphql/v2`
+      const token = "rw_workspace_twin_token"
+      const postgres = try Effect.tryPromise(() => provisionRailwayPostgres({
+        apiUrl: `${apiUrl}/`, token, workspaceId: "ws_twin_default", namespace,
+      }, "quoted-size"))
+      const [limits] = try railwayInstances(apiUrl, token, namespace)
+      try same([limits?.project, limits?.vCPUs, limits?.memoryGB], [postgres.projectId, 0.025, 0.5])
+
+      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, ...estimates.quotes.postgres, fee: "PostgresFee" })
       try callTool(cells, memberOf(org, "Developer"), "hosting_askForPostgres", { org, project, key })
-      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, fee: "ServiceFee" })
+      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { org, project, key, ...estimates.quotes.service, fee: "ServiceFee" })
       try callTool(cells, memberOf(org, "Developer"), "hosting_startService", { org, project, key })
 
       const afterProvision = try readApp(cells, org, project, key)
@@ -456,11 +516,33 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
           headers: { authorization: "Bearer cf_twin_token" },
         }),
       )
-      const hdConfigs = (hdRes.json as { readonly result?: ReadonlyArray<{ readonly name: string }> }).result ?? []
+      const { result: hdConfigs } = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })) }))(hdRes.json)
       try check(hdConfigs.length >= 1, "Hyperdrive config must be created for Railway Postgres")
+
+      const first = try railwayInstances(apiUrl, token, namespace)
+      const database = first.find((instance) => instance.volume && instance.project !== postgres.projectId)
+      const service = first.find((instance) => !instance.volume)
+      if (!database || !service) return try Effect.die("Missing Railway project resources")
+
+      const other = { org, project: ids.make("ProjectId"), key }
+      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { ...other, ...estimates.quotes.postgres, fee: "PostgresFee" })
+      try callTool(cells, memberOf(org, "Developer"), "hosting_askForPostgres", other)
+      try callTool(cells, memberOf(org, "Developer"), "hosting_acceptBuilderFee", { ...other, ...estimates.quotes.service, fee: "ServiceFee" })
+      try callTool(cells, memberOf(org, "Developer"), "hosting_startService", other)
+
+      try cells.close()
+      cells = try open("vc-rw-restarted")
+      const resumed = try callTool(cells, memberOf(org, "Owner"), "hosting_readHosting", { org, project, key })
+      if (!resumed.ok || resumed.reply.kind !== "done") return try Effect.die("Missing saved Railway settings")
+      const status = try Schema.decodeUnknownEffect(Schema.Struct({ providerSetup: Schema.Unknown }))(resumed.reply.value)
+      try same(status.providerSetup, { postgres: "confirmed", service: "confirmed" })
 
       try sendJobEvent(cells, dir, ref, key, [{ type: "sleepService" }])
       try same((try readApp(cells, org, project, key)).service, "Asleep")
+      const asleep = try railwayInstances(apiUrl, token, namespace)
+      try same(asleep.length, 5)
+      for (const instance of asleep) try same([instance.vCPUs, instance.memoryGB], [0.025, 0.5])
+      try same(asleep.filter((instance) => instance.sleeping).map((instance) => instance.project), [service.project])
       try sendJobEvent(cells, dir, ref, key, [{ type: "wakeService" }])
       try same((try readApp(cells, org, project, key)).service, "Running")
 
@@ -476,6 +558,37 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
         { type: "recordTraffic", isError: false, costCents: 25 },
         { type: "recordTraffic", isError: true, costCents: 50 },
       ])
+
+      const script = try Effect.tryPromise(() => sendHttp("GET",
+        `${endpoints.cloudflare}/__control/script?account=${accountId}&namespace=vc-rw-restarted&name=${productionScriptName(key)}`, { namespace }))
+      const { bindings } = try Schema.decodeUnknownEffect(Schema.Struct({
+        bindings: Schema.Array(Schema.Struct({ type: Schema.String, id: Schema.optional(Schema.String) })),
+      }))(script.json)
+      try same(bindings.find((binding) => binding.type === "hyperdrive")?.id, hdConfigs[0]?.id)
+
+      try sendJobEvent(cells, dir, ref, key, [{ type: "writeDatabase" }, { type: "writeDatabase" }])
+      const copy = try callTool(cells, memberOf(org, "Owner"), "hosting_restoreToCopy", { org, project, key, point: 0 })
+      try check(copy.ok, "The standalone model can still select a historical copy")
+      try sendJobEvent(cells, dir, ref, key, [{ type: "writeDatabase" }])
+      const afterWrite = try railwayInstances(apiUrl, token, namespace)
+      try same(afterWrite.filter((instance) => instance.sleeping), [])
+      try same(afterWrite.flatMap((instance) => instance.volume?.pitrRestores ?? []), [])
+      try same(afterWrite.flatMap((instance) => instance.volume?.backups.map(({ name }) => [instance.project, name]) ?? []), [
+        [database.project, "pre-change-0"], [database.project, "pre-change-1"], [database.project, "pre-change-2"],
+      ])
+
+      const db = openDatabase(cellDbPath(dir, ref))
+      const saved = db.rows<{ readonly fullkey: string }>(
+        "select fullkey from row, json_tree(row.body) where area = 'hosting' and kind = 'railway' and atom is not null order by fullkey",
+      )
+      const failures = db.rows(
+        "select json_extract(body, '$.job.job') as job, json_extract(body, '$.attempts') as attempts from row where area = '~kit' and kind = 'stuck' and json_extract(body, '$.job.module') = 'hosting'",
+      )
+      db.close()
+      try same(saved.map((entry) => entry.fullkey), [
+        "$.postgres.hyperdriveId", "$.postgres.volumeId", "$.service.environmentId", "$.service.projectId", "$.service.serviceId",
+      ])
+      try same(failures, [{ job: "hosting_db_backup_restore", attempts: 1 }])
 
       const ownerObs = try callTool(cells, memberOf(org, "Owner"), "hosting_readObservability", { org, project, key })
       const devObs = try callTool(cells, memberOf(org, "Developer"), "hosting_readObservability", { org, project, key })
@@ -497,7 +610,7 @@ it.live(`${storyBackend} and ${storyObs} — Railway Postgres + Hyperdrive, serv
 
       const cfObs = try Effect.tryPromise(() =>
         queryCloudflareObservability(
-          { apiUrl: endpoints.cloudflare, accountId, zoneId, dispatchNamespace: "vc-rw-ns", token: "cf_twin_token", namespace },
+          { apiUrl: endpoints.cloudflare, accountId, zoneId, dispatchNamespace: "vc-rw-restarted", token: "cf_twin_token", namespace },
           productionScriptName(key),
         ),
       )

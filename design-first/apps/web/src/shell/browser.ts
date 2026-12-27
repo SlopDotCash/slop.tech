@@ -19,6 +19,20 @@ export const readCsrfCookie = (): string | undefined => {
 export const isBrowserOffline = (): boolean =>
   typeof navigator !== "undefined" && navigator.onLine === false
 
+export function observePageResume(refresh: () => void) {
+  if (typeof window === "undefined" || typeof document === "undefined") return
+  const resume = () => {
+    if (!isBrowserOffline() && document.visibilityState !== "hidden") refresh()
+  }
+  const events = ["pageshow", "focus", "online"]
+  document.addEventListener("visibilitychange", resume)
+  for (const event of events) window.addEventListener(event, resume)
+  return () => {
+    document.removeEventListener("visibilitychange", resume)
+    for (const event of events) window.removeEventListener(event, resume)
+  }
+}
+
 export const requestPasskeyAssertion = (options: CredentialRequestOptions): Promise<Credential | null> =>
   typeof navigator !== "undefined" && navigator.credentials?.get
     ? navigator.credentials.get(options)
@@ -76,16 +90,17 @@ export const turnstileFrom = (script: string): Promise<TurnstileWidgets> => {
     const tag = document.createElement("script")
     tag.src = script
     tag.async = true
+    const failed = (reason: string) => {
+      turnstileLoads.delete(script)
+      tag.remove()
+      reject(new Error(reason))
+    }
     tag.onload = () => {
       const loaded: unknown = Reflect.get(window, "turnstile")
       if (isTurnstile(loaded)) resolve(loaded)
-      else reject(new Error("Turnstile loaded without its widgets"))
+      else failed("Turnstile loaded without its widgets")
     }
-    tag.onerror = () => {
-      turnstileLoads.delete(script)
-      tag.remove()
-      reject(new Error("Turnstile did not load"))
-    }
+    tag.onerror = () => failed("Turnstile did not load")
     document.head.append(tag)
   })
   turnstileLoads.set(script, loading)
