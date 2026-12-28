@@ -256,7 +256,7 @@
         "f6a40a4cd519"
       ],
       "Story: Sign in and stay signed in / An emailed link signs in once, and only within 15 minutes of being sent": [
-        "b564abfc305d",
+        "87a7c4b54aa5",
         "274b342d8e5b",
         "f6a40a4cd519"
       ],
@@ -2774,7 +2774,7 @@
     },
     "spec/index.md": {
       "@document": [
-        "c1ae9bf8584b"
+        "f3f6b9601138"
       ]
     },
     "spec/keys/index.md": {
@@ -2921,7 +2921,7 @@
         "b5f60a17fc9b"
       ],
       "## Story: Edit the PRD and keep the specs in step": [
-        "644ff559d410"
+        "0cfe231103d2"
       ],
       "Story: Edit the PRD and keep the specs in step / A section links to each story that implements it, and each link remembers the versions at which its two ends last agreed": [
         "0e0148187008",
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "6a50c7dba12f"
+        "2a41a6fca6f2"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3064,7 +3064,7 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / A builder creates a project from a name, a prompt or an existing repository, and nothing else is asked": [
-        "27f107c08ac8",
+        "9074dcff5772",
         "b98dab6700d9",
         "9baa2856be02"
       ],
@@ -3267,7 +3267,7 @@
         "f616d4a5ff37"
       ],
       "## Story: Comment and approve as a client": [
-        "dced2e9eca0b"
+        "74f67d505e9f"
       ],
       "Story: Comment and approve as a client / Only a reviewer who gave a name comments": [
         "e3b0c44298fc",
@@ -3358,7 +3358,7 @@
         "89f9a55b13d6"
       ],
       "## Story: Give a goal and let it run": [
-        "56ae70952a5a"
+        "fd5a7da4200c"
       ],
       "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
         "ce5f6a44c11d",
