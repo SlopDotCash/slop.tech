@@ -4933,6 +4933,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
     page.srv.suspensionHistory.unshift({ ...reinstated, event_id: "a5", occurred_at: 1_750_250_000_000 })
     const third = await resumeAfterSuspension("a6", 1_750_300_000_000, 3)
     assert.deepStrictEqual(await exportActivity(), [third, second, suspended])
+    page.srv.activityPages.length = 0
   } finally {
     pending.resolve()
   }
@@ -4950,6 +4951,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
     await page.shows("Could not prepare this export.")
     assert.isNull(document.querySelector("a[download]"))
   }
+  assert.deepStrictEqual(page.srv.activityPages, Array.from({ length: 3 }, () => ["latest/0", "1750400000000/50"]).flat())
   page.srv.activityPages.length = 0
   assert.deepStrictEqual(await exportActivity(), threadStarts)
   assert.deepStrictEqual(page.srv.activityPages, ["latest/0", "1750400000000/50"])

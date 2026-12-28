@@ -178,14 +178,16 @@ function ActivityControls({ where, kinds, kind, setKind }: {
   readonly setKind: (kind: string) => void
 }) {
   const [download, setDownload] = useState<"busy" | "failed" | "empty" | { readonly url: string; readonly count: number }>()
-  const prepareExport = async () => {
+  const prepareExport = async (button: HTMLButtonElement) => {
     setDownload("busy")
     const result = await attempt(where.runtime, launchTool(where.viewer.id, "identity_exportRecord", { org: where.org }))
+    if (!button.isConnected) return
     if (result.kind !== "ok" || result.value.kind !== "done" || !exported(result.value.value)) {
       setDownload("failed")
       return
     }
     const resultRows = await attempt(where.runtime, Stream.runHead(watched(activityOf(where.org, where.viewer.id))))
+    if (!button.isConnected) return
     const record = resultRows.kind === "ok" ? Option.getOrUndefined(resultRows.value) : undefined
     if (!record || !("activity" in record)) {
       setDownload("failed")
@@ -214,7 +216,7 @@ function ActivityControls({ where, kinds, kind, setKind }: {
         {typeof download === "object" ? (
           <Button asChild variant="outline" size="sm"><a download={`${where.org}-activity.json`} href={download.url}>Download activity</a></Button>
         ) : (
-          <Button variant="outline" size="sm" disabled={download === "busy"} onClick={() => void prepareExport()}>{download === "busy" ? "Preparing export…" : "Export activity"}</Button>
+          <Button variant="outline" size="sm" disabled={download === "busy"} onClick={(event) => void prepareExport(event.currentTarget)}>{download === "busy" ? "Preparing export…" : "Export activity"}</Button>
         )}
       </div>
       {typeof download === "object" ? <p role="status">{download.count} {download.count === 1 ? "event" : "events"} ready to download.</p> : null}
