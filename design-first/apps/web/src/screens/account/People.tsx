@@ -3,7 +3,7 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMe
 import type { PersonId } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, useState } from "react"
-import { type Membership, memberActions, openTeams, teamActions } from "../../../gen/web.effect.vibe"
+import { type Membership, memberActions, openTeams, recoveryTeams, teamActions } from "../../../gen/web.effect.vibe"
 import {
   addToTeam,
   cancelInvite,
@@ -14,9 +14,12 @@ import {
   makeTeam,
   type Member,
   membersOf,
+  pausedFor,
   removeFromTeam,
   renameTeam,
+  restoreTeam,
   spacesOf,
+  teamDays,
 } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
@@ -35,6 +38,7 @@ interface Confirm {
   readonly submit: string
   readonly done: string
   readonly change: Change
+  readonly teamName?: string
 }
 
 type Open = { readonly kind: "none" } | { readonly kind: "name"; readonly team: Membership | undefined } | { readonly kind: "confirm"; readonly confirm: Confirm }
@@ -78,15 +82,24 @@ function NameTeam({ runtime, viewer, team, onClose }: { readonly runtime: AppRun
 function ConfirmDialog({ runtime, confirm, onClose }: { readonly runtime: AppRuntime; readonly confirm: Confirm; readonly onClose: () => void }) {
   const change = useChange(runtime)
   const [busy, setBusy] = useState(false)
+  const [typed, setTyped] = useState("")
+  const [problem, setProblem] = useState<string>()
   const submit = async () => {
+    if (confirm.teamName !== undefined && typed !== confirm.teamName) return setProblem("Type the team name exactly as shown.")
     setBusy(true)
     const done = await change(confirm.change, confirm.done)
     setBusy(false)
     if (done) onClose()
   }
   return (
-    <FormDialog title={confirm.title} open busy={busy} problem={undefined} submit={confirm.submit} destructive onClose={onClose} onSubmit={() => void submit()}>
+    <FormDialog title={confirm.title} open busy={busy} problem={problem} submit={confirm.submit} destructive onClose={onClose} onSubmit={() => void submit()}>
       <p className="text-sm">{confirm.text}</p>
+      {confirm.teamName !== undefined ? (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="delete-team-name">Type {confirm.teamName} to confirm</Label>
+          <Input id="delete-team-name" autoComplete="off" value={typed} readOnly={busy} onChange={(event) => { setTyped(event.target.value); setProblem(undefined) }} />
+        </div>
+      ) : null}
     </FormDialog>
   )
 }
@@ -180,7 +193,7 @@ function TeamCard({ runtime, viewer, team, onOpen }: { readonly runtime: AppRunt
             <DropdownMenuContent align="end">
               {actions.includes("RenameTeam") ? <DropdownMenuItem onSelect={() => onOpen({ kind: "name", team })}>Rename</DropdownMenuItem> : null}
               {actions.includes("DeleteTeam") ? (
-                <DropdownMenuItem variant="destructive" onSelect={() => onOpen({ kind: "confirm", confirm: { title: `Delete ${team.name}?`, text: `${people > 1 ? `${folk(people - 1)} lose` : "Nobody loses"} what they had through this team. Your projects stay as they are.`, submit: "Delete team", done: `Deleted ${team.name}`, change: deleteTeam(team.org, viewer.id) } })}>Delete team</DropdownMenuItem>
+                <DropdownMenuItem data-story='spec/identity/index.md, "Story: Delete a team"' data-quint="closeOrganization" variant="destructive" onSelect={() => onOpen({ kind: "confirm", confirm: { title: `Delete ${team.name}?`, text: "Team access ends now. Your projects stay as they are. Owners can restore the team for 30 days. Pending invitations end permanently.", teamName: team.name, submit: "Delete team", done: `Deleted ${team.name}`, change: deleteTeam(team.org, viewer.id) } })}>Delete team</DropdownMenuItem>
               ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
@@ -191,6 +204,47 @@ function TeamCard({ runtime, viewer, team, onOpen }: { readonly runtime: AppRunt
         {members.map((member) => <MemberRow key={member.key} team={team} member={member} me={viewer.id} owners={owners} onOpen={onOpen} />)}
       </ul>
       {actions.includes("AddPerson") ? <AddPerson runtime={runtime} team={team} /> : null}
+    </section>
+  )
+}
+
+function DeletedTeams({ runtime, viewer, teams }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly teams: ReadonlyArray<Membership> }) {
+  const [selected, setSelected] = useState("")
+  const [busy, setBusy] = useState(false)
+  const change = useChange(runtime)
+  const team = teams.find((item) => item.org === selected) ?? teams[0]
+  const org = team?.org ?? ""
+  const live = useLive(runtime, `restore/${viewer.id}/${org}`, () => teamDays(viewer.id, org))
+  const paused = useLive(runtime, `paused/${viewer.id}`, () => pausedFor(viewer.id))
+  if (!team) return null
+  const restore = async () => {
+    setBusy(true)
+    await change(restoreTeam(org, viewer.id), `Restored ${team.name}`)
+    setBusy(false)
+  }
+  return (
+    <section className="flex flex-col gap-2" data-story='spec/identity/index.md, "Story: Delete a team"' data-quint="restore">
+      <h2 className="text-lg font-semibold">Deleted teams</h2>
+      <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex min-w-0 grow flex-col items-start gap-1">
+          {teams.length === 1 ? <span className="max-w-full truncate font-medium">{team.name}</span> : (
+            <DropdownMenu>
+              <DropdownMenuTrigger className="flex max-w-full items-center gap-2 font-medium" disabled={busy}>
+                <span className="truncate">{team.name}</span><Icon name="down" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-64 overflow-auto">
+                {teams.map((item) => <DropdownMenuItem key={item.org} onSelect={() => setSelected(item.org)}>{item.name}</DropdownMenuItem>)}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Team recovery" />
+            : live.kind === "waiting" ? <Skeleton className="h-4 w-32" />
+            : <span className="text-sm text-muted-foreground">{live.value > 0 ? `Deleted · ${live.value} ${live.value === 1 ? "day" : "days"} left` : "This team is no longer available to restore."}</span>}
+        </div>
+        {live.kind === "value" && live.value > 0 && paused.kind === "value" && paused.value === "" ? (
+          <Button size="sm" variant="outline" aria-label={`Restore ${team.name}`} disabled={busy} loading={busy} onClick={() => void restore()}>Restore</Button>
+        ) : null}
+      </div>
     </section>
   )
 }
@@ -206,22 +260,24 @@ export function People({ runtime, viewer }: { readonly runtime: AppRuntime; read
   const [open, setOpen] = useState<Open>({ kind: "none" })
   const close = () => setOpen({ kind: "none" })
   const teams = live.kind === "value" ? openTeams([...live.value]) : undefined
+  const deleted = live.kind === "value" ? recoveryTeams([...live.value]) : []
   const add = <Button onClick={() => setOpen({ kind: "name", team: undefined })}><Icon name="plus" />New team</Button>
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-3">
           <h1 className="grow text-2xl font-semibold tracking-tight">People</h1>
-          {teams !== undefined && teams.length > 0 ? add : null}
+          {teams !== undefined && (teams.length > 0 || deleted.length > 0) ? add : null}
         </div>
         <p className="text-muted-foreground">A team is a group of people you share a project with all at once. Adding people is always free.</p>
       </div>
       {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your teams" />
         : teams === undefined ? <Skeleton className="h-40 rounded-xl" />
-        : teams.length === 0 ? <EmptyState title="No teams yet">{add}</EmptyState>
+        : teams.length === 0 && deleted.length === 0 ? <EmptyState title="No teams yet">{add}</EmptyState>
         : teams.map((team) => team.watched === "Invited"
           ? <InvitedCard key={team.org} runtime={runtime} viewer={viewer} team={team} />
           : <TeamCard key={team.org} runtime={runtime} viewer={viewer} team={team} onOpen={setOpen} />)}
+      {deleted.length > 0 ? <DeletedTeams runtime={runtime} viewer={viewer} teams={deleted} /> : null}
       {open.kind === "name" ? <NameTeam runtime={runtime} viewer={viewer} team={open.team} onClose={close} /> : null}
       {open.kind === "confirm" ? <ConfirmDialog runtime={runtime} confirm={open.confirm} onClose={close} /> : null}
     </div>

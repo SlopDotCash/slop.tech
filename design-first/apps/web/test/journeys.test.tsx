@@ -878,7 +878,8 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
 const peopleIn = (team: string) => [...document.querySelectorAll(`ul[aria-label="People in ${team}"] li`)].map((li) => li.textContent?.replace(/\s+/g, " ").trim())
 
 it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete a team")', async () => {
-  const twin = makeControlTwin()
+  let elapsed = 0
+  const twin = makeControlTwin({ now: () => Date.now() + elapsed })
   await enter(twin, "mara@example.com")
   const mara = open(twin, "/people")
   await shows("No teams yet")
@@ -956,11 +957,21 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
 
   await enter(twin, "mara@example.com")
   const deleted = open(twin, "/people")
+  await type('input[aria-label="Add someone to Studio by email"]', "new@example.com")
+  await click("button", "Add to Studio")
+  await shows("Invited new@example.com to Studio")
   await click("button", "Studio, team menu")
   await click('[role="menuitem"]', "Delete team")
+  await type("#delete-team-name", "Another studio")
+  await click('button[type="submit"]', "Delete team")
+  await shows("Type the team name exactly as shown.")
+  assert.strictEqual(twin.teams()[0]?.phase, "Active")
+  await type("#delete-team-name", "Studio")
   await click('button[type="submit"]', "Delete team")
   await shows("Deleted Studio")
-  await shows("No teams yet")
+  await shows("Deleted · 30 days left")
+  await find("button", "Restore Studio")
+  assert.isNull(document.querySelector('button[aria-label="Studio, team menu"]'))
   assert.strictEqual(twin.teams()[0]?.phase, "Deleted")
   await click("button", "Mara, your account")
   await find('[role="menuitem"]', "Settings")
@@ -971,6 +982,15 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   await shows("You are not in this team")
   await deleted()
 
+  const activity = downloads()
+  const settings = open(twin, "/settings")
+  await click("button", "Download activity")
+  await find('[role="menuitem"]', "Personal account")
+  await click('[role="menuitem"]', "Studio (deleted)")
+  await vi.waitFor(() => assert.lengthOf(activity, 1), wait)
+  assert.propertyVal(JSON.parse(await (activity[0] ?? new Blob()).text()), "org", org)
+  await settings()
+
   const change = async (action: string, input: Record<string, string>) => {
     const response = await twin.fetch(`/api/v1/tools/identity_${action}`, { method: "POST", headers: { "idempotency-key": ids.make("IdemKey") }, body: JSON.stringify(input) })
     assert.propertyVal(await response.json(), "kind", "done")
@@ -978,7 +998,36 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   const session = Schema.decodeUnknownSync(Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }))
   const signedIn = async () => session(await (await twin.fetch("/auth/get-session")).json()).user.id
   const key = await signedIn()
-  for (let n = twin.teams().length; n < 199; n++) {
+  elapsed = 29 * 86_400_000
+  const recover = open(twin, "/people")
+  await shows("Deleted · 1 day left")
+  await click("button", "Restore Studio")
+  await shows("Restored Studio")
+  await hides("Deleted teams")
+  await find("button", "Studio, team menu")
+  assert.deepStrictEqual(peopleIn("Studio"), ["Mara (you)mara@example.comOwner"])
+  await recover()
+
+  await change("invite", { org, email: "ada@example.com" })
+  await enter(twin, "ada@example.com")
+  const member = await signedIn()
+  await change("acceptInvite", { org, key: member })
+  await enter(twin, "mara@example.com")
+  await change("closeOrganization", { org, key })
+  const cannotRestore = async (person: string) => {
+    const unavailable = open(twin, "/people")
+    await shows("No teams yet")
+    assert.notInclude(text(), "Deleted teams")
+    const response = await twin.fetch("/api/v1/tools/identity_restore", { method: "POST", headers: { "idempotency-key": ids.make("IdemKey") }, body: JSON.stringify({ org, key: person }) })
+    assert.propertyVal(await response.json(), "kind", "refused")
+    await unavailable()
+  }
+  await enter(twin, "ada@example.com")
+  await cannotRestore(member)
+  await enter(twin, "mara@example.com")
+  elapsed += 30 * 86_400_000
+  await cannotRestore(key)
+  for (let n = twin.teams().length; n < 200; n++) {
     const old = ids.make("OrgId")
     await change("makeSpace", { org: old, space: "Team", name: `Archived ${n}` })
     await change("closeOrganization", { org: old, key })
@@ -1102,11 +1151,15 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   await recheck()
   await enter(twin, "mara@example.com")
   let rulesOffline = true
-  const mine = open({ ...twin, fetch: (input, init) =>
-    rulesOffline && typeof input === "string" && input.endsWith("/api/v1/tools/builds_readBuild")
-      ? Promise.reject(new TypeError("Failed to fetch"))
-      : twin.fetch(input, init)
-  }, "/settings")
+  let missingPage = true
+  const mine = open({ ...twin, fetch: async (input, init) => {
+    if (rulesOffline && typeof input === "string" && input.endsWith("/api/v1/tools/builds_readBuild")) throw new TypeError("Failed to fetch")
+    if (missingPage && typeof input === "string" && input.includes("recordThrough=") && input.includes("offset=200")) {
+      missingPage = false
+      return new Response(null, { status: 503 })
+    }
+    return twin.fetch(input, init)
+  } }, "/settings")
   await click("button", "Add a passkey")
   await shows("Passkey added. You can sign in with it on this device")
   await click("button", "Remove")
@@ -1118,6 +1171,14 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   await shows("To answer your question about a build")
   await vi.waitFor(() => assert.lengthOf([...document.querySelectorAll('ul[aria-label="Who has opened your records"] li')].filter((li) => li.textContent?.startsWith("slop.tech support opened a record of yours,")), 205), wait)
   assert.notInclude(text(), "org_")
+  await click("button", "Download activity")
+  await shows("Couldn’t get the complete activity record. Try again.")
+  assert.lengthOf(saved, 1)
+  assert.notInclude(twin.tools(), "identity_exportRecord")
+  await click("button", "Download activity")
+  await vi.waitFor(() => assert.lengthOf(saved, 2), wait)
+  const activity = JSON.parse(await (saved[1] ?? new Blob()).text()) as { readonly entries: ReadonlyArray<{ readonly entry: string; readonly area: string }> }
+  assert.deepStrictEqual([new Set(activity.entries.map((row) => row.entry)).size, activity.entries.filter((row) => row.area === "Publishing").length, twin.tools().filter((tool) => tool === "identity_exportRecord").length], [266, 60, 1])
   await shows("Safari on iPhone")
   await click("button", "Sign out on Safari on iPhone")
   await shows("Signed out on Safari on iPhone")

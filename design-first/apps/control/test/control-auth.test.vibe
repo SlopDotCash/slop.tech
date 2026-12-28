@@ -1419,8 +1419,8 @@ effect function wholeStack(tag: string) {
 
   effect function list(credential: string, kind: string, org?: OrgId, also = "", opening = "") {
     const answered = try promise(() => httpCall(handler, `${base}/api/v1/lists/${kind}${org === undefined ? "" : `?org=${org}${also}`}`, { headers: { authorization: `Bearer ${credential}`, ...(opening === "" ? {} : { "x-slop-opening": opening }) } }))
-    const items = (answered.body as { readonly items?: ReadonlyArray<Record<string, unknown>> } | undefined)?.items
-    return { status: answered.status, items: items ?? [] }
+    const page = answered.body as { readonly items?: ReadonlyArray<Record<string, unknown>>; readonly recordThrough?: number; readonly total?: number } | undefined
+    return { status: answered.status, items: page?.items ?? [], recordThrough: page?.recordThrough, total: page?.total }
   }
 
   effect function openSupport(credential: string, org: OrgId, seen: string, why: string) {
@@ -1605,6 +1605,17 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const newestOfAll = try env.list(`session:${ada}`, "record", own)
     const staffReads = try env.list(`session:${ada}`, "record", own, "&area=Staff")
     const notAnArea = try env.list(`session:${ada}`, "record", own, "&area=Nobody")
+    const startRecord = `&person=${ada}&recordThrough=latest`
+    const firstRecord = try env.list(`session:${ada}`, "record", own, startRecord)
+    const cutoff = firstRecord.recordThrough ?? 0
+    try promise(() => env.lists.project(recordRow({ orgId: own, entry: "published-later", area: "Publishing", who: `person:${ada}`, what: "publish", about: "yoga", at: cutoff + 1 })))
+    const restRecord = try env.list(`session:${ada}`, "record", own, `&person=${ada}&recordThrough=${cutoff}&offset=50`)
+    const combined = [...firstRecord.items, ...restRecord.items]
+    try promise(() => env.lists.project(recordRow({ orgId: own, entry: "delayed", area: "Publishing", who: `person:${ada}`, what: "publish", about: "yoga", at: readAt })))
+    const delayedRecord = try env.list(`session:${ada}`, "record", own, `&person=${ada}&recordThrough=${cutoff}&offset=50`)
+    const otherSession = try env.list(`session:${bob}`, "record", shared, startRecord)
+    const nonOwner = try env.list(`session:${dee}`, "record", team, `&person=${dee}&recordThrough=latest`)
+    const badPage = try env.list(`session:${ada}`, "record", own, `${startRecord}&offset=50`)
     const exported = [
       try env.status("identity_exportRecord", ada, { org: shared, key: ada }),
       try env.status("identity_exportRecord", dee, { org: team, key: dee }),
@@ -1634,6 +1645,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const bobOpening = try env.openSupport(`staff:${staff}`, spaceOf(bob), "Account", "Bob asked why his account is paused")
     const staffAccount = try env.toolAs(`staff:${staff}`, "billing_readAccount", { person: bob }, bobOpening.opening)
     const bobPaused = try env.stateOf<{ readonly suspended: boolean; readonly pausedFor: string }>({ kind: "org", org: spaceOf(bob) }, "identity", bob)
+    const pausedRecord = try env.list(`session:${bob}`, "record", shared, `&person=${bob}&recordThrough=latest`)
     const whileSuspended = [
       try env.status("projects_create", bob, { org: spaceOf(bob), project: ids.make("ProjectId"), origin: "Named", name: "Blocked" }),
       try env.status("identity_invite", bob, { org: shared, email: env.mail(cy) }),
@@ -1666,7 +1678,14 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
 
     const keptRecords = [(try env.recordOf(shared)).length > 0, (try env.recordOf(team)).length > 0]
     const sharedClosed = try env.status("identity_closeOrganization", ada, { org: shared, key: ada })
+    const closedRecord = try env.list(`session:${ada}`, "record", shared, startRecord)
     try env.unused(shared, 30)
+    const beforeCleanup = (try env.recordOf(shared)).length
+    const purgedReads = [
+      (try env.list(`session:${ada}`, "record", shared)).status,
+      (try env.list(`session:${ada}`, "record", shared, startRecord)).status,
+      (try env.list(`staff:${staff}`, "record", shared, "", sharedOpening.opening)).status,
+    ]
     try env.sweep(try env.clock.now)
     const purgedRecord = (try env.recordOf(shared)).length
     const purgedOpening = (try env.openSupport(`staff:${staff}`, shared, "Account", "Answering a ticket")).status
@@ -1717,6 +1736,17 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([supportRead.status, newestOfAll.items.length, newestOfAll.items.some((item) => item.area === "Staff"), notAnArea.status], [200, 50, false, 400])
       assert.deepStrictEqual(staffReads.items.map((item) => [item.area, item.who]), [["Staff", `staff:${staff}`]])
       assert.deepStrictEqual([exported, recordAfterExport.items.length], [[200, 403], recordAfterStaff.items.length])
+      assert.deepStrictEqual([firstRecord.status, restRecord.status, firstRecord.items.length, restRecord.recordThrough], [200, 200, 50, cutoff])
+      assert.isAbove(combined.length, 60)
+      assert.strictEqual(combined.length, firstRecord.total)
+      assert.strictEqual(restRecord.total, firstRecord.total)
+      assert.strictEqual(delayedRecord.total, combined.length + 1)
+      assert.strictEqual(new Set(combined.map((row) => row.entry)).size, combined.length)
+      assert.isFalse(combined.some((row) => row.entry === "published-later"))
+      assert.deepStrictEqual([otherSession.status, nonOwner.status, badPage.status, closedRecord.status], [403, 403, 400, 200])
+      assert.strictEqual(pausedRecord.status, 200)
+      assert.isAbove(beforeCleanup, 0)
+      assert.deepStrictEqual(purgedReads, [403, 403, 403])
       assert.deepStrictEqual([teamSuspension.status, suspended.status, whileSuspended, reinstated.status, afterReinstate], [409, 200, [403, 403, 200, 200], 200, 200])
       assert.deepStrictEqual([unopenedAccount.status, bobOpening.status, staffAccount.status, (staffAccount.body as { readonly kind?: string } | undefined)?.kind, bobPaused?.suspended, bobPaused?.pausedFor], [403, 200, 200, "done", true, "it sends spam"])
       assert.deepStrictEqual([beforeSuspension, stoppedWhileSuspended, goingAgain], [

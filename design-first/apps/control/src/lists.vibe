@@ -5,7 +5,8 @@ import { marginOf, roomCentsAMonth } from "@vc/billing"
 import { makeAppRooms } from "@vc/hosting"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
-import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
+import { belongs, canExportRecord, canOpenSupportView, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
+import { wholeOrg } from "./policies.vibe"
 import { readiedOnce, type D1DatabaseLike } from "./db.vibe"
 import { digest } from "./edge.web.ts"
 import { acting, edgeViewer, grantsOf, paysToEdit, permits } from "./edge.auth.vibe"
@@ -108,6 +109,7 @@ export interface ListsStore {
     readonly personId?: PersonId
     readonly cell?: string
     readonly area?: string
+    readonly recordThrough?: number
     readonly q?: string
     readonly limit: number
     readonly offset: number
@@ -474,6 +476,7 @@ async function queryListRows(
   q: string | undefined,
   limit: number,
   offset: number,
+  recordThrough?: number,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "mine") {
     if (personId === undefined) return []
@@ -526,6 +529,9 @@ async function queryListRows(
   }
   if (kind === "record") {
     if (orgId === undefined) return []
+    if (recordThrough !== undefined) {
+      return (await db.prepare("SELECT entry, area, who, what, about, at, COUNT(*) OVER () AS record_count FROM lists_record WHERE org_id = ? AND at <= ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, recordThrough, limit, offset).all()).results
+    }
     const stmt = area === undefined
       ? db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, limit, offset)
       : db.prepare("SELECT entry, area, who, what, about, at FROM lists_record WHERE org_id = ? AND area = ? ORDER BY at DESC, entry LIMIT ? OFFSET ?").bind(orgId, area, limit, offset)
@@ -609,10 +615,10 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
         notify({ kind: "shared", scope: update.personId, updatedAt })
       }
     },
-    query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset }) => {
+    query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset, recordThrough }) => {
       await ensureSchema()
       if (kind === "kept") return keptAt(rooms, orgId, projectId)
-      return kind === "rooms" && rooms !== undefined ? roomsOf(db, rooms, limit, offset) : queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
+      return kind === "rooms" && rooms !== undefined ? roomsOf(db, rooms, limit, offset) : queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset, recordThrough)
     },
     accountClosed: async (person) => {
       await ensureSchema()
@@ -1022,8 +1028,13 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
   if (Option.isNone(who)) return false
   if (kind === "members") return who.value.role !== undefined && belongs(who.value.role)
-  const needed = kind === "record" ? "ReadRecord" : "Build"
-  return permits(who.value, needed, "read")
+  if (kind !== "record") return permits(who.value, "Build", "read")
+  if (!permits(who.value, "ReadRecord", "read")) return false
+  const principal = who.value.principal
+  const key = principal.kind === "person" ? principal.person as unknown as InstanceKey : wholeOrg
+  const frame = try (try Cells).read({ kind: "org", org }, "identity", key, edgeViewer)
+  const place = parseState(frame?.state)
+  return place !== undefined && (who.value.role === "Staff" ? canOpenSupportView(place, "Staff") : canExportRecord(place, place.watched))
 }
 
 export type Grantee = { readonly part: SharedPart; readonly grantee: string; readonly can: ShareCan } & (
@@ -1113,7 +1124,15 @@ export effect function handleGetList(
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
   const rawQuery = (url.searchParams.get("q") ?? "").trim()
-  const found = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: subject, cell: rawCell, area, q: rawQuery, limit, offset }))
+  const through = rawKind === "record" ? url.searchParams.get("recordThrough") : null
+  const recordThrough = through === null ? undefined : through === "latest" ? Number.MAX_SAFE_INTEGER : Number(through)
+  if (recordThrough !== undefined) {
+    if (personOfEvidence(evidence) !== asked || asked === undefined) return jsonResponse({ error: "forbidden" }, { status: 403 })
+    if (area !== undefined || !Number.isSafeInteger(recordThrough) || recordThrough < 0 || through === "" || (offset === 0) !== (through === "latest")) {
+      return jsonResponse({ error: "invalid record page" }, { status: 400 })
+    }
+  }
+  const found = try promise(() => svc.value.store.query({ kind: rawKind, call: rawCall, trace: rawTrace, orgId: org, projectId: project, personId: subject, cell: rawCell, area, q: rawQuery, limit, offset, recordThrough }))
   const readable = new Set<string>(org === undefined ? [] : [org])
   if (rawKind === "calls") {
     for (const each of new Set(found.flatMap((row) => ids.parse("OrgId", row.org_id) ?? []))) {
@@ -1126,6 +1145,7 @@ export effect function handleGetList(
     ...(org !== undefined ? { org } : {}),
     ...(person !== undefined ? { person } : {}),
     ...(area !== undefined ? { area } : {}),
+    ...(recordThrough === undefined ? {} : { person: asked, recordThrough: offset === 0 ? items[0]?.at ?? 0 : recordThrough, total: items[0]?.record_count ?? 0 }),
     items,
     limit,
     offset,

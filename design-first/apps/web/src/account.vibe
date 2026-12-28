@@ -10,14 +10,16 @@ import {
   toolChangeRole,
   toolCloseOrganization,
   toolDeleteAccount,
+  toolExportRecord,
   toolInvite,
   toolLeave,
   toolMakeSpace,
   toolRemoveMember,
   toolRenameOrganization,
+  toolRestoreOrganization,
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
-import { canForgetAdvanced, canKnowAdvanced, checkoutFor, orderCheckout, Machine, type Membership, pausedSaid, topUpMatches } from "../gen/web.effect.vibe"
+import { canForgetAdvanced, canKnowAdvanced, checkoutFor, orderCheckout, Machine, type Membership, pausedSaid, restoreDays, topUpMatches } from "../gen/web.effect.vibe"
 import { listed, type Lists, mine, posted, read } from "./lists.vibe"
 import { Session, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
@@ -213,6 +215,10 @@ export effect function deleteTeam(org: string, me: PersonId) {
   try asked(toolCloseOrganization.instance.fullName, { org, key: me })
 }
 
+export effect function restoreTeam(org: string, me: PersonId) {
+  try asked(toolRestoreOrganization.instance.fullName, { org, key: me })
+}
+
 export effect function addToTeam(org: string, email: string) {
   try asked(toolInvite.instance.fullName, { org, email })
 }
@@ -245,16 +251,22 @@ const forgetAdvanced = effect {
   if (canForgetAdvanced(now)) try Effect.orDie(machine.send({ type: "forgetAdvanced" }))
 }
 
-const ownSpaceFrames = (person: PersonId) =>
-  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "org", org: spaceOf(person) }, "identity", (person as string) as InstanceKey))))
+const placeFrames = (person: PersonId, org = spaceOf(person)) =>
+  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "org", org }, "identity", (person as string) as InstanceKey))))
 
 const isOrg = Schema.is(IdentitySchemas.Org)
 
+export const teamDays = (person: PersonId, team: string) => {
+  const org = ids.parse("OrgId", team)
+  if (org === undefined) return Stream.make(0)
+  return placeFrames(person, org) |> Stream.map(%, (frame) => isOrg(frame.state) ? restoreDays(frame.state) : 0)
+}
+
 export const pausedFor = (person: PersonId) =>
-  ownSpaceFrames(person) |> Stream.map(%, (frame) => isOrg(frame.state) ? pausedSaid(frame.state) : "")
+  placeFrames(person) |> Stream.map(%, (frame) => isOrg(frame.state) ? pausedSaid(frame.state) : "")
 
 const learnAdvanced = (person: PersonId) =>
-  ownSpaceFrames(person)
+  placeFrames(person)
     |> Stream.mapEffect(%, (frame) => effect {
       const on = advancedIn(frame.state)
       const machine = try Machine
@@ -354,6 +366,41 @@ effect function everyStaffRead(org: string, first: ReadonlyArray<unknown>) {
 
 export const staffReadsOf = (person: PersonId) =>
   listed(staffReadsAt(spaceOf(person), 0), { sub: `list:${spaceOf(person)}:record`, areas: [] }) |> Stream.mapEffect(%, (payload) => everyStaffRead(spaceOf(person), itemsOf(payload)))
+
+const ActivityRow = RecordRow.mapFields(({ entry, area, who, what, about, at }) => ({ entry, area, who, what, about, at }))
+const ActivityPage = Schema.Struct({
+  kind: Schema.Literal("record"), org: Schema.String, person: Schema.String, recordThrough: Schema.Int,
+  offset: Schema.Int, limit: Schema.Int, total: Schema.Int, items: Schema.Array(ActivityRow),
+})
+
+export effect function activityOf(person: PersonId, org: string) {
+  const session = try Session
+  const missing = { kind: "Unavailable" as const, status: 502 }
+  const entries = new Map<string, typeof ActivityRow.Type>()
+  let through: number | undefined
+  let total: number | undefined
+  while (total === undefined || entries.size < total) {
+    const path = `/api/v1/lists/record?org=${uriPart(org)}&person=${uriPart(person)}&recordThrough=${through ?? "latest"}&limit=${staffPage}&offset=${entries.size}`
+    const loaded = try (listed(path, { areas: [] }) |> Stream.runHead(%))
+    if (Option.isNone(loaded)) throw missing
+    const page = try Effect.mapError(Schema.decodeUnknownEffect(ActivityPage)(loaded.value), () => missing)
+    total ??= page.total
+    through ??= page.recordThrough
+    if (page.org !== org || page.person !== person || page.recordThrough !== through || through < 0 ||
+        page.limit !== staffPage || page.offset !== entries.size || page.total !== total || total < 0 ||
+        page.items.length !== Math.min(staffPage, total - entries.size)) throw missing
+    for (const row of page.items) {
+      if (!row.entry || entries.has(row.entry) || row.at > through) throw missing
+      entries.set(row.entry, row)
+    }
+  }
+  const transport = try Transport
+  const confirmed = try Effect.mapError(transport.tool(toolExportRecord.instance.fullName, { org, key: person }, ids.make("IdemKey")), () => missing)
+  if (confirmed.kind !== "done") throw missing
+  try session.recheck()
+  if ((try session.promptScope()) !== spaceOf(person)) throw { kind: "Forbidden" as const }
+  return { org, entries: [...entries.values()] }
+}
 
 effect function everyProject(person: PersonId) {
   const listedNow = try (mine(person) |> Stream.runHead(%))

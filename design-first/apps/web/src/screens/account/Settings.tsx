@@ -1,8 +1,9 @@
 // spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Answer a support question"
-import { Button, Input, Label, Skeleton, Switch, useToast } from "@repo/ui"
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Input, Label, Skeleton, Switch, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
-import { copyOf, deleteAccount, devicesOf, passkeysOf, setAdvanced, staffReadsOf } from "../../account.vibe"
+import { type Membership, recordSpaces } from "../../../gen/web.effect.vibe"
+import { activityOf, copyOf, deleteAccount, devicesOf, passkeysOf, setAdvanced, spacesOf, staffReadsOf } from "../../account.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -156,6 +157,46 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
   )
 }
 
+function DownloadActivity({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
+  const { toast } = useToast()
+  const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
+  const [busy, setBusy] = useState(false)
+  const [copy, setCopy] = useState<Copy>()
+  const download = async (space: Membership) => {
+    setBusy(true)
+    setCopy(undefined)
+    const outcome = await attempt(runtime, activityOf(viewer.id, space.org))
+    setBusy(false)
+    if (outcome.kind === "failed") return toast({ title: outcome.error?.kind === "Forbidden" ? "Sign in as the owner to download activity." : "Couldn’t get the complete activity record. Try again.", variant: "danger" })
+    setCopy(jsonCopy(outcome.value, `slop.tech activity ${space.org}`))
+  }
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Activity record" />
+  if (live.kind === "waiting") return <Skeleton className="h-8 w-36" />
+  const spaces = recordSpaces([...live.value])
+  const first = spaces[0]
+  if (!first) return null
+  const button = <><Icon name="download" />Download activity</>
+  return (
+    <>
+      {spaces.length === 1 && !first.team ? (
+        <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void download(first)}>{button}</Button>
+      ) : (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button size="sm" variant="outline" loading={busy} disabled={busy}>{button}</Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {spaces.map((space) => (
+              <DropdownMenuItem key={space.org} onSelect={() => void download(space)}>
+                {space.team ? `${space.name}${space.phase === "Deleted" ? " (deleted)" : ""}` : "Personal account"}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      {copy === undefined ? null : <SavedCopy copy={copy} />}
+    </>
+  )
+}
+
 function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | undefined>(undefined)
@@ -206,6 +247,7 @@ export function Settings({ runtime, viewer }: { readonly runtime: AppRuntime; re
         <h2 id="your-work" className="text-lg font-semibold tracking-tight">Your work</h2>
         <ul className={list}>
           <Row label="Download a copy" note="The design and stories of every project you own."><DownloadCopy runtime={runtime} viewer={viewer} /></Row>
+          <Row label="Activity record" note="Up to 12 months of account or team activity, as JSON."><DownloadActivity key={viewer.id} runtime={runtime} viewer={viewer} /></Row>
         </ul>
         <h3 className="font-medium">Who has opened your records</h3>
         <StaffReads runtime={runtime} viewer={viewer} />

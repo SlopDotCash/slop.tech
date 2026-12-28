@@ -1210,8 +1210,12 @@ person has a team; choosing a team opens Projects for it, which lists the
 projects shared with the team ([Sharing](../review/)), the person's own
 included, or says nothing is shared with it yet. A team's actions are
 offered once its people have loaded, so Leave is never offered to the last
-owner of others. A deleted team leaves People and the account menu for
-everyone in it at once, and its invitation says it was deleted. A new
+owner of others. The owner confirms deletion by typing the team name. A
+deleted team leaves the active list and account menu for everyone at once,
+and its invitation says it was deleted. In a separate Deleted teams section
+of People, only its owners see the team and how many days they have to
+restore it. Restoring returns members to the team without reviving pending
+invitations. A new
 project is private wherever it is made. Who may change a team is
 in [Identity](../identity/#story-work-as-a-team).
 
@@ -1313,10 +1317,20 @@ pure val orgValues = Set("org_1", "org_2", "org_3", "org_4")
 
 ### A deleted team leaves People and the account menu, and its invitation says it was deleted
 
-People lists only open teams, so a deleted one offers nothing: no Rename,
-Add, Delete, Leave or Join.
+The active team list offers no Rename, Add, Delete, Leave or Join for a
+deleted team. The recovery section uses the owner's current Identity state
+to show the remaining days. Restore is unavailable once the window ends
+or the owner loses access, and during an account suspension.
 
 ```quint
+pure def recoveryTeams(ms: List[Membership]): List[Membership] =
+  ms.select(m => m.team and m.phase == I::Deleted and m.watched == I::Owner)
+
+pure def restoreDays(place: I::Org): int =
+  if (I::canRestore(place, place.watched) and not(place.accountDeleted))
+    I::retentionDays - place.daysDeleted
+  else 0
+
 pure def lawPeopleListsOnlyOpenTeams(ms: List[Membership]): bool =
   openTeams(ms).every(m => m.phase == I::Active) and teamsOf(ms).every(m => m.phase == I::Active)
 
@@ -2239,9 +2253,9 @@ pure def orderCheckout(account: B::Account, order: str): str =
   if (order != "" and B::orderAt(account, order).stage == B::Open) B::orderAt(account, order).checkout else ""
 
 pure def topUpMatches(account: B::Account, order: str, price: int): bool =
-  val item = B::orderAt(account, order)
+  val topUpOrder = B::orderAt(account, order)
   not(account.closed) and price > 0 and Pr::topUpCents(account.plan) == price and
-    item.about == "credits" and not(item.renewal) and item.amount == price
+    topUpOrder.about == "credits" and not(topUpOrder.renewal) and topUpOrder.amount == price
 
 pure def domainCheckout(dom: Dm::Domain, account: B::Account, person: str, access: Access, app: str): str =
   val order = B::orderAt(account, dom.order)
@@ -2324,6 +2338,24 @@ allows another attempt. A different question cannot reuse that ID.
 When the account reaches its sending limit, Help says when to try again.
 Privacy says what is kept, why, where it travels, who reads it and how to
 delete it.
+
+### Download the activity record of a space I own
+
+Settings offers Download activity alongside the project copy. With just a
+personal account, it downloads immediately. Otherwise the owner chooses
+their account or one team. A deleted team is marked as such until purge.
+Suspension does not hide the record.
+
+The JSON file includes the space ID and every retained entry, newest first,
+across all six areas of the [record](../identity/). Each page is authorized
+for the same owner and space. The first page sets the time limit and count.
+A changed session, failed page, repeated entry or incomplete count stops
+the download. Confirm the export with Identity before saving any file.
+
+```quint
+pure def recordSpaces(ms: List[Membership]): List[Membership] =
+  ms.select(m => I::may(m.watched, I::ReadRecord) and m.phase != I::Purged)
+```
 
 ### The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out
 

@@ -4,8 +4,8 @@ import { topUp, canTopUp, orderOpened, orderPaid, authorizeUsage, canAuthorizeUs
 import { plans, annualPlan, pointCents, priceOf, weightOf, allowed, type PaidPlan, creditCents, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
-import { initial as noOrg, type Phase, type Role } from "../../gen/identity.ts"
-import { memberActions, teamActions } from "../../gen/web.ts"
+import { initial as noOrg, retentionDays, type Phase, type Role } from "../../gen/identity.ts"
+import { memberActions, restoreDays, teamActions } from "../../gen/web.ts"
 import type { Done } from "./designTwin.vibe"
 
 export interface Person {
@@ -19,6 +19,7 @@ export interface Team {
   readonly org: string
   name: string
   phase: Phase
+  deletedAt?: number
   owners: Array<string>
   members: Array<string>
   invited: Array<string>
@@ -239,10 +240,18 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     return token
   }
 
+  const daysDeleted = (t: Team) => t.deletedAt === undefined ? retentionDays : Math.max(0, Math.floor((now() - t.deletedAt) / 86_400_000))
+  const isRetained = (t: Team) => t.phase === "Active" || (t.phase === "Deleted" && daysDeleted(t) < retentionDays)
+  const retained = (org: string) => kept.teams.find((t) => t.org === org && isRetained(t))
   const live = (org: string) => kept.teams.find((t) => t.org === org && t.phase === "Active")
 
   const roleIn = (t: Team, who: Person): Role =>
     t.owners.includes(who.id) ? "Owner" : t.members.includes(who.id) ? "Member" : t.invited.includes(who.email) ? "Invited" : "Outsider"
+
+  const teamPlace = (t: Team, who: Person) => ({
+    ...noOrg, space: "Team" as const, name: t.name, phase: t.phase, watched: roleIn(t, who),
+    owners: t.owners.length, members: t.members.length, daysDeleted: t.phase === "Deleted" ? daysDeleted(t) : 0,
+  })
 
   const viewIn = (t: Team, who: Person) => ({ role: roleIn(t, who), owners: t.owners.length, members: t.members.length })
 
@@ -256,6 +265,8 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
   const without = (list: Array<string>, item: string) => list.filter((each) => each !== item)
 
   const lastOwnerOfOthers = (who: Person) => kept.teams.some((t) => t.phase === "Active" && t.owners.length === 1 && t.owners[0] === who.id && t.members.length > 0)
+
+  const ownsRecord = (org: string, who: Person) => org === who.org || retained(org)?.owners.includes(who.id) === true
 
   const teamTool = (tool: string, input: Record<string, unknown>, who: Person): boolean => {
     const org = text(input.org)
@@ -271,6 +282,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
       tell(identitySub(who), orgFrame(who))
       return true
     }
+    if (tool === "identity_exportRecord") return key === who.id && ownsRecord(org, who)
     if (tool === "identity_deleteAccount") {
       if (org !== who.org || key !== who.id || lastOwnerOfOthers(who)) return false
       kept.teams = kept.teams.flatMap((t) => (t.owners.includes(who.id) && t.owners.length === 1 ? [] : [{ ...t, owners: without(t.owners, who.id), members: without(t.members, who.id), invited: without(t.invited, who.email) }]))
@@ -278,6 +290,13 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
       kept.people = kept.people.filter((p) => p.id !== who.id)
       kept.person = undefined
       kept.signedIn = false
+      return true
+    }
+    if (tool === "identity_restore") {
+      const closed = retained(org)
+      if (!closed || key !== who.id || kept.suspended[who.id] || restoreDays(teamPlace(closed, who)) <= 0) return false
+      closed.phase = "Active"
+      delete closed.deletedAt
       return true
     }
     const t = live(org)
@@ -290,8 +309,9 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
       return true
     }
     if (tool === "identity_closeOrganization") {
-      if (!can.includes("DeleteTeam")) return false
+      if (!can.includes("DeleteTeam") || kept.suspended[who.id]) return false
       t.phase = "Deleted"
+      t.deletedAt = now()
       t.invited = []
       return true
     }
@@ -343,7 +363,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     const path = url.pathname
     const org = url.searchParams.get("org") ?? ""
     if (path === "/api/v1/lists/spaces") {
-      const teams = kept.teams.flatMap((t) => (roleIn(t, who) === "Outsider" ? [] : [spaceRow(t.org, "Team", t.name, roleIn(t, who), t.phase)]))
+      const teams = kept.teams.flatMap((t) => (!isRetained(t) || roleIn(t, who) === "Outsider" ? [] : [spaceRow(t.org, "Team", t.name, roleIn(t, who), t.phase)]))
       const items = [spaceRow(who.org, "Own", "", "Owner"), ...teams]
       const { limit, offset } = pageOf(url)
       return json({ kind: "spaces", person: who.id, items: items.slice(offset, offset + limit), limit, offset })
@@ -356,11 +376,14 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
       return json({ kind: "members", org, items: items.slice(offset, offset + limit), limit, offset })
     }
     if (path === "/api/v1/lists/record") {
-      if (org !== who.org) return json({ error: "forbidden" }, 403)
+      const through = url.searchParams.get("recordThrough")
+      if (!ownsRecord(org, who) || (through !== null && url.searchParams.get("person") !== who.id)) return json({ error: "forbidden" }, 403)
       const area = url.searchParams.get("area")
       const { limit, offset } = pageOf(url)
-      const entries = (kept.record[who.id] ?? []).filter((entry) => area === null || entry.area === area).toSorted((a, b) => b.at - a.at)
-      return json({ kind: "record", org, items: entries.slice(offset, offset + limit), limit, offset })
+      const cutoff = through === null || through === "latest" ? Number.MAX_SAFE_INTEGER : Number(through)
+      const entries = (kept.record[org === who.org ? who.id : org] ?? []).filter((entry) => entry.at <= cutoff && (area === null || entry.area === area)).toSorted((a, b) => b.at - a.at || a.entry.localeCompare(b.entry))
+      const snapshot = through === null ? {} : { person: who.id, recordThrough: offset === 0 ? entries[0]?.at ?? 0 : cutoff, total: entries.length }
+      return json({ kind: "record", org, items: entries.slice(offset, offset + limit), limit, offset, ...snapshot })
     }
     if (path === "/auth/passkey/list-user-passkeys") return json(kept.passkeys[who.id] ?? [])
     if (path === "/auth/list-sessions") return json((kept.devices[who.id] ?? []).map((d) => ({ token: d.token, userAgent: d.userAgent, updatedAt: d.updatedAt })))
@@ -428,7 +451,11 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     return undefined
   }
 
-  const identityFrame = (sub: string, who: Person) => (sub === identitySub(who) ? orgFrame(who) : undefined)
+  const identityFrame = (sub: string, who: Person) => {
+    if (sub === identitySub(who)) return orgFrame(who)
+    const team = kept.teams.find((t) => sub === `org:${t.org}/identity/${who.id}` && roleIn(t, who) === "Owner" && isRetained(t))
+    return team === undefined ? undefined : frameEvent(next(), teamPlace(team, who))
+  }
 
   const recorded = (email: string, times: number, entry: (p: Person, at: number) => RecordEntry) => {
     const p = someone(email)
