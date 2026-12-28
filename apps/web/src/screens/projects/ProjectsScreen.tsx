@@ -33,7 +33,7 @@ import { agoText } from "../../money.ts"
 import { createProjectAndThread, type CreateSource } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { may, walletActive } from "../../shell/may.ts"
-import { meterOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
+import { meterOf, refreshFrame, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { launchTool, notifyInvalidation } from "../../transport.vibe"
 
@@ -300,14 +300,62 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
   )
 }
 
+function ProjectInbox({ where }: { readonly where: Where }) {
+  const watch = waitingOf(where.org, where.viewer.id)
+  const inbox = useFrame(where.runtime, watch)
+  if (inbox.kind === "waiting") return null
+  if (inbox.kind === "failed" && inbox.trouble !== "broken") return <Alert variant="warn">You don’t have access to this inbox.</Alert>
+  if (inbox.kind === "failed" || "unavailable" in inbox.value) {
+    const retry = () => inbox.kind === "failed" ? refreshFrame(where.runtime, watch) : notifyInvalidation(`list:${where.org}:waiting`)
+    return (
+      <Alert variant="warn">
+        We couldn’t load your questions and approvals.{" "}
+        <Button size="sm" variant="outline" onClick={retry}>Retry inbox</Button>
+      </Alert>
+    )
+  }
+  const projectNames = new Map((where.projects ?? []).map((p) => [p.id, p.name]))
+  const orgWaits = inbox.value.waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
+  if (!orgWaits.length) return null
+  return (
+    <section aria-labelledby="projects-waiting-heading" className="flex flex-col gap-3">
+      <h2 id="projects-waiting-heading" className="text-base font-semibold tracking-tight">Waiting on you</h2>
+      <Card className="divide-y divide-border p-0">
+        {orgWaits.map((item) => {
+          const destination = to.waiting(where.org, item)
+          return (
+            <div key={waitingKey(item)} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                {destination ? (
+                  <Link to={destination} className="truncate font-medium text-foreground">
+                    {item.title}
+                  </Link>
+                ) : (
+                  <span className="truncate font-medium text-foreground">{item.title}</span>
+                )}
+                <span className="text-xs text-muted-foreground">
+                  {item.release ? `${projectNames.get(item.release.project)} · ` : ""}{agoText(item.minutesAgo)} ago
+                </span>
+              </div>
+              {destination ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link to={destination}>Review</Link>
+                </Button>
+              ) : null}
+            </div>
+          )
+        })}
+      </Card>
+    </section>
+  )
+}
+
 export function ProjectsScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const role = where.orgFrame?.role
   const canBuild = may(role, "build")
   const canManage = may(role, "manage")
   const meter = valueOf(useFrame(where.runtime, may(role, "billing") ? meterOf(where.org) : undefined, "missing"))
-  const inbox = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))
-  const waiting = inbox && "waiting" in inbox ? inbox.waiting : []
   const trash = useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing")
   const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
   const [sending, setSending] = useState(false)
@@ -325,8 +373,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const blocked = pauseReason !== undefined
   const draft = useProjectDraft(where.runtime, where.viewer.id, blocked || sending)
   const { prompt: quickPrompt, attachments: quickAttachments, tier: quickTier = "Normal", busy: quickBusy } = draft
-  const projectNames = new Map(projects.map((p) => [p.id, p.name]))
-  const orgWaits = waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
 
   const startFromPrompt = async () => {
     if (quickBusy) return
@@ -466,37 +512,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         </section>
       ) : null}
 
-      {orgWaits.length > 0 ? (
-        <section aria-labelledby="projects-waiting-heading" className="flex flex-col gap-3">
-          <h2 id="projects-waiting-heading" className="text-base font-semibold tracking-tight">Waiting on you</h2>
-          <Card className="divide-y divide-border p-0">
-            {orgWaits.map((item) => {
-              const destination = to.waiting(where.org, item)
-              return (
-                <div key={waitingKey(item)} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    {destination ? (
-                      <Link to={destination} className="truncate font-medium text-foreground">
-                        {item.title}
-                      </Link>
-                    ) : (
-                      <span className="truncate font-medium text-foreground">{item.title}</span>
-                    )}
-                    <span className="text-xs text-muted-foreground">
-                      {item.release ? `${projectNames.get(item.release.project)} · ` : ""}{agoText(item.minutesAgo)} ago
-                    </span>
-                  </div>
-                  {destination ? (
-                    <Button asChild size="sm" variant="outline">
-                      <Link to={destination}>Review</Link>
-                    </Button>
-                  ) : null}
-                </div>
-              )
-            })}
-          </Card>
-        </section>
-      ) : null}
+      <ProjectInbox where={where} />
 
       {projects.length === 0 ? (
         <EmptyState title={canBuild ? "No projects yet" : "No projects yet. Owners, Admins and Developers start them."}>
@@ -514,11 +530,13 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         <ProjectGrid key={where.org} projects={projects} stopped={stopped} org={where.org} />
       )}
 
-      {canManage && trash.kind === "failed" ? <Alert variant="warn">Deleted projects are unavailable. Reload to try again.</Alert> : null}
-      {canManage && trash.kind === "value" && "unavailable" in trash.value ? (
+      {canManage && trash.kind === "failed" && trash.trouble === "missing" ? <Alert variant="warn">You don’t have access to deleted projects.</Alert> : null}
+      {canManage && ((trash.kind === "failed" && trash.trouble === "broken") || (trash.kind === "value" && "unavailable" in trash.value)) ? (
         <Alert variant="warn">
           Deleted projects are unavailable.{" "}
-          <Button size="sm" variant="outline" onClick={() => notifyInvalidation(`list:${where.org}:deleted`)}>Retry</Button>
+          <Button size="sm" variant="outline" onClick={() => trash.kind === "failed"
+            ? refreshFrame(where.runtime, deletedOf(where.org))
+            : notifyInvalidation(`list:${where.org}:deleted`)}>Retry deleted projects</Button>
         </Alert>
       ) : null}
       {canManage && deleted.length > 0 ? (

@@ -237,6 +237,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let deletionApproved = false
   let rejectNextRestore = false
   let denyDeletedList = false
+  const trash = { unavailable: false }
   let waitingWatches = 0
   const inbox = { status: 200, failures: 0 }
   const questionThread = ids.make("ThreadId")
@@ -724,6 +725,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { kind: "orgs", limit, offset, items: directory.slice(offset, offset + limit) })
       }
       if (path === "/api/v1/lists/deleted") {
+        if (trash.unavailable) return writeJson(req, res, 400, {})
         if (denyDeletedList || !signedIn || (role !== "Owner" && role !== "Admin")) return writeJson(req, res, 403, { error: "forbidden" })
         const org = url.searchParams.get("org")
         if (!org || org !== (organization?.id ?? "tidewater")) return writeJson(req, res, 400, { error: "invalid org" })
@@ -1272,6 +1274,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     watchConnections: () => [...watchers.values()].map((subs) => [...subs]),
     waitingWatches: () => waitingWatches,
     inbox,
+    trash,
     answerQuestion: () => { waitingRows = waitingRows.filter((row) => "ask_id" in row) },
     interruptRestore: () => { rejectNextRestore = true },
     removeMembership: (id: string) => {
@@ -3299,13 +3302,27 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     await bothQuestions()
     await waitForUi(() => assert.strictEqual(page.srv.waitingWatches(), 1))
     const inboxBell = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="4 waiting on you"]') ?? assert.fail("missing workspace inbox"))
+    const projectPrompt = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no project prompt")
+    setInput(projectPrompt(), "Plan a new marina")
+    page.srv.inbox.status = 400
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await page.shows("We couldn’t load your questions and approvals.")
+    assert.notInclude(page.text(), "Review spending cap increase")
+    const failures = page.srv.inbox.failures
+    page.srv.inbox.status = 200
+    await clickButton("Retry inbox")
+    await page.shows("Review spending cap increase")
+    assert.notInclude(page.text(), "Retry inbox")
+    assert.strictEqual(projectPrompt().value, "Plan a new marina")
+    setInput(projectPrompt(), "")
+    assert.strictEqual(page.srv.waitingWatches(), 1)
     act(() => inboxBell.click())
     const drawer = await waitForUi(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing inbox drawer"))
     assert.include(drawer.textContent ?? "", "Approve deposit refund grace period")
     page.srv.inbox.status = 503
     act(() => { window.dispatchEvent(new Event("pageshow")) })
     await page.shows("What waits on you could not load. Retrying automatically.")
-    assert.isAtLeast(page.srv.inbox.failures, 3)
+    assert.isAtLeast(page.srv.inbox.failures, failures + 3)
     assert.strictEqual(inboxBell.getAttribute("aria-label"), "Waiting on you could not load")
     assert.notInclude(page.text(), "Approve deposit refund grace period")
     assert.notInclude(page.text(), "Nothing waits on you")
@@ -3322,6 +3339,8 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     page.srv.inbox.status = 403
     act(() => { window.dispatchEvent(new Event("pageshow")) })
     await page.shows("What waits on you is not shown to you.")
+    assert.include(page.text(), "You don’t have access to this inbox.")
+    assert.notInclude(page.text(), "Retry inbox")
     assert.notInclude(page.text(), "Review spending cap increase")
     assert.notInclude(page.text(), "Choose an address")
     assert.strictEqual(inboxBell.getAttribute("aria-label"), "Waiting on you is not shown")
@@ -4198,7 +4217,17 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   assert.deepStrictEqual(restores.map((c) => c.input), [{ org, project }, { org, project }])
   assert.notStrictEqual(restores[0]?.idem, restores[1]?.idem)
   await owner.shows("Old Landing")
+  owner.srv.trash.unavailable = true
+  act(() => { window.dispatchEvent(new Event("pageshow")) })
+  await owner.shows("Retry deleted projects")
+  assert.notInclude(owner.text(), "Old Landing")
+  owner.srv.trash.unavailable = false
+  await clickButton("Retry deleted projects")
+  await clickButton("Deleted (1)")
+  await owner.shows("Old Landing")
   owner.srv.revokeTrash()
+  await owner.shows("You don’t have access to deleted projects.")
+  assert.notInclude(owner.text(), "Retry deleted projects")
   await waitForUi(() => assert.notInclude(owner.text(), "Old Landing"))
   assert.notInclude(owner.text(), "Deleted (1)")
   await owner.close()
