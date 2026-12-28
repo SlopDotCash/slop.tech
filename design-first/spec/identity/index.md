@@ -710,8 +710,11 @@ pure val eval_witness_canCloseWithTeam =
 
 ### A deleted space is kept 30 days, then purged for good
 
-Its data is kept 30 days and a team can be restored in that time. A purged
-space stays purged.
+Its data is kept for 30 full days from the deletion that closed it. Any owner
+can restore the team before that deadline. Alarms and daily sweeps observe
+the same elapsed days, even across a restart. A member's earlier inactivity
+does not shorten the window. Restoring and deleting again starts a new
+window. A purged space stays purged.
 
 ```quint
 pure val retentionDays = 30

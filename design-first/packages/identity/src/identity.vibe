@@ -91,6 +91,7 @@ import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 const minuteMs = 60 * 1000
 const dayMs = 24 * 60 * 60 * 1000
 const defaultKey = "" as InstanceKey
+const deletionTimes = new WeakMap<Org, number>()
 
 export const identityMachine: GenMachine<Org, Event, Sender<Role>, Org> = {
   module: "identity",
@@ -140,14 +141,12 @@ function identityClock(state: Org, last: Instant, now: Instant): { readonly even
   }
 
   if (state.phase === "Deleted") {
-    if (elapsedDays >= 1) {
-      const add = Math.min(elapsedDays, Math.max(0, retentionDays - state.daysDeleted))
-      if (add > 0) events.push({ type: "elapse", days: add })
-      if (state.daysDeleted + add >= retentionDays) events.push({ type: "purge" })
-      else pushNext((now + dayMs) as Instant)
-    } else {
-      pushNext((last + dayMs) as Instant)
-    }
+    const start = deletionTimes.get(state) ?? last - state.daysDeleted * dayMs
+    const days = Math.max(0, Math.floor((now - start) / dayMs))
+    const add = Math.min(days, retentionDays) - state.daysDeleted
+    if (add > 0) events.push({ type: "elapse", days: add })
+    if (days >= retentionDays) events.push({ type: "purge" })
+    else pushNext((start + (days + 1) * dayMs) as Instant)
   }
 
   return next === undefined ? { events } : { events, next }
@@ -269,12 +268,12 @@ const identityJobs: ReadonlyArray<Job<Event, Org, Projector | CellStore>> = [
 ]
 
 type Team = Pick<Org,
-  "space" | "name" | "maker" | "owners" | "members" | "phase" | "suspended" | "pausedFor" | "recorded" | "recordExports"
+  "space" | "name" | "maker" | "owners" | "members" | "phase" | "daysDeleted" | "suspended" | "pausedFor" | "recorded" | "recordExports"
   | "dormantDays" | "dormancyNoticed" | "noticeDays" | "closedDormant">
 
 function teamOf(o: Org): Team {
   return {
-    space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, suspended: o.suspended, pausedFor: o.pausedFor,
+    space: o.space, name: o.name, maker: o.maker, owners: o.owners, members: o.members, phase: o.phase, daysDeleted: o.daysDeleted, suspended: o.suspended, pausedFor: o.pausedFor,
     recorded: o.recorded, recordExports: o.recordExports,
     dormantDays: o.dormantDays, dormancyNoticed: o.dormancyNoticed, noticeDays: o.noticeDays, closedDormant: o.closedDormant,
   }
@@ -290,7 +289,21 @@ const sharedByTheTeam = lifted<Org, Team, Org, Org>({
 
 export const identityHost = host(identityMachine, {
   cell: "org",
-  lens: sharedByTheTeam,
+  lens: {
+    ...sharedByTheTeam,
+    load: (key: InstanceKey) => effect {
+      const state = try sharedByTheTeam.load(key)
+      if (state.phase === "Deleted") {
+        const store = try CellStore
+        const [closed] = store.rows<{ readonly at: number }>(
+          "select at from log where area = 'identity' and json_extract(event, '$.type') in (?, ?) order by rowid desc limit 1",
+          state.space === "Own" ? "deleteAccount" : "closeOrganization", "closeDormant",
+        )
+        if (closed) deletionTimes.set(state, closed.at)
+      }
+      return state
+    },
+  },
   self: succeed(staffSender()),
   reads: identityReads,
   clock: identityClock,
@@ -573,7 +586,7 @@ const cronPurgeListener: Listener<Event, Sender<Role>, undefined, CronPurgeMsg> 
   type: "cron.purge_30d",
   decode: CronPurgeMsg,
   event: (o) => [
-    { event: { type: "elapse" as const, days: o.days ?? 1 }, detail: undefined },
+    ...(o.days === undefined ? [] : [{ event: { type: "elapse" as const, days: o.days }, detail: undefined }]),
     { event: { type: "purge" as const }, detail: undefined },
     { event: { type: "ageDormant" as const, days: o.days ?? 1 }, detail: undefined },
     { event: { type: "sendDormancyNotice" as const }, detail: undefined },

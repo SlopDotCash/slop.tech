@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, SignIns, ids, spaceOf, type Acting, type CellRef, type IdemKey, type OrgId, type PersonId, type ProviderInputsShape, jsonText } from "@vc/kit"
+import { Clock, ProviderInputs, SignIns, ids, spaceOf, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProviderInputsShape, jsonText } from "@vc/kit"
 import { inCells, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
@@ -171,6 +171,68 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
     const s2sFailClosed = try appleSays(signedJwt, { org }, { secrets: {}, endpoints: twins.endpoints })
     try env.advance(360_000)
     const s2sStale = try appleSays(signedJwt, { org })
+
+    const day = 86_400_000
+    const team = ids.make("OrgId")
+    const teamCell: CellRef = { kind: "org", org: team }
+    const maker = personActing("Owner", team, ownerPerson)
+    const made = try (try env.at(teamCell)).command({
+      kind: "tool", tool: "identity_makeSpace", acting: { principal: maker.principal },
+      input: { org: team, space: "Team", name: "Studio" }, idem: ids.make("IdemKey"),
+    })
+    const other = ids.make("PersonId")
+    const coOwner = personActing("Owner", team, other)
+    const teamAction = (tool: string, acting = maker, key = ownerPerson, fields: { readonly email?: string; readonly role?: "Owner" } = {}) => effect {
+      const reply = try (try env.at(teamCell)).command({
+        kind: "tool", tool, acting, input: { org: team, key, ...fields }, idem: ids.make("IdemKey"),
+      })
+      try env.settle()
+      return reply.kind
+    }
+    const sweep = () => effect {
+      const now = try env.clock.now
+      try (try env.at(teamCell)).command({
+        kind: "outside", type: "cron.purge_30d", body: { sweep: "thirty_day_purge", now }, id: `sweep:${now}`,
+      })
+      try env.settle()
+    }
+    const checkRetention = (phase: Org["phase"], days: number) => effect {
+      const runtime = try env.at(teamCell)
+      for (const [person, viewer] of [[ownerPerson, maker], [other, coOwner]] as const) {
+        const frame = try (runtime.watch("identity", (person as string) as InstanceKey, viewer) |> Stream.runHead(%))
+        const place = Option.isSome(frame) ? frame.value.state as Org : undefined
+        try Effect.try(() => assert.deepStrictEqual([place?.watched, place?.phase, place?.daysDeleted], ["Owner", phase, days]))
+      }
+    }
+    const inviteOther = try teamAction("identity_invite", maker, other, { email: "second@slop.test" })
+    const joined = try teamAction("identity_acceptInvite", personActing("Invited", team, other), other)
+    const addOwner = try teamAction("identity_changeRole", maker, other, { role: "Owner" })
+    try Effect.try(() => assert.deepStrictEqual([inviteOther, joined, addOwner], ["done", "done", "done"]))
+    try sweep()
+    try env.advance(35 * day)
+    const firstClose = try teamAction("identity_closeOrganization")
+    try checkRetention("Deleted", 0)
+    for (let n = 1; n < 30; n++) {
+      try env.advance(day)
+      try sweep()
+      try checkRetention("Deleted", n)
+    }
+    const restored = try teamAction("identity_restore", coOwner, other)
+    const nextClose = try teamAction("identity_closeOrganization")
+    try env.advance(29 * day + day / 2)
+    try sweep()
+    try checkRetention("Deleted", 29)
+    const copy = try teamAction("identity_exportRecord", coOwner, other)
+    try Effect.try(() => assert.strictEqual(copy, "done"))
+    try env.crash(teamCell)
+    try env.advance(day / 2)
+    try sweep()
+    try checkRetention("Purged", 30)
+    const tooLate = try teamAction("identity_restore")
+    const alsoTooLate = try teamAction("identity_restore", coOwner, other)
+    try Effect.try(() => assert.deepStrictEqual(
+      [made.kind, firstClose, restored, nextClose, tooLate, alsoTooLate], ["done", "done", "done", "done", "refused", "refused"],
+    ))
 
     try promise(() => Promise.resolve(driver.reset()))
     const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "GitHub" }, "Owner")))
