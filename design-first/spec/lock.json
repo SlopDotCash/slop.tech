@@ -371,103 +371,103 @@
       ],
       "Story: Create the app / A project's builds are the build now or last shown, the design, stories and rules the app was last built from, the app's name, the next build's number, and whether a notice waits": [
         "cb36e694b89e",
-        "4f9546c7a98c",
+        "8c72549cf2eb",
         "5fd70f883488"
       ],
       "Story: Create the app / Each build has a number of its own, and only a running build has started": [
         "e3b0c44298fc",
         "f857df22d0dd",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / A project has one build at a time": [
         "ab5dc774700e",
         "8b37380ed214",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / The app's name is the one Names says the project claimed": [
         "673a66865df3",
         "2b9ec5e11716",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built and once it has its name": [
         "83c47139b836",
-        "6bc0f45ea3a0",
-        "0fa07c84a0f9"
+        "0ab1c2fe4689",
+        "f29490ad7aa3"
       ],
       "Story: Create the app / Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built": [
         "8acb8f33dfda",
         "65dd6009a60a",
-        "fc258349778c"
+        "08cd4a7cc65b"
       ],
       "Story: Create the app / Create app estimates 25 credits and Update app 5; every provider operation reserves separately": [
         "436a9629a7be",
         "ff3846859d22",
-        "2ae71a80d6e4"
+        "6c5b05e195ec"
       ],
       "Story: Create the app / Nothing is planned or built before billing grants access and the provider operation reserves credits": [
         "e3b0c44298fc",
         "1cb402ea0012",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
         "e3b0c44298fc",
         "57e378790201",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models": [
         "68102a06005c",
         "5f06c0b5d5a0",
-        "efc3ca655f76"
+        "b396ae8c0e36"
       ],
       "Story: Create the app / A build whose planning fails ends failed and settles actual provider usage": [
         "5631fdf1e97b",
         "3c163af4bebb",
-        "efc3ca655f76"
+        "b396ae8c0e36"
       ],
       "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
         "60830622019f",
         "3240d596797c",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / A step that fails is tidied up by the system, with every retry charged for actual usage": [
         "01140a1b358e",
         "8e08faa56f47",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
-        "a28a549d49a5",
-        "26b4b255a0d4",
-        "0fa07c84a0f9"
+        "b3d45474cab6",
+        "1eab3bb0fd5e",
+        "f29490ad7aa3"
       ],
       "Story: Create the app / A build becomes the app’s current version only after merge, checks and a live preview": [
-        "aaad66eb0969",
-        "c778ca0b6d52",
-        "0fa07c84a0f9"
+        "ea9425efd5c5",
+        "de56df9ea325",
+        "432f143c931b"
       ],
       "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
         "25ff07f98f4d",
         "04c27efe3b31",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / The app is out of date exactly when the design differs from the one it was last built from": [
         "3bfbfa4827e3",
         "cb4c2d08b297",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
         "7191344ed56d",
         "b31d6aee95c9",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
         "e3b0c44298fc",
-        "45e2e572c750",
-        "0fa07c84a0f9"
+        "68a2c3fddf16",
+        "432f143c931b"
       ],
       "Story: Create the app / A build can fail, be refused or be stopped; actual provider usage still settles": [
         "e3b0c44298fc",
         "ad183df2ed5a",
-        "8c9d19d9a0a8"
+        "37e783486f06"
       ],
       "## Story: Stop a build": [
         "e9bdae4fbca0"
@@ -475,7 +475,7 @@
       "Story: Stop a build / Stopping a build before it is finishing, or deleting its project, ends it and settles actual usage": [
         "636f6f49cd52",
         "cba3e5237720",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "## Story: Choose a runner and authorize native work": [
         "a85da01bffbc"
@@ -496,14 +496,14 @@
       "Story: Download the app's code / Download app code is offered only once a build made the app's preview": [
         "311244224716",
         "c6274250514d",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
         "6b0cf4e61898",
-        "617e585fe6f2",
+        "6c08e4437319",
         "a15a689da579"
       ]
     },
@@ -806,7 +806,7 @@
         "9037d8f309b3"
       ],
       "Story: Check every change / A stage the app declares nothing for is skipped: it passes without running, bills nothing and checks no rule": [
-        "c41c2319e6ae",
+        "dffe6b6a60a2",
         "16ccadad7246",
         "9037d8f309b3"
       ],
@@ -884,7 +884,7 @@
         "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "e513f94f517a",
+        "0139bdcffa49",
         "de3838df074d",
         "42de8c6ca939"
       ],
@@ -943,7 +943,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "32181c61bc8b",
+        "b57b8f762ea5",
         "a15a689da579"
       ]
     },
@@ -1821,7 +1821,7 @@
         "642214a4b254"
       ],
       "Story: Buy a domain / A bought domain stays its buyer's: only they put it on an app, switch its renewal or move it out, and taken off an app it is kept for them": [
-        "39d9cf1949e1",
+        "e61481e05445",
         "b2b15f42fef1",
         "9fe10a1f278e"
       ],
@@ -2839,7 +2839,7 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "ac67739e0435"
+        "6dd0351e2d62"
       ],
       "Story: Choose a plan and know what is left / Available points are shown to two decimal places, never below zero or above total grants": [
         "e3b0c44298fc",
@@ -2928,7 +2928,7 @@
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "a19d8dff310b"
+        "898fa4746f7f"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "f8fc2e0cfd46",
@@ -2956,37 +2956,37 @@
         "16fc225b071b"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "42dc5b552e96"
+        "e2831c219f16"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
-        "9b93d28d06f3",
-        "bf0dfa1fe826"
+        "6fcab2745eef",
+        "5451d9913536"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "797d3d6260bd",
-        "5a6d4cf604b4"
+        "2f05b18e6dcd"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
         "4e22d13e8ac2",
-        "0fa07c84a0f9"
+        "f29490ad7aa3"
       ],
       "Story: Create the app, follow its build and publish it / Under the current stage the build lists what its helpers are doing, each line named after a story or after none, and waiting, working, being tidied up or done": [
         "7e871acd50bd",
         "1ad1c0409af1",
-        "2b1ce14f157d"
+        "7dbe109df885"
       ],
       "Story: Create the app, follow its build and publish it / The time left is worked out from the work still to do, the same way before a build starts and while it runs": [
         "e259df755d47",
         "0c06ef617937",
-        "a9a17d41196d"
+        "7b4cdca7280e"
       ],
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "5fda1a326f1a"
+        "3240f7c0318b"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
         "ce8cc80176cf",
@@ -3009,10 +3009,10 @@
       "Story: Create the app, follow its build and publish it / An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection": [
         "f4280922d5e8",
         "31f6c107000d",
-        "2d63be4aa43c"
+        "7992902dc214"
       ],
       "## Story: Give the app a domain": [
-        "e0d9cb40fdbf"
+        "ab6363ff0bd5"
       ],
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
@@ -3021,7 +3021,7 @@
       ],
       "Story: Give the app a domain / While its domain is Active, the app is named at its domain wherever the page says where it answers, and Domain says the app answers there only while it does": [
         "b1b4344ede96",
-        "a96d7a015c07",
+        "1fb4d73d7b77",
         "455b0db980a8"
       ],
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
@@ -3035,9 +3035,9 @@
         "9fe10a1f278e"
       ],
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
-        "87dedc26ec52",
-        "1219411eacdc",
-        "191fa4543dfe"
+        "acf8480ca78b",
+        "386e90c3f66a",
+        "6a3070d33f98"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
@@ -3058,9 +3058,9 @@
         "f516d1034de9"
       ],
       "Story: Choose what I see / With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so": [
-        "ca52accacb83",
+        "740d1f969205",
         "a43db618d9e1",
-        "a9a17d41196d"
+        "7b4cdca7280e"
       ],
       "## Story: Look after slop.tech as staff": [
         "2173c0a08b76"
