@@ -102,7 +102,7 @@
         "cfe7c30edfbb"
       ],
       "## Story: Bring my own subscriptions": [
-        "96731d0bd20d"
+        "d68119019591"
       ],
       "Story: Bring my own subscriptions / New work runs on my computer, in my cloud box or by a key, or it waits": [
         "e3b0c44298fc",
@@ -286,7 +286,7 @@
         "0138e32b713d"
       ],
       "Story: Sign in and stay signed in / A signed-in person removes one of their passkeys, never the last": [
-        "636be1706526",
+        "cbdd283ae104",
         "22dcb2f27a85",
         "0138e32b713d"
       ],
@@ -303,7 +303,7 @@
         "f6a40a4cd519"
       ],
       "Story: Work as a team / Each role may do what its row of the permission table says, and nothing else": [
-        "d8f98770278e",
+        "f79fb30850cd",
         "a0cc24a987f6",
         "f6a40a4cd519"
       ],
@@ -328,7 +328,7 @@
         "e538e0f17314"
       ],
       "Story: Work as a team / Only the control plane confirms a person's role from the verified roster": [
-        "7fdc8730b62f",
+        "3f2e299e00d4",
         "485695d660ae",
         "269f6c0e70e4"
       ],
@@ -353,7 +353,7 @@
         "a768b5717a2e"
       ],
       "Story: Work as a team / An open organization always has an owner: its last one cannot leave or be demoted": [
-        "163acd472025",
+        "050f780861dc",
         "5850e2ec9906",
         "10d3e71fbc8a"
       ],
@@ -422,12 +422,12 @@
         "de59d5aa9263"
       ],
       "Story: Delete my account / Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers": [
-        "b41e9526f5e4",
+        "ed1012f80e44",
         "cf8344d48685",
         "572835c29bfb"
       ],
       "Story: Delete my account / Deleting my account is refused while I am the last owner of an open organization": [
-        "5ac924261e50",
+        "96b8915c897a",
         "0609483657f4",
         "73fbf5fc72f7"
       ],
@@ -483,7 +483,7 @@
         "f6a40a4cd519"
       ],
       "Story: Answer a support question / Only an Owner or an Admin exports the activity record, and exporting changes nothing else": [
-        "49836a4c050f",
+        "8045a457d150",
         "e1f980bada14",
         "9a139fda8198"
       ],
@@ -718,27 +718,27 @@
       "Story: Know what everything costs / A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance": [
         "7ca803daceaf",
         "6a94328c8c42",
-        "4294167ba76c"
+        "a94497b25fcc"
       ],
       "Story: Know what everything costs / A machine pays its quoted hourly rate once, taking only the funds available": [
         "769373a5ff55",
         "2c1008f38842",
-        "e20a06dbbc67"
+        "55784b113255"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
         "f804e8a43d88",
         "d788e7f5e1f4",
-        "9e169f5ef587"
+        "bb1d9b2f8f62"
       ],
       "Story: Know what everything costs / A device reading debits only its quoted price and records its provider cost": [
         "25f6355f03a2",
         "84c1a524a776",
-        "9feea6ed5e23"
+        "6a6d1a950ccc"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
         "4ba5a07290f1",
         "77796a38e941",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Know what everything costs / The balance, the trial credit and the month's spend are never negative": [
         "e3b0c44298fc",
@@ -748,125 +748,125 @@
       "Story: Know what everything costs / The month's spend grows by exactly what charges took from the wallet": [
         "bc7755b3a73d",
         "61570ca752bd",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Know what everything costs / Each charge adds its line to the month's spend, and the month's markup is never more than 150% of the provider's price": [
         "e3a70ee12cd4",
         "e3cf5b65df61",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Know what everything costs / A fixed fee is charged only after its price was shown and accepted": [
         "232685b529d2",
         "b0ceb93a1c8f",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Know what everything costs / Each paid builder includes generation and shared infrastructure credit": [
         "1659ac160d5d",
         "94d07ed80665",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "## Story: Never be surprised by a bill": [
-        "50bb5e88abcb"
+        "f6cac83ec0af"
       ],
       "Story: Never be surprised by a bill / Only an Owner or a Billing member tops up, refunds or changes a cap": [
         "ed40e104e7d7",
         "271c342ef603",
-        "91bd0f2b07aa"
+        "b7521f70cd43"
       ],
       "Story: Never be surprised by a bill / A top-up is at least $10": [
         "4b4469713876",
         "0eace08bbd5e",
-        "788c5f78dc5e"
+        "5027eb42b711"
       ],
       "Story: Never be surprised by a bill / Automatic top-up charges $25 and grants 37.5 credits below five credits, only if turned on": [
         "ac4215e74cac",
         "698bf3db46bd",
-        "1e71a6e67d39"
+        "c0e1f300351e"
       ],
       "Story: Never be surprised by a bill / Only a member who may manage cards adds or replaces the card, and the next charge uses it": [
         "3436f4975ddb",
         "dc8bdcc91a0b",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Never be surprised by a bill / A declined card adds nothing to the wallet, and a declined automatic top-up also turns automatic top-up off and alerts the Owners and Billing members": [
         "7141a0ad5d2b",
         "d1adf13e4ece",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Never be surprised by a bill / A declined plan charge pauses builds and previews until the plan is paid, and alerts the Owners and Billing members": [
         "e365e49afc67",
         "7fe8a2b160cb",
-        "8f756f9fa36e"
+        "2626006472cc"
       ],
       "Story: Never be surprised by a bill / A refund pays back only the paid balance, never trial credit or included usage": [
         "84cbdc418e75",
         "c0251077eb7d",
-        "327f836a73f4"
+        "391f3b681e7a"
       ],
       "Story: Never be surprised by a bill / A verified Stripe reversal changes only the unused credits of that Checkout payment": [
         "055848768e3f",
         "fff873ecc2f9",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Never be surprised by a bill / A domain order reserves the entire price from paid balance and settles or releases once": [
         "72446ebda5f8",
         "08c2e0673d6a",
-        "5005bcc97f9f"
+        "bc42dc88158c"
       ],
       "Story: Never be surprised by a bill / Paid balance moves through charges, refunds, top-ups and domain reservations": [
         "e3b0c44298fc",
         "cd7e04f69253",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Never be surprised by a bill / Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once": [
         "f88d3447f485",
         "ea116426c5b0",
-        "37559d44a5cc"
+        "566305c633b3"
       ],
       "Story: Never be surprised by a bill / Builds and previews are paused exactly when the month's spend has reached the cap, the wallet is empty or the plan charge was declined": [
-        "0d58692146f0",
-        "f9c30b96c616",
-        "4f08b43f8e3b"
+        "bc0c73ff5270",
+        "fcd53db64bb3",
+        "905d6a99cecc"
       ],
       "Story: Never be surprised by a bill / A project's builds and previews are paused exactly when its own spend has reached its own cap, or everyone's are": [
-        "73fedbf8990e",
-        "889ab482c224",
-        "de6cab30942d"
+        "1e13e7fabfea",
+        "67e6fabca12d",
+        "d3e7b0ee2cf5"
       ],
       "Story: Never be surprised by a bill / Production stays up until the wallet is empty and for 72 hours after, then stops": [
         "70958050445b",
         "5d198d1ce222",
-        "386825ded31b"
+        "55b497278850"
       ],
       "Story: Never be surprised by a bill / Stopped production is kept for 30 days, a top-up in that time brings it back, and after that the project is deleted": [
         "99ec87e7bd65",
         "999588d5993e",
-        "e83c26d46bfe"
+        "e31e3d460653"
       ],
       "Story: Never be surprised by a bill / A warning is due when the wallet empties and each day after: three before production stops": [
         "abecde83f67f",
         "0c0347c13cf4",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Never be surprised by a bill / A new calendar month resets organization and project spend and makes a paid fee due again": [
         "a6a8c231a250",
         "e2d42a42ee69",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Never be surprised by a bill / A cap change, a payment, a released hold, organization creation or a new month can resume builds": [
         "79085c00200e",
         "e0d296cf8ee2",
-        "37559d44a5cc"
+        "566305c633b3"
       ],
       "Story: Never be surprised by a bill / A project's builds resume only as everyone's do, or when its own cap changes": [
         "e3b0c44298fc",
         "42fc3890f4e8",
-        "846f180766fd"
+        "2aaaee83fe98"
       ],
       "Story: Never be surprised by a bill / A payment, a released hold or restoring a deleted project can restart production": [
         "dc5a3b07204d",
         "f1313e451c57",
-        "37559d44a5cc"
+        "566305c633b3"
       ],
       "Story: Never be surprised by a bill / Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows": [
         "5f1b7be7ae14",
@@ -879,27 +879,27 @@
       "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
         "c8af483bfa56",
         "6ccaadea59c7",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Try before paying / Free includes ten prompts and two hours of machine builds once": [
         "1467d6b8fa3a",
         "a0510934fa3e",
-        "2b3a27fd675b"
+        "8a4ae61139d2"
       ],
       "Story: Try before paying / The trial stops when its credit reaches zero or on day 30, whichever comes first": [
         "fd0b2cefd285",
         "fa980ec20382",
-        "7584292c957b"
+        "1dfb166c02eb"
       ],
       "Story: Try before paying / The trial is granted once, never holds more than $5 or lasts more than 30 days, and otherwise only runs down": [
         "58de21832ce3",
         "4bfb38784a7e",
-        "e20a06dbbc67"
+        "55784b113255"
       ],
       "Story: Try before paying / A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs": [
         "9368ac4c5b5c",
         "6b68746f7a3e",
-        "2b3a27fd675b"
+        "8a4ae61139d2"
       ],
       "Story: Try before paying / A builder can use the product on trial credit alone": [
         "e3b0c44298fc",
@@ -917,14 +917,14 @@
       "Story: Watch each organization's margin / Closing a dormant account happens only after prior notice and refunds the full paid balance": [
         "4b50e54368e0",
         "333f39328a7e",
-        "4e0e37b5af46"
+        "ca9466913689"
       ],
       "## Story: Wire and tool bindings for billing": [
         "a77b2190e783"
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "7ddb67c44c70",
-        "c41be999e55d",
+        "14eb5af50aa8",
         "678a048cc563"
       ]
     },
@@ -1790,7 +1790,7 @@
     },
     "spec/containers/index.md": {
       "@document": [
-        "ee9ade055255"
+        "e517b63d9e54"
       ],
       "## Story: Start working in seconds": [
         "8586e2ea1323"
@@ -2019,7 +2019,7 @@
         "20b5954f0475"
       ],
       "Story: Clean up after me / A project snapshot goes away after 14 days unused, and never sooner": [
-        "19cd6de6d381",
+        "042b15ce30a1",
         "6a2112092c08",
         "d6fd1a3bd731"
       ],
@@ -2050,7 +2050,7 @@
         "262c5fcb7429"
       ],
       "Story: Start the next thread on a warm spare / A thread that starts takes the spare when there is one": [
-        "20ddcfc8e410",
+        "c7d6565b95f5",
         "77b9a9aa1704",
         "2f30378ad84b"
       ],
@@ -2402,73 +2402,73 @@
         "9d189b57ede7"
       ],
       "Story: Preview every change / An app has a newest pushed version, each thread's and main's newest pushed and checked versions, a production version and every version production has run": [
-        "e6997a601629",
-        "01c6ee728600"
+        "6e96e70d12b0",
+        "05fe5ec7cb24"
       ],
       "Story: Preview every change / Every push is a new version from its thread, and the newest push is deployed to that thread's preview when its checks pass": [
         "597f4e1ca606",
         "f1899fa73fe8",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / A pass closes only the request for the branch that passed": [
         "891d20f081b2",
         "e15a4efe5a6f",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / A rebase is a push, and only a rebase clears its thread's Can't merge mark": [
         "ce68510782c2",
         "081b2690096f",
-        "39032eb3f827"
+        "9d4e0b42d10c"
       ],
       "Story: Preview every change / Days pass, and a preview was last deployed on a day that has come": [
         "805b840740c9",
         "1668154ebf2c",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / A preview expires seven days after its last deploy, and never sooner": [
         "e3b0c44298fc",
         "d79e0b7a0fc8",
-        "23fb69a9c416"
+        "92af86b2f1c9"
       ],
       "Story: Preview every change / Deploying again revives the preview and starts its seven days again": [
         "e3b0c44298fc",
         "1b5f3ef5b77c",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
         "26fe0a5b6192",
         "f63d16868bcd",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / A new push keeps the previous checked preview and its expiry": [
         "6334e4dd5097",
         "ec04cfa2de4f",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
         "b27ab470156f",
         "4a2aa28e99ab",
-        "5ebcd310624f"
+        "ecc73bd0073b"
       ],
       "Story: Preview every change / A member opens a live preview": [
         "e3b0c44298fc",
         "e538fe364443",
-        "2c40580e0260"
+        "9f3a2cbdd5d4"
       ],
       "Story: Preview every change / A preview left seven days is expired": [
         "9698f7b1735f",
         "5edee6d55a5a",
-        "8a1104adee09"
+        "686b34771852"
       ],
       "Story: Preview every change / A preview nobody deploys to expires": [
         "e3b0c44298fc",
         "0797a3938791",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Preview every change / Two threads have live previews at once": [
         "e3b0c44298fc",
         "04c3d95e006c",
-        "8a1104adee09"
+        "686b34771852"
       ],
       "## Story: Ship to production safely": [
         "f525744129d9"
@@ -2476,210 +2476,210 @@
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
         "1cabb206e094",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Chat says when a thread becomes ready for review and when it stops being ready": [
         "7e973625804f",
         "1f5faab6b7e7",
-        "d1727077b569"
+        "ef3c7e3dc5b9"
       ],
       "Story: Ship to production safely / An Owner, an Admin or a Developer asks for a thread's or main's checked version to go to production": [
         "0e0a6b86dffa",
-        "3be1e2c3bd43",
-        "d1727077b569"
+        "d0ac222c2687",
+        "ef3c7e3dc5b9"
       ],
       "Story: Ship to production safely / Only an Owner or an Admin approves a pending request": [
         "e3b0c44298fc",
         "4d3d65c41d73",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Ship to production safely / An Owner or an Admin can decline a pending request, which can then be asked again": [
         "c91979814d8f",
         "37bf33391b21",
-        "79b2e1984eea"
+        "c836f0748264"
       ],
       "Story: Ship to production safely / An approval lasts one day": [
         "9595e2d35c63",
         "0978261af0fc",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Production takes the checked version once its approval is given": [
         "81eda7bc0946",
-        "29c6c6920abb",
-        "d1727077b569"
+        "ca68f4de9fe0",
+        "ef3c7e3dc5b9"
       ],
       "Story: Ship to production safely / Publishing a checked main revision waits for its route to be installed": [
-        "da51a5487be2",
-        "a16756ce1c0b",
-        "51d87a56efd8"
+        "78c3138b80d7",
+        "8267c407d2f7",
+        "e9d3d54e84f7"
       ],
       "Story: Ship to production safely / A deploy to production that fails leaves production on the version it ran and its database as it was, and spends its approval": [
         "5539ab3528f7",
-        "72aeb0965585",
-        "e8ba8f34352f"
+        "4a379b5ac2ca",
+        "f1e37d18197e"
       ],
       "Story: Ship to production safely / A deploy whose merge conflicts with main fails, marks its thread Can't merge and spends its approval": [
         "909659ffe0c7",
         "49f61ec0538b",
-        "e8ba8f34352f"
+        "f1e37d18197e"
       ],
       "Story: Ship to production safely / A thread marked Can't merge is not merged": [
         "e3b0c44298fc",
         "a14e765b2883",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / A builder turns the mirror to GitHub on and off, and turning it on closes an open approval for a thread that is not merged": [
         "85971d3dca80",
         "e4080fed34d3",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Ship to production safely / A thread is merged on its pull request in a project mirrored to GitHub, or in VibeCloud otherwise, and main then has a new version to check": [
         "5ed927c24045",
         "b24cdb9fec1d",
-        "d1727077b569"
+        "ef3c7e3dc5b9"
       ],
       "Story: Ship to production safely / A verified update to main is checked, and main's checked version is its newest update whose run passed": [
         "a21020e01899",
-        "96cc08e3c460",
-        "d1727077b569"
+        "a100851cb09b",
+        "ef3c7e3dc5b9"
       ],
       "Story: Ship to production safely / A deploy to production merges its thread to main first, and production then runs main": [
         "f94fe0fd93ef",
         "29d8b77805b3",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Nothing reaches production that has not passed checks and been approved by an Owner or Admin": [
-        "3757bc68d183",
-        "ba06d0fb6de8",
-        "a48ae99e414d"
+        "82794ebf4c3f",
+        "566a1d39c798",
+        "afebf8eb43e1"
       ],
       "Story: Ship to production safely / An open request is for its branch's offered checked version, newer than production and passed, and a given one came from an Owner or Admin": [
         "e3b0c44298fc",
         "24870b6ef854",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Ship to production safely / Production runs only a version that was pushed, and no branch's checked version is newer than its newest push": [
         "2903a8155184",
         "6d09894b8eb4",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Every version production has run passed its checks, and the one it runs now is among them": [
         "77d68e22f6c0",
         "fa19658c9ad3",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Version numbers only grow": [
         "640f1e39455b",
         "c7035731be00",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Every production deploy, rollback and secret change is recorded once": [
         "854ae73ea0eb",
-        "ee4d9630f432",
-        "e04945282210"
+        "bf84f4c7baa8",
+        "5c26646017c6"
       ],
       "Story: Ship to production safely / Every database restore and every custom domain added or removed is recorded once": [
         "7c5a84f8730a",
         "22bbfed65a0b",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Nothing else in hosting adds an entry to the record, and nothing takes one away": [
         "e3b0c44298fc",
         "830890a11ce1",
-        "5de2bd16727f"
+        "de891a1c3e4d"
       ],
       "Story: Ship to production safely / Production can run an approved version while a newer push is still unchecked": [
         "e3b0c44298fc",
         "8f967041f27c",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / One thread ships under its approval while another thread's newer push is checked": [
         "e3b0c44298fc",
         "33af2280f297",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Billing pauses the project's builds at a cap or for an empty wallet, and stops production once the wallet has been empty 72 hours, until a top-up": [
-        "532121eaf515",
+        "0b2b4d593135",
         "c53469599bd0",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / While production is stopped no deploy, rollback or database restore runs, and while builds are paused nothing with a monthly fee starts": [
         "af0ec26f62c6",
         "a5a992c88e4f",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Production can be stopped with a version live": [
         "e3b0c44298fc",
         "2d505d118c90",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Ship to production safely / Production stays up while the project's builds are paused, and can still be rolled back": [
         "e3b0c44298fc",
         "b89da40e0047",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "## Story: Take it back": [
         "659bb35025e7"
       ],
       "Story: Take it back / An Owner or an Admin puts production back on any other version it has run, in one step": [
-        "00e3e803aa88",
-        "e397798ace65",
-        "a48ae99e414d"
+        "7f6d222d73b9",
+        "ce499b6dbd2c",
+        "afebf8eb43e1"
       ],
       "Story: Take it back / A rollback can be undone in one step": [
         "f09de1d8b32a",
         "4a8f2eae011e",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / No version production has run is forgotten": [
         "7efc50f0bc31",
         "7d018b5dd908",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / The production database takes migrations and writes once a version is live": [
         "cc29f5c44f81",
         "4ec5215365f7",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / A restore point is taken before every migration": [
         "1a0154a13324",
         "193440048627",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / The production database is restored into a copy, to a point taken in the last 30 days, and replaces production's database only with an Owner's or an Admin's approval": [
         "77f2387b04b1",
         "2d30b27fc84b",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Take it back / Production's database can be restored to a point before later changes": [
         "e3b0c44298fc",
         "25f2b64314f7",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / A code rollback never rolls back the database": [
         "e3b0c44298fc",
         "681dac453c8c",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / The database is SQLite until an Owner, an Admin or a Developer asks for Postgres, after accepting its monthly fee, and the move keeps every change": [
         "49852e126dc8",
         "96000fece429",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Take it back / Data, restore points, a restored copy and rollbacks exist only once a version has shipped": [
         "e18ea982185e",
         "21a817e35bfc",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / Production can be rolled back with the data written since kept": [
         "e3b0c44298fc",
         "afea87152fe5",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Take it back / After a rollback production can be more than one release behind the newest": [
         "3dea2ad468c9",
         "629430dffccf",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "## Story: Run a long-lived backend": [
         "901e007ea953"
@@ -2687,22 +2687,22 @@
       "Story: Run a long-lived backend / A fixed fee is accepted, once its monthly price was shown, by whoever may start what it pays for": [
         "d15099c7845c",
         "7c9a126e3f93",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Run a long-lived backend / Nothing with a fixed fee starts before its fee was accepted": [
         "7024b0c6a5a1",
         "68256e3a101b",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Run a long-lived backend / A backend that declares a long-running process runs as a service only after its monthly fee was accepted, sleeps when idle and wakes on a request": [
         "c77b355adaae",
         "2e7e05392cdd",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Run a long-lived backend / A service nobody uses sleeps": [
         "e3b0c44298fc",
         "bcd24ed183c2",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "## Story: Keep secrets in their environment": [
         "d33b5e6208c0"
@@ -2710,22 +2710,22 @@
       "Story: Keep secrets in their environment / An Owner or an Admin sets a secret by name for the preview or for production, and its value is never shown again": [
         "fb117901ce0b",
         "1e5936bdbec1",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Keep secrets in their environment / An Owner or an Admin removes a secret by name from the preview, from production or from both, as one secret change": [
         "415581112ecf",
         "932c8bff8d90",
-        "847e2a41dd76"
+        "cce3ba1dccb1"
       ],
       "Story: Keep secrets in their environment / A secret reaches only the environment it was set for": [
         "cc01c84c3ef4",
         "f4c9afedbc80",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Keep secrets in their environment / One name can be set in both environments while another is production's alone": [
         "e3b0c44298fc",
         "82ae4a3790f5",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "## Story: Use my own domain": [
         "bcd791bf70c0"
@@ -2733,27 +2733,27 @@
       "Story: Use my own domain / An Owner or an Admin adds a domain after accepting its monthly fee and serves it after ownership and certificate verification": [
         "065cf0b52aa2",
         "e8c7a2fda91d",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Use my own domain / A verified domain costs ten provider cents once per active calendar month": [
         "f766e622a080",
         "e1a34c0fec50",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Use my own domain / An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee": [
         "c9dc3d84a9fd",
         "590283d6954e",
-        "a48ae99e414d"
+        "afebf8eb43e1"
       ],
       "Story: Use my own domain / A certificate that comes due is renewed without anyone asking": [
         "b7b71f135dfd",
         "0934a971a31d",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "Story: Use my own domain / A domain serves only after its record was seen, and then keeps serving under the name typed until it is removed": [
         "28dbfe934092",
         "7febe28242b9",
-        "c112cd34f493"
+        "ef690f492561"
       ],
       "## Story: Watch logs, requests, errors and cost": [
         "ddd3710b45d9"
@@ -2761,14 +2761,14 @@
       "Story: Watch logs, requests, errors and cost / Logs are kept for 7 days and then deleted, while requests, errors and cost per resource appear on one page": [
         "06a91ad3d34a",
         "8c7b29c13304",
-        "3ed307cc79c0"
+        "ffb75541d4b6"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "b7f28e60c01e"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "5258dd259051",
+        "41e84a12fd17",
         "678a048cc563"
       ]
     },
@@ -3147,7 +3147,7 @@
         "d47c90958230"
       ],
       "Story: Keep my work mine / A builder can export an active project whenever they ask": [
-        "58db26c09e1d",
+        "44289ac407d0",
         "d36df5727ff5",
         "9baa2856be02"
       ],
@@ -3206,7 +3206,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "c4a34020c2ec",
+        "f89b43ae8b43",
         "678a048cc563"
       ]
     },
@@ -3358,7 +3358,7 @@
         "89f9a55b13d6"
       ],
       "## Story: Give a goal and let it run": [
-        "fd5a7da4200c"
+        "285171514d2a"
       ],
       "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
         "ce5f6a44c11d",
@@ -3388,7 +3388,7 @@
       "Story: Give a goal and let it run / I merge a task that is ready for review; the chat only with auto-merge on, the task's checks passed and no mirror to GitHub": [
         "eb8a9f9f194c",
         "7f6a70283f26",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "Story: Give a goal and let it run / Only I turn the project's mirror to GitHub on or off": [
         "066a5b42b778",
@@ -3398,27 +3398,27 @@
       "Story: Give a goal and let it run / In a project mirrored to GitHub I merge a task on its pull request there, and the chat merges nothing": [
         "e1a58f0b455a",
         "fda4b6c40c3e",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "Story: Give a goal and let it run / A task whose merge conflicts with main stays ready for review, marked Can't merge, until I have it rebased": [
         "a5d1bd685dbc",
         "0d20da2a344e",
-        "99fd456ea8b1"
+        "a6c808394569"
       ],
       "Story: Give a goal and let it run / Merging a task, or my dropping one that has started and is not stopped, releases the tasks that depended on it": [
-        "644c5e49fc46",
-        "20976d10bbe9",
+        "1b7443e95279",
+        "2ddebb177959",
         "2708f1ce8b53"
       ],
       "Story: Give a goal and let it run / A place freed by dropping a running task goes to a ready one": [
         "e3b0c44298fc",
         "156c1029f0fc",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "Story: Give a goal and let it run / I can steer a task that is ready for review back to running when a place is free": [
         "0919d2359a5a",
         "7b758c51b00f",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "Story: Give a goal and let it run / A goal is done only when no task is left and the checks pass on the result": [
         "8d1bcfcc2198",
@@ -3443,12 +3443,12 @@
       "Story: Give a goal and let it run / A goal can finish with one task merged and another dropped": [
         "e3b0c44298fc",
         "d48940655ef1",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "Story: Give a goal and let it run / A goal whose tasks depend on one another can finish, the chat merging what auto-merge allows": [
         "e3b0c44298fc",
         "90c8b785ee1f",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "## Story: Work in parallel, always": [
         "f6ca6c843daf"
@@ -3506,12 +3506,12 @@
       "Story: Work in parallel, always / I can merge a task while the project is paused at its cap": [
         "e3b0c44298fc",
         "70a714dbb5a4",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "Story: Work in parallel, always / I stop a goal, and its running tasks stop and keep their branches": [
         "e7d0e14e2317",
         "1f84b980dcdc",
-        "99fd456ea8b1"
+        "a6c808394569"
       ],
       "Story: Work in parallel, always / Suspending the organization stops its running goal, and reinstating it restarts nothing": [
         "4722a17a473a",
@@ -3546,7 +3546,7 @@
       "Story: Work in parallel, always / I can still merge a finished task after stopping its goal": [
         "e3b0c44298fc",
         "c472dd60a0cc",
-        "0874ec478e95"
+        "97921e000c9a"
       ],
       "## Story: Wire and tool bindings for goals and swarm": [
         "023400b64558"
@@ -3567,62 +3567,62 @@
       "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
         "b81cd326ef3f",
         "22cc2623c836",
-        "6fcf56a315b1"
+        "8b610549e636"
       ],
       "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
         "15f4af3f5c54",
         "7c4ae0e614e9",
-        "824394c41e5b"
+        "18ed7e0a7665"
       ],
       "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "46dcdfe8a56b",
         "4bbc0257dc7f",
-        "ddef0613e44d"
+        "313a847f0bf0"
       ],
       "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
         "52613df97af0",
         "20ce4ed4d10d",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "f8d7f23dffa5",
-        "4e55822a71dd"
+        "5c70730ed083"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "72dccda0ad66"
+        "7e8e40826a5b"
       ],
       "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
         "3fec10d673e0",
         "d2766f3fa9fb",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "d301ef169518",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "72dccda0ad66"
+        "7e8e40826a5b"
       ],
       "## Story: Pay once for what was used": [
         "4b0f056bdde4"
@@ -3630,47 +3630,47 @@
       "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
         "a8af5dcfb9fc",
         "d7bb0700dc94",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "6ba4d1e7a9ec",
-        "e25166bb5b71"
+        "44668f34300f"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "110f5a5f8a33"
+        "dcbb7dd0a484"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",
         "088aca0256de",
-        "110f5a5f8a33"
+        "dcbb7dd0a484"
       ],
       "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
         "6468f694549c",
         "9e4910aea822",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
         "df476ca3291b",
         "fe38d26b3718",
-        "110f5a5f8a33"
+        "dcbb7dd0a484"
       ],
       "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
         "7b358824633c",
         "cf70062ec7b4",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ],
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "a3fcb6b1aaaa"
+        "0b065ab56424"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "5ce8a996daff",
-        "d9d5f4311d4c"
+        "4e45a8a06ea6"
       ]
     }
   },
