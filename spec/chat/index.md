@@ -3609,8 +3609,11 @@ those files private to the waiting turn. Show the summary and let the
 original builder choose Resume saved build once spending is allowed. A
 top-up alone does not publish anything. Resuming answers that exact turn
 without ordering another generation. Recheck the builder’s uninterrupted
-membership, current seat, project, spending limits and Git base. A stale
-answer, a plain retry or a delayed approval cannot reuse the files or
+membership, current seat, project, spending limits and Git base. A builder
+who leaves and rejoins can still read the summary and send a new instruction.
+Do not offer Resume on a different membership, even on an open conversation
+or after a restart. Keep membership identifiers out of replies and updates.
+A stale answer, a plain retry or a delayed approval cannot reuse the files or
 start a new order. If the branch changed, require a fresh instruction.
 A new instruction identifies the saved turn it replaces. A delayed message
 cannot replace a newer turn. Previous files and preview marks stay behind.

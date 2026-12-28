@@ -331,7 +331,13 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try cells.settle()
     try refuse(resume, teammate)
     try refuse(resume, transport)
-    try refuse(resume, cells.transport({ ...acting, owner: { person, tenure: "first" } }))
+    const prior = cells.transport({ ...acting, owner: { person, tenure: "first" } })
+    try refuse(resume, prior)
+    for (const session of [current, prior, transport]) {
+      const reading = try done<ThreadSnapshot>(try session.tool("chat_readThread", build, ids.make("IdemKey")), "read the saved turn")
+      try same([reading.savedBuild, reading.messages.at(-1)?.id], [session === current ? { turnId } : {}, turnId])
+      try check(!jsonText(reading).includes(tenure), "a private membership stays out of the reply")
+    }
     const draft = { name: "shopping.txt", mimeType: "text/plain", bytes: 4, content: "rice" }
     for (const input of [
       { ...build, answer: "Retry build" }, { ...resume, answer: "Change the menu" },
@@ -339,7 +345,21 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     ]) try refuse(input)
     try same(try view(), held)
     try same((try orders()).length, consumed + 1)
+    const viewing = try Deferred.make<void>()
+    const departed = try Deferred.make<void>()
+    const watchBuild = (session: typeof current, ready: Deferred.Deferred<void>) =>
+      session.watch(targetBuild, "chat", buildKey)
+        |> Stream.tap(%, () => Deferred.succeed(ready, undefined))
+        |> Stream.take(%, 2)
+        |> Stream.map(%, (frame) => [(frame.rows?.[0] as ChatMetaRow).savedBuild, jsonText(frame).includes("rejoined")])
+        |> Stream.runCollect(%)
+    const visible = fork.detached watchBuild(current, viewing)
+    const hidden = fork.detached watchBuild(prior, departed)
+    try Deferred.await(viewing)
+    try Deferred.await(departed)
     try done(try current.tool("chat_attachFile", { ...build, ...draft }, ids.make("IdemKey")), "attach a new list")
+    try same(try Fiber.join(visible), [[{ turnId }, false], [{ turnId }, false]])
+    try same(try Fiber.join(hidden), [[{}, false], [{}, false]])
     try refuse(resume)
     try same((try view()).draftAttachments.map((file) => file.name), [draft.name])
     try done(try current.tool("chat_clearAttachments", build, ids.make("IdemKey")), "remove the unsubmitted list")

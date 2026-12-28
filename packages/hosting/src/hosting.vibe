@@ -1388,7 +1388,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
           const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
           const links = try withReleaseStore(railwayFor(key), Effect.succeed(undefined))
           return {
-            app,
+            app: { ...app, resourceCostCents: observabilityFor(app, identityRoleOf(acting)).costCents },
             providerSetup: { postgres: setupStatus(links?.postgres), service: setupStatus(links?.service) },
             ...(inventory ? { inventory } : {}),
             publication: !work || key !== "" ? "unavailable" : domains ? "platformAndCustom" : "platform",

@@ -1633,7 +1633,10 @@ Each batch of logs records the day it was written (`a.day`). The sweeper deletes
 logs once 7 days have passed (`logRetentionDays`), and never sooner. The
 observability view returns live log count, requests, errors, and cost per
 resource; cost is shown only to roles holding `SeeUsage` in
-[Identity](../identity/index.md).
+[Identity](../identity/index.md). Use the current role for hosting reads,
+each streamed update, and the before and after snapshots of an action, even
+when replaying an earlier result. Without that permission, return zero for
+accumulated cost. Leave request counts, errors and up-front quotes visible.
 
 ```quint
 pure val logRetentionDays = 7

@@ -27,7 +27,7 @@ import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
 import { ListsService, persistentListsStore, organizationListHosts, projectAfterPump, projectListHosts, cellReporter, withProjectTimer, type ListsStore } from "./lists.vibe"
 import { boatPlans, generationAdmission, policiesFor, projectAdmission, usageAdmission, usageSink } from "./policies.vibe"
-import { drainPreviewRevocations, membershipCeiling } from "./organization.auth.vibe"
+import { drainPendingRosters, drainPreviewRevocations, membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
 import { SmokeTarget, customerDomains, publicationStage, runApplicationSchedules, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
 import { tenantInvoker } from "./revision.platform.ts"
@@ -577,13 +577,18 @@ export function controlWorker(
             ? drainPreviewRevocations(db, routes).pipe(
                 Effect.catchCause(() => Effect.logWarning("Pending preview revocations will retry on the next sweep.")))
             : Effect.void
+          const projectRoster = authBundle?.auth.projectRoster
+          const rosters = controller.cron === usageCron && projectRoster
+            ? drainPendingRosters(db, projectRoster).pipe(
+                Effect.catchCause(() => Effect.logWarning("Pending team changes will retry on the next sweep.")))
+            : Effect.void
           const applications = controller.cron === usageCron && routes && target
             ? runApplicationSchedules(routes, workerEnv?.DISPATCHER, controller.scheduledTime, target).pipe(
                 Effect.catchCause(() => Effect.logWarning("The application scheduler could not complete its sweep.")))
             : Effect.void
           return Effect.provideService(
             Effect.provideService(
-              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), previews, applications, archives, cache], { concurrency: 5, discard: true }),
+              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), Effect.andThen(previews, rosters), applications, archives, cache], { concurrency: 5, discard: true }),
               Cells,
               cells,
             ),

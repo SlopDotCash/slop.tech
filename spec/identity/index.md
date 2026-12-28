@@ -556,7 +556,11 @@ After an acceptance, role change, removal or rejoin, the server checks the
 revision of the organization's D1 roster and delivers the person's role and
 all four active seat counts together as Staff. A confirmation requires a
 valid person ID. It cannot replace the shared organization record. A repair
-uses the same path. Pending invites and builder upgrades awaiting approval
+uses the same path. Every minute the server revisits pending organizations
+in turn, even if nobody signs in. A failure in one organization does not
+hold up the others. Keep a change pending until both Identity and Billing
+confirm its revision. A late confirmation cannot clear a newer change.
+Pending invites and builder upgrades awaiting approval
 or payment confer no seat. [Billing](../billing/) receives the totals directly
 from that roster.
 

@@ -229,6 +229,10 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
 
+// spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"
+const hideHostingCost = (state: unknown) =>
+  isRecord(state) && "resourceCostCents" in state ? { ...state, resourceCostCents: 0 } : state
+
 const mayAccessApprovalKey = (key: string, viewer: Acting) =>
   key === "" || ids.parse("AskId", key) !== undefined || (viewer.principal.kind === "person" && key === viewer.principal.person)
 
@@ -682,6 +686,12 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
       return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }
     }
   }
+  if (name.startsWith("hosting_") && reply.kind === "done" && !permits(who.value, "SeeUsage", "read")) {
+    const value = isRecord(reply.value) && ("before" in reply.value || "after" in reply.value)
+      ? { ...reply.value, before: hideHostingCost(reply.value.before), after: hideHostingCost(reply.value.after) }
+      : reply.value
+    return { status: 200, reply: { ...reply, value, before: hideHostingCost(reply.before), after: hideHostingCost(reply.after) } }
+  }
   if (name === "billing_managePlan" && reply.kind === "done") return try paymentPortal(at.cell, who.value, reply.value)
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
@@ -1034,11 +1044,17 @@ effect function watch(edge: Edge) {
     streams.push(cells.watch(cell, area, key, who).pipe(
       Stream.mapEffect((frame) => effect {
         const current = try Effect.provideContext(currentViewer(edge, subscription, frame), context)
-        if (current === undefined) throw { kind: "Forbidden" as const }
+        if (current === undefined || (area === "chat" &&
+            (current.owner?.person !== who.owner?.person || current.owner?.tenure !== who.owner?.tenure))) {
+          throw { kind: "Forbidden" as const }
+        }
         if (area === "keys") {
           const held = (isRecord(frame.state) && frame.state.held === true) ||
             (key === wholeOrg && frame.rows?.some((row) => isRecord(row) && row.kind === "heldDeal") === true)
           return try sse("frame", { sub, frame: { seq: frame.seq, state: { held } } })
+        }
+        if (area === "hosting" && !permits(current, "SeeUsage", "read")) {
+          return try sse("frame", { sub, frame: { ...frame, state: hideHostingCost(frame.state) } })
         }
         if (area === "billing" && frame.rows) {
           const manager = current.role === "Owner" || current.role === "Billing"

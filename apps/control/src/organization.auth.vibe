@@ -123,6 +123,25 @@ export effect function drainPreviewRevocations(db: D1DatabaseLike, routes: D1Dat
   if (results.some(Result.isFailure)) throw { retryable: true }
 }
 
+// spec/identity/index.md, "Only the control plane confirms a person's role from the verified roster"
+export effect function drainPendingRosters(db: D1DatabaseLike, project: OrganizationBootstrap["project"]) {
+  const ready = try Effect.tryPromise(() => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_membership'").first())
+  if (!ready) return
+  const page = `SELECT DISTINCT org_id FROM control_membership WHERE pending = 1
+    AND org_id > COALESCE((SELECT after_org FROM control_roster_cursor WHERE id = 1), '')
+    ORDER BY org_id LIMIT 20`
+  const [, pending] = try Effect.tryPromise(() => db.batch<{ readonly org_id: string }>([
+    db.prepare("CREATE TABLE IF NOT EXISTS control_roster_cursor (id INTEGER PRIMARY KEY, after_org TEXT NOT NULL)"),
+    db.prepare(page),
+    db.prepare(`INSERT OR REPLACE INTO control_roster_cursor (id, after_org)
+      SELECT 1, CASE WHEN COUNT(*) = 20 THEN MAX(org_id) ELSE '' END FROM (${page})
+      HAVING COUNT(*) = 20 OR EXISTS (SELECT 1 FROM control_roster_cursor WHERE after_org <> '')`),
+  ]))
+  const results = try Effect.forEach(pending?.results ?? [], (row) =>
+    Effect.result(Effect.tryPromise(() => project(row.org_id))), { concurrency: 4 })
+  if (results.some(Result.isFailure)) throw { retryable: true }
+}
+
 export function organizationBootstrap(
   db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">,
   drainBuilds?: (org: string) => Promise<void>, routes?: D1DatabaseLike,

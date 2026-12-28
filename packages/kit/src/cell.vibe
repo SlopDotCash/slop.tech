@@ -68,7 +68,8 @@ interface AskBody { readonly key: string; readonly tool: string; readonly digest
 
 type ToolCommand = Extract<Command, { kind: "tool" }>
 
-interface Published { readonly area: string; readonly key: InstanceKey; readonly person?: PersonId; readonly frame: Frame }
+interface Recipient { readonly id: string; readonly person?: PersonId; readonly tenure?: string }
+interface Published { readonly area: string; readonly key: InstanceKey; readonly recipient: string; readonly frame: Frame }
 
 interface JobPermits {
   readonly granted: Readonly<Partial<Record<Bucket, number>>>
@@ -231,8 +232,8 @@ effect function logged(r: Run, area: string, key: InstanceKey, event: unknown, b
   return seq
 }
 
-function lensFor(host: AnyHost, person?: PersonId) {
-  return person && host.lens.forPerson ? host.lens.forPerson(person) : host.lens
+function lensFor(host: AnyHost, person?: PersonId, tenure?: string) {
+  return person && host.lens.forPerson ? host.lens.forPerson(person, tenure) : host.lens
 }
 
 effect function step(r: Run, host: AnyHost, requested: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, gated: boolean, person?: PersonId): Stepped!ToolError!Store {
@@ -596,7 +597,7 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): CellRe
     return { before: stepped.before, after: stepped.after }
   }, CellStore, store)
   const read = Effect.provideService(effect {
-    return try frameOf(r.cell, area, bound.handler.at(input).key, person)
+    return try frameOf(r.cell, area, bound.handler.at(input).key, person, c.acting.owner?.tenure)
   }, CellStore, store)
   const value = try bound.handler.run(c.acting, input, send, read, r.now as Instant)
   const reply: Reply = { kind: "done", value, before: first.stepped?.before, after: first.stepped?.after, seq: first.stepped?.seq ?? 0 }
@@ -960,12 +961,12 @@ effect function askedBy(key: InstanceKey) {
   return row?.by
 }
 
-effect function frameOf(cell: Cell, area: string, requested: InstanceKey, person?: PersonId) {
+effect function frameOf(cell: Cell, area: string, requested: InstanceKey, person?: PersonId, tenure?: string) {
   if (area === kitArea) return try askFrame(requested)
   const host = hostOf(cell, area)
   const key = host?.lens.resolveKey ? try inArea(area, host.lens.resolveKey(requested)) : requested
   const [last] = try rows<{ readonly seq: number | null }>("select max(seq) as seq from log where area = ? and key = ?", area, key)
-  const lens = host && lensFor(host, person)
+  const lens = host && lensFor(host, person, tenure)
   const state = lens === undefined ? undefined : try inArea(area, lens.load(key))
   const listed = lens?.rows
   const frame: Frame = listed === undefined
@@ -1015,15 +1016,15 @@ effect function errorOf<E>(cause: Cause.Cause<E>) {
 }
 
 function subscriptions(cell: Cell) {
-  type Viewers = Map<PersonId | undefined, number>
+  type Viewers = Map<string, { readonly recipient: Recipient; readonly count: number }>
   const watchers = new Map<string, Map<InstanceKey, Viewers>>()
 
-  function follow(area: string, key: InstanceKey, person: PersonId | undefined, by: number) {
+  function follow(area: string, key: InstanceKey, recipient: Recipient, by: number) {
     const keys = watchers.get(area) ?? new Map<InstanceKey, Viewers>()
-    const viewers = keys.get(key) ?? new Map<PersonId | undefined, number>()
-    const n = (viewers.get(person) ?? 0) + by
-    if (n > 0) viewers.set(person, n)
-    else viewers.delete(person)
+    const viewers: Viewers = keys.get(key) ?? new Map()
+    const count = (viewers.get(recipient.id)?.count ?? 0) + by
+    if (count > 0) viewers.set(recipient.id, { recipient, count })
+    else viewers.delete(recipient.id)
     if (viewers.size > 0) keys.set(key, viewers)
     else keys.delete(key)
     if (keys.size > 0) watchers.set(area, keys)
@@ -1041,7 +1042,7 @@ function subscriptions(cell: Cell) {
   }
 
   function people(area: string, key: InstanceKey) {
-    return watchers.get(area)?.get(key)?.keys() ?? []
+    return watchers.get(area)?.get(key)?.values() ?? []
   }
 
   return { follow, changed, people }
@@ -1132,9 +1133,9 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
       } else if (!cell.erased) applyWakes(r, cell.wakes)
       for (const { area, key } of changed(r.touched)) {
         if (!visible(cell, area)) continue
-        for (const person of people(area, key)) {
-          const frame = try inStore(frameOf(cell, area, key, person))
-          try PubSub.publish(frames, { area, key, person, frame })
+        for (const { recipient } of people(area, key)) {
+          const frame = try inStore(frameOf(cell, area, key, recipient.person, recipient.tenure))
+          try PubSub.publish(frames, { area, key, recipient: recipient.id, frame })
         }
       }
     }
@@ -1294,18 +1295,20 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
         if (keys.length > 0) try settle(now, (r) => elapseShared(r, host, keys))
       }
       const subscription = try PubSub.subscribe(frames)
-      const person = viewer.principal.kind === "person" && hostOf(cell, area)?.lens.forPerson ? viewer.principal.person : undefined
+      const person = viewer.principal.kind === "person" && host?.lens.forPerson ? viewer.principal.person : undefined
+      const tenure = person && viewer.owner?.person === person ? viewer.owner.tenure : undefined
+      const recipient = { id: toJson([person, tenure]), person, tenure }
       const current = try Semaphore.withPermit(lock, effect {
         if (!(try inStore(mayRead(cell, area, key, viewer)))) return undefined
-        follow(area, key, person, 1)
-        return try inStore(frameOf(cell, area, key, person))
+        follow(area, key, recipient, 1)
+        return try inStore(frameOf(cell, area, key, person, tenure))
       })
       if (current === undefined) return Stream.fail({ kind: "Forbidden" as const })
       const later = Stream.fromSubscription(subscription)
         |> Stream.takeWhile(%, () => visible(cell, area))
-        |> Stream.filter(%, (published): published is Published => published !== "erased" && published.area === area && published.key === key && published.person === person)
+        |> Stream.filter(%, (published): published is Published => published !== "erased" && published.area === area && published.key === key && published.recipient === recipient.id)
         |> Stream.map(%, (published) => published.frame)
-      return Stream.concat(Stream.succeed(current), later) |> Stream.ensuring(%, sync(() => follow(area, key, person, -1)))
+      return Stream.concat(Stream.succeed(current), later) |> Stream.ensuring(%, sync(() => follow(area, key, recipient, -1)))
     })
   }
 

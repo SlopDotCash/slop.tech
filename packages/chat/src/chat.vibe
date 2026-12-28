@@ -350,7 +350,7 @@ effect function requireFreeTurn(key: InstanceKey) {
   if (try applyingCheckpoint(key)) throw { kind: "NotAnInput" as const, issues: "Wait for the edits from your computer to finish or stop the transfer." }
 }
 
-const threadView = (person?: PersonId) => ({
+const threadView = (person?: PersonId, tenure?: string) => ({
   load: (key: InstanceKey) => effect {
     const state = try baseThreadLens.load(key)
     return withDraft(state, try readDraftAttachments(key, person))
@@ -372,7 +372,7 @@ const threadView = (person?: PersonId) => ({
     const buildState = try readBuildState(key)
     const meta: ChatMetaRow = {
       kind: "chat_meta",
-      ...(buildState.phase === "waiting" ? try savedBuildView(key, person) : {}),
+      ...(buildState.phase === "waiting" ? try savedBuildView(key, person, tenure) : {}),
       ...(try applyingCheckpoint(key) ? { applyingCheckpoint: true as const } : {}),
       ...(requiresFreshInstruction(turns) ? { requiresFreshInstruction: true } : {}),
       ...heading,
@@ -412,7 +412,7 @@ effect function snapshotFor(key: InstanceKey, state: Thread, acting: Acting): Th
   if (workerGoal !== undefined) return { ...snapshot, workerGoal }
   if (state.stage === "Working" && (try applyingCheckpoint(key))) return { ...snapshot, applyingCheckpoint: true }
   if (state.stage !== "Waiting") return snapshot
-  return { ...snapshot, ...(try savedBuildView(key, draftOwner(acting))) }
+  return { ...snapshot, ...(try savedBuildView(key, draftOwner(acting), acting.owner?.tenure)) }
 }
 
 function normalizeMode(raw: "plan" | "build" | "Plan" | "Build" | undefined): Mode | undefined {
@@ -717,10 +717,10 @@ const SavedBuild = Schema.Struct({
   }),
 })
 
-effect function savedBuildView(key: InstanceKey, person?: PersonId): PublicationView!! {
+effect function savedBuildView(key: InstanceKey, person?: PersonId, tenure?: string): PublicationView!! {
   const saved = try readRowJson<unknown>("savedBuild", key)
   if (!Schema.is(SavedBuilder)(saved)) return {}
-  if (saved.owner.person !== person) return { savedBuild: {} }
+  if (saved.owner.person !== person || saved.owner.tenure !== tenure) return { savedBuild: {} }
   const checkpoint = Schema.is(SavedBuild)(saved) && saved.prepared.checkpoint !== undefined
   return { savedBuild: { turnId: saved.turnId, ...(checkpoint ? { checkpoint: true as const } : {}) } }
 }

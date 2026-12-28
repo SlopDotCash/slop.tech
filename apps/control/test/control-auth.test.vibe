@@ -46,7 +46,8 @@ import {
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
-import { builderRoster, drainPreviewRevocations, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
+import { builderRoster, drainPendingRosters, drainPreviewRevocations, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
+import { edgeViewer } from "../src/edge.auth.vibe"
 import { projectAdmission, usageSink } from "../src/policies.vibe"
 import { usageCron } from "../src/scheduled.vibe"
 import { drainSurplus } from "../src/surplus-meter.vibe"
@@ -856,6 +857,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     let delaySuspension = false
     let interruptRevocation = false
     let duringRevocation: (() => void) | undefined
+    let duringRosterAck: (() => void) | undefined
     const unavailablePreviews = new Set<string>()
     const routes = memoryD1(({ sql, binds }) => {
       if (!/UPDATE dispatch_private_preview/.test(sql)) return false
@@ -864,6 +866,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       return interruptRevocation
     })
     const mem = memoryD1(({ sql, binds }) => {
+      if (sql.includes("UPDATE control_membership SET pending = 0")) duringRosterAck?.()
       if (delaySuspension && binds.includes("identity_suspend") && /INSERT INTO lists_activity/.test(sql)) return true
       if (interruptSpare && sql.includes("INSERT INTO control_boat_meter")) {
         interruptSpare = false
@@ -915,8 +918,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     }
     let unavailable = true
     let membershipInterrupted = false
-    const control = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) => effect {
-      const bundle = productionAuthBundle({
+    const authBundle = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) =>
+      productionAuthBundle({
         db: mem.db,
         routes: routes.db,
         builds: registry,
@@ -938,6 +941,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           },
         },
       })
+    const control = (allowlist?: string, registry?: typeof builds) => effect {
+      const bundle = authBundle(allowlist, registry)
       return try serveLocal(modules, {
         at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling, lists, staffAudit: bundle.staffAudit,
         providerInputs: { secrets, endpoints },
@@ -1907,6 +1912,39 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         await Effect.runPromise(retryPreviews())
         assert.isTrue(await memberLink() === recoveredLink)
         assert.strictEqual(await pendingRoster(), 1)
+        const projectedRole = async () => Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Struct({ watched: Schema.String }) }))(
+          await Effect.runPromise(read({ kind: "org", org: organizationId }, "identity", joined.userId as InstanceKey, edgeViewer)),
+        ).state.watched
+        const retryRosters = () => {
+          const project = authBundle().auth.projectRoster
+          if (!project) return Effect.die("Team recovery is unavailable")
+          return drainPendingRosters(mem.db, project)
+        }
+        const unready = Array.from({ length: 20 }, (_, index) => "org_" + String(index).padStart(26, "0"))
+        await mem.db.batch(unready.map((org) =>
+          mem.db.prepare("INSERT INTO control_membership (org_id, person) VALUES (?, ?)").bind(org, founder.userId)))
+        await Effect.runPromise(retryRosters())
+        assert.strictEqual(await projectedRole(), "Developer")
+        assert.deepStrictEqual(await seats(), twoBuilders)
+        assert.strictEqual(await pendingRoster(), 1)
+        membershipInterrupted = true
+        assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(retryRosters()))))
+        assert.strictEqual(await projectedRole(), "Removed")
+        assert.deepStrictEqual(await seats(), twoBuilders)
+        assert.strictEqual(await pendingRoster(), 1)
+        await mem.db.batch(unready.map((org) => mem.db.prepare("DELETE FROM control_membership WHERE org_id = ?").bind(org)))
+        duringRosterAck = () => {
+          mem.raw.prepare(`INSERT INTO control_membership (org_id, person) VALUES (?, ?)
+            ON CONFLICT (org_id, person) DO UPDATE SET revision = excluded.revision, pending = 1`).run(organizationId, joined.userId)
+        }
+        await Effect.runPromise(retryRosters())
+        duringRosterAck = undefined
+        assert.strictEqual(await pendingRoster(), 1)
+        assert.deepStrictEqual(await seats(), oneBuilder)
+        await Effect.runPromise(retryRosters())
+        assert.strictEqual(await projectedRole(), "Removed")
+        assert.deepStrictEqual(await seats(), oneBuilder)
+        assert.strictEqual(await pendingRoster(), 0)
         const delayedPreview = { ...preview, org: secondOrg, project: ids.make("ProjectId") }
         await storeProductionPolicy(routes.db, secondOrg, 1, null, false, true)
         await storeProjectPolicy(routes.db, secondOrg, delayedPreview.project, 1, true)
@@ -2230,6 +2268,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           if (workspacePlan) await afterGeneration(newBuilder.thread, newcomer)
           const departing = cap(100)
           assert.strictEqual((await tool("approvals_requestApproval", developerAccess, departing)).status, 200)
+          const chatSub = `thread:${organizationId}/${paidProject}/${covered.thread}/chat/${covered.thread}`
+          const watchChat = () => openSse(recovered, `${base}/api/v1/watch?sub=${uriPart(chatSub)}`, developerAccess)
+          const priorChat = await watchChat()
+          assert.strictEqual((await priorChat.next())?.[0], "frame")
           membershipInterrupted = true
           assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 500)
           assert.isUndefined(await member())
@@ -2245,6 +2287,16 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.strictEqual((await recover()).status, 200)
           await Effect.runPromise(cells.settle())
           await expectAccess(developerAccess, workspacePlan ? included : { kind: "approvalRequired" })
+          const currentChat = await watchChat()
+          try {
+            assert.strictEqual((await currentChat.next())?.[0], "frame")
+            assert.strictEqual((await asMember("chat_setMode", { ...fromPrd, mode: "Build" })).status, 200)
+            assert.deepStrictEqual(await priorChat.next(), ["forbidden", { sub: chatSub }])
+            assert.strictEqual((await currentChat.next())?.[0], "frame")
+          } finally {
+            await priorChat.close()
+            await currentChat.close()
+          }
           const rejoined = await generate("rejoined", joinedCookie, workspacePlan ? 200 : 409)
           if (workspacePlan) await afterGeneration(rejoined.thread, joinedCookie)
           await expectAccess(founderAccess, included)

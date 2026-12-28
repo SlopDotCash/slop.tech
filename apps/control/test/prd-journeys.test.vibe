@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
+// spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { TestClock } from "effect/testing"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, ProjectBudgetRow, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
@@ -249,7 +249,7 @@ const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
 
 const j1Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/cache/index.md, "Story: Never install twice"`
-const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"`
+const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"`
 const j3Cite = `spec/agents/index.md, "Story: Keep working when a limit hits"`
 const j4Cite = `spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"`
 const j5Cite = `spec/handoff/index.md, "Story: Start on my computer, continue in the browser"`
@@ -3694,6 +3694,41 @@ it.live(`Journey 2: First app in the browser — prompt project, thread preview,
       try same(after.app.production, 1)
       try same(after.app.rollbacks, 1)
       try same(after.app.database, 1)
+      try env.stepMachine(projRef, "hosting", key, [{ type: "recordTraffic", isError: true, costCents: 25 }])
+      const coverage = Schema.Struct({ resourceCostCents: Schema.Int, requestsLogged: Schema.Int, errorsLogged: Schema.Int })
+      const decodeFrame = (text: string) => effect {
+        const state = (try Effect.try(() => sseEvents(text)))[0]?.[1].frame?.state
+        return try Schema.decodeUnknownEffect(coverage)(state)
+      }
+      const payer = ids.make("PersonId")
+      try env.seatMember(org, payer, "Billing")
+      for (const [person, resourceCostCents] of [[dev, 0], [owner, 25], [payer, 25]] as const) {
+        const session = `session:${person}`
+        const read = try env.apiTool("hosting_readHosting", session, { org, project, key })
+        const state = try Schema.decodeUnknownEffect(Schema.Struct({ app: coverage }))(read.json.value)
+        try same(state.app, { resourceCostCents, requestsLogged: 1, errorsLogged: 1 })
+        if (person !== payer) try same(try decodeFrame((try env.watchCell(projRef, "hosting", session, key)).text), state.app)
+      }
+      const setRole = (role: "Admin" | "Developer") => env.apiTool("identity_changeRole", `session:${owner}`, { org, key: dev, role })
+      try expectStatus(try setRole("Admin"), 200, "grant hosting cost access")
+      const session = `session:${dev}`
+      const open = (idem: string) => env.apiTool("hosting_openPreview", session, { org, project, key, thread: 1 }, idem)
+      const idem = ids.make("IdemKey")
+      const fields = { before: coverage, after: coverage }
+      const receipt = Schema.decodeUnknownEffect(Schema.Struct({ ...fields, value: Schema.Struct(fields) }))
+      const original = try receipt((try open(idem)).json)
+      try same(original.after.resourceCostCents, 25)
+      const observer = try env.watchEvents(projRef, "hosting", session, key)
+      try same(try decodeFrame((try promise(observer.next)) ?? ""), original.after)
+      try expectStatus(try setRole("Developer"), 200, "withdraw hosting cost access")
+      const replay = try receipt((try open(idem)).json)
+      for (const state of [replay.before, replay.after, replay.value.before, replay.value.after]) {
+        try same(state, { resourceCostCents: 0, requestsLogged: 1, errorsLogged: 1 })
+      }
+      try expectStatus(try open(ids.make("IdemKey")), 200, "developer still opens previews")
+      const next = try promise(observer.next)
+      try promise(observer.close)
+      try same(try decodeFrame(next ?? ""), replay.after)
       try env.stack.close()
     }
   },
