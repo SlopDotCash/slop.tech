@@ -1345,7 +1345,7 @@
         "84428d89fdbc"
       ],
       "Story: Budget paid compute before opening a machine / A default Boat lease reserves its $0.036 hourly provider price at 1.80 credits per dollar": [
-        "df176c6a4da1",
+        "20ac224b11f0",
         "4ab7d4b5935b"
       ],
       "Story: Budget paid compute before opening a machine / Generation reservations use the current catalog price and bounded output": [
@@ -1648,7 +1648,7 @@
         "439990f878de"
       ],
       "Story: Delete a team / A deleted space is kept 30 days, then purged for good": [
-        "cd70d4a2b4b0",
+        "78148c42efa1",
         "a9a117ca9d34",
         "cfac2440db90"
       ],
@@ -2839,7 +2839,7 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "6dd0351e2d62"
+        "a13a721ea526"
       ],
       "Story: Choose a plan and know what is left / Available points are shown to two decimal places, never below zero or above total grants": [
         "e3b0c44298fc",
@@ -2890,7 +2890,7 @@
         "9b943e30f6a7"
       ],
       "## Story: Work with my teams": [
-        "6893172ed708"
+        "d5e9383081c5"
       ],
       "Story: Work with my teams / A team offers its owner Rename, Add and Delete, offers Leave to anyone in it but the last owner of others, and offers Join to someone invited": [
         "e3b0c44298fc",
@@ -2913,9 +2913,9 @@
         "b21f96bc6c6f"
       ],
       "Story: Work with my teams / A deleted team leaves People and the account menu, and its invitation says it was deleted": [
-        "1d15d840ff26",
-        "e41b0e02fc98",
-        "d3f8fca63188"
+        "56f8f0230fcd",
+        "f615cb5d14d9",
+        "18c6e36e53f4"
       ],
       "## Story: Share a project and open what is shared": [
         "d5f7a5c0ee04"
@@ -3012,7 +3012,7 @@
         "7992902dc214"
       ],
       "## Story: Give the app a domain": [
-        "ab6363ff0bd5"
+        "fc1db8e9966b"
       ],
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
@@ -3036,7 +3036,7 @@
       ],
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "acf8480ca78b",
-        "386e90c3f66a",
+        "c851117313f4",
         "6a3070d33f98"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
@@ -3046,6 +3046,11 @@
       ],
       "## Story: Choose what I see": [
         "7ec129a74ca5"
+      ],
+      "Story: Choose what I see / Download the activity record of a space I own": [
+        "da53ea15edf0",
+        "35512a829b07",
+        "62973f53e74d"
       ],
       "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
         "fbeee63b16df",
