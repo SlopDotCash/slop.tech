@@ -1179,7 +1179,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "GET", under: ".well-known", path: /^\/oauth-protected-resource(?:\/mcp)?$/, answer: (edge) => protectedResource(edge) },
   { method: "GET", under: ".well-known", path: /^\/oauth-authorization-server(?:\/auth)?$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/oauth-authorization-server`) },
   { method: "GET", under: ".well-known", path: /^\/openid-configuration$/, answer: (edge) => forwardAuth(edge, `${originOf(edge.url)}/auth/.well-known/openid-configuration`) },
-  { method: "*", under: "auth", path: /^(?:\/.*)?$/, answer: (edge) => forwardAuth(edge) },
+  { method: "*", under: "auth", path: /^\/.+$/, answer: (edge) => forwardAuth(edge) },
   { method: "GET", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
   { method: "POST", under: "git", path: /^\/([^/]+)\/([^/]+)\.git(\/.*)$/, answer: (edge, matched) => gitSmartRoute(edge, matched) },
   { method: "POST", under: "hooks", path: /^\/([^/]+)$/, answer: (edge, matched) => hook(edge, matched) },
@@ -1220,7 +1220,8 @@ function served(tools: ReadonlyArray<BoundTool>, hooks: ReadonlyMap<string, Webh
       allowed.push(route.method)
     }
     if (allowed.length > 0) return json({ error: "method not allowed" }, 405, { allow: allowed.join(", ") })
-    const page = rest === "" || !routes.some(({ under }) => under === first) ? try appPage(request.method, url) : undefined
+    const beneath = rest.length > 1 && routes.some(({ under, path }) => under === first && !path.test(""))
+    const page = beneath ? undefined : try appPage(request.method, url)
     return page ?? json({ error: "not found" }, 404)
   }
 }

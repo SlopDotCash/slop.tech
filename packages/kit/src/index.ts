@@ -14,6 +14,6 @@ export { ExportReceipt, SourceSelection, SourceRecovery, SourceRequest, SourceRe
 export { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl } from "./email.vibe";
 export { Permits, eraseThread, sealProject } from "./cell.vibe";
 export { isReservedSlug, reservedSlugs, type ReservedSlug } from "./slugs.ts";
-export { decodeSegment, matchPage, opensPrivatePage, segmentsOf, type PageParam, type PageParams, type PagePattern } from "./addresses.ts";
+export { decodeSegment, isFileName, matchPage, opensPrivatePage, segmentsOf, type PageParam, type PageParams, type PagePattern } from "./addresses.ts";
 export { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, publicGitHubRepo } from "./artifacts.ts";
 export { fixed, jsonResponse, jsonText, repeatText, uriPart, decoded } from "./text.ts";

@@ -34,7 +34,8 @@ const pages = [...publicPages, ...privatePages].map((pattern) => {
   return { pattern, parts, literals: parts.filter((part) => !part.startsWith(":")).length }
 })
 
-const fileName = /^[^/]*\.\w+$/
+/** @throws {never} */
+export const isFileName = (segment: string): boolean => /^[^/]*\.\w+$/.test(segment)
 
 const bind = (parts: ReadonlyArray<string>, segments: ReadonlyArray<string>): PageParams | undefined => {
   const required = parts.filter((part) => !part.endsWith("?")).length
@@ -46,7 +47,8 @@ const bind = (parts: ReadonlyArray<string>, segments: ReadonlyArray<string>): Pa
       if (segment !== part) return undefined
       continue
     }
-    if (part === ":org" && segment !== undefined && (isReservedSlug(segment) || fileName.test(segment))) return undefined
+    if (part === ":org" && segment !== undefined && isReservedSlug(segment)) return undefined
+    if ((part === ":org" || part === ":project") && segment !== undefined && isFileName(segment)) return undefined
     if (segment !== undefined) params[part.slice(1).replace(/\?$/, "") as PageParam] = segment
   }
   return params
@@ -65,6 +67,6 @@ export function matchPage(pathname: string): { readonly pattern: PagePattern; re
 
 /** @throws {never} */
 export function opensPrivatePage(pathname: string): boolean {
-  const page = matchPage(pathname) ?? matchPage(`${pathname}/chat`)
+  const page = matchPage(pathname) ?? (segmentsOf(pathname).length === 2 ? matchPage(`${pathname}/chat`) : undefined)
   return page !== undefined && !publicPages.some((pattern) => pattern === page.pattern)
 }

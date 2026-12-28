@@ -151,13 +151,14 @@ organizations are all closed). For
 staff: `#admin`, the Staff console, from the avatar.
 
 The home page, Pricing, the usage estimator, the agent page and the examples
-each send their own title, description, address and share image with the page.
-The sitemap lists only these. Every other page asks search engines to leave it
-out and names no person, organization or project in the HTML the server sends.
-An address that matches no page answers 404 and shows Not found, and so does
-a file name the site does not have. An address that could be an
-organization's opens sign-in, so it never tells a stranger whether that
-organization exists.
+each send their title, their own description and address, and the site's share
+image with the page. The sitemap lists only these. Every other page asks
+search engines to leave it out and names no person, organization or project in
+the HTML the server sends. An address that matches no page answers 404 and
+shows Not found. A file name is never an organization or a project, so a
+missing file such as `/favicon.ico` or `/showcase/old.jpg` answers 404 too. An
+address that could be an organization's opens sign-in, so it never tells a
+stranger whether that organization exists.
 
 ## Journeys
 

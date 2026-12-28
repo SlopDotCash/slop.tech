@@ -1291,7 +1291,9 @@ test("Work as a team: a public page names itself when its link is shared, every 
       "/acme", `/${ids.make("OrgId")}/billing`, workspace, `${workspace}/chat/${ids.make("ThreadId")}`, "/account/closed", "/staff",
     ].map(served));
     const missing = await Promise.all([
-      `${workspace}/nothing/here`, "/pricing/unknown", "/examples/unknown", "/signin/unknown", "/favicon.ico", "/assets/missing.js", "/api", "/app.shell",
+      `${workspace}/nothing/here`, "/favicon.ico", "/showcase/missing.jpg", "/r", "/auth", "/mcp/unknown",
+      "/pricing/unknown", "/examples/unknown", "/signin/unknown", "/r/", "/approve", "/approve/", "/auth/", "/mcp/", "/api", "/api/", "/app.shell",
+      "/assets/missing.js", "/fonts/missing.woff2", "/guest/missing.json", "/acme/setup.php", "/acme/setup.php/chat",
     ].map(served));
     for (const [status, answers] of [[200, hidden], [404, missing]] as const) {
       for (const page of answers) {
@@ -1299,8 +1301,9 @@ test("Work as a team: a public page names itself when its link is shared, every 
         expect(page.html).toBe(hidden[0].html);
       }
     }
-    const refused = await fetch(`${origin}/acme`, { method: "POST" });
-    expect([refused.status, await refused.json()]).toEqual([404, { error: "not found" }]);
+    const refused = await Promise.all([["POST", "/acme"], ["POST", "/auth"], ["POST", "/mcp/unknown"], ["GET", "/api/unknown"], ["GET", "/git/unknown"]].map(([method, address]) => fetch(origin + address, { method })));
+    expect(refused.map(({ status }) => status)).toEqual(refused.map(() => 404));
+    expect(await Promise.all(refused.map((response) => response.json()))).toEqual(refused.map(() => ({ error: "not found" })));
     const heads = await Promise.all(["/pricing", workspace, "/pricing/unknown"].map((address) => fetch(origin + address, { method: "HEAD" })));
     expect(heads.map(({ status }) => status)).toEqual([200, 200, 404]);
 
@@ -1311,9 +1314,10 @@ test("Work as a team: a public page names itself when its link is shared, every 
       await page.locator("#root > *").first().waitFor();
       expect([address, await page.title()]).toEqual([address, title]);
     }
-    for (const { address } of [missing[0], missing[4]]) {
+    for (const { address } of missing.slice(0, 6)) {
       expect((await page.goto(origin + address))?.status()).toBe(404);
       await page.getByRole("heading", { name: "Not found", level: 1 }).waitFor();
+      expect(page.url()).toBe(origin + address);
     }
     await page.goto(`${origin}${workspace}/chat`);
     await page.getByRole("heading", { name: "Sign in", level: 1 }).waitFor();

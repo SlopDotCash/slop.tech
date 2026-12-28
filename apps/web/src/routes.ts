@@ -1,5 +1,5 @@
 import { WorkspaceOffer } from "@vc/billing"
-import { decodeSegment, ids, isReservedSlug, matchPage, type OrgId, type PageParam, type PageParams, type PagePattern, type ProjectId, ReleasePin, segmentsOf, type ThreadId } from "@vc/kit"
+import { decodeSegment, ids, isFileName, isReservedSlug, matchPage, type OrgId, type PageParam, type PageParams, type PagePattern, type ProjectId, ReleasePin, segmentsOf, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { isVendor, type Vendor } from "./screens/public/catalog.ts"
 
@@ -224,7 +224,7 @@ export function canonical(url: Address, facts: AliasFacts = {}): string | undefi
   if (route?.place === "start" && route.query.has("org")) return undefined
   if (route?.place === "start" && facts.home && startReturn(route)?.offer) return facts.home
   const segments = segmentsOf(url.pathname)
-  const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !segments.some(dotSegment)
+  const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !isFileName(segments[1]) && !segments.some(dotSegment)
   const at: Where = bareProject
     ? { org: segments[0], project: segments[1], routed: false, search: url.search }
     : { org: route?.params.org, project: route?.params.project, routed: route !== undefined, search: url.search }
