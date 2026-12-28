@@ -209,14 +209,14 @@ export async function publishInBrowser(url: string, request: (address: string, i
     if (revoke) {
       const frame = author.frame({ url: root }) ?? assert.fail("The review did not open the app");
       await frame.getByRole("button", { name: "Read" }).click();
-      await frame.getByText("First post").waitFor();
+      await frame.getByRole("article").getByText("First post", { exact: true }).waitFor();
       assert.equal(await frame.evaluate<string>("document.cookie"), "");
       await frame.evaluate<void>("history.pushState(null, '', '/posts/1')");
       assert.equal(frame.url(), root + "posts/1");
       const detail = await frame.goto(root + "posts/1");
       assert.strictEqual(detail?.status(), 200);
       await frame.getByRole("button", { name: "Read" }).click();
-      await frame.getByText("First post").waitFor();
+      await frame.getByRole("article").getByText("First post", { exact: true }).waitFor();
       await revoke();
       assert.equal(await frame.evaluate(async () => (await fetch("/api/posts?limit=1")).status), 404);
       return;
@@ -240,10 +240,10 @@ export async function publishInBrowser(url: string, request: (address: string, i
     }
     await author.getByRole("textbox", { name: "Message" }).fill("First post");
     await author.getByRole("button", { name: "Publish" }).click();
-    await author.getByText("First post").waitFor();
+    await author.getByRole("article").getByText("First post", { exact: true }).waitFor();
     const reader = await open();
     await reader.getByRole("button", { name: "Read" }).click();
-    await reader.getByText("First post").waitFor();
+    await reader.getByRole("article").getByText("First post", { exact: true }).waitFor();
   } finally {
     await close();
   }
