@@ -1696,7 +1696,7 @@ VC.model = (() => {
   const generationUnits = (buyerCostMicro) => buyerCostMicro * 5;
   const computeUnits = (costMicro) => Math.ceil(costMicro * 18 / 5);
   const STAGES = ["Planning", "Building", "Checking", "Preview ready"];
-  const DOMAIN_WORDS = { "setting-up": "Setting up", active: "Active", attention: "Needs attention", disconnecting: "Disconnecting" };
+  const DOMAIN_WORDS = { paying: "Waiting for payment", "setting-up": "Setting up", active: "Active", attention: "Needs attention", disconnecting: "Disconnecting" };
   const BUILD_SECS = 20;
   const HELPERS = 4;
 
@@ -2798,9 +2798,19 @@ VC.model = (() => {
     return base ? ENDINGS.map(([end, cents, renewalPrice], i) => ({ name: `${base}${end}`, cents, renewalPrice, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
+  const canPayDomain = (p) => S().signedIn && p?.app && p.owner === S().meId && paid() && !me().suspended;
+  const domainCheckout = (p) => canPayDomain(p) && p.domain?.state === "paying" && p.domain.owner === p.owner && p.domain.project === p.id ? p.domain : null;
+  const startDomainCheckout = (p, name) => {
+    if (!canPayDomain(p) || p.domain) return null;
+    const hit = searchDomains(name).find((x) => x.name === name && x.free);
+    if (!hit) return null;
+    p.domain = { state: "paying", name, owner: p.owner, project: p.id, cents: hit.cents, renewalPrice: hit.renewalPrice, checkout: `checkout?for=domain&name=${encodeURIComponent(name)}` };
+    return p.domain;
+  };
   const buyDomain = (pid, name) => {
     const p = project(pid);
-    const hit = searchDomains(name).find((x) => x.name === name) || { cents: 1200 };
+    const hit = domainCheckout(p);
+    if (!hit || hit.name !== name) return null;
     p.domain = { name, how: "bought", state: "setting-up", record: null, cents: hit.cents, renews: nextYear(), autoRenew: true, left: 4 };
     me().plan.receipts.unshift({ when: "Today", cents: hit.cents, what: name });
     return p.domain;
@@ -3043,7 +3053,7 @@ VC.model = (() => {
     queue, commentsOn, commentGone, viewerKey, theirComment, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
     setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
     appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, buildMinutes, publish, unpublish, republish, goBack, renameApp,
-    searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
+    searchDomains, startDomainCheckout, domainCheckout, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
   };
 })();
 const VC_SEED = VC.model.seed();
@@ -3550,8 +3560,8 @@ const VC_SEED = VC.model.seed();
     if (r.params.for === "credits") return model.paid() ? { kind: "credits", back: "billing", name: "50 points", cents: model.topUpPrice(), per: "one time", what: "50 extra points for this workspace.", after: "Valid for 12 months. An active paid plan is required to use them.", data: { for: "credits" } } : null;
     if (r.params.for === "domain") {
       const p = VC.project();
-      const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
-      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "for the first year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `${hit.renewalPrice > 0 ? `Estimated renewal ${ui.usd(hit.renewalPrice)} a year` : "Renewal price not quoted"}. Renewal prices can change. We remind you 30 days and 7 days before expiry. Unless you switch off renewal, we charge your card five days before expiry.`, data: { for: "domain", name: hit.name } } : null;
+      const hit = model.domainCheckout(p);
+      return hit && hit.name === r.params.name ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "for the first year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `${hit.renewalPrice > 0 ? `Estimated renewal ${ui.usd(hit.renewalPrice)} a year` : "Renewal price not quoted"}. Renewal prices can change. We remind you 30 days and 7 days before expiry. Unless you switch off renewal, we charge your card five days before expiry.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
     if (!plan?.price || !plan.cadence) return null;
@@ -5156,7 +5166,7 @@ const VC_SEED = VC.model.seed();
     </section>`;
 
   /* After a build: the name, the domain, the way back, and what comes with every app. */
-  const TONE = { "setting-up": "run", active: "ok", attention: "wait", disconnecting: "off" };
+  const TONE = { paying: "wait", "setting-up": "run", active: "ok", attention: "wait", disconnecting: "off" };
   const details = (s, p) => {
     const a = p.app;
     const d = p.domain;
@@ -5249,6 +5259,11 @@ const VC_SEED = VC.model.seed();
       </section>
       ${d.state === "disconnecting" ? "" : `<div class="row">${ui.btn("Stop using this domain", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "remove-domain" } })}</div>`}`;
   };
+  VC.on("app-domain-buy", (el) => {
+    const pending = m.startDomainCheckout(VC.project(), el.dataset.name);
+    if (pending) VC.go(pending.checkout);
+    else VC.toast("That domain checkout is unavailable.");
+  });
   const finder = (s, p) => {
     const v = draft(s, p);
     const found = m.searchDomains(v.q);
@@ -5256,7 +5271,7 @@ const VC_SEED = VC.model.seed();
     const buy = `<div class="stack">
         ${ui.input({ id: "app-domain-q", model: "ui.app.q", live: true, placeholder: "yourname", label: "Search for a domain" })}
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
-          ? `<span class="stack tight num"><span>${ui.usd(x.cents)} for the first year</span><span class="small quiet">${x.renewalPrice > 0 ? `Estimated renewal ${ui.usd(x.renewalPrice)} a year` : "Renewal price not quoted"}</span></span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} the first year` })}`
+          ? `<span class="stack tight num"><span>${ui.usd(x.cents)} for the first year</span><span class="small quiet">${x.renewalPrice > 0 ? `Estimated renewal ${ui.usd(x.renewalPrice)} a year` : "Renewal price not quoted"}</span></span>${ui.btn("Buy", "app-domain-buy", { size: "sm", data: { name: x.name }, label: `Buy ${x.name} for ${ui.usd(x.cents)} the first year` })}`
           : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
         <p class="small quiet">Unless you switch off renewal, it renews each year at cost, with a reminder first. Renewal prices can change. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
       </div>`;
@@ -5273,6 +5288,11 @@ const VC_SEED = VC.model.seed();
     draft(s, p);
     if (!p.app) return wrap(`${head}${ui.empty("A domain goes on an app. Create the app first, then give it an address of your own.", ui.btn("Go to App", null, { go: "project/app" }))}`);
     if (!owns(p)) return wrap(`${head}${ui.empty(`Only ${m.person(p.owner).name}, who owns this project, can change its domain.`)}`);
+    if (p.domain?.state === "paying") {
+      const pending = m.domainCheckout(p);
+      return wrap(`${head}<section class="card stack"><h3 class="ap-wrap">${esc(p.domain.name)}</h3><p>Waiting for payment. Registration starts once Stripe confirms it.</p>
+        ${pending ? ui.btn(`Continue checkout · ${ui.usd(pending.cents)}`, null, { kind: "primary", go: pending.checkout }) : ""}</section>`);
+    }
     return wrap(`${head}${p.domain ? domainState(s, p) : finder(s, p)}`);
   };
 

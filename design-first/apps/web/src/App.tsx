@@ -132,7 +132,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const { href, route } = useHere()
   const session = useLive(runtime, "session", () => sessionState)
   const { viewer, notice } = session.kind === "value" ? session.value : { viewer: undefined, notice: undefined }
-  const scope = href.split("?")[0] ?? ""
+  const scope = route.kind === "changePlan" ? to.changePlan : href.split("?")[0] ?? ""
   const title = titleOf(route)
   const toasts = notice === undefined ? [] : [{ id: "session", ...notice, ...(notice.variant === "success" && route.kind !== "home" ? {} : { scope }) }]
   return (

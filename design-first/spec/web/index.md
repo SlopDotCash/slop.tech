@@ -854,12 +854,16 @@ from a project offers a way back to it by name. A signed-out person choosing a p
 signs in and comes back to Pricing with the same plan and billing
 interval selected. Sign-in and Pricing show its name and full charge.
 Continuing opens Checkout for a new subscriber or Stripe's
-portal for a change. Selecting other terms clears the pending offer.
+portal for a change. Selecting other terms clears the pending offer and
+its retry button. Choosing the same offer again can reuse its blocked
+page until a different Checkout or portal replaces it. Choosing the old
+offer after that opens a fresh page in one step.
 If Stripe's page has not opened after half a minute, the person is
 told it did not open. If the browser blocks an available Stripe page,
 Retry Stripe opens that same page without requesting another checkout,
 top-up, domain order or portal. The page stays only in this tab's memory.
-Retry checks the signed-in person and reads the account again. A changed
+Retry holds the selected terms steady while it checks the signed-in
+person and reads the account again. A changed
 account, closed order or replaced link cannot open the old page.
 If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
@@ -2052,7 +2056,10 @@ name without `www.` to the app, and that slop.tech keeps looking for the
 record and switches the domain on as soon as it sees it;
 and a search, which shows each available name with its first-year price and
 the registrar's current renewal estimate, or says no renewal price was
-quoted. The person pays on Stripe's page. The domain sets itself up with
+quoted. The person pays on Stripe's page. Until registration succeeds,
+Domain distinguishes checking the price, waiting for payment and registering
+the name. A buyer returning after closing Stripe or reloading can continue
+the same open checkout at the original price. The domain sets itself up with
 nothing to add. A domain reads Setting up, Active, Needs attention, which
 says what to do, or Disconnecting. A connected domain reads "Paused while
 the app is taken down" during a published takedown, unless it is already
@@ -2125,7 +2132,7 @@ it is on its domain and nothing is up at its published address by the
 person's choice: it was never published, or publishing was stopped.
 
 ```quint
-type DomainTold = AnswersHere | WillAnswerHere | AddTheRecord | SetsItselfUp | ToldNothing
+type DomainTold = AnswersHere | WillAnswerHere | AddTheRecord | CheckingPrice | WaitingForPayment | RegisteringName | SetsItselfUp | ToldNothing
 
 pure def onItsDomain(dom: Dm::Domain, a: H::App): bool =
   Dm::answersOn(dom, dom.host) and not(H::isDown(a, H::ThePublished))
@@ -2136,8 +2143,12 @@ pure def answersAt(published: str, dom: Dm::Domain, a: H::App): str =
 pure def domainTold(dom: Dm::Domain, a: H::App): DomainTold =
   if (onItsDomain(dom, a))
     (if (H::publishedAnswers(a)) AnswersHere else if (a.published > 0 and a.online) ToldNothing else WillAnswerHere)
-  else if (domainSaid(dom, a) == SaysSettingUp) (if (dom.purchase == Dm::NotBought) AddTheRecord else SetsItselfUp)
-  else ToldNothing
+  else if (domainSaid(dom, a) != SaysSettingUp) ToldNothing
+  else if (dom.purchase == Dm::NotBought) AddTheRecord
+  else if (dom.purchase == Dm::Checking) CheckingPrice
+  else if (dom.purchase == Dm::Paying) WaitingForPayment
+  else if (dom.purchase == Dm::Registering) RegisteringName
+  else SetsItselfUp
 
 pure def lawTheAppIsNamedAtItsDomainWhileItAnswersThere(published: str, dom: Dm::Domain, a: H::App): bool = and {
   (Dm::answersOn(dom, dom.host) and not(H::isDown(a, H::ThePublished))) implies answersAt(published, dom, a) == dom.host,
@@ -2197,7 +2208,13 @@ pure def lawABoughtDomainAsksForNoRecord(dom: Dm::Domain): bool = Dm::owned(dom)
 
 A person on Free sees the prices and is offered See plans instead of Buy.
 Buy takes the person to Stripe's page for that order once Billing has
-opened it, and Stripe brings them back to Domain.
+opened it, and Stripe brings them back to Domain. Continue checkout appears
+only for the signed-in project owner who started the purchase, while the
+domain and the open order agree on the name and price. Retry Stripe and
+Continue checkout both read the current account, project role and domain
+again. A changed owner, order, amount or project prevents reopening.
+Neither action creates a new order. Continue checkout disappears as soon
+as payment completes or the order closes.
 
 ```quint
 type DomainOffer = { name: str, price: int, available: bool }
@@ -2214,6 +2231,14 @@ pure def lawBuyingNeedsAPaidPlan(account: B::Account): bool = buysOn(account) im
 
 pure def orderCheckout(account: B::Account, order: str): str =
   if (order != "" and B::orderAt(account, order).stage == B::Open) B::orderAt(account, order).checkout else ""
+
+pure def domainCheckout(dom: Dm::Domain, account: B::Account, person: str, access: Access, app: str): str =
+  val order = B::orderAt(account, dom.order)
+  if (access == Owner and person != "" and dom.owner == person and dom.app == app and
+      dom.purchase == Dm::Paying and buysOn(account) and not(order.renewal) and
+      order.about == dom.host and order.name == dom.bare and order.amount == dom.price)
+    orderCheckout(account, dom.order)
+  else ""
 
 pure def lawOnlyAnOpenOrderIsPaid(account: B::Account, order: str): bool =
   orderCheckout(account, order) != "" implies

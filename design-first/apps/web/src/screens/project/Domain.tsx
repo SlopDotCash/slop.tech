@@ -6,9 +6,9 @@ import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import type { App as HostedApp } from "../../../gen/hosting.ts"
 import type { Domain } from "../../../gen/hosting__domains.ts"
-import { type Access, buysOn, disconnectOffered, domainSaid, domainStart, type DomainTold, domainTold, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere } from "../../../gen/web.effect.vibe"
+import { type Access, buysOn, disconnectOffered, domainCheckout, domainSaid, domainStart, type DomainTold, domainTold, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere } from "../../../gen/web.effect.vibe"
 import { pausedFor } from "../../account.vibe"
-import { buyDomain, connectDomain, disconnectDomain, type DomainOffer, domainOf, type DomainView, type KeptDomain, moveOut, renewAgain, renewalQuote, searchDomains, setRenewal, putOnApp } from "../../domain.vibe"
+import { buyDomain, connectDomain, continueDomainCheckout, disconnectDomain, type DomainOffer, domainOf, type DomainView, type KeptDomain, moveOut, renewAgain, renewalQuote, searchDomains, setRenewal, putOnApp } from "../../domain.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { to } from "../../routes.ts"
@@ -24,6 +24,9 @@ const toldWords: Readonly<Record<DomainTold, (published: string, host: string) =
   AnswersHere: (published, host) => `Your app answers at ${host}, and ${published} sends visitors there.`,
   WillAnswerHere: (published, host) => `Your app will answer at ${host} once you publish it, and ${published} will send visitors there.`,
   AddTheRecord: () => "We keep looking for the record below, and switch the domain on as soon as we see it. It can take a few hours; you don't need to stay here.",
+  CheckingPrice: () => "Checking the price with the registrar.",
+  WaitingForPayment: () => "Waiting for payment. Registration starts once Stripe confirms it.",
+  RegisteringName: () => "Payment received. The registrar is setting up your domain.",
   SetsItselfUp: () => "Bought. It sets itself up, with nothing for you to add.",
   ToldNothing: () => "",
 }
@@ -301,10 +304,18 @@ function Ways({ place, dom, access, hosted, account, viewer, paused }: { readonl
 function Panel({ place, view, viewer, access, hosted, published, account, paused }: { readonly place: Place; readonly view: DomainView; readonly viewer: PersonId; readonly access: Access; readonly hosted: HostedApp; readonly published: string; readonly account: Account | undefined; readonly paused: boolean }) {
   const dom = view.domain
   const [stopping, setStopping] = useState(false)
+  const [continuing, setContinuing] = useState(false)
   const [word, tone] = domainWords[domainSaid(dom, hosted)]
   const app = `${place.org}/${place.project}`
   const owner = access === "Owner"
   const toldKind = domainTold(dom, hosted)
+  const canContinue = toldKind === "WaitingForPayment" && !paused && account !== undefined && domainCheckout(dom, account, viewer, access, app) !== ""
+  const resume = async () => {
+    setContinuing(true)
+    const outcome = await attempt(place.runtime, continueDomainCheckout(place.org, place.project, viewer, dom))
+    if (outcome.kind === "failed") place.toast(stripeProblem(place.runtime, outcome.error, "Domain checkout could not open. Try again."))
+    setContinuing(false)
+  }
   const told = toldKind === "AddTheRecord" && !owner ? "" : toldWords[toldKind](published, dom.host)
   return (
     <div className="flex flex-col gap-4">
@@ -316,6 +327,7 @@ function Panel({ place, view, viewer, access, hosted, published, account, paused
           </span>
         )}
         {told === "" ? null : <p className="text-sm text-muted-foreground wrap-anywhere">{told}</p>}
+        {canContinue ? <Button size="sm" className="self-start" disabled={continuing} loading={continuing} onClick={() => void resume()}>{`Continue checkout · ${usd(dom.price)}`}</Button> : null}
         {dom.standing === "NeedsAttention" && view.whatToDo !== "" ? <Alert variant="warn">{view.whatToDo}</Alert> : null}
         {recordShown(dom) && owner ? <RecordToAdd view={view} /> : null}
         {dom.purchase === "Registered" || dom.purchase === "Renewing" ? (

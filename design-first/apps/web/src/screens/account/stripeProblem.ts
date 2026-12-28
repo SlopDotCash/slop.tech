@@ -6,24 +6,28 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { Refused } from "../../transport.vibe"
 
-function RetryStripe({ runtime, blocked }: { readonly runtime: AppRuntime; readonly blocked: StripeBlocked }) {
+type Retrying = (busy: boolean) => void
+
+function RetryStripe({ runtime, blocked, retrying }: { readonly runtime: AppRuntime; readonly blocked: StripeBlocked; readonly retrying: Retrying | undefined }) {
   const [busy, setBusy] = useState(false)
   const { toast, dismiss } = useToast()
   const retry = async () => {
     setBusy(true)
+    retrying?.(true)
     const outcome = await attempt(runtime, retryStripe(blocked.person, blocked.key))
     setBusy(false)
+    retrying?.(false)
     if (outcome.kind === "ok") dismiss("stripe")
-    else toast(stripeProblem(runtime, outcome.error, blocked.reason))
+    else toast(stripeProblem(runtime, outcome.error, blocked.reason, retrying))
   }
   return createElement(Button, { size: "sm", variant: "outline", disabled: busy, loading: busy, onClick: () => void retry() }, "Retry Stripe")
 }
 
-export function stripeProblem(runtime: AppRuntime, error: unknown, fallback: string): ToastInput {
+export function stripeProblem(runtime: AppRuntime, error: unknown, fallback: string, retrying?: Retrying): ToastInput {
   const blocked = error instanceof StripeBlocked
   return {
     id: "stripe", local: true, variant: "danger",
     title: blocked || error instanceof Refused ? error.reason : fallback,
-    action: blocked ? createElement(RetryStripe, { runtime, blocked: error }) : null,
+    action: blocked ? createElement(RetryStripe, { runtime, blocked: error, retrying }) : null,
   }
 }

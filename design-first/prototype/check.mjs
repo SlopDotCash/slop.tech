@@ -15,6 +15,7 @@ const SETUPS = {
   advanced: () => { VC.model.setAdvanced(true); },
   free: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); },
   preview: () => { VC.model.openProject("pr-linden"); },
+  paying: () => { VC.model.openProject("pr-linden"); VC.model.startDomainCheckout(VC.project(), "lindenhair.app"); },
   live: () => { VC.model.openProject("pr-plants"); },
   visitor: () => { VC.model.openProject("pr-plants"); VC.model.signOut(); },
   building: () => { VC.model.startBuild("pr-harbour", { name: "harbour-table" }); },
@@ -34,7 +35,7 @@ const ROUTES = [
   "project/design", "project/stories", "project/app", "project/app/domain", "project/history", "project/design?dialog=share", "freeapp:project/design",
   "advanced:project/stories", "advanced:project/app", "building:project/app", "preview:project/app", "live:project/app", "live:project/app/domain", "freeapp:project/app",
   "preview:project/app/domain", "kept:project/app/domain", "down:project/app", "down:project/app?dialog=share", "live:shared/app", "visitor:shared/app?live=1", "out:shared/zzz", "building:projects",
-  "billing", "annual:billing", "rollover:billing", "frozen:billing", "approval:portal?plan=pro-200-month&dialog=approve-plan", "people", "settings", "help", "checkout?for=plan&plan=pro-100-month", "preview:checkout?for=domain&name=lindenhair.app", "portal", "portal?plan=business-100-month",
+  "billing", "annual:billing", "rollover:billing", "frozen:billing", "approval:portal?plan=pro-200-month&dialog=approve-plan", "people", "settings", "help", "checkout?for=plan&plan=pro-100-month", "paying:project/app/domain", "paying:checkout?for=domain&name=lindenhair.app", "portal", "portal?plan=business-100-month",
   "staff", "staff/person?id=u-mara", "staff/project?id=pr-plants", "staff/record?id=tr_pr-harbour_r3", "staff/cost", "staff/builds", "staff/reports", "staff/names", "staff/log",
 ];
 const named = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--out" && args[i - 1] !== "--from");

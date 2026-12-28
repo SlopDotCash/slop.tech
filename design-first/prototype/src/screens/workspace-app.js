@@ -119,7 +119,7 @@
     </section>`;
 
   /* After a build: the name, the domain, the way back, and what comes with every app. */
-  const TONE = { "setting-up": "run", active: "ok", attention: "wait", disconnecting: "off" };
+  const TONE = { paying: "wait", "setting-up": "run", active: "ok", attention: "wait", disconnecting: "off" };
   const details = (s, p) => {
     const a = p.app;
     const d = p.domain;
@@ -212,6 +212,11 @@
       </section>
       ${d.state === "disconnecting" ? "" : `<div class="row">${ui.btn("Stop using this domain", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "remove-domain" } })}</div>`}`;
   };
+  VC.on("app-domain-buy", (el) => {
+    const pending = m.startDomainCheckout(VC.project(), el.dataset.name);
+    if (pending) VC.go(pending.checkout);
+    else VC.toast("That domain checkout is unavailable.");
+  });
   const finder = (s, p) => {
     const v = draft(s, p);
     const found = m.searchDomains(v.q);
@@ -219,7 +224,7 @@
     const buy = `<div class="stack">
         ${ui.input({ id: "app-domain-q", model: "ui.app.q", live: true, placeholder: "yourname", label: "Search for a domain" })}
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
-          ? `<span class="stack tight num"><span>${ui.usd(x.cents)} for the first year</span><span class="small quiet">${x.renewalPrice > 0 ? `Estimated renewal ${ui.usd(x.renewalPrice)} a year` : "Renewal price not quoted"}</span></span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} the first year` })}`
+          ? `<span class="stack tight num"><span>${ui.usd(x.cents)} for the first year</span><span class="small quiet">${x.renewalPrice > 0 ? `Estimated renewal ${ui.usd(x.renewalPrice)} a year` : "Renewal price not quoted"}</span></span>${ui.btn("Buy", "app-domain-buy", { size: "sm", data: { name: x.name }, label: `Buy ${x.name} for ${ui.usd(x.cents)} the first year` })}`
           : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
         <p class="small quiet">Unless you switch off renewal, it renews each year at cost, with a reminder first. Renewal prices can change. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
       </div>`;
@@ -236,6 +241,11 @@
     draft(s, p);
     if (!p.app) return wrap(`${head}${ui.empty("A domain goes on an app. Create the app first, then give it an address of your own.", ui.btn("Go to App", null, { go: "project/app" }))}`);
     if (!owns(p)) return wrap(`${head}${ui.empty(`Only ${m.person(p.owner).name}, who owns this project, can change its domain.`)}`);
+    if (p.domain?.state === "paying") {
+      const pending = m.domainCheckout(p);
+      return wrap(`${head}<section class="card stack"><h3 class="ap-wrap">${esc(p.domain.name)}</h3><p>Waiting for payment. Registration starts once Stripe confirms it.</p>
+        ${pending ? ui.btn(`Continue checkout · ${ui.usd(pending.cents)}`, null, { kind: "primary", go: pending.checkout }) : ""}</section>`);
+    }
     return wrap(`${head}${p.domain ? domainState(s, p) : finder(s, p)}`);
   };
 

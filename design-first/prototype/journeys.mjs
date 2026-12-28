@@ -899,9 +899,18 @@ const JOURNEYS = [
     await w.press("Buy lindenhair.com for $12 the first year");
     await w.route("checkout?for=domain&name=lindenhair.com");
     await w.see("lindenhair.com", "$12", "for the first year", "Estimated renewal $14.50 a year", "Renewal prices can change.");
+    await w.press("Back");
+    await w.route("project/app/domain");
+    await w.reload();
+    await w.see("Waiting for payment.", "Continue checkout · $12");
+    await w.gone("Renew every year", "Bought.");
+    await w.press("Continue checkout · $12");
+    await w.route("checkout?for=domain&name=lindenhair.com");
     await w.press("Pay $12");
     await w.route("project/app/domain");
     await w.toast("lindenhair.com is yours. Setting it up now");
+    await w.gone("Continue checkout", "Waiting for payment.");
+    if (await w.page.evaluate(() => VC.state.me.plan.receipts.filter((x) => x.what === "lindenhair.com").length) !== 1) throw new Error("Resuming the domain checkout created duplicate receipts");
     w.at("Setting up, then Active");
     await w.see("Setting up", "lindenhair.com", "There is nothing to add");
     await w.wait(5);

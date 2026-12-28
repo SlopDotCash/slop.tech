@@ -1,10 +1,11 @@
 // spec/web/index.md, "Story: Give the app a domain"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain"
 import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas, toolBuyDomain, toolConnectDomain, toolDisconnectDomain, toolMoveOutDomain, toolReadDomain, toolRenewAgain, toolSearchDomains, toolSetRenewal, toolUseDomain } from "../gen/hosting__domains.effect.vibe"
-import { domainsOffered, orderCheckout } from "../gen/web.effect.vibe"
-import { leaveFor, retryStripe } from "./account.vibe"
+import { domainCheckout, domainsOffered, orderCheckout } from "../gen/web.effect.vibe"
+import { type AccountView, leaveFor, openStripe, readAccount, retryStripe } from "./account.vibe"
 import { invalidations, latest, watched } from "./building.vibe"
-import { read } from "./lists.vibe"
+import { mine, read } from "./lists.vibe"
+import { Session } from "./session.vibe"
 import { asked, Refused } from "./transport.vibe"
 
 schema RecordShape {
@@ -94,6 +95,15 @@ export effect function searchDomains(org: OrgId, project: ProjectId, query: stri
   return domainsOffered([...found.offers])
 }
 
+const currentDomainCheckout = (org: OrgId, project: ProjectId, person: PersonId, order: string, name: string, price: number) => (view: AccountView) => effect {
+  const listed = try Effect.mapError(mine(person, project) |> Stream.runHead(%) |> Effect.timeout(%, Duration.seconds(15)), () => unread)
+  const card = Option.getOrUndefined(listed)?.cards.find((item) => item.org === org && item.project === project)
+  if (card?.phase !== "Active" || card.access !== "Owner") return ""
+  const { domain } = try Effect.mapError(readDomain(org, project), () => unread)
+  if (domain.order !== order || domain.bare !== name || domain.price !== price) return ""
+  return domainCheckout(domain, view.account, person, card.access, `${org}/${project}`)
+}
+
 export effect function buyDomain(org: OrgId, project: ProjectId, person: PersonId, offer: DomainOffer) {
   const key = `domain/${org}/${project}/${offer.name}/${offer.price}`
   if (try retryStripe(person, key)) return
@@ -101,7 +111,17 @@ export effect function buyDomain(org: OrgId, project: ProjectId, person: PersonI
   const bought = try Effect.mapError(Schema.decodeUnknownEffect(BoughtShape)(reply.value), () => unread)
   if (!bought.bought || bought.order === undefined) throw new Refused({ reason: bought.whatToDo === "" ? "That domain can't be bought right now." : bought.whatToDo })
   const order = bought.order
-  try leaveFor(person, key, (view) => orderCheckout(view.account, order))
+  try leaveFor(person, key, (view) => orderCheckout(view.account, order), currentDomainCheckout(org, project, person, order, offer.name, offer.price))
+}
+
+export effect function continueDomainCheckout(org: OrgId, project: ProjectId, person: PersonId, domain: DomainView["domain"]) {
+  const session = try Session
+  try session.recheck()
+  const latest = try Effect.mapError(readAccount(person), () => unread)
+  const current = currentDomainCheckout(org, project, person, domain.order, domain.bare, domain.price)
+  const url = try current(latest)
+  if (url === "") throw new Refused({ reason: "This domain checkout is no longer available." })
+  try openStripe(`domain/${org}/${project}/${domain.bare}/${domain.price}`, { person, current, url })
 }
 
 export effect function moveOut(org: OrgId, project: ProjectId, host: string) {

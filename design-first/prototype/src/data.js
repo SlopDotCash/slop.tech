@@ -67,7 +67,7 @@ VC.model = (() => {
   const generationUnits = (buyerCostMicro) => buyerCostMicro * 5;
   const computeUnits = (costMicro) => Math.ceil(costMicro * 18 / 5);
   const STAGES = ["Planning", "Building", "Checking", "Preview ready"];
-  const DOMAIN_WORDS = { "setting-up": "Setting up", active: "Active", attention: "Needs attention", disconnecting: "Disconnecting" };
+  const DOMAIN_WORDS = { paying: "Waiting for payment", "setting-up": "Setting up", active: "Active", attention: "Needs attention", disconnecting: "Disconnecting" };
   const BUILD_SECS = 20;
   const HELPERS = 4;
 
@@ -1169,9 +1169,19 @@ VC.model = (() => {
     return base ? ENDINGS.map(([end, cents, renewalPrice], i) => ({ name: `${base}${end}`, cents, renewalPrice, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
+  const canPayDomain = (p) => S().signedIn && p?.app && p.owner === S().meId && paid() && !me().suspended;
+  const domainCheckout = (p) => canPayDomain(p) && p.domain?.state === "paying" && p.domain.owner === p.owner && p.domain.project === p.id ? p.domain : null;
+  const startDomainCheckout = (p, name) => {
+    if (!canPayDomain(p) || p.domain) return null;
+    const hit = searchDomains(name).find((x) => x.name === name && x.free);
+    if (!hit) return null;
+    p.domain = { state: "paying", name, owner: p.owner, project: p.id, cents: hit.cents, renewalPrice: hit.renewalPrice, checkout: `checkout?for=domain&name=${encodeURIComponent(name)}` };
+    return p.domain;
+  };
   const buyDomain = (pid, name) => {
     const p = project(pid);
-    const hit = searchDomains(name).find((x) => x.name === name) || { cents: 1200 };
+    const hit = domainCheckout(p);
+    if (!hit || hit.name !== name) return null;
     p.domain = { name, how: "bought", state: "setting-up", record: null, cents: hit.cents, renews: nextYear(), autoRenew: true, left: 4 };
     me().plan.receipts.unshift({ when: "Today", cents: hit.cents, what: name });
     return p.domain;
@@ -1414,7 +1424,7 @@ VC.model = (() => {
     queue, commentsOn, commentGone, viewerKey, theirComment, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
     setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
     appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, buildMinutes, publish, unpublish, republish, goBack, renameApp,
-    searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
+    searchDomains, startDomainCheckout, domainCheckout, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
   };
 })();
 const VC_SEED = VC.model.seed();

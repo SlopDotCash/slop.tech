@@ -44,6 +44,7 @@ type StripeAction = {
 
 function PlanButton({ runtime, viewer, account, plan, choice, busy, go }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice } & StripeAction) {
   const [cancelling, setCancelling] = useState(false)
+  const { dismiss } = useToast()
   switch (choice) {
     case "SignInFirst":
       return <Button {...binding} asChild variant={plan === "Free" ? "outline" : "primary"}><Link to={plan === "Free" ? to.signin : to.choose(plan)}>{plan === "Free" ? "Start free" : `Choose ${planLabel(plan)}`}</Link></Button>
@@ -56,7 +57,7 @@ function PlanButton({ runtime, viewer, account, plan, choice, busy, go }: { read
     case "EndPlan":
       return (
         <>
-          <Button {...binding} variant="outline" disabled={busy !== undefined} onClick={() => setCancelling(true)}>Move to {planLabel(plan)}</Button>
+          <Button {...binding} variant="outline" disabled={busy !== undefined} onClick={() => { dismiss("stripe"); setCancelling(true) }}>Move to {planLabel(plan)}</Button>
           {cancelling && viewer !== undefined && account !== undefined ? <CancelPlan runtime={runtime} viewer={viewer} account={account} onClose={() => setCancelling(false)} /> : null}
         </>
       )
@@ -98,7 +99,7 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
   const [allowance, setAllowance] = useState<number>()
   const yearly = chosen ? initial.annual : annual ?? initial.annual
   const points = allowance ?? (initial.points || 100)
-  const { toast } = useToast()
+  const { toast, dismiss } = useToast()
   const [busy, setBusy] = useState<PaidPlan>()
   const go = async (plan: Plan, choice: PlanChoice) => {
     if (busy !== undefined || viewer === undefined || plan === "Free" || (choice !== "Checkout" && choice !== "Portal")) return
@@ -106,13 +107,15 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
       setAnnual(yearly)
       clearPricingOffer()
     }
+    dismiss("stripe")
     setBusy(plan)
     const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, returnTo) : openPortal(viewer.id, plan))
     setBusy(undefined)
-    if (outcome.kind === "failed") toast(stripeProblem(runtime, outcome.error, "Stripe's page did not open. Try again."))
+    if (outcome.kind === "failed") toast(stripeProblem(runtime, outcome.error, "Stripe's page did not open. Try again.", (retrying) => setBusy(retrying ? plan : undefined)))
   }
   const changeInterval = (next: boolean) => {
     if (next === yearly) return
+    dismiss("stripe")
     setAnnual(next)
     if (chosen) clearPricingOffer()
   }
@@ -127,7 +130,7 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
         <h1 className="text-3xl font-semibold tracking-tight">{pricing ? "Pricing" : "Change plan"}</h1>
         {pricing ? null : (
           <label className="flex flex-col gap-2 text-sm font-medium">Monthly points
-            <Select id="plan-points" disabled={busy !== undefined} value={String(points)} onValueChange={(next) => setAllowance(Number(next))}>
+            <Select id="plan-points" disabled={busy !== undefined} value={String(points)} onValueChange={(next) => { dismiss("stripe"); setAllowance(Number(next)) }}>
               {levels.map((p) => <option key={p} value={tierOf(p).points}>{count(tierOf(p).points)}</option>)}
             </Select>
           </label>

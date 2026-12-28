@@ -500,8 +500,8 @@
     if (r.params.for === "credits") return model.paid() ? { kind: "credits", back: "billing", name: "50 points", cents: model.topUpPrice(), per: "one time", what: "50 extra points for this workspace.", after: "Valid for 12 months. An active paid plan is required to use them.", data: { for: "credits" } } : null;
     if (r.params.for === "domain") {
       const p = VC.project();
-      const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
-      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "for the first year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `${hit.renewalPrice > 0 ? `Estimated renewal ${ui.usd(hit.renewalPrice)} a year` : "Renewal price not quoted"}. Renewal prices can change. We remind you 30 days and 7 days before expiry. Unless you switch off renewal, we charge your card five days before expiry.`, data: { for: "domain", name: hit.name } } : null;
+      const hit = model.domainCheckout(p);
+      return hit && hit.name === r.params.name ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "for the first year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `${hit.renewalPrice > 0 ? `Estimated renewal ${ui.usd(hit.renewalPrice)} a year` : "Renewal price not quoted"}. Renewal prices can change. We remind you 30 days and 7 days before expiry. Unless you switch off renewal, we charge your card five days before expiry.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
     if (!plan?.price || !plan.cadence) return null;

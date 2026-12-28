@@ -591,7 +591,11 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
 
   twin.failNextRead()
   const blockedPages: Array<string> = []
-  const checkout = open(twin, chosen ?? "", (url) => {
+  const checkPayment = Promise.withResolvers<void>()
+  const checkout = open({ ...twin, fetch: async (input, init) => {
+    if (blockedPages.length > 0 && typeof input === "string" && input.endsWith("/api/v1/tools/billing_readAccount")) await checkPayment.promise
+    return twin.fetch(input, init)
+  } }, chosen ?? "", (url) => {
     if (blockedPages.length === left.length && left.length < 2) {
       blockedPages.push(url)
       throw new Error("Browser blocked navigation")
@@ -610,7 +614,11 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   assert.notInclude(text(), "__stripe/")
   twin.failNextRead()
   await click("button", "Retry Stripe")
+  assert.isTrue(pick<HTMLButtonElement>("button", "Yearly").disabled)
+  assert.isTrue(pick<HTMLButtonElement>("button", "Choose Business").disabled)
+  checkPayment.resolve()
   await shows("Could not check this payment. Try again.")
+  assert.isFalse(pick<HTMLButtonElement>("button", "Yearly").disabled)
   assert.lengthOf(left, 0)
   await click("button", "Retry Stripe")
   await vi.waitFor(() => assert.lengthOf(left, 1), wait)
@@ -757,6 +765,51 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   assert.lengthOf(attempted, 1)
   assert.deepStrictEqual(switched.tools(), ["billing_startCheckout"])
   await acrossAccounts()
+
+  const offers = makeControlTwin()
+  await enter(offers, "offers@example.com")
+  const pages: Array<string> = []
+  const changing = open(offers, "/pricing?plan=Pro100", (url) => {
+    pages.push(url)
+    if (pages.length !== 4) throw new Error("Browser blocked navigation")
+  })
+  await click(`button${bound}`, "Continue to Stripe")
+  await shows("Retry Stripe")
+  await click("button", "Yearly")
+  await hides("Retry Stripe")
+  await click("button", "Monthly")
+  await click(`button${bound}`, "Choose Pro")
+  await shows("Retry Stripe")
+  assert.strictEqual(pages[1], pages[0])
+  assert.deepStrictEqual(offers.tools(), ["billing_startCheckout"])
+  await click("button", "Yearly")
+  await hides("Retry Stripe")
+  await click(`button${bound}`, "Choose Pro")
+  await shows("Retry Stripe")
+  assert.notStrictEqual(pages[2], pages[0])
+  await click("button", "Monthly")
+  await hides("Retry Stripe")
+  await click(`button${bound}`, "Choose Pro")
+  await vi.waitFor(() => assert.lengthOf(pages, 4), wait)
+  await hides("Retry Stripe")
+  assert.notStrictEqual(pages[3], pages[0])
+  assert.deepStrictEqual(offers.tools(), ["billing_startCheckout", "billing_startCheckout", "billing_startCheckout"])
+  act(() => navigate(offers.stripe(pages[3] ?? "")))
+  await lands("/billing")
+  await shows("Pro 100 · $25 a month")
+  await click("a", "Change plan")
+  for (const points of ["200", "100"]) {
+    await click(`button${bound}`, "Move to Business")
+    await shows("Retry Stripe")
+    await choose("#plan-points", points)
+    await hides("Retry Stripe")
+  }
+  await click(`button${bound}`, "Move to Business")
+  await shows("Retry Stripe")
+  assert.deepStrictEqual(offers.tools().slice(3), ["billing_openPortal", "billing_openPortal", "billing_openPortal"])
+  await click("a", "Plan and billing")
+  await hides("Retry Stripe")
+  await changing()
 
   for (const [label, interval, plan, charge] of [
     ["Business", "Monthly", "Business200", "$100 a month"],
@@ -2718,8 +2771,50 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   await vi.waitFor(() => assert.lengthOf(left, 2), wait)
   assert.strictEqual(left[1], blockedDomain)
   assert.lengthOf(twin.tools().filter((tool) => tool === "hosting_buyDomain"), 1)
-  act(() => navigate(twin.stripe(left[1] ?? "")))
+  await standsAt("Waiting for payment.")
+  assert.notInclude(text(), "Bought. It sets itself up")
+  await close()
+  const resumed: Array<string> = []
+  let roleReads = 0
+  let interruptDomain = false
+  let blockedResume = ""
+  const finish = open({ ...twin, fetch: (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url, "http://slop.localhost")
+    if (url.pathname === "/api/v1/lists/mine" && url.searchParams.get("project") === project) roleReads += 1
+    if (interruptDomain && url.pathname === "/api/v1/tools/hosting_readDomain") {
+      interruptDomain = false
+      twin.failNextRead()
+    }
+    return twin.fetch(input, init)
+  } }, domain, (url) => {
+    if (!blockedResume) {
+      blockedResume = url
+      throw new Error("Browser blocked navigation")
+    }
+    resumed.push(url)
+  })
+  await standsAt("Waiting for payment.")
+  assert.notInclude(text(), "Retry Stripe")
+  assert.notInclude(text(), "__stripe/")
+  const beforeContinue = roleReads
+  await click("button", "Continue checkout · $12")
+  await shows("Stripe's page did not open. Try again.")
+  assert.isAbove(roleReads, beforeContinue)
+  assert.strictEqual(blockedResume, blockedDomain)
+  const beforeRetry = roleReads
+  interruptDomain = true
+  await click("button", "Retry Stripe")
+  await shows("Could not check this payment. Try again.")
+  assert.isFalse(interruptDomain)
+  assert.isAbove(roleReads, beforeRetry)
+  assert.lengthOf(resumed, 0)
+  await click("button", "Retry Stripe")
+  await vi.waitFor(() => assert.deepStrictEqual(resumed, [blockedDomain]), wait)
+  assert.lengthOf(twin.tools().filter((tool) => tool === "hosting_buyDomain"), 1)
+  act(() => navigate(twin.stripe(resumed[0] ?? "")))
   await lands(domain)
+  await hides("Continue checkout")
+  await hides("Waiting for payment.")
   await standsAt("Setting up")
   await shows("Bought. It sets itself up, with nothing for you to add.")
   assert.notInclude(text(), "Name, or Host")
@@ -2752,7 +2847,7 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   act(() => navigate(app))
   await click("a", "Manage")
   await lands(domain)
-  await close()
+  await finish()
 }, 40_000)
 
 it(`Answer a support question as staff (spec/web/index.md, "Story: Look after slop.tech as staff"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Suspend an account"; spec/models/index.md, "Story: Read a call's record"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "Every signed-in page of a paused account says it is paused and why")`, async () => {
