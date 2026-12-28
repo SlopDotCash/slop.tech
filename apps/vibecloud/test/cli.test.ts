@@ -904,6 +904,11 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     const finish = Promise.withResolvers<void>();
     const started = { type: "started", commandId: "build-1" };
     const exit = { type: "exit", exitCode: 0, success: true };
+    const refusals = new Map<string, Record<string, string>>([
+      ["unavailable", { kind: "NoLease" }],
+      ["disconnected", { kind: "Rejected", event: "runHeavyCommand" }],
+      ["unknown", { kind: "Rejected", event: "private\n\u001b[2J", reason: "private\rhidden" }],
+    ]);
     const ndjson = (...frames: readonly unknown[]) =>
       ["application/x-ndjson", frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n"] as const;
     const failures = new Map<string, readonly [string, string]>([
@@ -938,6 +943,11 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
           res.write(first.subarray(split));
           await finish.promise;
           res.end('data: {"type":"exit","exitCode":0}\r\n\r\n');
+          return;
+        }
+        const why = refusals.get(String(input.command));
+        if (why) {
+          res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ kind: "refused", why }));
           return;
         }
         const failure = failures.get(String(input.command));
@@ -1012,6 +1022,13 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
 
       const failedRun = await execCli(["run", "false"], { cwd, configDir });
       expect(failedRun.code).toBe(1);
+      const noLease = await execCli(["run", "unavailable"], { cwd, configDir });
+      expect(noLease).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("spending limits in Billing") });
+      const refused = await runInContainer({
+        mode: "run", org, project, threadId: ids.make("ThreadId"), container: "test-box", command: ["disconnected"], configDir,
+      });
+      expect(refused).toMatchObject({ exitCode: 1, error: expect.stringContaining("controls the thread") });
+      expect(await execCli(["run", "unknown"], { cwd, configDir })).toMatchObject({ code: 1, stdout: "", stderr: "Request rejected\n" });
 
       for (const command of failures.keys()) {
         const result = await execCli(["run", command], { cwd, configDir });

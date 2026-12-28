@@ -231,7 +231,15 @@ function formatToolRefusal(why: unknown, fallbackStatus: number): string {
   const kind = asString(rec.kind);
   if (kind === "NotPermitted") return `Permission denied (requires ${asString(rec.needs) ?? "authorization"})`;
   if (kind === "NeedsBrowser") return `Action requires the browser: ${asString(rec.url) ?? "open slop.tech"}`;
-  if (kind === "Rejected") return asString(rec.reason) ?? asString(rec.message) ?? "Request rejected";
+  if (kind === "NoLease") return "Work is unavailable. Check that the project is active and review your balance and spending limits in Billing.";
+  if (kind === "Rejected") {
+    const detail = asString(rec.reason) ?? asString(rec.message);
+    if (detail && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(detail)) return detail;
+    if (rec.event === "runHeavyCommand") return "Check that this computer is connected and controls the thread, and that the project is active.";
+    if (rec.event === "offerCheckpoint") return "Review the latest build and preview your changes again.";
+    if (rec.event === "Read the computer pairing again." || rec.event === "Connect a computer to an open thread in an active project.") return rec.event;
+    return "Request rejected";
+  }
   if (kind === "NotAnInput") return asString(rec.issues) ?? "Invalid input";
   return asString(rec.message) ?? asString(rec.error) ?? `Request failed (HTTP ${fallbackStatus})`;
 }
