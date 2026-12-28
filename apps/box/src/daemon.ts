@@ -312,12 +312,16 @@ async function handleAuthorizedRoute(
     const vendor = strField(body, "vendor");
     const personId = strField(body, "personId");
     const accountSlot = body.accountSlot === "second" ? "second" : "first";
+    if (body.prompt !== undefined && (typeof body.prompt !== "string" || !body.prompt.trim())) {
+      writeJson(res, 400, { ok: false, error: "Enter a prompt." });
+      return;
+    }
     const launched = rt.harness.launch({
       vendor,
       personId,
       accountSlot,
       threadId: strField(body, "threadId") || undefined,
-      prompt: strField(body, "prompt") || undefined,
+      prompt: body.prompt,
       extraEnv: stringRecord(body.env),
     });
     if (!launched.ok) {

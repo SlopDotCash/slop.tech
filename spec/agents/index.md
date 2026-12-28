@@ -52,6 +52,12 @@ harness. An unsupported, unavailable or malformed report is unknown.
 Show the time left only when the provider supplies a reset, never the
 length of the window in its place. The organization's usage needs SeeUsage.
 
+Preparing an isolated account volume is a setup step. The box must say
+whether it can run a prompt. If there is no connected vendor runner,
+a prompt request returns an unavailable result before creating a session
+or writing a volume. My prompt stays with me. Setup cannot replace the
+account's home or configuration directories with caller settings.
+
 On my computer, I can check my current Claude Code or Codex sign-in
 before opening a project. Check from the same folder where the agent
 will run, including a separate checkout. Only a verified Claude or

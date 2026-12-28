@@ -479,7 +479,7 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.ok(edgeApp !== undefined)
       assert.deepStrictEqual(areas.map((a) => a.name).sort(), [...expectedAreas].sort())
       assert.strictEqual(duplicateTools.length, 0, `duplicate tools: ${duplicateTools.join(", ")}`)
-      assert.strictEqual(fullNames.length, 201, `expected 201 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
+      assert.strictEqual(fullNames.length, 203, `expected 203 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
       const retry = managed.flatMap(area => area.tools).find(tool => tool.instance.fullName === "checks_retryRevision")?.instance
       assert.deepStrictEqual([retry?.surfaces, retry?.as, retry?.needs], [["Web"], [], "Build"])
       for (const [name, surfaces, sender] of [
@@ -492,6 +492,10 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       const stopEmail = areas.flatMap((area) => area.tools).find((tool) => tool.instance.fullName === "review_stopEmail")?.instance
       assert.deepStrictEqual([stopEmail?.surfaces, stopEmail?.as, stopEmail?.needs, stopEmail?.stepUp],
         [["Web"], ["Reviewer"], "Comment", "NoStepUp"])
+      for (const name of ["billing_approveCapRaise", "billing_approveProjectCapRaise"]) {
+        const cap = managed.flatMap(area => area.tools).find(tool => tool.instance.fullName === name)?.instance
+        assert.deepStrictEqual([cap?.surfaces, cap?.as.slice().sort(), cap?.needs, cap?.stepUp], [["Web"], ["Billing", "Owner"], "SetCaps", "Passkey"])
+      }
       for (const name of ["billing_quotePlan", "billing_approvePlan", "billing_stopRenewal", "billing_managePlan"]) {
         const plan = areas.flatMap((area) => area.tools).find((tool) => tool.instance.fullName === name)?.instance
         assert.deepStrictEqual([plan?.surfaces, plan?.as.slice().sort(), plan?.needs, plan?.stepUp],

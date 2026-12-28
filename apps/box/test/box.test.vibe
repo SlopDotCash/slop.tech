@@ -8,6 +8,7 @@ import {
   type ExecNdjsonFrame,
   runBoxDaemon,
   runStreamingExec,
+  sanitizeHarnessEnv,
   TRIAL_EGRESS_ALLOWLIST,
 } from "../src/index.ts"
 import {
@@ -646,6 +647,18 @@ it.live(`Bring my own subscriptions: personal cloud-box vendor harness launcher 
           signingSecret,
         )
 
+        const unavailable = try httpJson(`${daemon.url}/harness/launch`, {
+          method: "POST", token, body: { vendor: "codex", personId: "usr_alice", prompt: "Build a calendar" },
+        })
+        try Effect.try(() => assert.strictEqual(unavailable.status, 501))
+        try Effect.try(() => assert.include(String(unavailable.body.error), "local agent"))
+        const invalid = try httpJson(`${daemon.url}/harness/launch`, {
+          method: "POST", token, body: { vendor: "codex", personId: "usr_alice", prompt: 3 },
+        })
+        try Effect.try(() => assert.strictEqual(invalid.status, 400))
+        try Effect.try(() => assert.isEmpty(daemon.harnessSessions()))
+        try Effect.try(() => assert.isFalse(pathExists(`${volumesRoot}/${org}/usr_alice`)))
+
         const aliceFirst = try httpJson(`${daemon.url}/harness/launch`, {
           method: "POST",
           token,
@@ -663,11 +676,19 @@ it.live(`Bring my own subscriptions: personal cloud-box vendor harness launcher 
         })
         try Effect.try(() => assert.strictEqual(aliceFirst.status, 201))
         const s1 = aliceFirst.body.session as {
+          readonly purpose: string
           readonly volumeDir: string
           readonly homeDir: string
           readonly envKeysExposed: ReadonlyArray<string>
         }
+        try Effect.try(() => assert.strictEqual(s1.purpose, "volume-setup"))
         try Effect.try(() => assert.isTrue(pathExists(s1.homeDir)))
+        const isolated = sanitizeHarnessEnv(s1.volumeDir, {
+          HOME: workspaceDir, XDG_CONFIG_HOME: workspaceDir, VC_BOX_ISOLATED: "0", NODE_OPTIONS: "--help", CLAUDE_OAUTH_TOKEN: "ignored",
+        })
+        try Effect.try(() => assert.deepStrictEqual(isolated, {
+          HOME: s1.homeDir, XDG_CONFIG_HOME: `${s1.volumeDir}/config`, XDG_CACHE_HOME: `${s1.volumeDir}/cache`, VC_BOX_ISOLATED: "1",
+        }))
         try Effect.try(() => assert.isTrue(s1.envKeysExposed.includes("SAFE_FLAG")))
         try Effect.try(() => assert.isFalse(s1.envKeysExposed.includes("CLAUDE_OAUTH_TOKEN")))
         try Effect.try(() => assert.isFalse(s1.envKeysExposed.includes("BOAT_API_KEY")))

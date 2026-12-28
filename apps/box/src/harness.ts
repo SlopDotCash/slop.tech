@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
+import { sanitizeExecEnv } from "./exec.ts";
 
 export type HarnessVendor = "claude-code" | "codex" | "antigravity" | "grok-build" | "muse";
 
@@ -56,6 +57,7 @@ export interface HarnessLaunchRequest {
 
 export interface HarnessSessionRecord {
   readonly sessionId: string;
+  readonly purpose: "volume-setup";
   readonly vendor: HarnessVendor;
   readonly org: string;
   readonly personId: string;
@@ -70,7 +72,7 @@ export interface HarnessSessionRecord {
 }
 
 export interface HarnessManager {
-  readonly launch: (request: HarnessLaunchRequest) => { readonly ok: true; readonly session: HarnessSessionRecord } | { readonly ok: false; readonly status: 400 | 403; readonly error: string };
+  readonly launch: (request: HarnessLaunchRequest) => { readonly ok: true; readonly session: HarnessSessionRecord } | { readonly ok: false; readonly status: 400 | 403 | 501; readonly error: string };
   readonly listSessions: () => ReadonlyArray<HarnessSessionRecord>;
   readonly wipePersonVolume: (personId: string) => { readonly ok: boolean; readonly wiped: boolean };
   readonly resolvePersonVolume: (personId: string) => string | undefined;
@@ -103,8 +105,8 @@ export function sanitizeHarnessEnv(
     XDG_CACHE_HOME: cacheDir,
     VC_BOX_ISOLATED: "1",
   };
-  for (const [key, value] of Object.entries(extraEnv)) {
-    if (SENSITIVE_CONTROL_ENV_KEYS.has(key)) continue;
+  for (const [key, value] of Object.entries(sanitizeExecEnv(extraEnv))) {
+    if (key.startsWith("XDG_") || isSensitiveEnvKey(key)) continue;
     out[key] = value;
   }
   return out;
@@ -125,13 +127,16 @@ export function createHarnessManager(
     return resolveIsolatedVolume(volumesRoot, org, personId);
   }
 
-  function launch(request: HarnessLaunchRequest): { readonly ok: true; readonly session: HarnessSessionRecord } | { readonly ok: false; readonly status: 400 | 403; readonly error: string } {
+  function launch(request: HarnessLaunchRequest): { readonly ok: true; readonly session: HarnessSessionRecord } | { readonly ok: false; readonly status: 400 | 403 | 501; readonly error: string } {
     if (!VALID_VENDORS.has(request.vendor)) {
       return { ok: false, status: 400, error: `unsupported harness vendor: ${request.vendor}` };
     }
     const volumeDir = resolvePersonVolume(request.personId);
     if (volumeDir === undefined) {
       return { ok: false, status: 403, error: "invalid person volume scope" };
+    }
+    if (request.prompt !== undefined) {
+      return { ok: false, status: 501, error: "No agent is connected to this box. Open the project in your local agent to run this prompt." };
     }
     const slot = request.accountSlot === "second" ? "second" : "first";
     const slotRoot = join(volumeDir, slot);
@@ -148,10 +153,11 @@ export function createHarnessManager(
     );
 
     const env = sanitizeHarnessEnv(slotRoot, request.extraEnv);
-    const envKeysExposed = Object.keys(env).filter((k) => !isSensitiveEnvKey(k));
+    const envKeysExposed = Object.keys(env);
     const sessionId = `hsn_${randomBytes(6).toString("hex")}`;
     const record: HarnessSessionRecord = {
       sessionId,
+      purpose: "volume-setup",
       vendor: request.vendor as HarnessVendor,
       org,
       personId: request.personId,
