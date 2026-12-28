@@ -101,7 +101,7 @@ function DeviceLookup(props: DeviceProps & { readonly retry: () => void }) {
       </>
     )
   }
-  return <Alert variant="destructive">{wrong}</Alert>
+  return <CodeForm back={back} previous={code} />
 }
 
 export function Device(props: DeviceProps) {
@@ -114,49 +114,51 @@ export function Device(props: DeviceProps) {
   )
 }
 
-export function BadCode() {
+interface CodeFields {
+  readonly back: string | null
+  readonly rejected?: boolean
+}
+
+export function EnterCode(props: CodeFields) {
   return (
     <div className={frame}>
-      <h1 className="text-2xl font-semibold tracking-tight">Confirm sign-in</h1>
-      <Alert variant="destructive">{wrong}</Alert>
+      <h1 className="text-2xl font-semibold tracking-tight">Enter the code</h1>
+      <CodeForm {...props} />
     </div>
   )
 }
 
-export function EnterCode({ back }: { readonly back: string | null }) {
+function CodeForm({ back, previous, rejected = previous !== undefined }: CodeFields & { readonly previous?: string }) {
   const [typed, setTyped] = useState("")
-  const [note, setNote] = useState(false)
+  const [note, setNote] = useState(rejected)
   return (
-    <div className={frame}>
-      <h1 className="text-2xl font-semibold tracking-tight">Enter the code</h1>
-      <Card asChild className="flex flex-col gap-4 p-6">
-        <form
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault()
-            const code = deviceCode(typed)
-            setNote(!code)
-            if (code) navigate(deviceReturn(code, back))
-          }}
-        >
-          <Label htmlFor="device-code">The code your terminal shows</Label>
-          <Input
-            id="device-code"
-            value={typed}
-            onChange={(event) => setTyped(event.target.value)}
-            placeholder="XXXX-XXXX"
-            maxLength={9}
-            autoComplete="one-time-code"
-            autoCapitalize="characters"
-            spellCheck={false}
-            aria-invalid={note || undefined}
-            aria-describedby={note ? "device-note" : undefined}
-            className="font-mono"
-          />
-          {note ? <span id="device-note" role="alert" className="text-sm text-destructive">{wrong}</span> : null}
-          <Button type="submit" className="self-end">Continue</Button>
-        </form>
-      </Card>
-    </div>
+    <Card asChild className="flex flex-col gap-4 p-6">
+      <form
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault()
+          const code = deviceCode(typed)
+          if (!code || code === previous) return setNote(true)
+          navigate(deviceReturn(code, back))
+        }}
+      >
+        <Label htmlFor="device-code">The code your terminal shows</Label>
+        <Input
+          id="device-code"
+          value={typed}
+          onChange={(event) => { setTyped(event.target.value); setNote(false) }}
+          placeholder="XXXX-XXXX"
+          maxLength={9}
+          autoComplete="one-time-code"
+          autoCapitalize="characters"
+          spellCheck={false}
+          aria-invalid={note || undefined}
+          aria-describedby={note ? "device-note" : undefined}
+          className="font-mono"
+        />
+        {note ? <span id="device-note" role="alert" className="text-sm text-destructive">{wrong}</span> : null}
+        <Button type="submit" className="self-end">Continue</Button>
+      </form>
+    </Card>
   )
 }

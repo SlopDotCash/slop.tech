@@ -236,7 +236,23 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   const unknown = open("/signin?code=HBRK-4471&agent=codex")
   await unknown.shows("That code is wrong or expired. Run the command again.")
   assert.notInclude(unknown.text(), "wants to")
+  assert.strictEqual(document.querySelector<HTMLInputElement>("#device-code")?.value, "")
+  typeCode("hbrk4471")
+  assert.strictEqual(here(), "/signin?code=HBRK-4471&agent=codex")
+  assert.strictEqual(document.querySelector("#device-code")?.getAttribute("aria-invalid"), "true")
+  typeCode("next-8842")
+  await unknown.lands("/signin?user_code=NEXT8842")
   await unknown.close()
+
+  for (const query of ["code=bad", "user_code=HBRK4471&code=HBRK4471"]) {
+    const rejected = open(`/signin?${query}&back=%2Ftidewater%2Fagents`)
+    await rejected.shows("That code is wrong or expired. Run the command again.")
+    assert.strictEqual(document.querySelector<HTMLInputElement>("#device-code")?.value, "")
+    assert.notInclude(rejected.text(), "wants to")
+    typeCode("next-8842")
+    await rejected.lands("/signin?user_code=NEXT8842&back=%2Ftidewater%2Fagents")
+    await rejected.close()
+  }
 
   const origin = window.location.origin
   for (const back of [`${origin}//evil.example`, "//evil.example/x", `${origin}/\\evil.example`, "/\\evil.example", "https://evil.example/x"]) {

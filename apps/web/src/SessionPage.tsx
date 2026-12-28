@@ -11,7 +11,7 @@ import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Consent } from "./screens/public/Consent.tsx"
-import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
+import { Device, EnterCode } from "./screens/public/Device.tsx"
 import { Pricing, UsageEstimator } from "./screens/public/Pricing.tsx"
 import { Bare, NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
@@ -50,7 +50,7 @@ function SignInPage({ runtime, viewer, route, checking }: { readonly runtime: Ap
   const invite = route.query.get("invite")
   if (codes.length > 0) {
     const code = codes.length === 1 ? deviceCode(codes[0] ?? "") : undefined
-    return code ? <Device key={code} runtime={runtime} viewer={viewer} code={code} back={back} /> : <BadCode />
+    return code ? <Device key={code} runtime={runtime} viewer={viewer} code={code} back={back} /> : <EnterCode back={back} rejected />
   }
   if (route.query.get("device") !== null) return <EnterCode back={back} />
   if (viewer && invite) {

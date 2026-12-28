@@ -1174,7 +1174,9 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 - Each device holds its own sign-in. Your account lists them, and signs out
   one device or every other device.
 - An agent or a computer signs in by a device code the person confirms in
-  the browser; the code expires after 15 minutes
+  the browser. A code expires after 15 minutes. If the code is missing
+  or rejected, let the person enter a fresh code in place. Keep only a
+  return address on this site and review the new request before approval
   ([Connect your agent](#connect-your-agent)).
 - Everything belongs to an organization: projects, secrets, the wallet. A
   person can belong to several.
