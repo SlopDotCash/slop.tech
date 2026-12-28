@@ -656,8 +656,8 @@ pure def released(branch: int, a: App): App =
 pure def canPromote(a: App, branch: int): bool =
   isGiven(a, branch) and not(a.stopped) and (branch == 0 or a.publishing.length() == 0)
 pure def promote(a: App, branch: int): App =
-  val out = released(branch, a)
-  { ...out, requests: openRequests(out), publishing: List() }
+  val out = { ...released(branch, a), publishing: List() }
+  { ...out, requests: openRequests(out) }
 
 pure val weight_requestApproval = 4
 pure val weight_approve = 4
@@ -680,7 +680,8 @@ result until the approved version finishes. A result still matching the
 newest main revision then becomes a candidate with no approval of its own.
 Finishing the first publication cannot promote or spend approval for the next one.
 
-Keep the approved main request with the in-flight release until it settles.
+Queue a release only when exactly one approved request matches main.
+Keep that request with the in-flight release until it settles.
 If billing stops production or the request expires during publication, no
 new work may start on that approval. Once production is running, read the
 exact generation back without reserving a route, running a migration or
@@ -690,17 +691,20 @@ When a provider reply is inconclusive, keep the release pending and retry
 the read.
 
 ```quint
+pure def approvedRequests(a: App, branch: int): List[Request] =
+  a.requests.select(r => r.branch == branch and r.given)
 pure def canQueuePromotion(a: App, branch: int, by: Role): bool =
-  branch == 0 and mayApprove(by) and canPromote(a, branch) and a.publishing.length() == 0
+  branch == 0 and mayApprove(by) and canPromote(a, branch) and
+  a.publishing.length() == 0 and approvedRequests(a, branch).length() == 1
 pure def queuePromotion(a: App, branch: int, by: Role): App =
-  { ...a, publishing: a.requests.select(r => r.branch == branch and r.given) }
+  { ...a, publishing: approvedRequests(a, branch) }
 
 pure def canConfirmPromotion(a: App, version: int): bool =
   not(a.stopped) and not(hasRequest(a, 0)) and version == checkedOf(0, a) and
   a.publishing.some(r => r.version == version and r.branch == 0 and r.given and mayApprove(r.approver))
 pure def confirmPromotion(a: App, version: int): App =
-  val out = released(0, a)
-  { ...out, requests: openRequests(out), publishing: List() }
+  val out = { ...released(0, a), publishing: List() }
+  { ...out, requests: openRequests(out) }
 
 pure def canDiscardPromotion(a: App, version: int): bool = canConfirmPromotion(a, version)
 pure def discardPromotion(a: App, version: int): App = { ...a, publishing: List() }
