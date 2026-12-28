@@ -263,12 +263,13 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
   )
 }
 
-export function DeviceSessions({ where, project, target: key, act, name }: {
+export function DeviceSessions({ where, project, target: key, act, name, stopping }: {
   readonly where: Where
   readonly name: string
   readonly project: ReleaseProject
   readonly target: TargetId
   readonly act: ShipAct
+  readonly stopping: (session: string) => boolean
 }) {
   const [revisionCheck, retry] = useReducer((previous: number) => previous + 1, 0)
   const live = useLive(where.runtime, `device/${where.viewer.id}/${project.org}/${project.project}/${key}/${revisionCheck}`, () => watchDevice(where.viewer.id, project, key))
@@ -312,7 +313,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle>Device test</CardTitle>
         {state.device === "Live" && session ? (
-          <Button size="sm" variant="destructive" disabled={act.busy} onClick={() => void act.run("builds_endRun", { key, session }, "Stop requested")}>Stop</Button>
+          <Button size="sm" variant="destructive" disabled={stopping(session)} onClick={() => void act.run("builds_endRun", { key, session }, "Stop requested")}>Stop</Button>
         ) : offer && selection ? (
           <Button size="sm" variant="outline" disabled={act.busy} data-story={`spec/builds/index.md, "Story: Try it on a device I don't own"`} data-quint="openDevice" onClick={() => void launch()}>{action}</Button>
         ) : null}

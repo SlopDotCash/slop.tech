@@ -55,6 +55,7 @@ import {
   canShowImport,
   chatOf,
   checksOf,
+  closedWithoutMerge,
   currentChecks,
   deriveBuildSteps,
   followsBranch,
@@ -204,7 +205,8 @@ function Conversation({ messages, active, undo, verified }: {
 }) {
   const lastRequest = messages.findLastIndex((message) => message.from === "user")
   const lastReply = messages.findLastIndex((message) => message.from === "agent" && message.kind === "summary")
-  const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
+  const closed = closedWithoutMerge(active)
+  const currentErrors = closed ? [] : [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
   const history = failedChecksByReply(messages)
   const retried = (active.checksPassed || active.merged) && messages.some((msg, index) =>
     msg.kind === "error" && !currentErrors.includes(msg.text) && index > lastRequest && index < lastReply)
@@ -213,7 +215,7 @@ function Conversation({ messages, active, undo, verified }: {
     if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
     if (msg.kind === "error" && currentErrors.includes(msg.text)) return null
     const repaired = index < lastRequest || active.checksPassed || active.merged ? history.get(msg) : undefined
-    const earlierFailure = msg.kind === "error" && (index < lastRequest || (retried && index < lastReply))
+    const earlierFailure = msg.kind === "error" && (closed || index < lastRequest || (retried && index < lastReply))
     const user = msg.from === "user"
     const showTier = user && msg.tier !== previousTier
     if (user) previousTier = msg.tier
@@ -399,7 +401,6 @@ interface ChatBannersProps {
   readonly goal: { readonly id: string; readonly title: string; readonly done: number; readonly total: number; readonly running: boolean } | undefined
   readonly goalStopped: boolean
   readonly asleepDevice: string | undefined
-  readonly showConflict: boolean
   readonly canBuild: boolean
   readonly busy: boolean
   readonly onDismissThreadError: () => void
@@ -416,7 +417,6 @@ function ChatBanners({
   goal,
   goalStopped,
   asleepDevice,
-  showConflict,
   canBuild,
   busy,
   onDismissThreadError,
@@ -493,7 +493,7 @@ function ChatBanners({
         </Alert>
       ) : null}
 
-      {showConflict ? (
+      {active.state !== "done" && active.conflict ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>This branch has a merge conflict with main.</span>
@@ -566,7 +566,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   const context = use(DraftContext)
   if (!context) throw new Error("A project must own chat drafts")
   const [drafts, setDrafts] = context
-  const closed = active.state === "done" && !active.merged
+  const closed = closedWithoutMerge(active)
   const draftKey = closed ? scope + "/next" : scope
   const currentDraft = (stored: ChatDraft | undefined): ChatDraft => {
     const pending = stored?.retry
@@ -866,7 +866,7 @@ function useThreadWorkspace(where: Where) {
   const buildSteps = deriveBuildSteps(active, checks, preview)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
   const working = active.state === "working" && !active.stopped && (active.workerGoal !== undefined || active.agents !== 0)
-  const failure = buildProblem(active) ?? active.buildState?.mergeError ?? active.buildState?.developError
+  const failure = closedWithoutMerge(active) ? undefined : buildProblem(active) ?? active.buildState?.mergeError ?? active.buildState?.developError
     ?? (active.checksFailed || checks.result === "Failed" ? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "Checks failed.") : undefined)
     ?? (active.state === "waiting" && !active.savedBuild && active.buildState?.phase === "failed" ? "Build stopped." : undefined)
   const reviewOpen = canBuild && active.state === "review" && !active.conflict && !active.starterLeft && !failure
@@ -991,6 +991,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     setup.project === projectId && setup.sha === revision && setup.ref === (source?.ref ?? `refs/heads/thread/${active.id}`) ? setup : undefined
   const status = access ? access.ref === "refs/heads/main" ? "Production needs access" : "Preview needs access"
     : workspace.preparing ? workspace.preparing
+    : closedWithoutMerge(active) ? "Closed without merging"
     : problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
@@ -1108,7 +1109,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const managed = active.workerGoal !== undefined
   const taskOnly = managed && active.state !== "done"
   const asleepDevice = managed || active.starterLeft ? undefined : active.asleepDevice ?? handoffLive?.asleepDevice
-  const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, goalActive)
   const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction && !active.applyingCheckpoint
@@ -1203,7 +1203,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           goal={managed ? undefined : live?.goal}
           goalStopped={goalStopped}
           asleepDevice={asleepDevice}
-          showConflict={showConflict}
           canBuild={canBuild && (!taskOnly || task !== undefined)}
           busy={busy}
           onDismissThreadError={() => draftFiles.update({ dismissed: true })}

@@ -22,14 +22,18 @@ export function ShipScreen({ where }: { readonly where: Where }) {
   const [target, name] = targets.find(([id]) => id === where.route.params.target) ?? targets[0]
   const live = useFrame(where.runtime, projectId && target === "web" ? shipOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<ReadonlyArray<{ target: string; session?: string }>>([])
+  const stopping = (session: string) => pending.some((item) => item.target === target && item.session === session)
 
   const act: ShipAct = {
-    busy,
+    busy: pending.length > 0,
     run: async (tool, input, message) => {
-      setBusy(true)
+      const session = tool === "builds_endRun" && typeof input.session === "string" ? input.session : undefined
+      if (session && stopping(session)) return false
+      const request = { target, session }
+      setPending((current) => [...current, request])
       const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, { org: where.org, project: projectId, ...input }))
-      setBusy(false)
+      setPending((current) => current.filter((item) => item !== request))
       if (outcome.kind === "failed" || outcome.value.kind === "refused") {
         const needsPasskey = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NeedsBrowser"
         const message = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NotAnInput" ? outcome.value.why.issues : "That did not go through"
@@ -55,7 +59,7 @@ export function ShipScreen({ where }: { readonly where: Where }) {
         {target === "web" ? <WebTarget where={where} project={project} web={frame?.web} act={act} canApprove={canApprove} canBuild={canBuild} />
           : target === "pwa" ? <PwaTarget where={where} project={projectId} canBuild={canBuild} />
           : !canBuild ? <EmptyState title="Build access is required to manage this platform." /> : null}
-        {canBuild ? <DeviceSessions where={where} name={name} project={project} target={target} act={act} /> : null}
+        {canBuild ? <DeviceSessions where={where} name={name} project={project} target={target} act={act} stopping={stopping} /> : null}
       </div>
     </div>
   )

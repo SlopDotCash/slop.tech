@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: See what is running"; spec/checks/index.md, "Story: Check every change"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
 import { checksRunKey, ids, type ProjectId, type ThreadId } from "@vc/kit"
 import { rootThreadId } from "../projects.ts"
-import { canShowImport, chatOf, checksOf, currentChecks, followsBranch, hostingOf, projectStateOf, resolvePreview, revisionChecks, revisionSource } from "../screens/chat/chatFrames.ts"
+import { canShowImport, chatOf, checksOf, closedWithoutMerge, currentChecks, followsBranch, hostingOf, projectStateOf, resolvePreview, revisionChecks, revisionSource } from "../screens/chat/chatFrames.ts"
 import { designOf, designPreviews } from "../screens/design/frames.ts"
 import { may } from "./may.ts"
 import { refreshFrame, threadsOf, useFrame, valueOf } from "./watches.ts"
@@ -47,8 +47,8 @@ export function useStudioProgress(where: Where) {
     (result === "Passed" && (build?.phase === "checking" || build?.phase === "previewing")))
   const checking = active?.mode === "build" && active.workerGoal === undefined && !active.paused && !active.stopped &&
     !active.setAside && !active.starterLeft && (preparingRetry || verifying)
-  const reviewError = Boolean(details?.importError || active?.error || build?.mergeError || build?.developError ||
-    build?.phase === "failed" || active?.conflict || active?.checksFailed || active?.need === "Retry")
+  const reviewError = Boolean(details?.importError || (!closedWithoutMerge(active) && (active?.error || build?.mergeError ||
+    build?.developError || build?.phase === "failed" || active?.conflict || active?.checksFailed || active?.need === "Retry")))
   const reviewed = !reviewError && active?.state === "review" && active.checksPassed && !build?.developing && !active.merging && !active.paused
   const unavailable = checkFrame.kind === "failed" && checkFrame.trouble === "broken"
   const error = unavailable || result === "Failed" || result === "Cancelled" || (!changed && reviewError)

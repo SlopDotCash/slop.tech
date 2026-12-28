@@ -44,6 +44,7 @@ interface LoopbackOptions {
   readonly signedIn?: boolean
   readonly workspaceApproval?: boolean
   readonly stepUpTools?: ReadonlySet<string>
+  readonly toolDelays?: ReadonlyMap<string, Promise<void>>
   readonly checkoutOrg?: string
   readonly agentProject?: string
   readonly projectListReady?: Promise<void>
@@ -859,6 +860,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const ask = req.headers["x-vibecloud-ask"]
         if (!webRequest(req.method, tool, body)) return writeJson(req, res, 400, {})
         toolCalls.push({ tool, input: body, idem, ask })
+        if (options.toolDelays) await options.toolDelays.get(tool)
 
         if (tool === "chat_discard") {
           if (toolCalls.filter((call) => call.tool === tool).length === 1) {
@@ -2960,6 +2962,11 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   setInput(draft(), "Keep this new draft")
   act(() => page.srv.publish(channel, { threads: [done] }))
   assert.strictEqual(draft().value, "Keep this new draft")
+  act(() => page.srv.publish(channel, { threads: [{ ...done, title: "Closed berth review", starterLeft: false, conflict: true }] }))
+  await page.shows("Closed berth review")
+  assert.notInclude(page.text(), "merge conflict with main")
+  assert.notInclude(page.text(), "Rebase")
+  assert.strictEqual(draft().value, "Keep this new draft")
   assert.include(history(), "Which berth?")
   await page.close()
 }, journeyTimeout)
@@ -3266,7 +3273,10 @@ it(`Journey 5 — Manage authorized agents across tabs and see setup steps for e
 const shipDestination = () => document.querySelector<HTMLSelectElement>("#ship-target") ?? assert.fail("Missing destination")
 
 it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA targets, checklists, TestFlight, hosted device session idle timer, and desktop release (spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
+  const buildResponse = Promise.withResolvers<void>()
+  const stopResponse = Promise.withResolvers<void>()
   const page = await mountLoopback("/tidewater/harbor/ship/ios", {
+    toolDelays: new Map([["builds_startBuild", buildResponse.promise], ["builds_endRun", stopResponse.promise]]),
     stepUpTools: new Set(["builds_submitForReview", "builds_publishDownload"]), interruptFirstBuild: true,
   })
   const approve = async (tool: string) => {
@@ -3288,10 +3298,38 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   const project = { org: "tidewater", project: "harbor" }
   const stops = () => page.srv.toolCalls.filter((c) => c.tool === "builds_endRun").map((c) => c.input)
   const launches = () => page.srv.toolCalls.filter((c) => c.tool === "builds_openDevice").map((c) => c.input)
-  const stop = [...document.querySelectorAll("button")].find((button) => button.textContent === "Stop") ?? assert.fail("Missing device stop")
-  assert.isNull(stop.closest("[inert]"))
-  await clickButton("Stop")
-  await waitForUi(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
+  act(() => navigate("/tidewater/harbor/ship"))
+  await page.shows("Manage hosting and devices")
+  assert.isNotNull(document.querySelector("main[inert]"))
+  const manage = document.querySelector('a[href="/tidewater/harbor/ship/web"]') ?? assert.fail("Missing device management")
+  assert.isNull(manage.closest("[inert]"))
+  clickLink("Manage hosting and devices")
+  await page.lands("/tidewater/harbor/ship/web")
+  await waitForUi(() => assert.strictEqual(shipDestination().value, "web"))
+  const stop = () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Stop") ?? assert.fail("Missing device stop")
+  try {
+    setSelect(shipDestination(), "android")
+    await clickButton("Build")
+    await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((call) => call.tool === "builds_startBuild" && call.input.key === "android")))
+    setSelect(shipDestination(), "ios")
+    await page.shows("Idle 8m of 10m")
+    assert.deepStrictEqual(launches(), [])
+    assert.isNull(stop().closest("[inert]"))
+    assert.isFalse(stop().disabled)
+    await clickButton("Stop")
+    await waitForUi(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
+    buildResponse.resolve()
+    await page.shows("Build requested")
+    setSelect(shipDestination(), "android")
+    await page.shows("Submit to Google Play")
+    setSelect(shipDestination(), "ios")
+    await page.shows("Idle 8m of 10m")
+    assert.isTrue(stop().disabled)
+    assert.lengthOf(stops(), 1)
+  } finally {
+    buildResponse.resolve()
+    stopResponse.resolve()
+  }
   const ios = { platform: "Ios", added: true, paused: false, idle: 480, keptRecordings: 1 }
   page.srv.publish("project:tidewater/harbor/builds/ios", { ...ios, device: "Closing" })
   await page.shows("Stopping the session")

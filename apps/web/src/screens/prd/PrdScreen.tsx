@@ -26,7 +26,7 @@ import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { outline, storyIndex } from "../../headings.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
-import { backendStatus, backendWatch, chatOf, messagesFromThread, planReady, revisionChecks, revisionSource, type Thread } from "../chat/chatFrames.ts"
+import { backendStatus, backendWatch, chatOf, closedWithoutMerge, messagesFromThread, planReady, revisionChecks, revisionSource, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -243,6 +243,10 @@ function BackendChecks({ checks, detail, unlinked, status }: { readonly checks?:
   )
 }
 
+function acceptsChange(thread?: Thread) {
+  return !closedWithoutMerge(thread) && (!thread?.starterLeft || thread.state === "done")
+}
+
 function ProposedSection({ where, section, openStory, current, conversation, checks, backend }: SectionProps) {
   const plan = section.proposal
   if (!plan) return null
@@ -266,7 +270,7 @@ function ProposedSection({ where, section, openStory, current, conversation, che
             <BackendChecks checks={checks.get(story)} detail={current} status={backend} />
             {current ? (
               <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-                {!conversation?.savedBuild ? <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link> : null}
+                {acceptsChange(conversation) && !conversation?.savedBuild ? <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link> : null}
                 <Link to={to.spine(where.org, project, "design", thread, focus)}>View in Design</Link>
                 {revision ? <Link to={to.spine(where.org, project, "build", thread, focus)}>Build checks</Link> : null}
               </div>
@@ -496,6 +500,8 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const savedProposal = active?.savedBuild && (editing?.proposal || visible.some((section) => section.proposal))
     ? to.chat(where.org, projectId, active.id) : undefined
   const removed = editing && !visible.some((section) => sectionKey(section) === editingKey)
+  const continueThread = canBuild && active?.starterLeft && active.state !== "done" && active.workerGoal === undefined
+    ? to.chat(where.org, projectId, active.id) : undefined
   const ready = canBuild && active && planReady(active)
   const designUrl = to.spine(where.org, projectId, "design", thread, {
     section: focused && sectionKey(focused), story: openStory ?? undefined, revision: ready ? undefined : active?.buildState?.sha,
@@ -540,9 +546,10 @@ function PlanDocument({ where }: { readonly where: Where }) {
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
           <h2 className="text-3xl font-bold tracking-tight">Product requirements</h2>
           <div className="flex flex-wrap items-center gap-2">
-            {!openStory && canBuild && !savedProposal ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
+            {!openStory && canBuild && !savedProposal && acceptsChange(active) ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
             {ready ? <ModelPicker runtime={where.runtime} tier={tier} side="bottom" disabled={locked} onChange={(tier) => setSelection({ thread: threadId, tier })} /> : null}
             {ready && active ? <PlanApproval active={active} disabled={locked} onApprove={(reviewed) => void build(reviewed)} />
+              : continueThread ? <Button asChild size="sm"><Link to={continueThread}>Continue in Chat</Link></Button>
               : canBuild && !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
           </div>
         </div>
@@ -574,7 +581,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
               editing={editingKey === key}
               setEditing={(next) => setEditing(next ? section : undefined)}
               write={setWriting}
-              canBuild={canBuild && !removed && (!editing || editingKey === key) && !starting && !writing && (!section.proposal || !!conversation?.buildState?.requirements) && !conversation?.savedBuild && conversation?.state !== "done" && conversation?.state !== "working"}
+              canBuild={canBuild && !removed && (!editing || editingKey === key) && !starting && !writing && (!section.proposal || !!conversation?.buildState?.requirements) && !conversation?.starterLeft && !conversation?.savedBuild && conversation?.state !== "done" && conversation?.state !== "working"}
               conversation={conversation}
               tier={tier}
             />

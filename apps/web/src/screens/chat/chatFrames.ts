@@ -276,9 +276,11 @@ export function backendStatus(thread: Thread | undefined, chat: Frame<ChatFrame>
   }
 }
 
+export const closedWithoutMerge = (thread: Thread | undefined) => thread?.state === "done" && !thread.merged
+
 export function planReady(thread: Thread): boolean {
   const last = thread.messages?.at(-1)
-  return !thread.savedBuild && thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
+  return !thread.starterLeft && !thread.savedBuild && thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
     !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim()) &&
     last?.from === "agent" && last.mode === "plan" && last.kind === "question" && last.text === thread.buildState.requirements
 }

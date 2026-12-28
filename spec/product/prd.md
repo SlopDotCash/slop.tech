@@ -165,11 +165,11 @@ prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 6 | **Ship to the stores** | Add iOS → do Your part → build, try it on a simulator from Ship, upload to TestFlight → approve the submission | [App builds](#app-builds-and-stores) |
 | 7 | **Out and about** | A push arrives: "Priya Raman asked to raise the Fieldnotes cap" → open, Face ID, raise the cap → reply to a question in Telegram | [Messaging](#messaging-and-approvals) |
 | 8 | **The bill** | Open Billing → see each line's provider price, markup and hourly rounding → set a cap → builds pause at the cap, production stays up | [Billing](#billing) |
-| 9 | **A deal key** | In the walkthrough, apply a deal key at sign-up or in Billing → the markup changes on the next line, and the plan fee from next month | [Deal keys](#deal-keys) |
+| 9 | **A deal key** (prototype only) | In the walkthrough, apply a deal key at sign-up or in Billing → the markup changes on the next line, and the plan fee from next month | [Deal keys](#deal-keys) |
 | 10 | **Leaving** | In Project settings: sync to GitHub, or export → deploy to my own Cloudflare account → delete the project | [Projects](#projects-and-repositories) |
 | 11 | **Change the requirements** | Edit a PRD section → it shows its story out of date → send it to an agent → the story and rule are updated under that section → the rule is proved | [PRD and specs](#prd-and-specs), [Checks](#checks) |
 | 12 | **Ship and take it back** | From a thread, deploy its checked change to production → approve → something is wrong → roll back in one step | [Hosting](#hosting) |
-| 13 | **Staff** | Preview a deal key → see an organization whose cost outruns its revenue → suspend it | [Deal keys](#deal-keys), [Staff console](#staff-console) |
+| 13 | **Staff** | Preview a local deal key in the prototype → see an organization whose cost outruns its revenue → suspend it | [Deal keys](#deal-keys), [Staff console](#staff-console) |
 
 ## Requirements
 
@@ -268,10 +268,13 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   A dimmed tab explains what is missing and offers the next step.
   Plan, Design and Build can still show earlier work at half opacity.
   When the Publish tab is waiting, show the reason and a way back to
-  Chat or Build. If status fails, offer a retry and a way to manage Web.
-  Direct links to a destination still open for managing domains, answering
-  approval requests and stopping paid sessions. Each destination checks
-  its own release, permissions and revision before publishing.
+  Chat or Build. Keep a link to hosting and device sessions even when
+  the status is missing, so a builder can still stop a paid session.
+  A build on another platform never blocks Stop. While Stop is pending,
+  switching platforms and returning keeps that session's request in flight.
+  If status fails, also offer a retry. Direct links still open for managing
+  domains, answering approval requests and stopping paid sessions. Each
+  destination checks its release, permissions and revision before publishing.
   When the current preview is rebuilding or fails, a valid previous
   preview keeps Design usable. If a checked preview fails or expires,
   Design still lets the builder remove a mark and keep the draft. Build
@@ -1711,11 +1714,15 @@ paid term. Regions beyond the EU and US are still under consideration.
 1. **Web MVP.** Complete the [browser journey](#web-mvp) and verify
    its recovery paths. Include existing paid features, client review,
    [activity exports](../identity/), access management, operations and
-   support. Journeys 2, 4, 8, 9, 11 and 12 and the web parts of 1, 10 and 13.
+   support. Verify hosted discount invitations, redemption, revocation
+   and the price on each affected invoice. Use journeys 2, 4, 8, 11 and 12
+   and the web parts of 1, 10 and 13. Journey 9 covers the separate local
+   deal key preview.
 2. **After MVP.** Expand unattended work, cloud handoff and failover,
-   external reply channels, advanced logs and self-service database
-   replacement once each can recover from interruption. Keep a way to
-   restore data throughout. Journeys 3, 5 and 7 where applicable.
+   outbound push notifications, external replies, advanced logs and
+   self-service database replacement once each can recover from interruption.
+   Keep in-app approvals and data recovery available throughout.
+   Journeys 3, 5 and 7 where applicable.
 3. **Additional platforms.** Verify each installable app, native store,
    tester invitation, device session and desktop updater on its target
    before promoting it. Include journey 6 and the remaining platform

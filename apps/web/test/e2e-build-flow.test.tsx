@@ -385,7 +385,7 @@ const completedStages = () => [
   { name: "Preview", label: "Deploy preview", status: "ok", secs: 2 },
 ]
 
-it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage checks -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
+it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage checks -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
 
@@ -811,6 +811,24 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const confirmed = srv.cells.get(chatSub)
   if (!confirmed?.state || typeof confirmed.state !== "object") assert.fail("Missing checked thread")
   const unconfirmed = { ...confirmed.state, checksPassed: false }
+  const conflicted = { ...unconfirmed, cantMerge: true }
+  act(() => srv.publish(chatSub, conflicted, confirmed.rows))
+  await page.shows("Resolve the conflict in Chat")
+  const mergeError = "The earlier merge could not be confirmed."
+  act(() => srv.publish(chatSub, { ...conflicted, stage: "Done" }, [{
+    kind: "chat_meta", title: "Simple todo app",
+    turns: [{ id: "t-closed", role: "system", kind: "error", text: mergeError }],
+    buildState: { phase: "done", runKey: runKey(next), sha: next, mergeError, currentStep: "Closed without merging", steps: [], ...plan },
+  }]))
+  await page.shows("Closed without merging")
+  assert.notInclude(document.body.textContent ?? "", "Resolve the conflict in Chat")
+  assert.notInclude(document.body.textContent ?? "", mergeError)
+  assert.isNull(document.querySelector('[aria-label="Build needs attention"]'))
+  visit("Chat")
+  await page.shows("Earlier attempt failed")
+  assert.include(document.querySelector('[aria-label="Conversation history"]')?.textContent ?? "", mergeError)
+  visit("Build")
+  await page.shows("Closed without merging")
   act(() => srv.publish(chatSub, { ...unconfirmed, starterLeft: true }, confirmed.rows))
   await page.shows("Continue on your account in Chat")
   assert.notInclude(document.body.textContent ?? "", "Refresh thread")
@@ -1125,7 +1143,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.strictEqual(srv.toolCalls.filter((call) => call.tool === "projects_exportProject").at(-1)?.input.selected, next)
 })
 
-it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/prd/index.md, "Story: Follow a link both ways"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
+it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
 
@@ -1307,6 +1325,25 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     draftAttachments: [], buildState: { phase: "waiting", requirements, currentStep: "Waiting for plan confirmation", steps: [] } }]))
   visit("Plan")
   await page.shows("Only an assignee can edit a shared task.")
+  const proposal = srv.cells.get(chatSub)
+  if (!proposal?.state || typeof proposal.state !== "object") assert.fail("Missing proposed plan")
+  const departed = { ...proposal.state, starterLeft: true }
+  const closed = { ...proposal.state, stage: "Done" }
+  const approval = await reviewPlan()
+  act(() => srv.publish(chatSub, departed, proposal.rows))
+  await page.shows("Continue in Chat")
+  assert.isFalse(approval.review.isConnected)
+  assert.notInclude(document.body.textContent ?? "", "Review full plan")
+  assert.isNull(document.querySelector("#prd-plan-assignments button"))
+  const continueLink = [...document.querySelectorAll("article a")].find((link) => link.textContent === "Continue in Chat")
+  assert.strictEqual(continueLink?.getAttribute("href"), `/${srv.orgId}/${projectId}/chat/${threadId}`)
+  assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2)
+  act(() => srv.publish(chatSub, closed, proposal.rows))
+  await page.shows("View design")
+  assert.notInclude(document.body.textContent ?? "", "Continue in Chat")
+  assert.notInclude(document.body.textContent ?? "", "Ask for a change")
+  act(() => srv.publish(chatSub, proposal.state, proposal.rows))
+  await page.shows("Review full plan")
   await clickButton("Edit")
   const editor = document.querySelector<HTMLTextAreaElement>("#prd-edit-plan-assignments") ?? assert.fail("No section editor")
   setInput(editor, "An owner can edit a shared task.")
@@ -1357,6 +1394,12 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => share.click())
   await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "Owners invite members."))
   assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
+  await page.shows("Ask for a change")
+  act(() => srv.publish(chatSub, departed, proposal.rows))
+  await page.shows("Continue in Chat")
+  assert.notInclude(document.body.textContent ?? "", "Ask for a change")
+  publishRevised()
+  await page.shows("Ask for a change")
   for (const change of [() => publishRevised(revised.replace("Owners", "Admins")), () => publishRevised(revised, apiChecks.slice(0, 4))]) {
     const { review, confirm } = await reviewPlan()
     assert.include(review.textContent ?? "", revised)

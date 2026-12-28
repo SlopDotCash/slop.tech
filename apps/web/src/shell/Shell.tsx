@@ -144,10 +144,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
               {waitingToPublish ? <h1 className="text-lg font-semibold">Publish</h1> : null}
               <p role="status" className="text-center text-sm text-muted-foreground">{blocked}</p>
               {refreshStatus ? (
-                <>
-                  <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
-                  {waitingToPublish ? <Link to={to.web(org, where.project.id, route.query)}>Manage Web</Link> : null}
-                </>
+                <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
               ) : (
                 <Button asChild size="sm">
                   <Link to={to.spine(org, where.project.id, viewBuild ? "build" : "chat", studioThread(where), studioFocus(where))}>
@@ -155,6 +152,9 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
                   </Link>
                 </Button>
               )}
+              {waitingToPublish ? (
+                <Link className="text-sm underline" to={to.web(org, where.project.id, route.query)}>Manage hosting and devices</Link>
+              ) : null}
             </div>
           ) : null}
           <ProjectDrafts>
