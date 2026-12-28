@@ -463,25 +463,19 @@ export function tenantPublication(
         ? { kind: "custom" as const, hostname: smoke.hostname }
         : { kind: "production" as const, orgSlug, projectSlug }
       if (!dispatch) throw { retryable: false }
-      const exists = try Effect.tryPromise({
-        try: async () => {
-          if (!await currentConnections(dispatch, source, candidate.artifact.connections)) return false
-          const worker = await inspectDispatchWorker(dispatch, candidate.artifact.scriptName)
-          if (!worker && !rollback && !inspect) throw new Error("Uploaded Worker is not visible yet")
-          return worker?.etag === candidate.artifact.etag
-        },
-        catch: () => ({ retryable: true }),
-      })
-      if (!exists) throw { retryable: false }
       const active = try Effect.tryPromise({
         try: async () => {
-          const routes = await d1ReleaseRouteStore(database)
+          const readOnly = inspect || !await currentConnections(dispatch, source, candidate.artifact.connections)
+          const worker = await inspectDispatchWorker(dispatch, candidate.artifact.scriptName)
+          if (!worker && !rollback && !readOnly) throw new Error("Uploaded Worker is not visible yet")
+          if (worker?.etag !== candidate.artifact.etag) return undefined
+          const routes = await d1ReleaseRouteStore(database, readOnly ? "inspect" : undefined)
           const intent = {
             id: generation === candidate.version && !rollback ? source.id : JSON.stringify([source.id, generation]), sha: source.sha, generation, route,
           }
-          if (!inspect) await routes.reserve(intent)
+          if (!readOnly) await routes.reserve(intent)
           const key = route.kind === "production" ? productionRouteKey(orgSlug, projectSlug) : customDomainKey(route.hostname)
-          const prepare = !rollback && candidate.artifact.migrations
+          const prepare = !readOnly && !rollback && candidate.artifact.migrations
             ? () => prepareProduction(database, dispatch, candidate, key, generation)
             : undefined
           return await routes.activate(intent, {
@@ -496,7 +490,7 @@ export function tenantPublication(
             env: "production",
             status: "active",
             deployedAt: Date.now(),
-          }, inspect ? "inspect" : prepare)
+          }, prepare)
         },
         catch: (error) => ({ retryable: error instanceof RevisionUploadFailed ? error.retryable : !(error instanceof AppStorageUnavailable) }),
       })

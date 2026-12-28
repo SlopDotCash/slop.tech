@@ -1,5 +1,5 @@
 import { AppCookie, ids, RevisionArtifactSchema, threadNumberOf } from "@vc/kit"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { PREVIEW_TTL_MS } from "./security.ts"
 
 export type RouteEnv = "preview" | "production"
@@ -76,7 +76,7 @@ export interface ReleaseIntent {
 
 export interface ReleaseRouteStore {
   readonly reserve: (intent: ReleaseIntent) => Promise<void>
-  readonly activate: (intent: ReleaseIntent, record: RouteRecord, prepare?: "inspect" | (() => Promise<void>)) => Promise<RouteRecord | undefined>
+  readonly activate: (intent: ReleaseIntent, record: RouteRecord, prepare?: () => Promise<void>) => Promise<RouteRecord | undefined>
 }
 
 export interface PreviewRouteStore {
@@ -202,26 +202,30 @@ export async function ensureDomainAliases(db: DispatchRouteDatabase): Promise<vo
   )`).bind().run()
 }
 
-export async function storeProductionPolicy(db: DispatchRouteDatabase, org: string, seq: number, stopAt: number | null, paused: boolean, funded?: boolean) {
-  if (!ids.parse("OrgId", org) || !Number.isSafeInteger(seq) || seq <= 0 ||
+const projectList = Schema.Array(Schema.String.check(Schema.makeFilter((id) => ids.parse("ProjectId", id) !== undefined)))
+const cappedProjects = Schema.decodeUnknownOption(Schema.fromJsonString(projectList))
+
+export async function storeProductionPolicy(db: DispatchRouteDatabase, org: string, seq: number, stopAt: number | null, paused: boolean, funded?: boolean, capped: readonly string[] = []) {
+  if (!ids.parse("OrgId", org) || !Number.isSafeInteger(seq) || seq <= 0 || !Schema.is(projectList)(capped) ||
       (stopAt !== null && (!Number.isSafeInteger(stopAt) || stopAt < 0))) throw new Error("Invalid production policy")
   await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_org_policy (
-    org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stop_at INTEGER, paused INTEGER NOT NULL, funded INTEGER
+    org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stop_at INTEGER, paused INTEGER NOT NULL, funded INTEGER, capped TEXT NOT NULL DEFAULT '[]'
   )`).bind().run()
-  const installed = () => db.prepare("SELECT name FROM pragma_table_info('dispatch_org_policy') WHERE name = 'funded'").bind().first()
-  if (await installed() === null) {
+  for (const [column, type] of [["funded", "INTEGER"], ["capped", "TEXT NOT NULL DEFAULT '[]'"]] as const) {
+    const installed = () => db.prepare("SELECT name FROM pragma_table_info('dispatch_org_policy') WHERE name = ?").bind(column).first()
+    if (await installed() !== null) continue
     try {
-      await db.prepare("ALTER TABLE dispatch_org_policy ADD COLUMN funded INTEGER").bind().run()
+      await db.prepare(`ALTER TABLE dispatch_org_policy ADD COLUMN ${column} ${type}`).bind().run()
     } catch (error) {
       if (await installed() === null) throw error
     }
   }
-  const current = await db.prepare(`INSERT INTO dispatch_org_policy (org_id, seq, stop_at, paused, funded) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, stop_at = excluded.stop_at, paused = excluded.paused, funded = excluded.funded
+  const current = await db.prepare(`INSERT INTO dispatch_org_policy (org_id, seq, stop_at, paused, funded, capped) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, stop_at = excluded.stop_at, paused = excluded.paused, funded = excluded.funded, capped = excluded.capped
     WHERE excluded.seq > dispatch_org_policy.seq OR (excluded.seq = dispatch_org_policy.seq
       AND excluded.stop_at IS dispatch_org_policy.stop_at AND excluded.paused = dispatch_org_policy.paused
-      AND excluded.funded IS dispatch_org_policy.funded)
-    RETURNING seq`).bind(org, seq, stopAt, paused ? 1 : 0, funded === undefined ? null : Number(funded)).first()
+      AND excluded.funded IS dispatch_org_policy.funded AND excluded.capped = dispatch_org_policy.capped)
+    RETURNING seq`).bind(org, seq, stopAt, paused ? 1 : 0, funded === undefined ? null : Number(funded), JSON.stringify(capped)).first()
   return current !== null
 }
 
@@ -354,19 +358,24 @@ export async function registerPrivatePreview(
 }
 
 const currentPreview = `p.paused = 0 AND ${productionAllowed} AND ${projectAllowed("r.payload", "")}`
+type PreviewRow = { readonly payload: unknown; readonly capped?: unknown }
 
-function validAt(payload: unknown, host: PreviewHost, now: number) {
-  const preview = verifiedPreview(payload)
+function validAt(row: PreviewRow, host: PreviewHost, now: number) {
+  const preview = verifiedPreview(row.payload)
+  if (row.capped !== undefined) {
+    const capped = cappedProjects(row.capped)
+    if (Option.isNone(capped) || capped.value.includes(preview.project)) return undefined
+  }
   return preview.host === host && preview.deployedAt <= now && now < preview.deployedAt + PREVIEW_TTL_MS ? preview : undefined
 }
 
 async function previewAt(db: D1DatabaseLike, host: PreviewHost, handle: string, now: number) {
   if (!/^[a-f0-9]{32}$/.test(handle)) return undefined
-  const row = await db.prepare(`SELECT r.payload FROM dispatch_private_preview r
+  const row = await db.prepare(`SELECT p.*, r.payload FROM dispatch_private_preview r
     JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.org')
     WHERE r.handle = ? AND ${currentPreview}`)
-    .bind(handle, now).first<{ readonly payload: unknown }>()
-  return row ? validAt(row.payload, host, now) : undefined
+    .bind(handle, now).first<PreviewRow>()
+  return row ? validAt(row, host, now) : undefined
 }
 
 async function previewGrant(preview: StoredPreview, handle: string, now: number) {
@@ -437,16 +446,16 @@ export async function storeReviewPublication(db: DispatchRouteDatabase, share: R
 export async function lookupReviewPublication(
   db: D1DatabaseLike, host: PreviewHost, key: { readonly token: string } | { readonly linkHash: string }, now: number,
 ) {
-  const row = await db.prepare(`SELECT s.token,s.expires_at,json_remove(r.payload, '$.memberRevision') AS payload FROM dispatch_review s
+  const row = await db.prepare(`SELECT p.*, s.token,s.expires_at,json_remove(r.payload, '$.memberRevision') AS payload FROM dispatch_review s
     JOIN dispatch_private_preview r ON r.handle = s.handle
     JOIN dispatch_org_policy p ON p.org_id = s.org_id
     WHERE ${"token" in key ? "s.token IN (?, ?)" : "s.link_hash = ?"} AND s.active = 1 AND (s.expires_at IS NULL OR s.expires_at > ?)
       AND s.sha = json_extract(r.payload, '$.sha') AND s.org_id = json_extract(r.payload, '$.org')
       AND s.project_id = json_extract(r.payload, '$.project') AND ${currentPreview}`)
     .bind(...("token" in key ? [key.token, key.token.slice(0, 32)] : [key.linkHash]), now, now)
-    .first<{ token: string; expires_at: number | null; payload: unknown }>()
+    .first<PreviewRow & { token: string; expires_at: number | null }>()
   if (!row || !/^(?:[a-f0-9]{32}){1,2}$/.test(row.token)) return undefined
-  const preview = validAt(row.payload, host, now)
+  const preview = validAt(row, host, now)
   if (!preview) return undefined
   const passwordProtected = row.token.length === 32
   const grant = passwordProtected ? await previewGrant(preview, row.token, now) : row.token
@@ -473,7 +482,7 @@ function publicRouteKey(route: ReleaseRoute): string {
   return route.kind === "custom" ? customDomainKey(route.hostname) : productionRouteKey(route.orgSlug, route.projectSlug)
 }
 
-export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<ReleaseRouteStore> {
+async function ensureReleaseTables(db: DispatchRouteDatabase) {
   await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_routes (route_key TEXT PRIMARY KEY, payload TEXT NOT NULL)").bind().run()
   await db.prepare("CREATE TABLE IF NOT EXISTS dispatch_release_intent (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, route_key TEXT NOT NULL, release_id TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT, UNIQUE (route_key, release_id))").bind().run()
   const columns = await db.prepare("SELECT name FROM pragma_table_info('dispatch_release_intent') WHERE name = 'generation'").bind().first()
@@ -487,9 +496,14 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
   }
   await db.prepare("UPDATE dispatch_release_intent SET generation = ordinal WHERE generation IS NULL").bind().run()
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS dispatch_route_generation ON dispatch_release_intent (route_key, generation)").bind().run()
+}
+
+export async function d1ReleaseRouteStore(db: DispatchRouteDatabase, mode?: "inspect"): Promise<ReleaseRouteStore> {
+  if (mode !== "inspect") await ensureReleaseTables(db)
   const latest = "generation = (SELECT MAX(generation) FROM dispatch_release_intent WHERE route_key = ?)"
   return {
     async reserve(intent) {
+      if (mode === "inspect") throw new Error("Cannot reserve a release during inspection")
       if (!Number.isSafeInteger(intent.generation) || intent.generation < 1) throw new Error("A release generation must be a positive integer")
       await db.prepare("INSERT INTO dispatch_release_intent (route_key, release_id, sha, generation) VALUES (?, ?, ?, ?) ON CONFLICT(route_key, release_id) DO NOTHING")
         .bind(publicRouteKey(intent.route), intent.id, intent.sha, intent.generation).run()
@@ -504,7 +518,10 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
           route.customHostname !== (intent.route.kind === "custom" ? intent.route.hostname : undefined) ||
           (intent.route.kind === "production" && key !== productionRouteKey(route.orgId.replace("_", "-"), route.projectId.replace("_", "-"))))) return undefined
       const matches = `route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest}`
-      if (prepare !== "inspect") {
+      if (mode === "inspect") {
+        const initialized = await db.prepare("SELECT name FROM pragma_table_info('dispatch_release_intent') WHERE name = 'generation'").bind().first()
+        if (!initialized) return undefined
+      } else {
         await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE ${matches} AND payload IS NULL`)
           .bind(JSON.stringify(route), ...release).run()
       }
@@ -524,7 +541,7 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
       if (pending.installed === 1 && !pending.allowed) throw new Error("Installed release is suspended")
       if (!pending.allowed) return undefined
       if (pending.installed === 1) return saved
-      if (prepare === "inspect") return undefined
+      if (mode === "inspect") return undefined
       await prepare?.()
       const confirmed = async () => {
         const active = await read()

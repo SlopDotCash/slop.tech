@@ -58,17 +58,19 @@ function budgetOf(wallet: Wallet, total: Entry, project: string, own: Entry, pri
     spent: legacy ? wallet.projectSpent : own.spent, held: legacy ? wallet.domainHold : own.held }
 }
 
-export effect function projectBudgetRows(key: InstanceKey) {
-  if (key !== "") return []
-  const db = try CellStore
-  const wallet = try state.load(shared)
+const parseState = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
+
+export effect function storedProjectBudgets(db: SqlDriver) {
+  const [current] = db.rows<{ readonly state: string }>("select state from machine where area='billing' and key=''")
+  if (!current) return []
+  const wallet = try orDie(decodeWallet(try orDie(parseState(current.state))))
   if (!wallet.made) return []
   const total = try entry(db, "")
   const budgets = [budgetOf(wallet, total, "", empty)]
   const records = db.rows<{ readonly id: string; readonly body: string }>("select id, body from row where area='billing' and kind='projectBudget' and id != '' order by id")
   const prior = new Map<string, Wallet>()
-  for (const { key: id } of db.rows<{ readonly key: InstanceKey }>("select key from machine where area='billing' and key like 'prj_%'")) {
-    if (ids.parse("ProjectId", id)) prior.set(id, try state.load(id))
+  for (const { key: id, state: raw } of db.rows<{ readonly key: InstanceKey; readonly state: string }>("select key, state from machine where area='billing' and key like 'prj_%' order by key")) {
+    if (ids.parse("ProjectId", id)) prior.set(id, try orDie(decodeWallet(try orDie(parseState(raw)))))
   }
   for (const row of records) {
     budgets.push(budgetOf(wallet, total, row.id, try orDie(decode(row.body)), prior.get(row.id)))
@@ -76,6 +78,10 @@ export effect function projectBudgetRows(key: InstanceKey) {
   }
   for (const [project, old] of prior) budgets.push(budgetOf(wallet, total, project, empty, old))
   return budgets.length === 1 && wallet.projectSpent === 0 && wallet.domainHold === 0 ? [] : budgets
+}
+
+export effect function projectBudgetRows(key: InstanceKey) {
+  return key === "" ? try storedProjectBudgets(try CellStore) : []
 }
 
 export effect function walletForProject(wallet: Wallet, project: string, editing = false) {

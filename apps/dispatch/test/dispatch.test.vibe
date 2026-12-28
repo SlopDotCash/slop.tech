@@ -258,6 +258,7 @@ module node {
       return {
         db,
         releases,
+        reader: await d1ReleaseRouteStore(db, "inspect"),
         alias: async (host: string, org: string, project: string, status: string, until: number, providerId: string | null = host) =>
           db.prepare("INSERT OR REPLACE INTO dispatch_domain_alias (hostname, org_id, project_id, claim_id, custom_hostname_id, status, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(host, org, project, `claim-${host}`, providerId, status, until).run(),
@@ -609,7 +610,7 @@ it.live(`Ship to production safely: stopped production, suspended orgs, deleted 
   )
 })
 
-it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address, verified aliases and authorized preview (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/review/index.md, "Story: Share a prototype with a client")`, () => effect {
+it.live(`Ship to production safely: the published D1 revision serves its interactive assets only at the owning tenant address, verified aliases and authorized preview (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/review/index.md, "Story: Share a prototype with a client"; spec/billing/index.md, "Story: Never be surprised by a bill")`, () => effect {
   const org = "01JMA9X45HH3S3BS4Z6CE00DZE"
   const project = "01JMA9X45HH3S3BS4Z6CE00DZF"
   const orgSlug = `org-${org.toLowerCase()}`
@@ -699,6 +700,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const serveDomain = (req: Request) => dispatchWorker.fetch(req, { ...env, ROUTES_DB: store.db, CLOCK_NOW: () => now })
     const load = () => serveDomain(makeReq(address))
     const intent = { route: { kind: "production" as const, orgSlug, projectSlug }, id: "release-1", sha, generation: 1 }
+    try promise(() => store.db.prepare("CREATE TABLE dispatch_org_policy (org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stop_at INTEGER, paused INTEGER NOT NULL)").bind().run())
     try promise(() => storeProductionPolicy(store.db, record.orgId, 1, null, false))
     const projectPolicy = (seq: number, active: boolean) => promise(() => storeProjectPolicy(store.db, record.orgId, record.projectId, seq, active))
     try projectPolicy(1, false)
@@ -710,7 +712,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try same(try promise(() => store.releases.activate(intent, record)), record)
     const writes = () => promise(() => store.db.prepare("SELECT total_changes() AS changes").bind().first())
     const installed = try writes()
-    try same(try promise(() => store.releases.activate(intent, record, "inspect")), record)
+    try same(try promise(() => store.reader.activate(intent, record)), record)
     try same(try promise(() => store.releases.activate(intent, { ...record, deployedAt: now })), record)
     try same(try promise(() => store.releases.activate(intent, { ...record, scriptName: `tenant-${sha.slice(0, 12)}-${repeatText("e", 36)}` })), undefined)
     try same(try promise(() => store.releases.activate(intent, { ...record, customHostname: domain })), undefined)
@@ -792,7 +794,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try same(try promise(() => store.releases.activate(rollback, record)), undefined)
     try sql("DROP TRIGGER prior_route")
     const previousWrites = try writes()
-    try same(try promise(() => store.releases.activate(rollback, record, "inspect")), undefined)
+    try same(try promise(() => store.reader.activate(rollback, record)), undefined)
     try same(try writes(), previousWrites)
     try same(readHeader(try promise(load), "x-slop-revision"), nextSha)
     try same(try promise(() => store.releases.activate(rollback, record)), record)
@@ -841,6 +843,9 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try same((try promise(() => serveDomain(makeReq(second.url.replace(ingress, "tenant.slop.tech"))))).status, 404)
     try same((try promise(() => serveDomain(makeReq(second.url.replace(/([a-f0-9]{32})[a-f0-9]{32}/, "$1" + repeatText("0", 32)))))).status, 404)
     try same((try promise(() => serveDomain(makeReq(first.url)))).status, 404)
+    try promise(() => store.db.prepare("ALTER TABLE dispatch_org_policy DROP COLUMN capped").bind().run())
+    try same((try promise(() => serveDomain(makeReq(url)))).status, 200)
+    try same((try promise(() => serveDomain(makeReq(second.url)))).status, 200)
     try projectPolicy(5, false)
     try same((try promise(() => serveDomain(makeReq(url)))).status, 404)
     const deleted = try Effect.result(Effect.tryPromise(() => issuePrivatePreview(store.db, ingress, target, now)))
@@ -932,6 +937,27 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
       const page = try promise(() => after(session.root, session.cookie))
       return [entry.status, page.status]
     }
+    const caps = (seq: number, capped: ReadonlyArray<string>) => promise(() => storeProductionPolicy(store.db, app.org, seq, null, false, true, capped))
+    const siblingPreview = { ...preview, project: `prj_${org}` }
+    const siblingId = try promise(() => registerPrivatePreview(store.db, ingress, siblingPreview, later))
+    try promise(() => store.db.prepare("UPDATE dispatch_org_policy SET capped = ? WHERE org_id = ?").bind(jsonText(["invalid"]), app.org).run())
+    try same(try access(member), [404, 404])
+    try same(try access(client), [404, 404])
+    try same(try caps(9, [app.project]), true)
+    try same(try caps(9, []), false)
+    try same(try access(member), [404, 404])
+    try same(try access(client), [404, 404])
+    try same((try promise(() => after(updated))).status, 404)
+    try same((try Effect.result(Effect.tryPromise(issueMember)))._tag, "Failure")
+    try same(try promise(() => lookupReviewPublication(store.db, ingress, { linkHash: share.linkHash }, later)), undefined)
+    const siblingTicket = try promise(() => issuePrivatePreview(store.db, ingress, { ...siblingPreview, registration: siblingId }, later))
+    try same((try promise(() => after(siblingTicket))).status, 200)
+    try same(readHeader(try promise(() => after(origin)), "x-slop-revision"), sha)
+    try same(try caps(10, []), true)
+    try same(try caps(9, [app.project]), false)
+    try same(try access(member), [303, 200])
+    try same(try access(client), [303, 200])
+    try same((try promise(() => after(updated))).status, 200)
     try promise(() => revokeMemberPreviews(store.db, app.org, 10))
     try same(try access(member), [404, 404])
     try same((try promise(() => after(updated))).status, 404)

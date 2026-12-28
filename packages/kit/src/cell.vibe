@@ -254,7 +254,7 @@ effect function recordStep(r: Run, host: AnyHost, key: InstanceKey, event: { rea
   const jobs = host.jobs.filter((job) => job.when(after, event))
   const planned: Array<{ readonly name: string; readonly input?: unknown }> = []
   const reports = new Map<string, ReadonlyArray<unknown>>()
-  for (const job of jobs) {
+  const planJob = (job: typeof jobs[number]) => effect {
     const prepare = job.prepare
     const plan: JobPlan = prepare === undefined ? { kind: "run", input: undefined }
       : try inArea(area, prepare({ cell: r.cell.ref, key, before, accepted: after, event, detail, now: r.now as Instant }))
@@ -266,7 +266,9 @@ effect function recordStep(r: Run, host: AnyHost, key: InstanceKey, event: { rea
       }
     }
   }
+  for (const job of jobs) if (!job.prepareAfterWrite) try planJob(job)
   try inArea(area, lens.write(key, after, detail, { event, cause, detail, at: r.now as Instant }))
+  for (const job of jobs) if (job.prepareAfterWrite) try planJob(job)
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
     try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)

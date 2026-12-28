@@ -673,8 +673,11 @@ releases alike. It reads the installed route back under the latest release
 generation and checks the project, hostname, commit and exact Worker.
 If the reply is lost, the same installed route confirms the release without
 repeating its migration or installation. A different route cannot confirm
-the request. While it is queued, the version production already runs stays
-in place.
+the request. If the required connections have changed since installation,
+the runtime may still confirm the exact installed generation. It may only
+read that route and verify its Worker. Any new installation or rollback
+requires current connections. While a release is queued, the version
+production already runs stays in place.
 If a newer main revision passes checks during publication, Hosting holds its
 result until the approved version finishes. A result still matching the
 newest main revision then becomes a candidate with no approval of its own.

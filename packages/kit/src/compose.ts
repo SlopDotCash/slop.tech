@@ -87,6 +87,7 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
       when: job.when,
       keepsTrying: job.keepsTrying,
       prepare: job.prepare,
+      prepareAfterWrite: job.prepareAfterWrite,
       readForDelivery: job.readForDelivery,
       complete: job.complete,
       perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, context: JobContext) =>
