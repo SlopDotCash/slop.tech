@@ -19,7 +19,7 @@ export const orgStatus = (org: OrgId) => ({ schema: OrgStatus, cell: { kind: "or
 export const restored = Schema.is(Schema.Struct({ phase: Schema.Literal("Active"), suspended: Schema.Literal(false) }))
 export const meterOf = (org: OrgId) => ({ schema: MeterFrame, cell: { kind: "org", org }, area: "billing", key: key("") }) satisfies Watch<MeterFrame>
 export const projectsOf = (org: OrgId) => ({ schema: ProjectsFrame, list: { kind: "projects", org } }) satisfies Watch<ProjectsFrame>
-export const waitingOf = (org: OrgId, person: PersonId) => ({ schema: WaitingFrame, list: { kind: "waiting", org, person } }) satisfies Watch<WaitingFrame>
+export const waitingOf = (org: OrgId, person: PersonId) => ({ schema: WaitingFrame, list: { kind: "waiting", org, person } }) satisfies Watch<typeof WaitingFrame.Type>
 export const runningOf = (org: OrgId, project: ProjectId) => ({ schema: RunningFrame, list: { kind: "running", org, project } }) satisfies Watch<RunningFrame>
 export const threadsOf = (org: OrgId, project: ProjectId) => ({ schema: ThreadsFrame, list: { kind: "threads", org, project } }) satisfies Watch<ThreadsFrame>
 export const prdOf = (org: OrgId, project: ProjectId) => ({ schema: PrdFrame, list: { kind: "sections", org, project } }) satisfies Watch<PrdFrame>

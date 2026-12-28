@@ -70,5 +70,5 @@ VC.tick((s) => {
   VC.setText("included-left", VC.ui.credits(wallet.included - wallet.used));
 });
 
-if (!location.hash || history.state?.signedOutPricing || VC.signinOffer?.() || new URLSearchParams(location.search).has("example")) VC_SEED.me.signedIn = false;
+if (!location.hash || /^#(?:signin|review)(?:[/?]|$)/.test(location.hash) || history.state?.signedOutPricing || new URLSearchParams(location.search).has("example")) VC_SEED.me.signedIn = false;
 VC.boot(VC_SEED);

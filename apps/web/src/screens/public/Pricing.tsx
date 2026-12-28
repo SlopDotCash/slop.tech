@@ -27,7 +27,7 @@ type Audience = { readonly viewer: { readonly orgs: ReadonlyArray<unknown> } | u
 type Cadence = WorkspaceOffer["cadence"]
 
 type PricingPage = Audience & {
-  readonly initialCadence: Cadence
+  readonly cadence: Cadence
   readonly onCadence: (cadence: Cadence) => void
 }
 
@@ -45,16 +45,12 @@ function CadenceSwitch({ cadence, change }: { readonly cadence: Cadence; readonl
   )
 }
 
-export function Pricing({ viewer, initialCadence, onCadence }: PricingPage) {
-  const [cadence, setCadence] = useState(initialCadence)
+export function Pricing({ viewer, cadence, onCadence }: PricingPage) {
   return (
     <section data-story='spec/billing/index.md, "Story: Know what everything costs"' aria-label="Workspace plans" className="mx-auto flex max-w-5xl flex-col gap-7 py-6 sm:py-12">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-4xl font-semibold tracking-tight">Pricing</h1>
-        <CadenceSwitch cadence={cadence} change={(value) => {
-          setCadence(value)
-          onCadence(value)
-        }} />
+        <CadenceSwitch cadence={cadence} change={onCadence} />
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         <div className={card} data-story='spec/billing/index.md, "Story: Try before paying"'>
@@ -138,8 +134,12 @@ function Receipt({ usage, offer }: { readonly usage: Usage; readonly offer: Work
   )
 }
 
-function Estimate({ offer, change }: { readonly offer: WorkspaceOffer; readonly change: (offer: WorkspaceOffer) => void }) {
-  const [usage, setUsage] = useState<Usage>(presets[1][2])
+function Estimate({ offer, change, usage, adjust }: {
+  readonly offer: WorkspaceOffer
+  readonly change: (offer: WorkspaceOffer) => void
+  readonly usage: Usage
+  readonly adjust: (usage: Usage, preview?: boolean) => void
+}) {
   const same = (a: Usage, b: Usage) => (Object.keys(a) as Array<keyof Usage>).every((k) => a[k] === b[k])
   return (
     <section data-story='spec/billing/index.md, "Story: Know what everything costs"' aria-label="Estimate" className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] lg:gap-8">
@@ -168,7 +168,7 @@ function Estimate({ offer, change }: { readonly offer: WorkspaceOffer; readonly 
               key={name}
               type="button"
               aria-pressed={same(usage, set)}
-              onClick={() => setUsage(set)}
+              onClick={() => adjust(set)}
               className="flex flex-col gap-1 rounded-lg border border-border bg-card p-2 text-left transition-colors hover:border-input aria-pressed:border-info aria-pressed:ring-1 aria-pressed:ring-info sm:p-3.5"
             >
               <span className="text-sm">{name}</span>
@@ -189,14 +189,17 @@ function Estimate({ offer, change }: { readonly offer: WorkspaceOffer; readonly 
                   max={dials[dial].max}
                   step={dials[dial].step}
                   value={usage[dial]}
-                  onChange={(event) => setUsage({ ...usage, [dial]: Number(event.target.value) })}
+                  onChange={(event) => adjust({ ...usage, [dial]: Number(event.target.value) }, true)}
+                  onPointerUp={() => adjust(usage)}
+                  onKeyUp={() => adjust(usage)}
+                  onBlur={() => adjust(usage)}
                   className="h-auto border-0 bg-transparent px-0 accent-info"
                 />
               </label>
             ))}
             <Label className="justify-between font-normal">
               Postgres
-              <Checkbox checked={usage.postgres} onCheckedChange={(checked) => setUsage({ ...usage, postgres: checked === true })} />
+              <Checkbox checked={usage.postgres} onCheckedChange={(checked) => adjust({ ...usage, postgres: checked === true })} />
             </Label>
           </div>
         </Disclosure>
@@ -240,19 +243,28 @@ function PriceList() {
   )
 }
 
-export function UsageEstimator({ viewer, initialCadence, onCadence }: PricingPage) {
-  const [offer, setOffer] = useState<WorkspaceOffer>({ plan: "Pro", cadence: initialCadence, points: standardPoints.Pro })
+export function UsageEstimator({ viewer, estimate, cadence, initialUsage, onChange }: Audience & {
+  readonly estimate: WorkspaceOffer | undefined
+  readonly cadence: Cadence
+  readonly initialUsage: Usage | undefined
+  readonly onChange: (offer: WorkspaceOffer, usage: Usage) => void
+}) {
+  const [usage, setUsage] = useState(initialUsage ?? presets[1][2])
+  const change = (next: WorkspaceOffer) => onChange(next, usage)
+  const offer: WorkspaceOffer = estimate && estimate.points >= standardPoints[estimate.plan]
+    ? { ...estimate, cadence }
+    : { plan: "Pro", cadence, points: standardPoints.Pro }
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-8 py-6 sm:py-12">
       <Link to={offer.cadence === "year" ? "/pricing?cadence=year" : "/pricing"} className="self-start text-sm underline underline-offset-4">Compare plans</Link>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-3xl font-semibold tracking-tight">Usage estimator</h1>
-        <CadenceSwitch cadence={offer.cadence} change={(cadence) => {
-          setOffer({ ...offer, cadence })
-          onCadence(cadence)
-        }} />
+        <CadenceSwitch cadence={offer.cadence} change={(value) => change({ ...offer, cadence: value })} />
       </div>
-      <Estimate offer={offer} change={setOffer} />
+      <Estimate offer={offer} change={change} usage={usage} adjust={(next, preview) => {
+        setUsage(next)
+        if (!preview && next !== initialUsage) onChange(offer, next)
+      }} />
       <BillingLink viewer={viewer} offer={offer} />
       <PriceList />
     </div>

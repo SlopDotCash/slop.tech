@@ -131,9 +131,11 @@ export schema WaitRow {
   readonly minutesAgo: number
 }
 
-export schema WaitingFrame {
-  readonly waiting: ReadonlyArray<WaitRow>
-}
+export const WaitingFrame = Schema.Union([
+  Schema.Struct({ unavailable: Schema.Literal(true) }),
+  Schema.Struct({ waiting: Schema.Array(WaitRow) }),
+])
+export type WaitingList = typeof WaitingFrame.Type
 
 export schema RunningRow {
   readonly thread: string

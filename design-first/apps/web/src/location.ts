@@ -69,6 +69,12 @@ export function navigate(to: string, options: { readonly replace?: boolean; read
   changed()
 }
 
+export function clearPricingOffer() {
+  const current = new URL(window.location.href)
+  current.searchParams.delete("plan")
+  navigate(current.href, { replace: true })
+}
+
 function subscribe(listener: () => void) {
   if (listeners.size === 0) window.addEventListener("popstate", changed)
   listeners.add(listener)

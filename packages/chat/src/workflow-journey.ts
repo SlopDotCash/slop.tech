@@ -431,7 +431,7 @@ ${personal ? '    await empty(sibling)\n    await sibling.locator("#save-file:di
 `
 
 /** @throws {never} */
-export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false, modeled: boolean | "steps" = false, live = false) {
+export function workflowJourney(config: string, personal: boolean, repeats: Readonly<Record<string, number>>, linked = false, modeled: boolean | "steps" = false, live = false, collections = 1) {
   const steps = modeled === "steps"
   return `import assert from "node:assert/strict"
 
@@ -606,7 +606,7 @@ ${linked ? entryBrowserChecks(live) : ""}      let assigned = false
 ${linked || steps ? `        const delayed = step.actor === "claim" ? await site.open() : null
 ${live ? "        const resumeClaim = Promise.withResolvers()\n" : ""}        if (delayed) {
           await delayed.setViewportSize({ width: 320, height: 720 })
-          await join(delayed, "Noor")
+          await join(delayed, ${collections > 1 ? '"Noor " + (i + 1)' : '"Noor"'})
           await control(delayed).waitFor()
 ${live ? holdClaim(steps) : ""}        }
 ` : ""}${steps ? `        if (step.note) {

@@ -177,7 +177,7 @@
     ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
   /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
   const yearly = (d) => `<div class="stack ap-yearly">
-      ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
+      ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: "Renew every year", note: d.autoRenew ? `Expires ${d.renews}. The registrar sets the price at renewal. We charge your card five days before expiry. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
       ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name. You can transfer your domain with or without a plan once the registrar’s transfer lock expires. Requesting a code unlocks the domain. Only give this code to the company you’re moving to.</p>
         ${transferFor === d.name ? ui.copy(transferCode(d), "Copy code") : ""}
         ${ui.btn(transferFor === d.name ? "Hide code" : "Get the transfer code", "app-domain-code", { size: "sm", data: { name: d.name } })}`)}
@@ -212,9 +212,9 @@
     const buy = `<div class="stack">
         ${ui.input({ id: "app-domain-q", model: "ui.app.q", live: true, placeholder: "yourname", label: "Search for a domain" })}
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
-          ? `<span class="num nowrap">${ui.usd(x.cents)} a year</span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} a year` })}`
+          ? `<span class="stack tight num"><span>${ui.usd(x.cents)} for the first year</span><span class="small quiet">${x.renewalPrice > 0 ? `Estimated renewal ${ui.usd(x.renewalPrice)} a year` : "Renewal price not quoted"}</span></span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} the first year` })}`
           : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
-        <p class="small quiet">The price is for a year and is what the domain costs us; it renews at the same price, with a reminder first. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
+        <p class="small quiet">Unless you switch off renewal, it renews each year at cost, with a reminder first. Renewal prices can change. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
       </div>`;
     const own = `<form class="stack" data-submit="app-domain-connect">
         <div class="row top">${ui.input({ id: "app-domain-own", model: "ui.app.own", placeholder: "yourname.com", label: "Your domain", invalid: !!v.ownWhy })}${ui.btn("Connect", null, { submit: true })}</div>

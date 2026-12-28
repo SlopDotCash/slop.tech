@@ -212,12 +212,15 @@ Delete, and the story and step it belongs to. A comment waits in the
 composer as a chip until it is sent or removed. Edit text, Delete, a screen's
 Rename, Move and Delete, Undo and Redo each go to the server at once, and the
 page shows the design as the server answers it; nothing is shown before the
-server says so. The design's own rules are in [Design](../design/).
+server says so. While entering text, Undo and Redo edit the words locally.
+Choosing an input method candidate with Enter does not save, cancel or pick a
+part. A separate Enter or Save confirms the words. The design's own rules are in [Design](../design/).
 
 ### The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server
 
 It also keeps the story step whose parts the canvas lights, whether a phone
-shows the chat or the canvas, the story being written and the send it went
+shows the chat or the canvas, the story being written, its draft number and
+revision and the send it went
 out as
 ([Write the stories and link them to the design](#story-write-the-stories-and-link-them-to-the-design)),
 the words typed in the composer, the size chosen, which kind of send waits
@@ -241,20 +244,20 @@ type Mode = Use | Comment
 type Side = Chat | Canvas
 type Gate = Unread | Off | On
 type Asking = NotAsking | AskingMessage | AskingStory | AskingUpdate
-type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int, replyTurn: int }
+type Draft = { revision: int, story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int, replyTurn: int }
 type Web = {
   kept: str, making: str, switched: bool,
   project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
-  lit: int, side: Side, drafting: bool, draft: Draft, gate: Gate,
+  lit: int, side: Side, drafting: bool, draftNumber: int, draft: Draft, gate: Gate,
   typed: str, modelSize: Sz::Size, asking: Asking, sent: List[int], visitor: str
 }
 
-pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0, replyTurn: 0 }
+pure val noDraft: Draft = { revision: 0, story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0, replyTurn: 0 }
 
 pure val initial: Web = {
   kept: "", making: "", switched: false,
   project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false,
-  lit: 0, side: Canvas, drafting: false, draft: noDraft, gate: Unread,
+  lit: 0, side: Canvas, drafting: false, draftNumber: 0, draft: noDraft, gate: Unread,
   typed: "", modelSize: Sz::Normal, asking: NotAsking, sent: List(), visitor: ""
 }
 
@@ -459,7 +462,8 @@ pure def marksOn(comments: List[D::Comment], talk: C::Conversation, element: int
 pure val commentsValues = Set(List(), List(
   { id: 1, element: 3, text: "Bigger", author: "ana", visitor: false, state: D::Done, turn: 1 },
   { id: 2, element: 3, text: "Blue", author: "ana", visitor: false, state: D::Open, turn: 0 },
-  { id: 3, element: 9, text: "Gone", author: "Sam", visitor: true, state: D::Open, turn: 0 }
+  { id: 3, element: 9, text: "Gone", author: "Sam", visitor: true, state: D::Open, turn: 0 },
+  { id: 4, element: 3, text: "More", author: "Sam", visitor: true, state: D::Open, turn: 0 }
 ))
 
 pure val riding: C::Turn = { ...C::noTurn, id: 1, who: "person_1", comments: List(2), phase: C::Asked }
@@ -530,7 +534,8 @@ when; any one can be looked at and restored
 
 ### One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another
 
-A new story starts with one empty step. A step the draft adds has an id below
+Opening a draft gives it the next number in the tab, even when reopening the
+same story. A new story starts with one empty step. A step the draft adds has an id below
 0 from the draft's own counter until the design gives it one; a step it took
 from the design keeps the design's. A draft that went out as a send, or waits
 for the server to take it, is not set aside for another.
@@ -542,12 +547,12 @@ pure def outAsASend(w: Web): bool = w.draft.sending != 0 or w.asking == AskingSt
 
 pure def canNewStory(w: Web): bool = w.project != "" and not(w.draft.dirty) and not(outAsASend(w))
 pure def newStory(w: Web): Web =
-  { ...w, drafting: true, draft: { ...noDraft, steps: List({ id: -1, text: "", links: D::noIds }), fresh: 1 } }
+  { ...w, drafting: true, draftNumber: w.draftNumber + 1, draft: { ...noDraft, steps: List({ id: -1, text: "", links: D::noIds }), fresh: 1 } }
 
 pure def canEditStory(w: Web, story: D::Story): bool =
   w.project != "" and story.id > 0 and story.steps.every(p => p.id > 0) and not(w.draft.dirty) and not(outAsASend(w))
 pure def editStory(w: Web, story: D::Story): Web =
-  { ...w, drafting: true, draft: { ...noDraft, story: story.id, title: story.title, purpose: story.purpose, steps: story.steps } }
+  { ...w, drafting: true, draftNumber: w.draftNumber + 1, draft: { ...noDraft, story: story.id, title: story.title, purpose: story.purpose, steps: story.steps } }
 
 pure def alwaysADraftOnlyWhileWriting(w: Web): bool = not(w.drafting) implies w.draft == noDraft
 
@@ -561,14 +566,15 @@ pure val storyValues = Set(minnow, { ...minnow, id: 9, steps: noSteps }, { ...mi
 ### Every edit makes the draft one with changes
 
 Retitling, rewording the sentence, retyping, adding, moving or removing a step,
-and linking or unlinking a part. A draft is edited only while it is neither
+and linking or unlinking a part each advance the draft revision. A draft is
+edited only while it is neither
 out as a send nor waiting for the server to take it, so what lands is what the
 person sees.
 
 ```quint
 pure val edits: Set[str] = Set("retitle", "rewordPurpose", "editStep", "addStep", "moveStep", "removeStep", "toggleLink")
 
-pure def changed(d: Draft, w: Web): Web = { ...w, draft: { ...d, dirty: true } }
+pure def changed(d: Draft, w: Web): Web = { ...w, draft: { ...d, revision: d.revision + 1, dirty: true } }
 pure def writing(w: Web): bool = w.drafting and not(outAsASend(w))
 pure def hasDraftStep(d: Draft, stepId: int): bool = d.steps.some(p => p.id == stepId)
 
@@ -609,7 +615,8 @@ pure def canRemoveStep(w: Web, stepId: int): bool = writing(w) and hasDraftStep(
 pure def removeStep(w: Web, stepId: int): Web =
   changed({ ...w.draft, steps: w.draft.steps.select(p => p.id != stepId), linking: if (w.draft.linking == stepId) 0 else w.draft.linking }, w)
 
-pure def stepAnEditLeavesChanges(before: Web, via: str, after: Web): bool = edits.contains(via) implies after.draft.dirty
+pure def stepAnEditLeavesChanges(before: Web, via: str, after: Web): bool = edits.contains(via) implies
+  (after.draft.dirty and after.draft.revision == before.draft.revision + 1)
 
 pure val stepIdValues = Set(-1, 5)
 pure val priorValues = Set(0, -1, 5)
@@ -622,7 +629,11 @@ pure val eval_witness_canMoveStep = (("showDesign", "prj_1", 0), "newStory", ("a
 ### A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project
 
 A draft with no changes may be set aside for another story. Save only first
-goes to the design and waits for its answer; only then is the draft done.
+goes to the design and waits for its answer. Success closes only the draft
+number and revision submitted. A later edit stays open with the story and
+step ids assigned by that save, so another save updates the same story.
+A failure leaves the draft untouched. Cancelling and opening another draft
+keeps the new draft independent of the first save.
 Save and update design goes out as a send, and the draft is done only once
 that send lands; one that fails, is stopped, is cancelled or is answered with
 a question leaves the draft open as it was typed. On a phone the draft shows
@@ -636,10 +647,24 @@ pure val leaving: Set[str] = Set("draftSaved", "sendEnded", "discardDraft", "sho
 pure def canDiscardDraft(w: Web): bool = w.drafting and not(outAsASend(w))
 pure def discardDraft(w: Web): Web = { ...w, drafting: false, draft: noDraft }
 
-pure def canDraftSaved(w: Web, project: str): bool = w.drafting and project == w.project and not(w.waiting) and not(outAsASend(w))
-pure def draftSaved(w: Web, project: str): Web = { ...w, drafting: false, draft: noDraft }
+type StoredStep = { local: int, stored: int }
+type SavedDraft = { number: int, revision: int, story: int, steps: List[StoredStep] }
 
-pure val eval_witness_canDraftSaved = (("showDesign", "prj_1", 0), "newStory", ("retitle", "Join"), ("draftSaved", "prj_1"))
+pure def storedStep(saved: SavedDraft, id: int): int =
+  val stored = saved.steps.foldl(0, (found, p) => if (id != 0 and p.local == id) p.stored else found)
+  if (stored > 0) stored else id
+
+pure def canDraftSaved(w: Web, project: str, saved: SavedDraft): bool =
+  w.drafting and project == w.project and not(w.waiting) and not(outAsASend(w)) and
+  saved.number == w.draftNumber and saved.revision <= w.draft.revision and saved.story > 0
+pure def draftSaved(w: Web, project: str, saved: SavedDraft): Web =
+  if (saved.revision == w.draft.revision and w.draft.linking == 0) discardDraft(w)
+  else { ...w, draft: { ...w.draft, story: saved.story, linking: storedStep(saved, w.draft.linking),
+    steps: w.draft.steps.listMap(p => { ...p, id: storedStep(saved, p.id) }) } }
+
+pure val joined: SavedDraft = { number: 1, revision: 1, story: 4, steps: List() }
+pure val savedValues = Set(joined, { ...joined, number: 2 }, { ...joined, steps: List({ local: -1, stored: 5 }) })
+pure val eval_witness_canDraftSaved = (("showDesign", "prj_1", 0), "newStory", ("retitle", "Join"), ("draftSaved", "prj_1", joined))
 
 pure def stepADraftWithChangesLeavesOnlyBySaveOrDiscard(before: Web, via: str, after: Web): bool =
   (before.drafting and before.draft.dirty and not(after.drafting and after.draft.story == before.draft.story)) implies leaving.contains(via)
@@ -715,7 +740,9 @@ pure val eval_witness_sometimesAStepLit = (("showDesign", "prj_1", 0), ("showSte
 ### Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design
 
 Save and update design is a send that uses what the size chosen in the
-composer uses, and says so; Save only is free. Otherwise the draft offers a
+composer uses, and says so. Only activating that button starts the send.
+Enter in the title or sentence never starts it. Save only is free. Otherwise
+the draft offers a
 plain Save, which is free. A step left with no words is not kept; the
 editor keeps a step's words without the spaces around them, so a step of only
 spaces has none. A step is new, or has no part, as the design now stands.
@@ -1423,6 +1450,10 @@ pure def lawSomeoneWhoViewsDownloadsNothing(access: Access): bool = downloads(ac
 
 ### A visitor of a link gives a name before their first comment, and the page keeps it
 
+The name belongs to that link. Reopening it in the same browser restores
+the name. A different link starts anonymous, including in Here now, until
+the visitor gives a name there. A name saved without a link is never used.
+
 ```quint
 pure val nameValues = Set("", "Sam")
 
@@ -1437,7 +1468,11 @@ pure def sometimesAVisitorNamed(w: Web): bool = w.visitor != ""
 
 ### A visitor sees only their own comments, each waiting on the owner until the change it asked for lands, then done
 
-A comment someone who can edit removed says it was set aside.
+The browser keeps a private key per link across reloads. The server uses it
+to look up the ids of that visitor's comments before returning the design.
+People who give the same name have independent comment histories and appear
+separately while present. A comment someone who can edit removed says it was
+set aside.
 
 ```quint
 type Seen = WaitsOnTheOwner | Landed | SetAside
@@ -1445,10 +1480,12 @@ type Seen = WaitsOnTheOwner | Landed | SetAside
 pure def seenAs(comment: D::Comment): Seen =
   if (comment.state == D::Done) Landed else if (comment.state == D::Dismissed) SetAside else WaitsOnTheOwner
 
-pure def theirs(comments: List[D::Comment], name: str): List[D::Comment] = comments.select(c => c.visitor and name != "" and c.author == name)
+pure val ownedValues = Set(List(), List(1, 3), List(4), List(3, 4))
 
-pure def lawAVisitorSeesOnlyTheirOwnComments(comments: List[D::Comment], name: str): bool =
-  theirs(comments, name).every(c => c.visitor and c.author == name)
+pure def lawAVisitorSeesOnlyTheirOwnComments(comments: List[D::Comment], owned: List[int]): bool =
+  val visible = D::visitorComments(comments, owned)
+  visible.every(c => c.visitor and owned.includes(c.id)) and
+    comments.every(c => (c.visitor and owned.includes(c.id)) implies visible.includes(c))
 
 pure def lawDoneOnlyOnceItLanded(comment: D::Comment): bool = (seenAs(comment) == Landed) == (comment.state == D::Done)
 
@@ -1998,8 +2035,9 @@ Host", "Value, or Points to"), with where to add it at the common domain
 companies, a way to copy the steps to send someone, how to send the
 name without `www.` to the app, and that slop.tech keeps looking for the
 record and switches the domain on as soon as it sees it;
-and a search, which shows each name no one holds with its price for a year
-and buys it on Stripe's page, after which the domain sets itself up with
+and a search, which shows each available name with its first-year price and
+the registrar's current renewal estimate, or says no renewal price was
+quoted. The person pays on Stripe's page. The domain sets itself up with
 nothing to add. A domain reads Setting up, Active, Needs attention, which
 says what to do, or Disconnecting. A connected domain reads "Paused while
 the app is taken down" during a published takedown, unless it is already
@@ -2015,7 +2053,8 @@ that it sets itself up; and otherwise nothing of where the app answers. A
 name that was not bought says why. Disconnect asks first, and says the app stays at its slop.tech
 address and a bought domain stays the person's. A domain the person bought
 is theirs: on the app, and taken off it under Domain on any of their apps,
-it shows its renewal switch with its price and when the reminders come,
+it shows its renewal switch, explains that the registrar sets the price at
+renewal, and says when the reminders come. It offers
 Renew again after a renewal failed, and "Move it to another company", which
 explains the registrar’s transfer lock, offers to request a code and lets
 the owner hide it again. Taken off an app it is offered again with Use on
@@ -2285,7 +2324,9 @@ shows the rules the app was last built with, which an update of other
 stories, or a build that failed or was stopped, leaves as they were. Before
 the app was first built a story says its rules are written when the app is
 created; after, a story without rules says the last build wrote none for
-it, never that they wait for Create app.
+it, never that they wait for Create app. If the build data cannot be read,
+Advanced mode shows one Retry action above the stories. Retrying reads
+the existing build again. The stories remain available throughout.
 
 ```quint
 type RulesSaid = RulesShown | WrittenWhenCreated | NoneInTheLastBuild

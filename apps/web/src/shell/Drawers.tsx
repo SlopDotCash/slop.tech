@@ -2,7 +2,7 @@
 import { ids, type ProjectId } from "@vc/kit"
 import { Alert, Dialog, DialogContent, DialogTitle, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
-import type { ProjectRow, WaitingFrame, WaitRow } from "../frames.vibe"
+import type { ProjectRow, WaitingList, WaitRow } from "../frames.vibe"
 import type { StudioProgress } from "./useBuildNotice.ts"
 import { Link } from "../Link.tsx"
 import { waitingKey } from "../lists.vibe"
@@ -74,9 +74,9 @@ function WaitingItem({ where, row }: { readonly where: Where; readonly row: Wait
   )
 }
 
-export function BellDrawer({ where, waiting, open, onOpenChange, build }: { readonly build?: StudioProgress["notice"]; readonly where: Where; readonly waiting: Frame<WaitingFrame>; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+export function BellDrawer({ where, waiting, open, onOpenChange, build }: { readonly build?: StudioProgress["notice"]; readonly where: Where; readonly waiting: Frame<WaitingList>; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const here = where.project?.id
-  const rows = waiting.kind === "value" ? waiting.value.waiting : []
+  const rows = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting : []
   const sorted = [...rows].sort((a, b) => Number(b.project === here) - Number(a.project === here) || b.minutesAgo - a.minutesAgo)
   return (
     <Drawer title="Waiting on you" open={open} onOpenChange={onOpenChange}>
@@ -90,9 +90,11 @@ export function BellDrawer({ where, waiting, open, onOpenChange, build }: { read
         ? <Skeleton className="h-16" />
         : waiting.kind === "failed"
           ? <Alert variant="destructive">{waiting.trouble === "broken" ? "What waits on you could not load. Reload to try again." : "What waits on you is not shown to you."}</Alert>
-          : sorted.length === 0
-            ? build?.checked || build?.error ? null : <p className="text-muted-foreground">Nothing waits on you</p>
-            : <div className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">{sorted.map((row) => <WaitingItem key={waitingKey(row)} where={where} row={row} />)}</div>}
+          : "unavailable" in waiting.value
+            ? <Alert variant="warn">What waits on you could not load. Retrying automatically.</Alert>
+            : sorted.length === 0
+              ? build?.checked || build?.error ? null : <p className="text-muted-foreground">Nothing waits on you</p>
+              : <div className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">{sorted.map((row) => <WaitingItem key={waitingKey(row)} where={where} row={row} />)}</div>}
     </Drawer>
   )
 }

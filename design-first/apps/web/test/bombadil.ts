@@ -6,6 +6,7 @@ export * from "@antithesishq/bombadil/browser/defaults"
 
 export const phoneAndDesktop = actions<ActionTemplate>(() => [
   { SetViewport: { width: 400, height: 860 } },
+  { SetViewport: { width: 568, height: 320 } },
   { SetViewport: { width: 1360, height: 900 } },
 ])
 
@@ -40,11 +41,19 @@ const placeholderState = extract((state) => {
 })
 
 const canvasState = extract((state) => {
-  const frame = state.document.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]')
+  const frame = state.document.querySelector<HTMLIFrameElement>("iframe[data-design-canvas]")
   if (frame === null) return true
   const sandbox = frame.getAttribute("sandbox") ?? ""
-  return !sandbox.includes("allow-same-origin") && frame.contentDocument === null
+  return sandbox === "allow-scripts" && frame.contentDocument === null
 })
+
+const canvasSize = extract((state) => {
+  const frame = state.document.querySelector("iframe[data-design-canvas]")
+  if (frame === null || frame.getClientRects().length === 0) return true
+  return frame.getBoundingClientRect().height >= 128
+})
+
+export const theDesignHasRoomToWork = always(() => canvasSize.current)
 
 const chipState = extract((state) => {
   const project = /^\/p\/([^/]+)\//.exec(state.window.location.pathname)?.[1]

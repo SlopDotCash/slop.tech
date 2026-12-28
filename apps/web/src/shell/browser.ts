@@ -191,3 +191,67 @@ export async function draftFile(id: string, action: DraftAction) {
   }
   return fallback()
 }
+
+// spec/identity/index.md, "Story: Sign in and stay signed in"
+export interface TurnstileWidgets {
+  render(container: HTMLElement, params: {
+    readonly sitekey: string
+    readonly size: "flexible"
+    readonly appearance: "interaction-only"
+    readonly callback: (token: string) => void
+    readonly "error-callback": () => boolean
+    readonly "expired-callback": () => void
+  }): string | undefined
+  remove(widget: string): void
+}
+
+const turnstile = (): TurnstileWidgets | undefined => {
+  const value: unknown = Reflect.get(window, "turnstile")
+  const available = (candidate: unknown): candidate is TurnstileWidgets =>
+    typeof candidate === "object" && candidate !== null && typeof Reflect.get(candidate, "render") === "function" && typeof Reflect.get(candidate, "remove") === "function"
+  return available(value) ? value : undefined
+}
+
+export async function requestHumanProof(container: HTMLElement, sitekey: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  let widgets = turnstile()
+  if (!widgets) {
+    const script = document.createElement("script")
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+    const loaded = Promise.withResolvers<void>()
+    const failed = () => loaded.reject(new Error("Verification did not load"))
+    signal.addEventListener("abort", failed, { once: true })
+    script.onload = () => loaded.resolve()
+    script.onerror = failed
+    document.head.append(script)
+    try {
+      await loaded.promise
+      widgets = turnstile()
+    } finally {
+      signal.removeEventListener("abort", failed)
+      script.onload = null
+      script.onerror = null
+      if (!widgets) script.remove()
+    }
+  }
+  if (!widgets || !container.isConnected || signal.aborted) throw new Error("Verification is unavailable")
+  const proof = Promise.withResolvers<string>()
+  const failed = () => proof.reject(new Error("Verification did not finish"))
+  let id: string | undefined
+  signal.addEventListener("abort", failed, { once: true })
+  try {
+    id = widgets.render(container, {
+      sitekey, size: "flexible", appearance: "interaction-only",
+      callback: (token) => token ? proof.resolve(token) : failed(),
+      "error-callback": () => { failed(); return true },
+      "expired-callback": failed,
+    })
+    if (!id) failed()
+    const token = await proof.promise
+    if (!container.isConnected || signal.aborted) throw new Error("Sign-in closed")
+    return token
+  } finally {
+    signal.removeEventListener("abort", failed)
+    if (id) widgets.remove(id)
+  }
+}

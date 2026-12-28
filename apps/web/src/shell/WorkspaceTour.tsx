@@ -36,7 +36,7 @@ export function WorkspaceTourOverview() {
   )
 }
 
-export default function WorkspaceTour({ runtime, person }: { readonly runtime: AppRuntime; readonly person: PersonId }) {
+export default function WorkspaceTour({ runtime, person, deferred }: { readonly runtime: AppRuntime; readonly person: PersonId; readonly deferred: boolean }) {
   const [dismissal, setDismissal] = useState<"open" | "saving" | "failed">("open")
   const finish = async () => {
     setDismissal("saving")
@@ -49,7 +49,7 @@ export default function WorkspaceTour({ runtime, person }: { readonly runtime: A
       <Button size="sm" variant="outline" onClick={() => void finish()}>Retry saving</Button>
     </Alert>
   )
-  if (dismissal === "saving") return null
+  if (dismissal === "saving" || deferred) return null
   return (
     <Dialog defaultOpen onOpenChange={(open) => { if (!open) void finish() }}>
       <DialogContent data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' closeLabel="Skip tour" className="gap-4 p-4 sm:p-6">

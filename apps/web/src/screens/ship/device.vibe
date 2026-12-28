@@ -1,5 +1,5 @@
 // spec/builds/index.md, "Story: Try it on a device I don't own"
-import { type InstanceKey, NativeReceiptStatus, NativeTrack, type PersonId, Transport } from "@vc/kit"
+import { type InstanceKey, NativeReceiptStatus, NativeTrack, type PersonId, ReleasePin, Transport } from "@vc/kit"
 import { launchTool } from "../../transport.vibe"
 import { deviceTargets, type TargetId } from "./frames.ts"
 import type { ReleaseProject } from "./release.vibe"
@@ -23,7 +23,16 @@ schema DeviceMetadata {
   lastRecordingUrl?: string
   recordingForLatest?: boolean
 }
-schema DeviceReceipt { state: DeviceState; platform: string; deviceConfigured?: boolean; deviceAvailable: boolean; metadata: DeviceMetadata; browserUrl?: string }
+schema DeviceProduction { revisionId: ReleasePin.fields.revisionId; sha: ReleasePin.fields.sha; version: ReleasePin.fields.version }
+schema DeviceReceipt {
+  state: DeviceState
+  platform: string
+  deviceConfigured?: boolean
+  deviceAvailable: boolean
+  metadata: DeviceMetadata
+  browserUrl?: string
+  production?: DeviceProduction
+}
 
 export type Track = typeof NativeTrack.Type
 const Submission = Schema.Struct({

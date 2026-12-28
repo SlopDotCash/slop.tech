@@ -102,7 +102,13 @@ pure def alwaysAPasskeyNeverMakesTheAccount(o: Org): bool = canSignIn(o, Passkey
 
 ### An emailed link signs in once, and only within 15 minutes of being sent
 
-Email me a link sends a link to the address typed. It signs in once, on the
+Email me a link sends a link to the address typed. If the sign-in service
+requires human verification, requesting a link completes that check in
+the same form before sending. A failed check sends nothing and leaves
+the address, draft and destination intact. Trying again uses a fresh
+proof. Other sign-in methods do not depend on this check.
+
+The link signs in once, on the
 device that opens it, and then stops working; a link not opened within 15
 minutes has expired and signs nobody in. When the provider includes
 the expiration instant, use the last millisecond before the 15-minute

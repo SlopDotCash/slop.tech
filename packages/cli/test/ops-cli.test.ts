@@ -104,10 +104,9 @@ function dealManifest(verifiesCode: boolean) {
   return { tools };
 }
 
-async function execCli(argv: readonly string[]): Promise<{ readonly code: number; readonly out: string; readonly err: string; readonly json: unknown }> {
+async function execCli(argv: readonly string[], rootDir = path.resolve(import.meta.dirname, "../../..")): Promise<{ readonly code: number; readonly out: string; readonly err: string; readonly json: unknown }> {
   let out = "";
   let err = "";
-  const rootDir = path.resolve(import.meta.dirname, "../../..");
   const code = await runCli({
     argv,
     commands,
@@ -227,6 +226,29 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
   it('deploy: check an application request in its own environment before publishing (spec/hosting/index.md, "Story: Preview every change")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "app-access-"));
     try {
+      const server = await startServer((_call, _req, res) => sendJson(res, 200, { ok: true }));
+      const invoke = (...args: string[]) => execCli(["deploy", "--json", ...args], dir);
+      for (const args of [
+        ["production"], ["--destroy", "staging"], ["--verify", server.url],
+        ["--url", server.url], ["--destroy", "--url", server.url],
+        ["--destroy", "--verify"], ["--destroy", "--verify", "--url", server.url],
+        ["--dry-run", "--destroy"], ["--dry-run", "--verify"], ["--dry-run", "--verify", "--url", server.url],
+        ["--stage", "staging", "--check-connections", " "], ["--stage", "staging", "--check-connections", "request.json", "--verify", "--url", server.url],
+        ["--verify", "--url", server.url, "--", "production"], ["--verify", "--dist", dir],
+      ]) {
+        expect.soft(await invoke(...args), args.join(" ")).toMatchObject({ code: 2, json: { ok: false, command: "deploy" } });
+      }
+      for (const args of [
+        ["--stage=staging", "--stage", "production", "--destroy"],
+        ["-s", "staging", "--stage=production", "--verify", "--url", server.url],
+        ["--verify", "--url", server.url, "--url", server.url],
+      ]) {
+        const result = await invoke(...args);
+        expect.soft(result.code, args.join(" ")).not.toBe(0);
+        expect.soft(result.json, args.join(" ")).toMatchObject({ ok: false });
+        expect.soft(result.json, args.join(" ")).toHaveProperty("error", expect.stringContaining("may be supplied only once"));
+      }
+      expect(server.calls).toHaveLength(0);
       const request = path.join(dir, "request.json");
       const scope = { org: "tidewater", project: "feed", ref: "refs/heads/thread/review" };
       const requirements = [
@@ -338,14 +360,16 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       if (path === "/examples/cash" && fault === "prefix") page = "<html><body>Wrong app</body></html>" + shell;
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page + "<script></script></body></html>");
     });
-    const verify = () => execCli(["deploy", "--verify", "--url", server.url, "--json"]);
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), "studio-release-"));
+    tempDirs.push(dist);
+    const verify = () => execCli(["deploy", "--verify", "--url", server.url, "--json"], dist);
     const probe = Schema.Struct({ url: Schema.String, ok: Schema.Boolean, status: Schema.Number, attempts: Schema.Int, error: Schema.optional(Schema.String) });
     const probes = Schema.Array(probe);
     const receipt = Schema.Struct({ ok: Schema.Literal(false), probes });
     const failures = async (check = verify) => {
       const result = await check();
       expect(result.code).toBe(1);
-      const { data } = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(false), data: Schema.Struct({ receipt }) }))(result.json);
+      const { data } = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(false), data: Schema.Struct({ action: Schema.Literal("verify"), receipt }) }))(result.json);
       return data.receipt.probes.filter((probe) => !probe.ok);
     };
     vi.stubEnv("DEPLOY_SHA", revision);
@@ -355,7 +379,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         expect.objectContaining({ url: server.url + "/examples/operator", status: 410 }),
         expect.objectContaining({ url: server.url + "/examples/cash", status: 200 }),
       ]));
-      const plain = await execCli(["deploy", "--verify", "--url", server.url]);
+      const plain = await execCli(["deploy", "--verify", "--url", server.url], dist);
       expect(plain.code).toBe(1);
       for (const [path, status] of [["feed", "302"], ["operator", "410"], ["cash", "200"]]) {
         expect(plain.err).toContain(`/examples/${path} (HTTP ${status}`);
@@ -382,7 +406,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       fault = "propagating";
       const propagated = await verify();
       expect(propagated.code).toBe(0);
-      const success = Schema.Struct({ ok: Schema.Literal(true), data: Schema.Struct({ receipt: Schema.Struct({ ok: Schema.Literal(true), probes }) }) });
+      const success = Schema.Struct({ ok: Schema.Literal(true), data: Schema.Struct({ action: Schema.Literal("verify"), receipt: Schema.Struct({ ok: Schema.Literal(true), probes }) }) });
       const { data } = Schema.decodeUnknownSync(success)(propagated.json);
       expect(data.receipt.probes.find(item => item.url === server.url + "/api/v1/health")).toMatchObject({ attempts: 2, ok: true });
       for (const [file, code] of [["/assets/studio.js", 404], ["/assets/ui.js", 302], ["/assets/theme.css", 200]] as const) {
@@ -393,12 +417,10 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       files.set("/assets/studio.js", "");
       expect(await failures()).toMatchObject([{ url: server.url + "/", status: 200, error: "Invalid download at /assets/studio.js" }]);
       files.set("/assets/studio.js", "import './ui.js'");
-      const dist = fs.mkdtempSync(path.join(os.tmpdir(), "studio-release-"));
-      tempDirs.push(dist);
       fs.writeFileSync(path.join(dist, "index.html"), shell + "</body></html>");
       fs.mkdirSync(path.join(dist, "assets"));
       for (const [file, body] of files) fs.writeFileSync(path.join(dist, file), body);
-      const checkBuild = () => execCli(["deploy", "--verify", "--url", server.url, "--dist", dist, "--json"]);
+      const checkBuild = () => execCli(["deploy", "--verify", "--url", server.url, "--dist", dist, "--json"], dist);
       const missingManifest = await checkBuild();
       expect(missingManifest.code).toBe(1);
       expect(missingManifest.out).toContain("guest/manifest.json");
@@ -483,6 +505,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       stale.add("/assets/ui.js");
       stale.add(preview);
       const recovered = Schema.decodeUnknownSync(success)((await checkBuild()).json);
+      expect(await execCli(["deploy", "-s", "staging", "--verify", "--url", server.url, "--dist", dist, "--json"], dist)).toMatchObject({
+        code: 0, json: { ok: true, data: { action: "verify", stage: "staging", url: server.url, receipt: { ok: true } } },
+      });
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/examples/operator")).toMatchObject({ attempts: 2, ok: true });
       expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/")).toMatchObject({ attempts: 2, ok: true });
       const requests = server.calls.length;
@@ -941,6 +966,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       { org_id: other, period: "2026-11", revenue_cents: 12000, cost_cents: 9000, margin_cents: 3000 },
     ];
     let secondPage: unknown;
+    let unknownStatus = false;
+    let suspendReply: unknown;
+    let cleanupReply: { status: number; body: unknown } | undefined;
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
@@ -951,13 +979,13 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         sendJson(res, 200, {
           orgs: [
             { id: "org_01", name: "Acme", suspended: false, balanceCents: 4200 },
-            { id: "org_02", name: "AbuseCo", suspended: true, balanceCents: 0 },
+            { id: "org_02", name: "AbuseCo", suspended: unknownStatus ? undefined : true, balanceCents: 0 },
           ],
         });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/identity_suspend") {
-        sendJson(res, 200, { ok: true, suspended: true, ...(call.json as Record<string, unknown>) });
+        sendJson(res, 200, suspendReply ?? { ok: true, suspended: true, ...(call.json as Record<string, unknown>) });
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/identity_reinstate") {
@@ -1006,7 +1034,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         return;
       }
       if (call.method === "POST" && call.path === "/api/v1/tools/containers_destroy") {
-        sendJson(res, 200, { deleted: true, ...(call.json as Record<string, unknown>) });
+        sendJson(res, cleanupReply?.status ?? 200, cleanupReply?.body ?? { deleted: true, ...(call.json as Record<string, unknown>) });
         return;
       }
       sendJson(res, 404, { error: "not found" });
@@ -1025,6 +1053,23 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(orgs.code).toBe(0);
     expect((orgs.json as { readonly data: { readonly orgs: readonly unknown[] } }).data.orgs).toHaveLength(2);
 
+    const staff = (...args: string[]) => execCli(["staff", "--url", server.url, "--token", "staff_secret", ...args]);
+    unknownStatus = true;
+    const directory = await staff("orgs");
+    expect(directory.out).toContain("AbuseCo  [unknown]");
+    expect(directory.out).toContain("Acme  [active]");
+    const cleanup = ["cleanup", "orphans", "--delete", "sb_orphan_9"];
+    const scope = ["--org", "org_01", "--project", "prj_01"];
+    const beforeInvalid = server.calls.length;
+    for (const args of [
+      ["suspend", "org_01", "--org", "org_02"], ["reinstate", "org_02", "org_01"], ["suspend", "org_01", "--delete", "sb_orphan_9"],
+      [...cleanup, "--project", "prj_01"], [...cleanup, "--org", "org_01"], [...cleanup, ...scope, "other"],
+      ["cleanup", "orphans", "--delete", " ", ...scope], ["cleanup", "--delete", "sb_orphan_9", ...scope],
+    ]) expect((await staff(...args)).code).toBe(2);
+    expect((await staff(...cleanup, ...scope, "--project", "prj_02")).code).toBe(1);
+    expect((await staff(...cleanup, ...scope, "--delete", "sb_orphan_8")).code).toBe(1);
+    expect(server.calls).toHaveLength(beforeInvalid);
+
     const suspended = await execCli(["staff", "suspend", "org_02", "--reason", "abuse", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(suspended.code).toBe(0);
     const suspendCall = server.calls.find((c) => c.path === "/api/v1/tools/identity_suspend");
@@ -1032,6 +1077,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
 
     const reinstated = await execCli(["staff", "reinstate", "org_02", "--reason", "verified", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(reinstated.code).toBe(0);
+    suspendReply = { kind: "done", value: { suspended: true }, seq: 1 };
+    expect((await staff("suspend", "org_02")).code).toBe(0);
+    for (const reply of [{ kind: "queued" }, { kind: "done", value: { suspended: false } }, { ok: true, org: "org_01", suspended: true }]) {
+      suspendReply = reply;
+      expect((await staff("suspend", "org_02")).code).toBe(1);
+    }
 
     const invalidPercent = await execCli(["staff", "keys", "issue", "--kind", "percent", "--percent", "101", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(invalidPercent.code).toBe(2);
@@ -1150,6 +1201,20 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(deleted.code).toBe(0);
     const delCall = server.calls.find((c) => c.path === "/api/v1/tools/containers_destroy");
     expect(delCall?.json).toEqual({ org: "org_01", project: "prj_01", container: "sb_orphan_9", id: "sb_orphan_9" });
+    expect(deleted.json).toMatchObject({ data: { deleted: "sb_orphan_9" } });
+    const receipt = { org: "org_01", project: "prj_01", container: "sb_orphan_9", id: "sb_orphan_9", deleted: true };
+    for (const reply of [
+      { status: 202, body: receipt }, { status: 200, body: { kind: "queued" } },
+      { status: 200, body: { kind: "done", value: { phase: "Destroyed" }, seq: 1 } },
+      ...[{ deleted: false }, { org: "org_02" }, { project: "prj_02" }, { container: "other" }, { id: "other" }, { kind: "queued" }]
+        .map((change) => ({ status: 200, body: { ...receipt, ...change } })),
+    ]) {
+      cleanupReply = reply;
+      const pending = await staff(...cleanup, ...scope, "--json");
+      expect(pending.code).toBe(1);
+      expect(pending.out).toContain("at the provider");
+      expect(pending.out).not.toContain('"deleted"');
+    }
   });
 
   it('contract parity: every Control tool called by packages/cli exists in generated domain specs (spec/identity/index.md, "Story: Suspend an organization")', () => {

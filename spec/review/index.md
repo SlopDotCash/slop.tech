@@ -254,6 +254,18 @@ reply to the same thread, reuses its request identifier until confirmed.
 Changing the displayed version does not change which thread a reply answers.
 A later, intentional repeat gets its own identifier.
 
+When a builder sends a comment on a shared preview to an agent, verify
+the selected preview's source thread, commit and version against the
+current binding before starting work. Confirm only a valid new thread
+with the matching review version. If the reply is lost or invalid, the
+same builder can retry that comment on the same project and reviewed
+revision with the original request identifier, even after leaving and
+returning in the same session. Stay on the current page if the builder
+has left or the selected comment or preview has changed.
+On reopening Design, the builder can open a sent
+comment's saved thread without sending it again or resolving the comment.
+The public review never includes that thread identifier or a link to Chat.
+
 ### Only a reviewer who gave a name comments
 
 ```quint

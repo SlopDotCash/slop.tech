@@ -41,17 +41,23 @@ export const decodeCurrent = Schema.decodeUnknownOption(Schema.Struct({
   user: Schema.Struct({ id: Schema.NonEmptyString }),
   session: Schema.Struct({ id: SessionId, passkeyAt: Schema.optional(Schema.NullOr(Schema.Number)) }),
 }))
-export const decodeDevices = Schema.decodeUnknownOption(Schema.Array(Device))
+export const decodeDevices = Schema.decodeUnknownOption(Schema.Array(Device).check(Schema.makeFilter((rows) =>
+  new Set(rows.map((row) => row.id)).size === rows.length && new Set(rows.map((row) => row.token)).size === rows.length,
+)))
 export const decodePasskeys = Schema.decodeUnknownOption(Schema.Array(Passkey))
 
 export interface AccountAccess {
   readonly fresh: boolean
   readonly passkeys: ReadonlyArray<typeof Passkey.Type>
-  readonly sessions: ReadonlyArray<Pick<typeof Device.Type, "id" | "userAgent" | "updatedAt"> & { readonly here: boolean }>
+  readonly current: typeof SessionId.Type
+  readonly sessions: ReadonlyArray<Pick<typeof Device.Type, "id" | "userAgent" | "updatedAt">>
 }
+
+export type DeviceChange =
+  | { readonly kind: "revoke"; readonly current: typeof SessionId.Type; readonly id: typeof SessionId.Type }
+  | { readonly kind: "others"; readonly current: typeof SessionId.Type }
 
 export type AccessChange =
   | { readonly kind: "verify" }
   | { readonly kind: "remove"; readonly id: typeof Passkey.Type.id }
-  | { readonly kind: "revoke"; readonly id: typeof SessionId.Type }
-  | { readonly kind: "others" }
+  | DeviceChange

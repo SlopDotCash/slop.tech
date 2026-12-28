@@ -428,7 +428,9 @@ effect function decodedBy(hosts: ReadonlyArray<AnyHost>, raw: unknown) {
 }
 
 function commandKey(c: ToolCommand) {
-  return `${principalKey(c.acting.principal)}:${c.tool}:${c.idem}`
+  const principal = c.acting.principal
+  const subject = principal.kind === "reviewer" ? `guest:${principal.link}:${principal.guest ?? ""}` : principalKey(principal)
+  return `${subject}:${c.tool}:${c.idem}`
 }
 
 effect function onTool(r: Run, c: ToolCommand): Reply!ToolError!Store {

@@ -20,7 +20,7 @@ interface DeployFlags {
 }
 
 interface DeploySummary {
-  readonly action: "plan" | "deploy" | "destroy";
+  readonly action: "plan" | "deploy" | "destroy" | "verify";
   readonly stage: StageTarget["stage"];
   readonly stageKind: StageTarget["kind"];
   readonly config: string;
@@ -157,6 +157,7 @@ async function verifyStudioAssets(url: string, shell: string, dist?: string) {
   return results;
 }
 
+// spec/projects/index.md, "Story: Start a project from a prompt"
 async function verifyRelease(url: string, dist?: string): Promise<DeploymentReceipt> {
   const revision = process.env.DEPLOY_SHA;
   if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
@@ -315,12 +316,19 @@ function checkConnections(ctx: CliContext, stage: string, file: string): Command
   }
 }
 
+// spec/hosting/index.md, "Story: Preview every change"
 export async function runDeploy(
   { flags, positionals }: { readonly flags: DeployFlags; readonly positionals: readonly string[] },
   ctx: CliContext,
 ): Promise<CommandResult> {
+  if (positionals.length) {
+    return { ok: false, message: "Deploy takes no positional arguments. Use --stage <name> or --verify --url <url>.", exitCode: 2 };
+  }
   if (flags["dry-run"] && flags.destroy) {
     return { ok: false, message: "Cannot combine --dry-run and --destroy.", exitCode: 2 };
+  }
+  if (flags.verify && (flags.destroy || flags["dry-run"])) {
+    return { ok: false, message: "Cannot combine --verify with --destroy or --dry-run.", exitCode: 2 };
   }
   if (flags.stage !== undefined && flags.stage.trim().length === 0) {
     return { ok: false, message: "Flag --stage requires a non-empty stage name.", exitCode: 2 };
@@ -328,25 +336,26 @@ export async function runDeploy(
   if (flags.url !== undefined && flags.url.trim().length === 0) {
     return { ok: false, message: "Flag --url requires a non-empty URL.", exitCode: 2 };
   }
-
-  if (flags.dist !== undefined && (!flags.dist.trim() || !flags.verify || !flags.url || flags.destroy || flags["dry-run"])) {
+  if (flags.url !== undefined && !flags.verify) {
+    return { ok: false, message: "Use --url with --verify to check an existing release without deploying.", exitCode: 2 };
+  }
+  if (flags.dist !== undefined && (!flags.dist.trim() || !flags.url)) {
     return { ok: false, message: "Use --dist with a web build directory, --verify and --url.", exitCode: 2 };
+  }
+  const request = flags["check-connections"];
+  if (request !== undefined && (!request.trim() || !flags.stage || flags.verify || flags.destroy || flags["dry-run"])) {
+    return { ok: false, message: "Use --check-connections with a request file and an explicit --stage only.", exitCode: 2 };
   }
 
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
   const target = resolveStage({ stage: flags.stage, cwd: ctx.rootDir });
 
-  if (flags["check-connections"] !== undefined) {
-    if (!flags["check-connections"] || !flags.stage || positionals.length || flags.verify || flags.url !== undefined || flags.destroy || flags["dry-run"]) {
-      return { ok: false, message: "Use --check-connections with a request file and an explicit --stage only.", exitCode: 2 };
-    }
-    return checkConnections(ctx, target.stage, flags["check-connections"]);
-  }
+  if (request !== undefined) return checkConnections(ctx, target.stage, request);
 
-  if (flags.verify && flags.url && !flags.destroy && !flags["dry-run"]) {
+  if (flags.url !== undefined) {
     const receipt = await verifyRelease(flags.url, flags.dist ? path.resolve(ctx.cwd, flags.dist) : undefined);
     const data: DeploySummary = {
-      action: "deploy",
+      action: "verify",
       stage: target.stage,
       stageKind: target.kind,
       config: path.relative(ctx.rootDir, configPath),
@@ -373,7 +382,7 @@ export async function runDeploy(
   if (action !== "plan") args.push("--yes", "--no-input");
   if (ctx.json) args.push("--log-format", "json");
 
-  const capture = ctx.json || (flags.verify && !flags.url && action === "deploy");
+  const capture = ctx.json || flags.verify;
   const result = await runAlchemy(alchemyBin, args, ctx.rootDir, { capture, tee: capture && !ctx.json });
 
   if (result.error) {
@@ -381,7 +390,7 @@ export async function runDeploy(
   }
 
   const exitCode = result.exitCode;
-  const detectedUrl = flags.url ?? extractDeployedUrl(result.output);
+  const detectedUrl = extractDeployedUrl(result.output);
 
   if (exitCode !== 0) {
     const data: DeploySummary = {
@@ -405,7 +414,7 @@ export async function runDeploy(
     if (!detectedUrl) {
       return {
         ok: false,
-        message: "Post-deploy verification requested (--verify), but no deployed URL was detected. Pass --url <url> explicitly.",
+        message: "Deployment succeeded, but no URL was detected. Run pnpm cli deploy --verify --url <url> to verify without deploying again.",
         exitCode: 1,
       };
     }

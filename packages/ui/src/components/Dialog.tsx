@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { type ComponentProps, useRef } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { cn, focusRing } from "../lib/cn.ts";
 
@@ -22,12 +22,23 @@ export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 
 /** The panel over a dimmed page. Needs a `DialogTitle`; Escape and the close button dismiss it. */
-export function DialogContent({ closeLabel = "Close", className, children, ...props }: DialogContentProps) {
+export function DialogContent({ closeLabel = "Close", className, children, onOpenAutoFocus, onCloseAutoFocus, ...props }: DialogContentProps) {
+  const openerRef = useRef<HTMLElement | null>(null);
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-foreground/50" />
       <DialogPrimitive.Content
-        aria-describedby={undefined}
+        onOpenAutoFocus={(event) => {
+          const active = document.activeElement;
+          openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+          onOpenAutoFocus?.(event);
+        }}
+        onCloseAutoFocus={(event) => {
+          const target = openerRef.current;
+          openerRef.current = null;
+          onCloseAutoFocus?.(event);
+          if (!event.defaultPrevented && target?.isConnected && document.activeElement === document.body) target.focus({ preventScroll: true });
+        }}
         className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-6 text-popover-foreground shadow-lg outline-none", className)}
         {...props}
       >

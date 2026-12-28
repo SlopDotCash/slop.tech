@@ -418,7 +418,7 @@ export function subscribeHomeDraft(listener: () => void) {
 }
 
 const hasContent = (draft: HomeDraft) => draft.prompt.trim() !== "" || draft.attachments.length > 0
-const sameBrief = (a: HomeDraft, b: HomeDraft) => a.prompt.trim() === b.prompt.trim() &&
+const sameBrief = (a: HomeDraft, b: HomeDraft) => a.prompt === b.prompt &&
   a.attachments.length === b.attachments.length && a.attachments.every((file, index) => file.id === b.attachments[index]?.id)
 let memoryDrafts: { readonly items: Drafts; readonly saved: boolean } | undefined
 let person: string | undefined
@@ -549,7 +549,7 @@ export function checkStoredDraft() {
   if (!hasContent(current)) return true
   if (homeDraftUnsaved() && !persist(drafts())) return false
   const [saved] = storedDrafts()
-  return saved.person === current.person && saved.prompt === current.prompt && saved.tier === current.tier &&
+  return saved.person === current.person && saved.tier === current.tier &&
     saved.revision === current.revision && sameBrief(current, saved)
 }
 

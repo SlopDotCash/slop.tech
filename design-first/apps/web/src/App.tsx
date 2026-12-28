@@ -1,12 +1,11 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "Story: Share a project and open what is shared"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
-import { ids } from "@vc/kit"
 import { useState } from "react"
 import { goTo } from "./account.vibe"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
 import { navigate, useHere } from "./location.ts"
-import { type Place, type Route, titleOf, to } from "./routes.ts"
+import { type Place, returnPath, type Route, titleOf, to } from "./routes.ts"
 import { attempt } from "./run.ts"
 import type { AppRuntime } from "./runtime.vibe"
 import { Billing } from "./screens/account/Billing.tsx"
@@ -65,14 +64,6 @@ function AccountPlace({ runtime, viewer, place }: { readonly runtime: AppRuntime
       return _exhaustive
     }
   }
-}
-
-function returnPath(route: Route) {
-  if (route.kind === "changePlan") return to.changePlan
-  if (route.kind === "projects" && route.shelf === "SharedWithMe") return to.sharedWithMe
-  if (route.kind === "place" && route.place !== "privacy" && route.place !== "pricing") return to.place(route.place)
-  if (route.kind !== "project" || !ids.parse("ProjectId", route.project)) return undefined
-  return route.sharing ? to.share(route.project, route.pane) : to.tab(route.project, route.pane)
 }
 
 function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {

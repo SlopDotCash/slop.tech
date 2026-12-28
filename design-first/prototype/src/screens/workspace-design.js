@@ -28,7 +28,7 @@
   const anchor = (id) => `.canvas [data-el="${id}"]`;
   const popped = (s) => (s.ui.popover && s.ui.popover.name === "element" ? s.ui.popover.arg : null);
   const editingId = (s) => { const d = D(); return d.editing && popped(s) === d.editing ? d.editing : null; };
-  const waiting = (s, p, id, viewer) => model.commentsOn(p, id).filter((c) => !viewer || (c.viewer && c.by === who(s)));
+  const waiting = (p, id, viewer) => model.commentsOn(p, id).filter((c) => !viewer || model.theirComment(p, c));
   const done = (out) => { if (out) VC.toast(out.text, { act: "undo" }); return out; };
 
   /* What an element sits inside and holds, and what a delete would take with it (Stories and links 8). */
@@ -68,10 +68,10 @@
     const sel = [].concat(s.ui.sel || []).filter((id) => id !== edit);
     const hl = (s.ui.hl || []).filter((id) => !sel.includes(id));
     const flash = s.ui.flash && !o.viewer ? s.ui.flash.ids : [];
-    const order = model.commentsOn(p, null).filter((c) => !o.viewer || (c.viewer && c.by === who(s)));
+    const order = model.commentsOn(p, null).filter((c) => !o.viewer || model.theirComment(p, c));
     t.content.querySelectorAll("[data-el]").forEach((n) => {
       const id = n.dataset.el;
-      const notes = waiting(s, p, id, o.viewer);
+      const notes = waiting(p, id, o.viewer);
       if (sel.includes(id)) n.classList.add("x-sel");
       if (hl.includes(id)) n.classList.add("x-hl");
       if (flash.includes(id)) n.classList.add("x-flash");
@@ -131,8 +131,8 @@
   const strip = (s, p, sc, viewer) => {
     const all = model.elements(p);
     const lit = (s.ui.hl || []).map((id) => (all.find((e) => e.id === id) || {}).screen);
-    return `<nav class="strip" aria-label="Screens" data-scroll="strip">${model.screens(p).map((x) => {
-      const notes = all.filter((e) => e.screen === x.id).reduce((n, e) => n + waiting(s, p, e.id, viewer).length, 0);
+    return `<nav class="strip" aria-label="Screens" data-story='spec/web/index.md, "Story: Work on the design on its canvas"' data-quint="showScreen" data-scroll="strip">${model.screens(p).map((x) => {
+      const notes = all.filter((e) => e.screen === x.id).reduce((n, e) => n + waiting(p, e.id, viewer).length, 0);
       return `<button type="button" class="plain strip-item${lit.includes(x.id) ? " lit" : ""}" id="strip-${esc(x.id)}" data-act="design-screen" data-pid="${esc(p.id)}" data-id="${esc(x.id)}" aria-current="${x.id === sc.id}">${ui.thumb(p, x.id)}<span class="strip-name"><span class="clip">${esc(x.name)}</span>${notes ? `<span class="dot strip-dot" role="img" aria-label="${ui.plural(notes, "comment")} waiting"></span>` : ""}</span></button>`;
     }).join("")}</nav>`;
   };
@@ -195,7 +195,7 @@
 
   /* The popover beside the selected element. */
   const notesOf = (s, p, id, d) => {
-    const list = waiting(s, p, id, d.viewer);
+    const list = waiting(p, id, d.viewer);
     return list.length ? `<ul class="pick-notes">${list.map((c) => `<li>${ui.icon("comment", 14)}<span class="grow">${c.by === who(s) ? "" : `<span class="quiet">${esc(c.by)}</span> `}${esc(c.text)}</span>${c.state === "queued" ? `<button type="button" class="plain chip-x" data-act="design-uncomment" data-id="${esc(c.id)}" aria-label="Remove the comment ${esc(c.text)}">${ui.icon("x", 12)}</button>` : ""}</li>`).join("")}</ul>` : "";
   };
   const storyOf = (p, id, d) => {
@@ -295,7 +295,7 @@
     if (!p || !id) return;
     if (d.viewer && !by) { d.nameBad = true; s.ui.focus = "design-who"; return; }
     if (!d.note.trim()) { s.ui.focus = "design-note"; return; }
-    if (!model.addComment(p.id, { el: id, text: d.note, by, viewer: d.viewer })) return;
+    if (!model.addComment(p.id, { el: id, text: d.note, by, viewer: d.viewer, viewerKey: d.viewer ? model.viewerKey(p) : undefined })) return;
     Object.assign(d, { note: "", nameBad: false });
     s.ui.sel = null;
     VC.closePopover();

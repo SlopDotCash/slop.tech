@@ -2832,7 +2832,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         try appendTurn(key, {
           role: "assistant",
           kind: "question",
-          mode: "Build",
+          mode: job.mode,
           text: result.text,
           attachments: [],
           createdAt: now,
@@ -3067,8 +3067,17 @@ effect function requireAvailableRevision(key: InstanceKey, expectedSha?: string)
   return build
 }
 
+effect function requireNoPendingPlan(key: InstanceKey, mode: Mode) {
+  if (mode !== "Build" || (try readBuildState(key)).planBase === undefined) return
+  const latest = (try readTurns(key)).findLast((turn) => turn.kind === "ack" || (turn.kind === "question" && turn.mode === "Plan"))
+  if (latest?.mode === "Plan") {
+    throw { kind: "NotAnInput" as const, issues: "Review and approve the full plan before building." }
+  }
+}
+
 effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | AnswerInput, current: Thread, actor: Actor) {
   const approving = "approvePlan" in input && input.approvePlan === true
+  if (!approving) try requireNoPendingPlan(key, "mode" in input ? normalizeMode(input.mode) ?? current.mode : current.mode)
   if (!approving && input.expectedPlan === undefined && input.expectedChecks === undefined) return
   const build = try readBuildState(key)
   const reviewed = Boolean(input.expectedPlan?.trim()) && input.expectedPlan === build.requirements &&
@@ -3242,6 +3251,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
         try requireFreeTurn(key)
+        try requireNoPendingPlan(key, input.mode)
         const { after } = try send(key, { type: "setMode", m: input.mode as Mode }, actorFor(acting), baseDetail(acting, input))
         return try snapshotFor(key, after as Thread, acting)
       },

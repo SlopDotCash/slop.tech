@@ -191,13 +191,24 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
       const reply = try builder.tool("review_share", { ...publication, checked }, ids.make("IdemKey"))
       return try done<ReviewSnapshot & { binding: { link: string } }>(reply, "share checked preview")
     }
-    const guest = { ...publication, link: (try share(selected)).binding.link, who: 2 }
+    const original = { ...selected, threadId: ids.make("ThreadId") }
+    const guest = { ...publication, link: (try share(original)).binding.link, who: 2 }
     try client.tool("review_joinReview", { ...guest, name: "Ines", withName: true, withEmail: false }, ids.make("IdemKey"))
     const pin = { ...guest, version: 1, text: "Add a clock", x: 20, y: 40 }
     const posted = try done<{ posted: number }>(try client.tool("review_comment", pin, ids.make("IdemKey")), "first comment")
     try same(posted.posted, 1)
+    try builder.tool("review_stopSharing", { ...publication, link: guest.link }, ids.make("IdemKey"))
+    const rebound = try share(selected)
+    try same(rebound.state.version, 1)
+    const expected = { threadId: selected.threadId, sha: selected.sha, version: 1 }
+    const request = { ...publication, comment: posted.posted }
+    for (const stale of [{}, { expected: { ...expected, threadId: original.threadId } },
+      { expected: { ...expected, sha: repeatText("f", 40) } }, { expected: { ...expected, version: 2 } }]) {
+      const refused = builder.tool("review_sendToAgent", { ...request, ...stale }, ids.make("IdemKey")) catch (error) => error
+      try same(refused.kind, "Rejected")
+    }
     const work = try done<{ thread: string }>(
-      try builder.tool("review_sendToAgent", { ...publication, comment: posted.posted }, ids.make("IdemKey")), "fix comment")
+      try builder.tool("review_sendToAgent", { ...request, expected }, ids.make("IdemKey")), "fix comment")
     const thread = ids.parse("ThreadId", work.thread)
     if (!thread) return try Effect.die("Expected a comment thread")
     const handoff = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "reviewSendChat" ? [body.msg] : [])
@@ -212,7 +223,7 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
       "chatMergeReview", { merged: 1, reviewedSha: fix.sha }, 2) })
     const unchanged = try done<ReviewSnapshot>(try builder.tool("review_readReview", publication, ids.make("IdemKey")), "still showing original")
     try same([unchanged.state.version, unchanged.state.sentComments], [1, 1])
-    try builder.tool("review_stopSharing", { ...publication, link: guest.link }, ids.make("IdemKey"))
+    try builder.tool("review_stopSharing", { ...publication, link: rebound.binding.link }, ids.make("IdemKey"))
     const published = try share(fix)
     try same([published.state.version, published.state.sentComments, published.state.resolvedComments], [2, 0, 1])
     const large = { ...pin, link: published.binding.link, version: 2, text: repeatText("\u0000", 4000) }

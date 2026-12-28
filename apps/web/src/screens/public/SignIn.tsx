@@ -3,10 +3,10 @@ import { Alert, Button, Input, Skeleton } from "@repo/ui"
 import { offerPrice } from "@vc/billing"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { verifySignInDraft } from "../../drafts.vibe"
 import { Link } from "../../Link.tsx"
-import { trackVisit, useHere } from "../../location.ts"
+import { readWorkspace, trackVisit, useHere } from "../../location.ts"
 import { useHomeDraft, useHomeFiles } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
@@ -49,6 +49,7 @@ export function Doors({ runtime, mode, passkey, checking, resumeDraft, returnTo,
       : signInFailure === "provider" ? "Sign-in did not finish. Try again or request an email link for your original account." : undefined,
   }))
   const [email, setEmail] = useState("")
+  const challengeRef = useRef<HTMLDivElement>(null)
   const [typo, setTypo] = useState(false)
   const { reading, error } = useHomeFiles()
   const enter = async (door: Door) => {
@@ -60,8 +61,9 @@ export function Doors({ runtime, mode, passkey, checking, resumeDraft, returnTo,
       if (!stillHere()) return setStep({ kind: "choose" })
       if (draft.kind === "failed") return setStep({ kind: "draft", note: draft.error ?? "Could not save your draft." })
     }
-    const outcome = await attempt(runtime, signIn(door, mode, returnTo))
-    if (!stillHere()) return setStep({ kind: "choose" })
+    const request = signIn(door, mode, returnTo)
+    const outcome = door.kind === "email" ? await readWorkspace(runtime, request, undefined) : await attempt(runtime, request)
+    if (outcome.kind === "left" || !stillHere()) return setStep({ kind: "choose" })
     if (outcome.kind === "failed") return setStep({ kind: outcome.error?.draft ? "draft" : "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
     if (outcome.value.kind === "redirecting") return setStep(outcome.value)
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
@@ -136,7 +138,7 @@ export function Doors({ runtime, mode, passkey, checking, resumeDraft, returnTo,
           event.preventDefault()
           const typed = email.trim()
           setTypo(!looksLikeEmail(typed))
-          if (looksLikeEmail(typed)) void enter({ kind: "email", email: typed })
+          if (looksLikeEmail(typed)) void enter({ kind: "email", email: typed, challenge: challengeRef.current })
         }}
       >
         <div className="flex flex-col gap-2">
@@ -152,6 +154,7 @@ export function Doors({ runtime, mode, passkey, checking, resumeDraft, returnTo,
             onChange={(event) => setEmail(event.target.value)}
             className="h-11 w-full"
           />
+          <div ref={challengeRef} className="empty:hidden" />
           <Button type="submit" className="h-11" variant={passkey ? "secondary" : "primary"} disabled={busy || reading} loading={pending?.kind === "email"}>Email me a link</Button>
         </div>
         {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">Enter a valid email address.</span> : null}
@@ -232,10 +235,12 @@ interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
 
 export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }: SignInProps) {
   const join = mode === "join"
-  const offer = typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? returnTo.offer : undefined
+  const start = typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? returnTo : undefined
+  const offer = start?.offer
   const joinTo = returnTo === "/signin?mode=in" ? "/signin?mode=join"
-    : offer ? startHref({ place: "start", offer }) : undefined
+    : start ? startHref({ ...start, mode: undefined }) : undefined
   const { prompt, attachments } = useHomeDraft()
+  const resumeDraft = !invite && (join || returnTo === "/signin?mode=in" || (start !== undefined && !offer))
 
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
@@ -256,12 +261,14 @@ export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }:
         mode={mode}
         checking={checking}
         passkey={!join || Boolean(invite)}
-        resumeDraft={(join || returnTo === "/signin?mode=in") && !invite && (Boolean(prompt.trim()) || attachments.length > 0)}
+        resumeDraft={resumeDraft && (Boolean(prompt.trim()) || attachments.length > 0)}
         returnTo={invite ? `/signin?invite=${encodeURIComponent(invite)}` : returnTo}
         onEntered={onEntered}
       />
       {!invite && !join && joinTo ? (
-        <p className="text-center text-sm text-muted-foreground">New here? <Link className="font-medium text-foreground underline" to={joinTo}>Sign up</Link></p>
+        <p className="text-center text-sm text-muted-foreground">
+          New here? <Link data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signIn" className="font-medium text-foreground underline" to={joinTo}>Sign up</Link>
+        </p>
       ) : null}
     </div>
   )

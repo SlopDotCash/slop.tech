@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/identity/index.md, "Story: Remove someone completely"
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 import { Alert, Button, cn, EmptyState, Toaster, ToastProvider } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
@@ -150,8 +151,8 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
               )}
             </div>
           ) : null}
-          <ProjectDrafts key={route.params.project}>
-            <main key={studio ? route.place + (route.place === "prd" ? "" : route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
+          <ProjectDrafts>
+            <main key={studio ? `${route.params.project}/${route.place}/${route.place === "prd" ? "" : route.params.section ?? ""}` : route.params.project} id="view" inert={Boolean(blocked)}
               className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
                 route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
               {!broken && missing ? (

@@ -37,6 +37,7 @@ export interface EmailSendOutcome {
 }
 
 export interface TurnstileConfig {
+  readonly siteKey?: string
   readonly endpoint: string
   readonly secret: string
 }
@@ -259,7 +260,7 @@ export function turnstileConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Re
   const endpoint = endpoints?.turnstile ?? ""
   const secret = secrets?.TURNSTILE_SECRET ?? ""
   if (endpoint === "" || secret === "") return undefined
-  return { endpoint, secret }
+  return { endpoint, secret, siteKey: secrets?.TURNSTILE_SITE_KEY?.trim() }
 }
 
 function socialProviders(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets) {
@@ -482,14 +483,18 @@ function browserConsent() {
   } satisfies BetterAuthPlugin
 }
 
+// spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"
+const revokesDevice = (path?: string) => path === "/revoke-session" || path === "/revoke-other-sessions"
+
 const bindSession = {
   id: "slop-session-person",
   hooks: {
     before: [{
-      matcher: (context) => context.headers?.has("x-slop-person") === true,
+      matcher: (context) => revokesDevice(context.path) || context.headers?.has("x-slop-person") === true,
       handler: createAuthMiddleware(async (context) => {
         const session = await getSessionFromCtx(context, { disableCookieCache: true })
-        if (!session || session.user.id !== context.headers?.get("x-slop-person")) {
+        if (!session || session.user.id !== context.headers?.get("x-slop-person")
+          || (revokesDevice(context.path) && session.session.id !== context.headers?.get("x-slop-session"))) {
           throw new APIError("FORBIDDEN", { code: "ACCOUNT_CHANGED", message: "Your account changed. Reload and try again." })
         }
       }),
@@ -498,6 +503,19 @@ const bindSession = {
 } satisfies BetterAuthPlugin
 
 const turnstileProtected: ReadonlySet<string> = new Set(["/sign-in/magic-link", "/sign-up/email", "/redeem-key"])
+
+function humanCheck(turnstileCfg: TurnstileConfig | undefined): BetterAuthPlugin {
+  return {
+    id: "human-check",
+    endpoints: {
+      humanCheck: createAuthEndpoint("/human-check", { method: "GET" }, async (context) => {
+        context.setHeader("cache-control", "no-store")
+        if (turnstileCfg && !turnstileCfg.siteKey) throw new APIError("SERVICE_UNAVAILABLE", { message: "Email verification is unavailable." })
+        return context.json({ siteKey: turnstileCfg?.siteKey ?? null })
+      }),
+    },
+  }
+}
 
 function turnstileGuard(config: TurnstileConfig) {
   return {
@@ -622,7 +640,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
   const social = socialProviders(setup.secrets, setup.social)
   const oauthEndpoint = setup.endpoints?.oauth ?? ""
   const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
-  const extraPlugins: Array<BetterAuthPlugin> = []
+  const extraPlugins: Array<BetterAuthPlugin> = [humanCheck(turnstileCfg)]
   if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
   const bootstrap = setup.organizationBootstrap

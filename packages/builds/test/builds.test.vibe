@@ -544,11 +544,17 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     }
     const state = try readCellState<StoreTarget>(cells, { kind: "project", org, project }, "builds", key, acting)
     try same(state.build, "Built")
+    return fileFor(org, project, "preview", key)
   }
   provide startTwins(["devices", "runners", "clock"]) {
     const token = twinWebhookSecrets.RUNNERS_API_TOKEN
     let hosts = { runners: "", devices: "" }
-    const area = buildsWithSource({ ...native, deviceConfigured: (target) => deviceHostConfigured(hosts, token, target) })
+    let checked = true
+    const area = buildsWithSource({
+      ...native,
+      checked: (org, project) => checked ? native.checked(org, project) : Effect.succeed(undefined),
+      deviceConfigured: (target) => deviceHostConfigured(hosts, token, target),
+    })
     const cells = try inCells([area, billingStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -557,7 +563,7 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const ref: CellRef = { kind: "project", org, project }
     const orgRef: CellRef = { kind: "org", org }
 
-    try windowsBuild(cells, acting, project)
+    const previewFile = try windowsBuild(cells, acting, project)
     const info = try transport.tool("builds_readTarget", { org, project }, ids.make("IdemKey"))
     const disabled = try Schema.decodeUnknownEffect(Schema.Struct({
       deviceConfigured: Schema.Boolean, deviceAvailable: Schema.Boolean,
@@ -577,7 +583,26 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     ], [true, false, false, false, false, false])
     hosts = cells.endpoints
     try same(deviceHostConfigured(hosts, token, "Web"), true)
-    try transport.tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
+    const desktop = { org, project, device: "desktop" }
+    for (const selected of [undefined, { ...previewFile, build: 2 }, { ...previewFile, appId: "com.acme.other" },
+      { ...previewFile, revision: repeatText("f", 40) }, { ...previewFile, sha256: repeatText("0", 64) }]) {
+      const stale = try Effect.result(transport.tool("builds_openDevice", { ...desktop, previewFile: selected }, ids.make("IdemKey")))
+      try same(Result.isFailure(stale) ? stale.failure.kind : stale.success.kind, "NotAnInput")
+    }
+    const refused = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
+    try same([refused.device, refused.opened, refused.billed, refused.charged], ["NoDevice", 0, 0, 0])
+    const queued = try (try cells.at(ref)).command({
+      kind: "tool", tool: "builds_openDevice", acting, input: { ...desktop, previewFile }, idem: ids.make("IdemKey"),
+    })
+    try same(queued.kind, "done")
+    checked = false
+    try cells.settle()
+    const withdrawn = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
+    try same([withdrawn.device, withdrawn.opened, withdrawn.billed, withdrawn.charged], ["Unavailable", 0, 0, 0])
+    checked = true
+    const sessions = try promise(() => sendHttp("GET", cells.endpoints.devices + "/v1/sessions"))
+    try same(try Schema.decodeUnknownEffect(Schema.Struct({ sessions: Schema.Array(Schema.Unknown) }))(sessions.json), { sessions: [] })
+    try transport.tool("builds_openDevice", { ...desktop, previewFile }, ids.make("IdemKey"))
     const sessionId = buildsVault.view(org, project, "").activeDeviceSessionId ?? ""
     const firstLive = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same([firstLive.device, firstLive.platform, sessionId.startsWith("dev_")], ["Live", "Windows", true])
@@ -602,6 +627,8 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
       [after30Days.recordings, after30Days.keptRecordings, after30Days.unreleasedKept, after30Days.expiredArtifacts],
       [1, 0, false, 2],
     )
+    const staleExpired = try Effect.result(transport.tool("builds_openDevice", { ...desktop, previewFile }, ids.make("IdemKey")))
+    try same(Result.isFailure(staleExpired) ? staleExpired.failure.kind : staleExpired.success.kind, "NotAnInput")
     try transport.tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
     const expired = try transport.tool("builds_readTarget", { org, project }, ids.make("IdemKey"))
     const unavailable = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -613,9 +640,8 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
       false, undefined, undefined, { device: "Unavailable", opened: 1 },
     ])
 
-    const target = { org, project, key: "windows", device: "desktop", target: "Windows" }
     try cells.freezeClock(cells.clockNow())
-    try windowsBuild(cells, acting, project, target.key)
+    const target = { org, project, key: "windows", device: "desktop", target: "Windows", previewFile: try windowsBuild(cells, acting, project, "windows") }
     try transport.tool("builds_openDevice", target, ids.make("IdemKey"))
     const session = buildsVault.view(org, project, target.key).activeDeviceSessionId ?? ""
     const nextLive = try readCellState<StoreTarget>(cells, ref, "builds", target.key, acting)
@@ -750,8 +776,7 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     try same(try playback(), [undefined, false])
     try same((try readCellState<BillingState>(cells, orgRef, "billing", "", acting)).charged, 635)
 
-    const idleTarget = { ...target, key: "idle" }
-    try windowsBuild(cells, acting, project, idleTarget.key)
+    const idleTarget = { ...target, key: "idle", previewFile: try windowsBuild(cells, acting, project, "idle") }
     try transport.tool("builds_openDevice", idleTarget, ids.make("IdemKey"))
     const idle = buildsVault.view(org, project, idleTarget.key).activeDeviceSessionId ?? ""
     const idleHost = try promise(() => sendHttp("GET", cells.endpoints.devices + "/v1/sessions/" + idle))
@@ -783,8 +808,8 @@ it.live(`Try it on a device I don't own: hosted device session bills per second 
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const acting = personActing(org)
-    try windowsBuild(cells, acting, project)
-    try cells.transport(acting).tool("builds_openDevice", { org, project, device: "desktop" }, ids.make("IdemKey"))
+    const previewFile = try windowsBuild(cells, acting, project)
+    try cells.transport(acting).tool("builds_openDevice", { org, project, device: "desktop", previewFile }, ids.make("IdemKey"))
     try cells.advance(600_000)
     const failed = try readCellState<StoreTarget>(cells, { kind: "project", org, project }, "builds", "", acting)
     const wallet = try readCellState<BillingState>(cells, { kind: "org", org }, "billing", "", acting)
@@ -891,7 +916,9 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       const read = try transport.tool("builds_readTarget", coord, ids.make("IdemKey"))
       const status = buildsVault.view(org, project, key)
       try same([status.latestArtifactName?.endsWith(ext), storeFile.revision, storeFile.sha256 !== installer.sha256, jsonText(read).includes(secret)], [true, source.revision, true, false])
-      try transport.tool("builds_openDevice", { ...coord, device: "desktop", target: platform }, ids.make("IdemKey"))
+      const wrongFile = try Effect.result(transport.tool("builds_openDevice", { ...coord, device: "desktop", target: platform, previewFile: storeFile }, ids.make("IdemKey")))
+      try same(Result.isFailure(wrongFile) ? wrongFile.failure.kind : wrongFile.success.kind, "NotAnInput")
+      try transport.tool("builds_openDevice", { ...coord, device: "desktop", target: platform, previewFile: installer }, ids.make("IdemKey"))
       const device = buildsVault.view(org, project, key)
       try same([Boolean(device.streamUrl), Boolean(device.activeDeviceSessionId)], [true, true])
       try transport.tool("builds_endRun", { ...coord, session: device.activeDeviceSessionId }, ids.make("IdemKey"))

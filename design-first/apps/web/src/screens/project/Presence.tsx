@@ -9,8 +9,8 @@ const shownAtMost = 3
 
 export function Presence({ runtime, org, project, as }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly project: ProjectId; readonly as: string }) {
   const here = useLive(runtime, `presence/${project}/${as}`, () => presenceOf(org, project))
-  const others = here.kind === "value" ? here.value.filter((each) => each.name !== "" && (each.kind === "Person" ? each.person !== as : !(each.kind === "Visitor" && each.name === as))) : []
-  const people = [...new Map(others.map((each) => [each.kind === "Person" ? `person:${each.person}` : `${each.kind}:${each.name}`, each.name])).entries()]
+  const others = here.kind === "value" ? here.value.filter((each) => each.name !== "" && (each.kind === "Person" ? each.person !== as : !(each.kind === "Visitor" && each.self))) : []
+  const people = [...new Map(others.map((each) => [each.kind === "Person" ? `person:${each.person}` : each.kind === "Visitor" ? `visitor:${each.spot}` : `someone:${each.name}`, each.name])).entries()]
   if (people.length === 0) return null
   const more = people.length - shownAtMost
   return (

@@ -2,7 +2,7 @@
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
 import { offerPrice, workspaceTiers } from "@vc/billing"
-import { reservedSlugs } from "@vc/kit"
+import { ids, reservedSlugs } from "@vc/kit"
 import { ManagedRuntime } from "effect"
 import { DetachedWindowAPI } from "happy-dom"
 import { act } from "react"
@@ -171,6 +171,36 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   act(() => remove.click())
   assert.notInclude(agentSection().textContent ?? "", "Only text goes to your agent.")
   await home.close()
+
+  const org = ids.make("OrgId")
+  const authLink = `a[data-story='spec/identity/index.md, "Story: Sign in and stay signed in"'][data-quint="signIn"]`
+  for (const [requested, destination] of [
+    [`org=${org}&agent=codex&step=project`, `org=${org}&agent=codex&step=project`],
+    ["agent=codex&step=organization", "agent=codex&step=organization"],
+    [`org=${org}&agent=codex&agent=claude&step=bogus&mode=in&mode=in&next=https://example.org`, `org=${org}`],
+  ] as const) {
+    const start = open(`/start?${requested}`)
+    await start.shows("Start free")
+    const signIn = document.querySelector<HTMLAnchorElement>(`header nav ${authLink}`) ?? assert.fail("missing Sign in")
+    assert.strictEqual(signIn.textContent, "Sign in")
+    assert.strictEqual(signIn.getAttribute("href"), `/start?${destination}&mode=in`)
+    act(() => signIn.click())
+    await start.shows("Sign in with passkey")
+    await start.shows("Second draft")
+    const signUp = document.querySelector<HTMLAnchorElement>(`main ${authLink}`) ?? assert.fail("missing Sign up")
+    assert.strictEqual(signUp.textContent, "Sign up")
+    act(() => signUp.click())
+    await start.lands(`/start?${destination}`)
+    await start.shows("Start free")
+    assert.notInclude(start.text(), "Sign in with passkey")
+    await start.close()
+  }
+  for (const requested of ["org=invalid", `org=${org}&org=${org}`, `org=${org}&step=organization`]) {
+    const invalid = open(`/start?${requested}&mode=in`)
+    await invalid.shows("Invalid organization link")
+    assert.isNull(document.querySelector("form"))
+    await invalid.close()
+  }
 
   for (const [address, target] of [
     ["https://staging.slop.tech", "https://staging.slop.tech"],
@@ -354,7 +384,7 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
   assert.strictEqual(total(), "$262.47")
   assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$232.47")
   example("First version")
-  assert.strictEqual(total(), "$7.57")
+  assert.strictEqual(total(), "$7.58")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
   assert.include(receipt.textContent ?? "", "$0.35")
   expand("Every line")
@@ -368,14 +398,19 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
       input.dispatchEvent(new Event("input", { bubbles: true }))
     })
   }
+  adjust("GB of cache", "1")
+  assert.strictEqual(total(), "$7.47")
+  adjust("GB of cache", "20")
+  assert.strictEqual(total(), "$7.99")
+  adjust("GB of cache", "5")
   adjust("Visits", "1")
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "$13.44")
+  assert.strictEqual(total(), "$13.45")
   choose("Monthly plan", "400")
-  assert.strictEqual(total(), "$13.44")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$13.44")
+  assert.strictEqual(total(), "$13.45")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$13.45")
   example("Busy app")
   assert.strictEqual(payment(), "$100.00")
   assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$120.00")
@@ -417,12 +452,19 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
   choose("Estimate for", "Business")
   choose("Monthly plan", "400")
   cadence(true)
+  example("Busy app")
   const join = document.querySelector<HTMLAnchorElement>('a[href*="plan=Business"]') ?? assert.fail("no Business join link")
   act(() => join.click())
   await pub.lands("/start?plan=Business&points=400&cadence=year")
   await pub.shows("Continue with Business")
   await pub.shows("$2,000 / year")
   assert.notMatch(pub.text(), /\bpoints?\b|Free includes|Start free/i)
+  act(() => window.history.back())
+  await pub.lands("/pricing/usage?cadence=year")
+  await pub.shows("Usage estimator")
+  assert.strictEqual(total(), "$262.47")
+  assert.strictEqual(payment(), "$2,000.00")
+  assert.isNotNull(document.querySelector('a[href="/start?plan=Business&points=400&cadence=year"]'))
   await pub.close()
 
   const trial = open("/pricing")

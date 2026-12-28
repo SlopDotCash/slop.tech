@@ -150,11 +150,47 @@ export const SwarmGoalSchema = Schema.Struct({
   running: Schema.Boolean,
 })
 
+// spec/swarm/index.md, "Story: Give a goal and let it run"
+const count = Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+const taskCounts = {
+  blocked: count, ready: count, running: count, retrying: count, review: count, waiting: count,
+  stopped: count, merged: count, dropped: count,
+}
+
 // spec/swarm/index.md, "A goal is done only when no task is left and the checks pass on the result"
-const WorkerGoalFrame = Schema.Union([
-  Schema.Struct({ phase: Schema.Literals(["Draft", "Running", "Stopped"]), checked: Schema.Boolean }),
-  Schema.Struct({ phase: Schema.Literal("Done"), checked: Schema.Literal(true) }),
+const pendingGoal = { phase: Schema.Literals(["Draft", "Running", "Stopped"]), checked: Schema.Boolean }
+const checkedGoal = { phase: Schema.Literal("Done"), checked: Schema.Literal(true) }
+const CountedGoal = Schema.Union([
+  Schema.Struct({ ...pendingGoal, ...taskCounts }),
+  Schema.Struct({ ...checkedGoal, ...taskCounts }),
 ])
+const WorkerGoalFrame = Schema.Union([
+  CountedGoal,
+  Schema.Struct(pendingGoal),
+  Schema.Struct(checkedGoal),
+])
+
+// spec/swarm/index.md, "A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped"
+export function goalProgress(goal: typeof CountedGoal.Type) {
+  const status = goal.phase === "Done" ? "Goal complete" : goal.phase === "Stopped" ? "Goal stopped" : "Goal running"
+  const { blocked, ready, running, retrying, review, waiting, stopped, merged, dropped } = goal
+  const counts = [blocked, ready, running, retrying, review, waiting, stopped, merged, dropped]
+  const details = [status]
+  if (counts.every((n) => n !== undefined)) {
+    const total = counts.reduce((sum, n) => sum + n, 0)
+    if (Number.isSafeInteger(total)) details.push(`${total} ${total === 1 ? "task" : "tasks"}`)
+  }
+  if (merged !== undefined) details.push(`${merged} merged`)
+  if (dropped !== undefined) details.push(`${dropped} dropped`)
+  if (review) details.push(`${review} in review`)
+  if (waiting) details.push(`${waiting} waiting`)
+  if (running) details.push(`${running} running`)
+  if (blocked) details.push(`${blocked} blocked`)
+  if (ready) details.push(`${ready} ready`)
+  if (retrying) details.push(`${retrying} retrying`)
+  if (stopped) details.push(`${stopped} stopped`)
+  return details.join(" · ")
+}
 
 export const workerGoalOf = (org: OrgId, project: ProjectId, goal?: string): CellWatch<typeof WorkerGoalFrame.Type> | undefined =>
   goal !== undefined && ids.parse("OrgId", org) && ids.parse("ProjectId", project)

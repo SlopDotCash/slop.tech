@@ -118,6 +118,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "SLOP_PREVIEW_DOMAIN",
   "EMAIL_FROM",
   "TURNSTILE_SECRET",
+  "TURNSTILE_SITE_KEY",
   "ARTIFACTS_NAMESPACE",
   "ARTIFACTS_TOKEN",
   "SNAPSHOT_BINDINGS",

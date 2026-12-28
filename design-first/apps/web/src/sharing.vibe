@@ -73,12 +73,13 @@ export const sharedWithMe = (person: PersonId) =>
   listed("/api/v1/lists/shared", { sub: `list:${person}:shared`, areas: ["review", "projects"], paged: true })
     |> Stream.mapEffect(%, (payload) => Effect.map(Clock.currentTimeMillis, (readAt): Shared => ({ rows: itemsOf(payload).flatMap(sharedOf), readAt })))
 
-export type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Someone" | "Visitor"; readonly name: string }
+export type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Someone"; readonly name: string } | { readonly kind: "Visitor"; readonly name: string; readonly spot: number; readonly self: boolean }
 
 const hereOf = (value: unknown): ReadonlyArray<Here> => {
   if (!isRecord(value) || typeof value.name !== "string") return []
   if (value.kind === "Person" && typeof value.person === "string") return [{ kind: "Person", person: value.person, name: value.name }]
-  return value.kind === "Someone" || value.kind === "Visitor" ? [{ kind: value.kind, name: value.name }] : []
+  if (value.kind === "Visitor" && typeof value.spot === "number" && typeof value.self === "boolean") return [{ kind: "Visitor", name: value.name, spot: value.spot, self: value.self }]
+  return value.kind === "Someone" ? [{ kind: value.kind, name: value.name }] : []
 }
 
 const watched = (org: OrgId, project: ProjectId, area: string, key: string) =>

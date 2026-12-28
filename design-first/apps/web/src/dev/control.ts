@@ -13,9 +13,10 @@ import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
 import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
+import { withQuery } from "../routes.ts"
 import { providers } from "../session.vibe"
 import { makeShareTwin, projectSub, type Role, type ShareKept, type Visitor } from "./shareTwin.ts"
-import { turnstileTestToken } from "./turnstileTwin.ts"
+import { consumeTurnstileProof } from "./turnstileTwin.ts"
 
 export type TwinPhase = "Provisioning" | "Active" | "Deleted"
 
@@ -76,7 +77,7 @@ const storageKey = "slop.control-twin"
 
 const humanCheckAt = (siteKey: string | undefined, path: string, method: string, headers: Headers): Response | undefined => {
   if (path === "/auth/human-check") return json(siteKey === undefined ? { check: "none" } : { check: "turnstile", siteKey, script: "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" })
-  const unproven = siteKey !== undefined && path === "/auth/sign-in/magic-link" && method === "POST" && headers.get("cf-turnstile-response") !== turnstileTestToken
+  const unproven = siteKey !== undefined && path === "/auth/sign-in/magic-link" && method === "POST" && !consumeTurnstileProof(siteKey, headers.get("cf-turnstile-response"))
   return unproven ? json({ message: "human verification failed: invalid-input-response" }, 403) : undefined
 }
 
@@ -261,7 +262,7 @@ function providerTwin(signIn: (email: string) => void) {
       const entry = pending.get(url)
       if (!entry) return undefined
       pending.delete(url)
-      if (failure) return `${entry.retry}&error=access_denied&error_description=provider_detail`
+      if (failure) return withQuery(entry.retry, { error: "access_denied", error_description: "provider_detail" })
       signIn(entry.email)
       return entry.callback
     },
@@ -437,11 +438,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return talk === undefined ? undefined : { value: talk, seq: next() }
   }
 
-  const tool = (name: string, body: unknown, idem: string, headers: Headers) => {
-    const visitor = share.visitorOf(headers)
+  const tool = (name: string, body: unknown, idem: string, headers: Headers, visitor: Visitor | undefined) => {
     if (visitor !== undefined) return share.visitorReply(name, body, visitor, (tool, input) => {
       const at = projectAt(visitor.project)
-      return at === undefined ? undefined : told(at, designTool(tool, input, designOf(at), kept.pages, visitor.name, now(), "Visitor"))
+      return at === undefined ? undefined : told(at, designTool(tool, input, designOf(at), kept.pages, visitor.name, now(), "Visitor", visitor.guest))
     }, changed)
     const who = person()
     if (who === undefined) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }, 401)
@@ -490,14 +490,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const named = open.find((p) => projectSub(p, "projects", p.project) === sub)
     if (named !== undefined) return watch(sub, signal, projectFrame(named))
     if (open.some((p) => projectSub(p, "presence", "here") === sub)) {
-      const { first, leave } = share.arrive(sub, share.hereOf(here))
-      return watch(sub, signal, first, leave)
+      const { channel, first, leave } = share.arrive(sub, here)
+      return watch(channel, signal, first, leave)
     }
     const talking = open.find((p) => chatSub(p) === sub && talks(p))
     return talking === undefined ? undefined : watch(sub, signal, frameEvent(next()))
   }
 
-  const handle = (url: URL, method: string, body: unknown, headers: Headers, signal: AbortSignal | undefined): Response => {
+  const handle = async (url: URL, method: string, body: unknown, headers: Headers, signal: AbortSignal | undefined): Promise<Response> => {
     const path = url.pathname
     const who = person()
     if (path === "/auth/get-session") return json(who ? { user: { id: who.id, name: who.name, email: who.email }, session: { token: kept.here } } : null)
@@ -517,8 +517,9 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       return json({ session: { token: kept.here } })
     }
     if (path === "/auth/sign-out" && method === "POST") return signOut(who)
-    if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "", headers)
-    const visitor = share.visitorOf(headers)
+    const visitor = await share.visitorOf(headers)
+    if (headers.has("x-review-link") && !visitor) return json({ error: "forbidden" }, 403)
+    if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "", headers, visitor)
     if (visitor !== undefined && path === "/api/v1/watch") {
       const at = projectAt(visitor.project)
       return (at === undefined ? undefined : projectWatch(url.searchParams.get("sub") ?? "", [at], visitor, signal, () => false)) ?? json({ error: "forbidden" }, 403)
@@ -555,7 +556,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       const back = links.get(email)
       if (back === undefined) return undefined
       links.delete(email)
-      if (failure) return `${back.retry}&error=EXPIRED_TOKEN`
+      if (failure) return withQuery(back.retry, { error: "EXPIRED_TOKEN" })
       signIn(email)
       return back.callback
     },

@@ -11,7 +11,7 @@ import { Connect } from "./screens/public/Connect.tsx"
 import { Home } from "./screens/public/Home.tsx"
 import { Bare, NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { Gallery, GalleryLink, OpeningExample } from "./screens/public/Showcase.tsx"
-import { identity, viewer } from "./session.vibe"
+import { beginVisit, identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
 
 type ReloadProps = { readonly runtime: ManagedRuntime.ManagedRuntime<never, never> }
@@ -76,20 +76,27 @@ function Site({ runtime }: { readonly runtime: AppRuntime }) {
   const here = useHere()
   const { route } = here
   const landing = route?.place === "home" || route?.place === "connect"
-  const needsWorkspace = !landing && route?.place !== "review" && route?.place !== "reviewStop"
+  const needsSession = route?.place !== "review" && route?.place !== "reviewStop"
+  const ready = useLive(runtime, needsSession ? "visit" : "unopened", () => needsSession ? beginVisit : Stream.never).kind === "value"
+  const needsIdentity = ready && landing
+  const needsWorkspace = ready && !landing
   const [check, checkAgain] = useReducer((previous: number) => previous + 1, 0)
-  const session = useLive(runtime, landing ? `identity/${check}` : "unopened", () => landing ? identity : Stream.never)
+  const session = useLive(runtime, needsIdentity ? `identity/${check}` : "unopened", () => needsIdentity ? identity : Stream.never)
   const account = useLive(runtime, needsWorkspace ? `viewer/${check}` : "unopened", () => needsWorkspace ? viewer : Stream.never)
   const title = route?.title ? `${route.title} · slop.tech` : "slop.tech"
   const current = landing ? session : account
   const user = current.kind === "value" ? current.value : undefined
-  const tour = route?.place === "home" || route?.place === "start" || route?.place === "projects" || route?.place === "chat"
+  const renderTour = (deferred = false) => user?.workspaceTourPending ? (
+    <Suspense fallback={null}><WorkspaceTour key={user.id} runtime={runtime} person={user.id} deferred={deferred} /></Suspense>
+  ) : null
   return (
     <>
       <title>{title}</title>
       {landing ? (
         <PublicLayout place={route.place} viewer={user}>
-          {route.place === "home" ? <Home runtime={runtime} person={user?.id} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
+          {route.place === "home" ? (
+            <Home runtime={runtime} person={user?.id} retryIdentity={session.kind === "failed" ? checkAgain : undefined} renderTour={renderTour} />
+          ) : <Connect agent={route.query.get("agent")} />}
         </PublicLayout>
       ) : (
         <Suspense fallback={
@@ -101,9 +108,7 @@ function Site({ runtime }: { readonly runtime: AppRuntime }) {
           <SessionPage runtime={runtime} here={here} viewer={account} retry={checkAgain} />
         </Suspense>
       )}
-      {tour && user?.workspaceTourPending ? (
-        <Suspense fallback={null}><WorkspaceTour key={user.id} runtime={runtime} person={user.id} /></Suspense>
-      ) : null}
+      {route?.place === "start" || route?.place === "projects" || route?.place === "chat" ? renderTour() : null}
     </>
   )
 }

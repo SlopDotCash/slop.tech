@@ -224,6 +224,7 @@ const VC = (() => {
     const redo = m.redoable(p);
     const st = m.appState(p);
     const here = tab();
+    const side = panes[here]?.title || "";
     const lit = route().seg === "history" ? state.ui.lastTab || "design" : route().seg;
     const made = p.doc.screens.length > 0;
     const name = m.setupText(p) ? `<span class="clip">${esc(p.name)}</span>` : ui.menu("project-name", {
@@ -247,6 +248,7 @@ const VC = (() => {
     return `<header class="topbar pbar"><h1 class="sr">${esc(p.name)}</h1>
       <div class="pbar-left"><a class="btn ghost icon" href="#projects" data-go="projects" aria-label="Back to Projects">${ui.icon("back")}</a>${name}<span class="row tight">${step("undo", undo, "Undo")}${step("redo", redo, "Redo")}</span></div>
       <nav class="pbar-tabs" aria-label="Project">${TABS.map(([id, label]) => `<a href="#project/${id}" data-act="open-tab" data-tab="${id}"${lit === id ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
+      <nav class="ws-switch" aria-label="Chat or ${esc(side)}" data-story='spec/web/index.md, "Story: Work on the design on its canvas"' data-quint="switchSide">${ui.seg("ui.side", [["chat", "Chat", "chat"], ["canvas", side, ICON_OF[here] || "history"]], { act: "ws-side" })}</nav>
       <div class="pbar-end">
         <div class="pbar-right"><span class="presence" aria-label="Here now">${p.present.filter((id) => id !== state.meId).slice(0, 3).map((id) => ui.avatar(m.person(id).name)).join("")}</span>${made ? ui.btn("Share", null, { go: `project/${lit}?dialog=share`, size: "sm" }) : ""}${primary}</div>
         <div class="pbar-meta">${reconnecting()}${creditsLeft()}${accountMenu()}</div>
@@ -281,6 +283,15 @@ const VC = (() => {
     return out;
   };
 
+  const placeMenu = () => {
+    const menu = document.querySelector("#app .menu-pop");
+    if (!menu) return;
+    const { top, bottom } = menu.parentElement.getBoundingClientRect();
+    const below = innerHeight - bottom;
+    const up = below < menu.scrollHeight + 12 && top > below;
+    menu.classList.toggle("up", up);
+    menu.style.maxHeight = `${Math.max(0, (up ? top : below) - 12)}px`;
+  };
   const placePopover = () => {
     const el = document.querySelector("#app > .popover");
     const po = state.ui.popover;
@@ -339,8 +350,7 @@ const VC = (() => {
     state.ui.reveal = null;
     if (reveal) reveal.scrollIntoView({ block: "nearest" });
     if (root.querySelector(".shell")) document.scrollingElement.scrollTop = 0;
-    const pop = root.querySelector(".menu-pop");
-    if (pop && pop.getBoundingClientRect().bottom > innerHeight && pop.parentElement.getBoundingClientRect().top > pop.offsetHeight) pop.classList.add("up");
+    placeMenu();
     fitThumbs();
     painters.forEach((fn) => fn(state, name));
     placePopover();
@@ -491,7 +501,6 @@ const VC = (() => {
       return `<div class="ws" data-side="${s.ui.side}">
         <section class="ws-chat" aria-label="Chat">${panes.chat ? panes.chat.render(s, p, r) : ""}</section>
         <section class="ws-canvas" aria-label="${esc(here ? here.title : "")}" data-scroll="canvas-${tab()}">${parts.buildNotice(s, p)}${here ? here.render(s, p, r) : ""}</section>
-        <nav class="ws-switch" aria-label="Chat or ${esc(here ? here.title : "")}">${ui.seg("ui.side", [["chat", "Chat", "chat"], ["canvas", here ? here.title : "", ICON_OF[tab()] || "history"]], { act: "ws-side" })}</nav>
       </div>`;
     },
   };
@@ -582,7 +591,7 @@ const VC = (() => {
       items[at < 0 && ev.key === "ArrowUp" ? items.length - 1 : next].focus();
     });
     document.addEventListener("scroll", placePopover, true);
-    window.addEventListener("resize", () => { fitThumbs(); placePopover(); });
+    window.addEventListener("resize", () => { fitThumbs(); placeMenu(); placePopover(); });
     window.addEventListener("hashchange", () => {
       if (!navigating) Object.assign(state.ui, { dialog: null, dialogArg: null, popover: null });
       navigating = false;

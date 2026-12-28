@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back"; spec/web/index.md, "One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Undo, redo and restore"
+// spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back"; spec/web/index.md, "One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait"; spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Reach the design from the web"; spec/design/index.md, "Story: Write a story by hand"; spec/design/index.md, "Story: Undo, redo and restore"; spec/web/index.md, "A visitor sees only their own comments, each waiting on the owner until the change it asked for lands, then done"
 import { type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
 import {
   Schemas,
@@ -72,12 +72,12 @@ export interface Shown {
 }
 
 export service DesignViews {
-  readonly answered: Set<(shown: Shown) => void>
+  readonly answered: Set<(org: OrgId, project: ProjectId, seq: number) => void>
   readonly latest: Map<ProjectId, Shown>
   readonly screens: Map<string, ScreenView>
 }
 
-export const designViews = Layer.effect(DesignViews, sync(() => ({ answered: new Set<(shown: Shown) => void>(), latest: new Map<ProjectId, Shown>(), screens: new Map<string, ScreenView>() })))
+export const designViews = Layer.effect(DesignViews, sync(() => ({ answered: new Set<(org: OrgId, project: ProjectId, seq: number) => void>(), latest: new Map<ProjectId, Shown>(), screens: new Map<string, ScreenView>() })))
 
 effect function viewOf(value: unknown) {
   return try Effect.mapError(Schema.decodeUnknownEffect(DocumentShape)(value), () => new Refused({ reason: "The design came back in a shape this page does not know. Reload and try again." }))
@@ -102,34 +102,31 @@ effect function screensOf(org: OrgId, project: ProjectId, doc: Doc) {
   return shown
 }
 
-effect function answers(project: ProjectId) {
+effect function answers(org: OrgId, project: ProjectId) {
   const views = try DesignViews
-  return Stream.callback<Shown>((queue) => effect {
-    const listener = (shown: Shown) => {
-      if (shown.project === project) Queue.offerUnsafe(queue, shown)
+  return Stream.callback<number>((queue) => effect {
+    const listener = (team: OrgId, target: ProjectId, seq: number) => {
+      if (team === org && target === project) Queue.offerUnsafe(queue, seq)
     }
     views.answered.add(listener)
     try Effect.addFinalizer(() => sync(() => views.answered.delete(listener)))
   })
 }
 
-const frames = (org: OrgId, project: ProjectId) =>
-  Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, "design", designKey))))
+const positions = (org: OrgId, project: ProjectId) => {
+  const frames = Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "project", org, project }, "design", designKey))))
+  return Stream.merge(Stream.map(frames, (frame) => frame.seq), Stream.unwrap(answers(org, project))) |> Stream.changes(%)
+}
 
 export function designOf(org: OrgId, project: ProjectId): Stream.Stream<Shown, NotLoaded, Transport | Machine | DesignViews> {
-  const loaded = frames(org, project)
-    |> Stream.mapEffect(%, (frame) => effect {
-      const view = try readDocument(org, project)
-      return { seq: frame.seq, view }
-    })
-  const answered = Stream.unwrap(answers(project)) |> Stream.map(%, (shown) => ({ seq: shown.seq, view: shown.view }))
-  return Stream.merge(loaded, answered)
-    |> Stream.mapEffect(%, (arrived) => effect {
+  return positions(org, project)
+    |> Stream.mapEffect(%, (seq) => effect {
       const machine = try Machine
       const views = try DesignViews
-      const screens = try screensOf(org, project, arrived.view.doc)
-      const shown: Shown = { project, seq: arrived.seq, view: arrived.view, screens }
-      const showing = Effect.as(machine.send({ type: "showDesign", project, seq: arrived.seq }), true) catch () => false
+      const view = try readDocument(org, project)
+      const screens = try screensOf(org, project, view.doc)
+      const shown: Shown = { project, seq, view, screens }
+      const showing = Effect.as(machine.send({ type: "showDesign", project, seq }), true) catch () => false
       if (showing) views.latest.set(project, shown)
       return showing ? [shown] : []
     })
@@ -148,8 +145,7 @@ export effect function firstScreenOf(org: OrgId, project: ProjectId) {
 }
 
 export function historyOf(org: OrgId, project: ProjectId): Stream.Stream<ReadonlyArray<HistoryEntry>, NotLoaded, Transport | DesignViews> {
-  const ticks = Stream.merge(frames(org, project) |> Stream.map(%, () => 0), Stream.unwrap(answers(project)) |> Stream.map(%, () => 0))
-  return ticks |> Stream.mapEffect(%, () => read(toolReadHistory.instance.fullName, { org, project }, HistoryShape))
+  return positions(org, project) |> Stream.mapEffect(%, () => read(toolReadHistory.instance.fullName, { org, project }, HistoryShape))
 }
 
 export effect function versionOf(org: OrgId, project: ProjectId, version: number, screen?: number) {
@@ -164,7 +160,7 @@ effect function change(org: OrgId, project: ProjectId, fullName: string, input: 
   const view = try viewOf(reply.value)
   const screens = try Effect.mapError(screensOf(org, project, view.doc), () => new Refused({ reason: "The change was made, but the design did not load. Reload to see it." }))
   const shown: Shown = { project, seq: reply.seq, view, screens }
-  for (const listener of [...views.answered]) listener(shown)
+  for (const listener of [...views.answered]) listener(org, project, reply.seq)
   return shown
 }
 
@@ -186,12 +182,17 @@ export const writtenStory = (doc: Doc, draft: Draft) => ({
   steps: draft.steps.filter(keptStep).map((p) => ({ ...(oldStep(doc, draft, p) ? { id: p.id } : {}), text: p.text, links: keptLinks(doc, p) })),
 })
 
-export effect function saveDraft(org: OrgId, project: ProjectId, doc: Doc, draft: Draft) {
+export effect function saveDraft(org: OrgId, project: ProjectId, doc: Doc, draft: Draft, draftNumber: number) {
   const machine = try Machine
   const kept = keptStory(doc, draft)
   const story = { ...(kept > 0 ? { id: kept } : {}), ...writtenStory(doc, draft) }
   const shown = try change(org, project, toolSaveStory.instance.fullName, { story })
-  try Effect.ignore(machine.send({ type: "draftSaved", project }))
+  const stories = shown.view.doc.stories
+  const saved = kept === 0 ? stories.at(-1) : stories.find((s) => s.id === kept)
+  if (saved !== undefined) {
+    const steps = draft.steps.filter(keptStep).map((p, at) => ({ local: p.id, stored: saved.steps[at]?.id ?? p.id }))
+    try Effect.ignore(machine.send({ type: "draftSaved", project, saved: { number: draftNumber, revision: draft.revision, story: saved.id, steps } }))
+  }
   return shown
 }
 

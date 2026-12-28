@@ -12,6 +12,7 @@ import {
 } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { cn, focusRing } from "../lib/cn.ts";
+import { focusMenuItem } from "../lib/menu.ts";
 
 type MenuAlign = "start" | "end";
 type MenuSide = "top" | "bottom";
@@ -84,8 +85,6 @@ const sideClasses: Record<MenuSide, string> = {
   bottom: "top-full mt-1",
   top: "bottom-full mb-1",
 };
-
-const menuItemSelector = '[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
 
 /** An anchored action menu with roving arrow-key navigation: holds a `DropdownMenuTrigger` and a `DropdownMenuContent`. */
 export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children }: DropdownMenuProps) {
@@ -187,9 +186,7 @@ export function DropdownMenuContent({
       const focusMode = focusTargetRef.current;
       if (focusMode !== "none") {
         focusTargetRef.current = "none";
-        const items = [...node.querySelectorAll<HTMLButtonElement>(menuItemSelector)];
-        const target = focusMode === "last" ? items[items.length - 1] : items[0];
-        target?.focus();
+        focusMenuItem(node, focusMode === "last" ? "End" : "Home");
       }
       const onPointerDown = (event: PointerEvent) => {
         if (event.target instanceof Node && !containerRef.current?.contains(event.target)) {
@@ -216,17 +213,7 @@ export function DropdownMenuContent({
       trigger?.focus();
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(menuItemSelector)];
-    if (items.length === 0) return;
-    const active = document.activeElement instanceof HTMLButtonElement ? items.indexOf(document.activeElement) : -1;
-    let nextIndex = active;
-    if (event.key === "ArrowDown") nextIndex = active < 0 ? 0 : (active + 1) % items.length;
-    else if (event.key === "ArrowUp") nextIndex = active < 0 ? items.length - 1 : (active - 1 + items.length) % items.length;
-    else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = items.length - 1;
-    event.preventDefault();
-    items[nextIndex]?.focus();
+    if (focusMenuItem(event.currentTarget, event.key)) event.preventDefault();
   };
 
   return (

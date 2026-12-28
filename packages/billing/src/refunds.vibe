@@ -33,7 +33,10 @@ const Plan = Schema.Struct({
 })
 const legResolutionSchema = Schema.Struct({ ...Leg.fields, status: refundStatusSchema, refundId: Schema.optional(Schema.String) })
 const Resolution = Schema.Array(legResolutionSchema)
-const PaidCheckout = Schema.Struct({ kind: Schema.Literal("paidCheckout"), ...WalletCheckoutPayment.fields })
+const PaidCheckout = Schema.Struct({
+  kind: Schema.Literal("paidCheckout"), ...WalletCheckoutPayment.fields,
+  pack: Schema.optionalKey(Schema.Struct({ orgId: Schema.NonEmptyString, notices: Schema.Array(WalletAdjustment) })),
+})
 export const RefundAmount = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const RequestedRefund = Schema.Struct({ kind: Schema.Literal("requestedRefund"), amount: RefundAmount })
 const StripeRefundUpdate = Schema.Struct({
@@ -214,6 +217,15 @@ export function checkoutAllowed(db: SqlDriver): boolean {
   return closing === undefined
 }
 
+export function checkoutClosed(db: SqlDriver): boolean {
+  return !checkoutAllowed(db) || db.rows("select 1 from machine where area='billing' and key='' and json_extract(state, '$.dormantClosed') = 1").length > 0
+}
+
+export function checkoutRecorded(db: SqlDriver, paymentIntent: string): boolean {
+  return db.rows("select 1 from sqlite_master where type='table' and name='billing_checkout_payment'").length > 0 &&
+    db.rows("select 1 from billing_checkout_payment where payment_intent = ?", paymentIntent).length > 0
+}
+
 effect function scheduleRefund(db: SqlDriver, key: InstanceKey, amount: number, unresolved: number, legs: ReadonlyArray<Schema.Schema.Type<typeof Leg>>, createdAt: number): JobPlan!! {
   const id = ids.make("IdemKey")
   db.run("insert into billing_wallet_refund (id, wallet, amount, unresolved, status) values (?, ?, ?, ?, ?)", id, key, amount, unresolved, legs.length === 0 ? "review" : "pending")
@@ -284,13 +296,15 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (!Option.isSome(payment) || key !== "" || (event.type === "creditCheckout" && payment.value.amount !== event.amount)) {
         throw { kind: "NotAnInput" as const, issues: "Missing original Checkout payment" }
       }
-      const { paymentIntent, amount, domainOnly = false } = payment.value
+      const { paymentIntent, amount, domainOnly = false, pack } = payment.value
       const db = try ledger()
+      if (pack && (context.cell.kind !== "org" || context.cell.org !== pack.orgId || event.type !== "returnCheckoutPayment" || !checkoutClosed(db))) {
+        throw { kind: "Rejected" as const, event: event.type }
+      }
       if (event.type === "creditCheckout" && !checkoutAllowed(db)) throw { kind: "Rejected" as const, event: event.type }
-      const [recorded] = db.rows("select payment_intent from billing_checkout_payment where payment_intent = ?", paymentIntent)
-      if (recorded !== undefined) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
+      if (checkoutRecorded(db, paymentIntent)) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
       if (event.type === "creditCheckout" && (before as Wallet).projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
-      const { notices } = try recordedChanges(db, paymentIntent)
+      const notices = pack?.notices ?? (try recordedChanges(db, paymentIntent)).notices
       const { granted, held, reversedCredit, credits } = posting(amount, notices)
       const available = try cashFor(credits, amount, granted, notices)
       const crediting = event.type === "creditCheckout"

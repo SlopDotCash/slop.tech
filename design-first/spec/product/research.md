@@ -22,9 +22,10 @@ the story; caching and undo and redo keep that painless. Rules, states and
 models stay hidden unless advanced mode is on. The user then builds the real
 application, watching the swarm's progress, sees a preview, and publishes to a
 subdomain or a domain bought in the app. Hosting, containers and builds are
-all inside the app. Plans are free, $20, $100 and $200 a month, paid through
-Stripe, with model sizes tiny, small, medium and large served through
-surplusintelligence.ai. Prototypes and previews are shared like Claude
+all inside the app. Public plans are Free, Pro at $25 a month and Business
+at $100 a month. Stripe handles paid plans. Free uses Normal and paid
+plans also offer High through surplusintelligence.ai. Prototypes and
+previews are shared like Claude
 artifacts: anyone added can view; editing needs a subscription.
 
 ## What changed on 2026-12-06
@@ -49,7 +50,7 @@ that assumed that direction is marked historical where it stands.
 | 1 | Cloudflare platform | Price, limits and fit of Workers, Static Assets, Workers for Platforms, Durable Objects, D1, KV, R2, Queues, Workflows, Containers, Sandbox SDK, Artifacts, Browser Rendering, Secrets Store. What Cloudflare cannot do. Since 2026-12-06: custom hostnames with a Worker as origin, Workers Custom Domains, the Registrar API, and calling Stripe from a Worker. | [cloudflare](./research/cloudflare.md) |
 | 2 | Railway and the data layer | Railway rates, API, reseller terms, per-project cost attribution. When an app gets Postgres instead of SQLite Durable Objects, and where. | [railway-data](./research/railway-data.md) |
 | 3 | Containers and cache | boat.dev versus Cloudflare Containers, E2B, Daytona, Modal, Fly and others. Warm-pool sizing, idle timeouts, garbage collection. The R2 cache key scheme and its isolation rules. | [containers-cache](./research/containers-cache.md) |
-| 4 | Model gateway | What surplusintelligence.ai is, its API, the exact ids for tiny, small, medium and large, prices and live discounts, trust and privacy, limits, resale terms, and calling it from a Worker. | [model-gateway](./research/model-gateway.md) |
+| 4 | Model gateway | What surplusintelligence.ai is, its API, historical model ids and price samples, trusted discounts, trust and privacy, limits, resale terms, and calling it from a Worker. | [model-gateway](./research/model-gateway.md) |
 | 5 | Design tools | How Claude Design and Claude artifacts handle element comments, undo, versions and sharing. Figma's file browser, menus, sharing and the seat complaints to avoid. A review of the open-source open-design. | [design-tools](./research/design-tools.md) |
 | 6 | Competitors | Lovable, Bolt, v0 and others: first run, publish and preview, domains, element editing and comments, sharing, pricing, and what users call extractive. | [competitors](./research/competitors.md) |
 | 7 | Builds, CI and repositories | Repo hosting behind the curtain. CI compute. Native builds, signing and store delivery. Browser use and computer use. | [builds-ci-repos](./research/builds-ci-repos.md) |
@@ -63,7 +64,7 @@ facts stand, and those passages are historical.
 
 | Layer | Candidates | Track |
 |---|---|---|
-| Model calls | surplusintelligence.ai: `deepseek-v4.1-flash`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5` | 4 |
+| Model calls | Surplus Normal and High from the [current size table](../models/sizes.md) | 4 |
 | Edge compute and static hosting | Cloudflare Workers, Static Assets, Workers for Platforms | 1 |
 | App state | SQLite Durable Objects, D1, KV, Hyperdrive | 1 |
 | Object storage and cache | R2 | 1, 3 |
@@ -90,9 +91,9 @@ earlier plan went with the bring-your-own-agent direction.
 
 1. **A call** at each model size: tokens in and out for a typical design
    message and a typical build step, at the trusted-provider price, which
-   moves ([model-gateway](./research/model-gateway.md), section 3).
-2. **A plan's margin**: what $20, $100 and $200 buy in calls of each size, and
-   what the 10 free Sonnet calls cost per sign-up.
+   moves. Record actual buyer costs for each tier.
+2. **A plan's margin** at each current price with actual calls and builds.
+   Measure the cost of the Free allowance separately.
 3. **A build**: model calls plus container seconds, cache reads and CI minutes
    for a typical app.
 4. **A running app** a month, small and busy, which the plan absorbs.
@@ -102,8 +103,8 @@ earlier plan went with the bring-your-own-agent direction.
 
 | Question | Answer | Track |
 |---|---|---|
-| Which model ids? | tiny `deepseek-v4.1-flash`, small `claude-haiku-5.5`, medium `claude-sonnet-5.5`, large `claude-opus-5.5`; free uses Sonnet. That "Deepseek v4.1" means Flash is UNVERIFIED. | 4 |
-| How is the provider called? | One gateway in the Worker, one key, `/v1/chat/completions`, always streamed, trusted providers only, cost reconciled per request. Traces are kept in our own storage. | 4 |
+| Which model ids? | The [current size table](../models/sizes.md) maps Normal to `gpt-6.2-sol` and High to `gpt-6.3-astra`. | 4 |
+| How is the provider called? | One gateway in the Worker, separate keys for chat and builds, `/v1/chat/completions`, always streamed, trusted providers only, cost reconciled per request. Traces are kept in our own storage. | 4 |
 | What may we promise about privacy? | Not zero retention: ZDR routing was unavailable when checked, and the provider cannot guarantee a seller serves the claimed model or does not log. | 4 |
 | How does a comment reach the chat? | Click an element, type; the comment is a chip in the composer and goes with the next send. Never sent on a mode switch, never lost. | 5, 6 |
 | How is an element identified? | A stable id the generator writes on each meaningful element, resolved by a postMessage bridge in a sandboxed iframe (open-design). | 5 |
@@ -120,11 +121,15 @@ earlier plan went with the bring-your-own-agent direction.
 
 ## Still to confirm before launch
 
-- Authenticated calls to each of the four model ids, with streaming and tool
-  use, from a Worker. None was made.
-- That "Deepseek v4.1" means `deepseek-v4.1-flash`.
+- Confirm both current models stream the requested tool call from a Worker
+  with live credentials. Record the selected tier, returned model and usage.
+  The routine `pnpm cli gateway probe` checks both catalog entries and
+  exercises Normal only. With a funded key, `pnpm cli gateway probe both`
+  can send two billable calls from Node. The separate Worker check and
+  one-story build in the [release criteria](./prd.md#release-order) remain open.
 - The whitelabel agreement surplusintelligence.ai's docs say is required, a
-  Data Processing Agreement, and a fallback provider: there is no SLA.
+  Data Processing Agreement and a plan for outages. The PRD excludes
+  cross-tier fallback at launch.
 - Name.com's reseller terms, wholesale prices and funding model; whether
   Cloudflare's registrar-as-a-service has launched.
 - Whether `nodejs_compat` is needed for the current `stripe-node` on Workers,

@@ -27,7 +27,7 @@ const toldWords: Readonly<Record<DomainTold, (published: string, host: string) =
   ToldNothing: () => "",
 }
 
-const yearly = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 === 0 ? 0 : 2 })} a year`
+const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 === 0 ? 0 : 2 })}`
 
 const dayOf = (at: number) => new Date(at).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })
 
@@ -116,8 +116,8 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
         <span className="flex items-start gap-2">
           <Switch id={id} checked={dom.renews} onCheckedChange={(on) => void acted(place, setRenewal(place.org, place.project, dom.host, on), on ? "It renews every year" : "It will not renew")} />
           <span className="flex flex-col">
-            <Label htmlFor={id}>{`Renew every year · ${yearly(dom.price)}`}</Label>
-            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. We charge your card five days before expiry and retry failed payments three days and one day before expiry. A reminder comes 30 days and 7 days before.` : `It stops working on ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
+            <Label htmlFor={id}>Renew every year</Label>
+            {dom.expires > 0 ? <span className="text-xs text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. The registrar sets the price at renewal. We charge your card five days before expiry and retry failed payments three days and one day before expiry. A reminder comes 30 days and 7 days before.` : `It stops working on ${dayOf(dom.expires)} unless you switch this back on.`}</span> : null}
           </span>
         </span>
       ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. Renewal starts five days earlier.` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
@@ -198,13 +198,16 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
           {offers.map((offer) => (
             <li key={offer.name} className="flex flex-wrap items-center gap-3 py-2">
               <strong className="grow break-all">{offer.name}</strong>
-              <span className="text-sm text-muted-foreground tabular-nums">{yearly(offer.price)}</span>
-              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${yearly(offer.price)}`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>}
+              <span className="flex flex-col text-sm tabular-nums">
+                <span>{usd(offer.price)} for the first year</span>
+                <span className="text-xs text-muted-foreground">{offer.renewalPrice !== undefined && offer.renewalPrice > 0 ? `Estimated renewal ${usd(offer.renewalPrice)} a year` : "Renewal price not quoted"}</span>
+              </span>
+              {buys ? <Button size="sm" aria-label={`Buy ${offer.name} for ${usd(offer.price)} the first year`} loading={busy === offer.name} disabled={busy !== ""} onClick={() => void buy(offer)}>Buy</Button> : <Button asChild size="sm" variant="outline"><Link to={to.plansFrom(place.project)}>See plans</Link></Button>}
             </li>
           ))}
         </ul>
       )}
-      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for the first year. Unless you switch off renewal, it renews each year at cost, with a reminder first. It is registered in your name. We charge your card five days before expiry. You can transfer the domain to another company once the registrar’s transfer lock expires.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
+      {buys ? <p className="text-xs text-muted-foreground">Pay on Stripe for the first year. Unless you switch off renewal, it renews each year at cost, with a reminder first. It is registered in your name. Renewal prices can change. We charge your card five days before expiry. You can transfer the domain to another company once the registrar’s transfer lock expires.</p> : <p className="text-xs text-muted-foreground">Buying a domain comes with the paid plans.</p>}
     </Section>
   )
 }

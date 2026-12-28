@@ -85,7 +85,7 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
     return undefined
   }
   let view: FrameView = { mode: "Use", picked: 0, editing: 0, marks: [], lit: [] }
-  let editing: { readonly element: number; readonly span: HTMLElement; readonly was: string } | undefined
+  let editing: { readonly element: number; readonly span: HTMLElement; readonly was: string; composing: boolean } | undefined
   const stopEditing = () => {
     if (editing === undefined) return
     editing.span.replaceWith(doc.createTextNode(editing.was))
@@ -100,7 +100,10 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
     span.append(text)
     span.setAttribute("contenteditable", "plaintext-only")
     span.setAttribute("data-slop-editing", "")
-    editing = { element, span, was: text.data }
+    const edit = { element, span, was: text.data, composing: false }
+    editing = edit
+    span.addEventListener("compositionstart", () => { edit.composing = true })
+    span.addEventListener("compositionend", () => { edit.composing = false })
     span.focus()
     win.getSelection()?.selectAllChildren(span)
   }
@@ -131,7 +134,7 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
     const data: unknown = event.data
     if (event.source !== win.parent || typeof data !== "object" || data === null || !("channel" in data) || data.channel !== channel || !("kind" in data)) return
     if (data.kind === "view" && "view" in data && typeof data.view === "string") show(JSON.parse(data.view) as FrameView)
-    if (data.kind === "save" && editing !== undefined) post({ kind: "edited", element: editing.element, words: words(editing.span) })
+    if (data.kind === "save" && editing !== undefined && !editing.composing) post({ kind: "edited", element: editing.element, words: words(editing.span) })
   })
   let hovered: HTMLElement | null = null
   doc.addEventListener("mouseover", (event) => {
@@ -155,7 +158,8 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
   }, true)
   doc.addEventListener("submit", (event) => event.preventDefault(), true)
   doc.addEventListener("keydown", (event) => {
-    if (editing !== undefined && event.target === editing.span) {
+    if (event.defaultPrevented || event.isComposing || editing?.composing || event.keyCode === 229) return
+    if (editing !== undefined && nearest(event.target, "[data-slop-editing]") === editing.span) {
       if (event.key === "Enter") {
         event.preventDefault()
         post({ kind: "edited", element: editing.element, words: words(editing.span) })
@@ -164,6 +168,7 @@ export function bridge(win: Window, send = (message: Record<string, unknown>) =>
       return
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+      if (nearest(event.target, "input, textarea, [contenteditable]") !== null) return
       event.preventDefault()
       post({ kind: event.shiftKey ? "redo" : "undo" })
       return

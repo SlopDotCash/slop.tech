@@ -1117,6 +1117,12 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   find an earlier version. Finishing
   or dismissing the tour applies to that account across devices. If saving
   fails, the workspace stays usable and offers a retry.
+- Keep the chosen workspace, setup step and agent when switching between
+  registration and sign-in. Identify when creating the workspace will
+  also start the first project. Keep drafts isolated by account and
+  preserve them when the same person visits Billing and returns.
+- Bind device sign-out to the signed-in person and session. Refresh the
+  session list to confirm the result before reporting success.
 - Sign in with a passkey, GitHub, Google or an emailed link. The
   first sign-in by GitHub, Google or an emailed link makes the
   account. Each provider sign-in confirms the same verified address, which
@@ -1516,8 +1522,9 @@ suits. The free trial costs $0 with no card required. Monthly prices
 per workspace are $25 for Pro and $100 for Business. Switching to annual
 billing shows the full yearly payments of $250 and $1,000. Link to
 `/pricing/usage` for the calculator and rate table. Let people select a
-monthly plan by its dollar price and see how much of its allowance a
-workload would use.
+plan by its monthly or annual price and see how much of its allowance a
+workload would use. For cache, apply markup before rounding the monthly
+charge down to the completed cents. The remainder carries forward.
 Neither public page shows points, credits or a subscription explainer.
 Free sign-up shows the trial allowance in dollars and explains when it
 ends. Paid sign-up shows the chosen plan, price and billing interval

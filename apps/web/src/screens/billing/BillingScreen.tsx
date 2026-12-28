@@ -100,6 +100,7 @@ function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: Me
   const { capCents } = meter
   const { toast } = useToast()
   const [draft, setDraft] = useState("")
+  const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
 
@@ -108,24 +109,25 @@ function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: Me
     const entered = amountCents(draft)
     const cap = entered === Math.round(capCents / pointUnits * 100) ? capCents : Math.floor(entered * pointUnits / 100)
     if (!Number.isSafeInteger(cap) || cap <= 0) {
-      toast({ title: "Enter a positive amount with up to two decimal places.", variant: "warning" })
+      setError("Enter a positive amount with up to two decimal places.")
       return
     }
     if (meter.domainHoldCents && cap < committedCents(meter)) {
-      toast({ title: "The cap must cover current usage and the pending domain order.", variant: "warning" })
+      setError("The cap must cover current usage and the pending domain order.")
       return
     }
     if (cap === capCents) {
       setOpen(false)
       return
     }
+    setError(undefined)
     setBusy(true)
     const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "billing_changeCap", { org: where.org, cap }))
     setBusy(false)
     const saved = outcome.kind === "ok" && outcome.value.kind === "done" ? capOf(outcome.value.value) : undefined
     if (saved?._tag !== "Some" || saved.value.cap !== cap) {
       const fallback = "Could not confirm the new organization cap."
-      toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
+      setError(replyFailureMessage(outcome, fallback) ?? fallback)
       return
     }
     setOpen(false)
@@ -135,6 +137,7 @@ function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: Me
   return (
     <Dialog open={open} onOpenChange={(next) => {
       if (busy) return
+      setError(undefined)
       if (next) setDraft((capCents / pointUnits).toFixed(2))
       setOpen(next)
     }}>
@@ -144,7 +147,17 @@ function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: Me
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void saveCap() }}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="cap-amount">Monthly cap (points)</Label>
-            <Input id="cap-amount" inputMode="decimal" required value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} />
+            <Input
+              id="cap-amount"
+              inputMode="decimal"
+              required
+              value={draft}
+              disabled={busy}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "cap-error" : undefined}
+              onChange={(event) => { setError(undefined); setDraft(event.target.value) }}
+            />
+            {error ? <p id="cap-error" role="alert" className="text-sm text-destructive">{error}</p> : null}
           </div>
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>

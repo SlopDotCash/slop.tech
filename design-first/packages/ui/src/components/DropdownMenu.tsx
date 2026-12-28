@@ -68,15 +68,16 @@ export type DropdownMenuItemProps = ComponentProps<"button"> & {
 export type DropdownMenuLabelProps = ComponentProps<"div">;
 export type DropdownMenuSeparatorProps = ComponentProps<"div">;
 
-const alignClasses: Record<MenuAlign, string> = {
-  start: "left-0",
-  end: "right-0",
-};
-
-const sideClasses: Record<MenuSide, string> = {
-  bottom: "top-full mt-1",
-  top: "bottom-full mb-1",
-};
+function positionMenu(node: HTMLDivElement, rect: DOMRect, align: MenuAlign, side: MenuSide) {
+  const { width, height } = node.getBoundingClientRect();
+  const above = rect.top - 4;
+  const below = window.innerHeight - rect.bottom - 4;
+  const flip = side === "bottom" ? below < height && above > below : above < height && below > above;
+  const top = (side === "top") !== flip ? above - height : rect.bottom + 4;
+  const left = align === "end" ? rect.right - width : rect.left;
+  node.style.top = `${Math.max(4, Math.min(top, window.innerHeight - height - 4))}px`;
+  node.style.left = `${Math.max(4, Math.min(left, document.documentElement.clientWidth - width - 4))}px`;
+}
 
 const menuItemSelector = '[role^="menuitem"]:not(:disabled)';
 
@@ -177,6 +178,12 @@ export function DropdownMenuContent({
   const bindMenu = useCallback(
     (node: HTMLDivElement | null) => {
       if (!node) return;
+      let anchor: DOMRect | undefined;
+      const place = () => {
+        anchor = triggerRef.current?.getBoundingClientRect();
+        if (anchor) positionMenu(node, anchor, align, side);
+      };
+      place();
       const focusMode = focusTargetRef.current;
       if (focusMode !== "none") {
         focusTargetRef.current = "none";
@@ -189,12 +196,25 @@ export function DropdownMenuContent({
           setOpen(false);
         }
       };
+      const outsideScroll = (event: Event) => {
+        const trigger = triggerRef.current;
+        if (!trigger || !anchor || !(event.target instanceof Node) || !event.target.contains(trigger)) return;
+        const current = trigger.getBoundingClientRect();
+        if (current.top !== anchor.top || current.left !== anchor.left) setOpen(false);
+      };
+      const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+      observer?.observe(node);
+      window.addEventListener("resize", place);
+      document.addEventListener("scroll", outsideScroll, true);
       document.addEventListener("pointerdown", onPointerDown);
       return () => {
+        observer?.disconnect();
+        window.removeEventListener("resize", place);
+        document.removeEventListener("scroll", outsideScroll, true);
         document.removeEventListener("pointerdown", onPointerDown);
       };
     },
-    [containerRef, focusTargetRef, setOpen],
+    [align, containerRef, focusTargetRef, setOpen, side, triggerRef],
   );
 
   if (!open) return null;
@@ -231,9 +251,7 @@ export function DropdownMenuContent({
       aria-labelledby={triggerId}
       onKeyDown={handleKeyDown}
       className={cn(
-        "absolute z-50 flex max-h-[60dvh] min-w-48 flex-col overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md outline-none",
-        alignClasses[align],
-        sideClasses[side],
+        "fixed z-50 flex max-h-[60dvh] w-max max-w-[calc(100dvw-0.5rem)] min-w-[min(12rem,calc(100dvw-0.5rem))] flex-col overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md outline-none",
         className,
       )}
       {...props}

@@ -151,12 +151,14 @@ const echoJobs: ReadonlyArray<Job<LedgerEvent, Ledger, Bell>> = [{
   },
 }]
 
-export const booting = { slowMs: 0, fails: 0, time: { now: 0 }, started: [] as Array<string> }
+export const booting = { setupMs: 0, slowMs: 0, fails: 0, time: { now: 0 }, started: [] as Array<string> }
 
 const spareJobs: ReadonlyArray<Job<SpareEvents, Spare, Permits>> = [{
   name: "up",
   when: (_accepted, event) => event.type === "Boot",
   perform: (key) => effect {
+    booting.time.now += booting.setupMs
+    booting.setupMs = 0
     try (try Permits).take("boatStart")
     booting.time.now += booting.slowMs
     booting.slowMs = 0

@@ -1,3 +1,4 @@
+import { ids } from "@vc/kit"
 import type { PaidPlan } from "../gen/billing__prices.ts"
 import type { Shelf } from "../gen/web.ts"
 
@@ -50,7 +51,7 @@ export type Route =
   | { readonly kind: "home" }
   | { readonly kind: "signin"; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly next: string | undefined }
   | { readonly kind: "projects"; readonly shelf: Shelf; readonly team: string | undefined }
-  | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean }
+  | { readonly kind: "project"; readonly project: string; readonly pane: Pane; readonly sharing: boolean; readonly story?: string }
   | { readonly kind: "shared"; readonly org: string; readonly project: string; readonly link: string }
   | { readonly kind: "report"; readonly page: string }
   | { readonly kind: "place"; readonly place: Place; readonly plan: PaidPlan | undefined; readonly from: string | undefined }
@@ -84,6 +85,25 @@ export const to = {
   staffProject: (org: string, project: string, opening = "") => `/staff/project?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}${openingParam(opening)}`,
   staffRecord: (trace: string, org: string, project: string, opening = "") => `/staff/record?trace=${encodeURIComponent(trace)}&org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}${openingParam(opening)}`,
 } as const
+
+export function returnPath(route: Route): string | undefined {
+  if (route.kind === "changePlan") return to.changePlan
+  if (route.kind === "projects") {
+    if (route.shelf === "SharedWithMe") return to.sharedWithMe
+    if (route.shelf === "DeletedProjects") return to.deleted
+    return to.team(ids.parse("OrgId", route.team) ?? "")
+  }
+  if (route.kind === "place" && route.place !== "privacy" && route.place !== "pricing") return to.place(route.place)
+  if (route.kind !== "project" || !ids.parse("ProjectId", route.project)) return undefined
+  const path = route.sharing ? to.share(route.project, route.pane) : to.tab(route.project, route.pane)
+  return path + (route.story ?? "")
+}
+
+/** @throws {never} */
+export function withQuery(path: string, params: Readonly<Record<string, string>>) {
+  const target = path.split("#", 1)[0] ?? ""
+  return `${target}${target.includes("?") ? "&" : "?"}${new URLSearchParams(params).toString()}${path.slice(target.length)}`
+}
 
 const staffPageOf = (segment: string | undefined, search: string): StaffPage | undefined => {
   if (segment === undefined) return { kind: "find" }
@@ -143,7 +163,10 @@ export function match(pathname: string, search = "", hash = ""): Route {
   if (first === "report" && second === undefined) return { kind: "report", page: param(search, "page") ?? "" }
   if (first === "billing" && second === undefined && param(search, "change") === "1") return { kind: "changePlan" }
   if (isPlace(first) && second === undefined) return { kind: "place", place: first, plan: first === "pricing" ? planIn(search) : undefined, from: first === "pricing" ? param(search, "from") : undefined }
-  if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share" }
+  if (first === "p" && second !== undefined && isPane(third) && rest.length === 0) {
+    const story = third === "stories" && /^#story-[0-9]+$/.test(hash) ? { story: hash } : {}
+    return { kind: "project", project: second, pane: third, sharing: param(search, "dialog") === "share", ...story }
+  }
   if (first === "p" && second !== undefined && third === "app" && rest.length === 1 && rest[0] === "domain") return { kind: "project", project: second, pane: "domain", sharing: param(search, "dialog") === "share" }
   const staff = first === "staff" && third === undefined ? staffPageOf(second, search) : undefined
   if (staff !== undefined) return { kind: "staff", page: staff }

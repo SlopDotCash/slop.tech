@@ -70,6 +70,14 @@ original story out of date and allow another request. Numbered links
 without wording can still reconcile by their request and version.
 While a story is out of date, a builder can open its thread or replace the
 request. Only the most recent request can change the story.
+Confirm a request only when the reply includes a valid new thread, the
+section version and the matching story and spec version. If a reply is
+lost or incomplete, retry the unchanged request with its original
+identifier, even after leaving the page and returning in the same session.
+A different builder, workspace, project, story, version or replacement
+request needs a new identifier. Open the confirmed thread with the
+section and story still selected. Leaving the page or a change to the
+target story or section before confirmation cancels the jump to Chat.
 
 On screen, a section whose text is ahead of a story says "Story out of date"
 ("2 stories out of date", with the count, for several), and "Send to an agent" starts the work

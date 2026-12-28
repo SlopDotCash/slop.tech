@@ -14,6 +14,7 @@ import { Lists } from "../src/frames.vibe"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
 import type { ChatFrame } from "../src/screens/chat/chatFrames.ts"
+import type { TurnstileWidgets } from "../src/shell/browser.ts"
 import { acceptInvite, askOf, makeHttpSession, respondToDevice, reviewInvite, signIn, signOut, viewer } from "../src/session.vibe"
 import type { AppRuntime } from "../src/shell/watches.ts"
 import { connectionState, makeHttpTransport, setConnectionState } from "../src/transport.vibe"
@@ -198,6 +199,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (!isSignedIn) return jsonResponse([], 401)
       return jsonResponse([{ slug: "tidewater", name: "Tidewater Studio" }])
     }
+    if (path === "/auth/human-check") return jsonResponse({ siteKey: null })
     if (path === "/auth/sign-in/magic-link") {
       return jsonResponse({ ok: true })
     }
@@ -577,9 +579,11 @@ it(`Start signing up while the session loads, retry a failed check and resume fr
   let signingIn = false
   let firstCheck = true
   const submissions: string[] = []
+  const proofs: Array<string | null> = []
+  const siteKey = "1x00000000000000000000AA"
   const page = mountApp("/signin?mode=in", {
     signedIn: false,
-    authResponse(path) {
+    authResponse(path, init) {
       if (path === "/auth/get-session") {
         if (signingIn) return jsonResponse({ user: mara })
         if (!firstCheck) return jsonResponse(null)
@@ -587,7 +591,9 @@ it(`Start signing up while the session loads, retry a failed check and resume fr
         return session.promise
       }
       if (path === "/auth/organization/list") return jsonResponse([])
+      if (path === "/auth/human-check") return jsonResponse({ siteKey })
       if (!path.startsWith("/auth/sign-in/")) return undefined
+      if (path === "/auth/sign-in/magic-link") proofs.push(new Headers(init?.headers).get("cf-turnstile-response"))
       submissions.push(path)
       return path.endsWith("/social") ? provider.promise : link.promise
     },
@@ -613,11 +619,36 @@ it(`Start signing up while the session loads, retry a failed check and resume fr
   clickByText("Email me a link")
   provider.resolve(jsonResponse(null, 502))
   await waitForUi(() => assert.isFalse(email.disabled))
-  clickByText("Email me a link")
-  await waitForUi(() => assert.deepStrictEqual(submissions, ["/auth/sign-in/social", "/auth/sign-in/magic-link"]))
-  assert.isTrue(email.disabled)
-  link.resolve(jsonResponse({ ok: true }))
-  await page.shows("Check your email")
+  const attempts: string[] = []
+  const removed: string[] = []
+  const cloudflare: TurnstileWidgets = {
+    render(container, params) {
+      assert.isTrue(container.isConnected)
+      attempts.push(params.sitekey)
+      if (attempts.length === 1) params["error-callback"]()
+      else params.callback("XXXX.DUMMY.TOKEN.XXXX")
+      return String(attempts.length)
+    },
+    remove(id) { removed.push(id) },
+  }
+  Reflect.set(window, "turnstile", cloudflare)
+  try {
+    clickByText("Email me a link")
+    await page.shows("Verification did not finish")
+    assert.strictEqual(email.value, mara.email)
+    assert.deepStrictEqual(submissions, ["/auth/sign-in/social"])
+    assert.deepStrictEqual(removed, ["1"])
+    clickByText("Email me a link")
+    await waitForUi(() => assert.deepStrictEqual(submissions, ["/auth/sign-in/social", "/auth/sign-in/magic-link"]))
+    assert.deepStrictEqual(attempts, [siteKey, siteKey])
+    assert.deepStrictEqual(removed, ["1", "2"])
+    assert.deepStrictEqual(proofs, ["XXXX.DUMMY.TOKEN.XXXX"])
+    assert.isTrue(email.disabled)
+    link.resolve(jsonResponse({ ok: true }))
+    await page.shows("Check your email")
+  } finally {
+    Reflect.deleteProperty(window, "turnstile")
+  }
   signingIn = true
   clickByText("Continue")
   await waitForUi(() => assert.strictEqual(window.location.pathname, "/start"))
@@ -772,6 +803,9 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.isFalse(more.open)
   clickByText("Done")
   await firstVisit.shows("Retry saving")
+  const firstBrief = document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt")
+  act(() => firstBrief.focus())
+  assert.include(firstVisit.text(), "Retry saving")
   assert.isTrue(workspaceTourPending)
   tourOffline = false
   clickByText("Retry saving")
@@ -794,7 +828,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await signedInHome.shows("Open in your agent")
   const draft = document.querySelector<HTMLTextAreaElement>("main form textarea") ?? assert.fail("no home prompt")
   assert.strictEqual(document.querySelector("header nav a")?.textContent?.trim(), "Sign in")
-  draft.focus()
+  act(() => draft.focus())
   setInputValue(draft, "Build a tide chart")
   session.resolve()
   await signedInHome.shows("Open workspace")
@@ -918,7 +952,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   setInputValue(brief, "")
   offline = false
   clickByText("Try again")
-  brief.focus()
+  act(() => brief.focus())
   setInputValue(brief, "Build a lighthouse")
   assert.notInclude(delayed.text(), "Restore saved draft")
   recovering.resolve()
@@ -933,15 +967,22 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
 
   const confirm = Promise.withResolvers<void>()
   const choosing = mountApp("/", {
-    authResponse: (path) => path === "/auth/get-session" ? confirm.promise.then(() => jsonResponse({ user: mara })) : undefined,
+    authResponse: (path) => path === "/auth/get-session" ? confirm.promise.then(() => jsonResponse({ user: { ...mara, workspaceTourPending: true } })) : undefined,
   })
   const latest = document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt")
+  act(() => latest.focus())
   setInputValue(latest, "A new chart")
   confirm.resolve()
   await choosing.shows("Keep current")
+  assert.isNull(document.querySelector('button[aria-label="Skip tour"]'))
+  assert.strictEqual(document.activeElement, latest)
+  assert.strictEqual(latest.value, "A new chart")
   clickByText("Keep current")
   assert.strictEqual(latest.value, "A new chart")
   assert.notInclude(choosing.text(), "Restore saved draft")
+  clickByText("Open workspace", "a")
+  await choosing.shows("Your workspace")
+  assert.exists(document.querySelector('button[aria-label="Skip tour"]'))
   await choosing.close()
 
   const emptyPage = mountApp("/tidewater", { projects: [], role: "Billing" })
@@ -1406,8 +1447,14 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   setInputValue(cap, "99.999")
   clickByText("Save cap")
   await page.shows("Enter a positive amount")
+  clickByText("Save cap")
+  assert.strictEqual(cap.getAttribute("aria-describedby"), "cap-error")
+  assert.strictEqual(cap.getAttribute("aria-invalid"), "true")
+  assert.lengthOf(document.querySelectorAll('[role="dialog"] #cap-error[role="alert"]'), 1)
+  assert.strictEqual(page.text().split("Enter a positive amount").length, 2)
   assert.isFalse(page.server.toolCalls.some((c) => c.tool === "billing_changeCap"))
   setInputValue(cap, "99.99")
+  assert.isNull(document.querySelector("#cap-error"))
   clickByText("Save cap")
   await page.shows("Could not confirm the new organization cap.")
   assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "99.99")

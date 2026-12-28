@@ -14,6 +14,7 @@ export interface Forbidden {
 }
 
 export interface Visiting {
+  readonly key: string
   readonly link: string
   readonly name: string
 }
@@ -202,7 +203,7 @@ const frameOf = (item: SseEvent): Frame | undefined => {
 }
 
 const visitorHeaders = (visiting: Visiting | undefined): Readonly<Record<string, string>> =>
-  visiting === undefined ? {} : { "x-review-link": visiting.link, ...(visiting.name === "" ? {} : { "x-reviewer-name": uriPart(visiting.name) }) }
+  visiting === undefined ? {} : { "x-review-link": visiting.link, "x-reviewer-key": visiting.key, ...(visiting.name === "" ? {} : { "x-reviewer-name": uriPart(visiting.name) }) }
 
 export const supportHeaders = (supporting: Supporting | undefined): Readonly<Record<string, string>> =>
   supporting === undefined ? {} : { "x-slop-support": "1", ...(supporting.opening === "" ? {} : { "x-slop-opening": supporting.opening }) }

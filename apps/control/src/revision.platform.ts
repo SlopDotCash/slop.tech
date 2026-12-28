@@ -2,7 +2,7 @@
 import { matchesPreviewResponse, mayCarryDownloads, mayProbePreview } from "@vc/checks";
 import type { PreviewInvocation } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { fetchWithoutRedirect, AppResources, CompilerFinding, isBundleImport, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { fetchWithoutRedirect, AppResources, CompilerFinding, isBundleImport, maxExpectations, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { digest } from "./edge.web.ts";
@@ -34,6 +34,8 @@ type Manifest = { readonly assets: RevisionAsset[]; readonly server?: RevisionSe
 
 export class InvalidManifest extends Error {}
 
+export const probePositionsBytes = maxExpectations * (String(maxExpectations).length + 1);
+const receiptBytes = 4096;
 const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
@@ -48,9 +50,10 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   readonly request: string; readonly sha: string; readonly branch: string; readonly conclusion: "success" | "failure";
 }) {
   const end = bytes.indexOf(10);
-  if (end < 1 || end > 4096) throw new InvalidManifest("Invalid check receipt size");
+  if (end < 1 || end > receiptBytes + probePositionsBytes) throw new InvalidManifest("Invalid check receipt size");
   const receipt = Schema.decodeUnknownSync(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end)));
   const { seconds, failedSeconds, setupFailure, issue, probe, compiler, testFinding } = receipt;
+  if (!probe && end > receiptBytes) throw new InvalidManifest("Invalid check receipt size");
   if (receipt.request !== expected.request || receipt.sha !== expected.sha || receipt.branch !== expected.branch) {
     throw new InvalidManifest("Unexpected check revision");
   }

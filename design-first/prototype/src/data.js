@@ -659,11 +659,18 @@ VC.model = (() => {
   const queue = (p) => p.comments.filter((c) => c.state === "queued");
   const commentsOn = (p, elId) => p.comments.filter((c) => (elId == null || c.el === elId) && c.state !== "done");
   const commentGone = (p, c) => !element(p, c.el);
+  const viewerKey = (p) => {
+    const s = S();
+    if (s.signedIn) return `person:${s.meId}`;
+    const keys = (s.ui.viewer.keys ||= {});
+    return (keys[p.share.design.token] ||= crypto.randomUUID());
+  };
+  const theirComment = (p, c) => c.viewer && c.viewerKey === viewerKey(p);
   const addComment = (pid, o) => {
     const p = project(pid);
     const e = element(p, o.el);
     if (!e || !o.text.trim()) return null;
-    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: shortName(e), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, state: "queued", rev: null };
+    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: shortName(e), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, viewerKey: o.viewer ? o.viewerKey : undefined, state: "queued", rev: null };
     p.comments.push(c);
     return c;
   };
@@ -1150,11 +1157,11 @@ VC.model = (() => {
   const report = (o) => { const s = S(); const rp = { id: `rp-${s.reports.length + 1}`, minutesAgo: 0, state: "open", down: null, ...o }; s.reports.unshift(rp); return rp; };
 
   /* Domains: connect one you own, or search and buy one. Prices are per year, in cents. A bought domain is the person's: taken off a project, it waits with them. */
-  const ENDINGS = [[".com", 1200], [".app", 1600], [".studio", 2400], [".co", 2800]];
+  const ENDINGS = [[".com", 1200, 1450], [".app", 1600, 0], [".studio", 2400, 2400], [".co", 2800, 2800]];
   const searchDomains = (query) => {
     const base = slug(String(query).replace(/\.[a-z.]+$/i, "")).replace(/-/g, "");
     const held = new Set([...S().projects.map((p) => p.domain && p.domain.name), ...S().people.flatMap((x) => x.domains.map((d) => d.name))]);
-    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
+    return base ? ENDINGS.map(([end, cents, renewalPrice], i) => ({ name: `${base}${end}`, cents, renewalPrice, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
   const buyDomain = (pid, name) => {
@@ -1398,7 +1405,7 @@ VC.model = (() => {
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
-    queue, commentsOn, commentGone, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
+    queue, commentsOn, commentGone, viewerKey, theirComment, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
     setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
     appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, buildMinutes, publish, unpublish, republish, goBack, renameApp,
     searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,

@@ -1,5 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
-import { Layer, ManagedRuntime } from "effect"
+import { WorkspaceOffer } from "@vc/billing"
+import { Layer, ManagedRuntime, Schema } from "effect"
 import type { ComponentProps, MouseEvent } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
@@ -14,6 +15,7 @@ import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
 import { AgentMark } from "../../apps/web/src/screens/public/AgentMark.tsx"
 import { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"
 import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
+import { isUsage, type Usage } from "../../apps/web/src/screens/public/estimate.ts"
 import { Pricing, UsageEstimator } from "../../apps/web/src/screens/public/Pricing.tsx"
 import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
@@ -159,6 +161,28 @@ class Studio extends HTMLElement {
       this.renderModel()
     }} />)
   }
+  private renderPricing() {
+    const viewer = this.hasAttribute("signed-in") ? { orgs: VC.memberships() } : undefined
+    const cadence = this.getAttribute("cadence") === "year" ? "year" : "month"
+    const estimate: unknown = history.state?.estimate
+    const usage: unknown = history.state?.usage
+    const update = (value: WorkspaceOffer["cadence"], kept?: { estimate: WorkspaceOffer; usage: Usage }) => {
+      this.setAttribute("cadence", value)
+      const path = location.hash.split("?")[0]
+      history.replaceState({ ...history.state, ...kept }, "", path + (value === "year" ? "?cadence=year" : ""))
+      this.renderPricing()
+    }
+    this.root?.render(
+      <div onClickCapture={publicLink}>
+        {this.getAttribute("view") === "pricing"
+          ? <Pricing viewer={viewer} cadence={cadence} onCadence={update} />
+          : <UsageEstimator viewer={viewer} cadence={cadence}
+              estimate={Schema.is(WorkspaceOffer)(estimate) ? estimate : undefined}
+              initialUsage={isUsage(usage) ? usage : undefined}
+              onChange={(offer, next) => update(offer.cadence, { estimate: offer, usage: next })} />}
+      </div>,
+    )
+  }
   preview(scene: string) {
     if (this.objectUrl && this.scene === scene) return this.objectUrl
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
@@ -203,20 +227,7 @@ class Studio extends HTMLElement {
       )
       case "assembly": return this.root.render(<Assembly />)
       case "pricing":
-      case "estimator": {
-        const Page = this.getAttribute("view") === "pricing" ? Pricing : UsageEstimator
-        const viewer = this.hasAttribute("signed-in") ? { orgs: VC.memberships() } : undefined
-        const onCadence = (cadence: "month" | "year") => {
-          this.setAttribute("cadence", cadence)
-          const path = location.hash.split("?")[0]
-          history.replaceState(history.state, "", path + (cadence === "year" ? "?cadence=year" : ""))
-        }
-        return this.root.render(
-          <div onClickCapture={publicLink}>
-            <Page viewer={viewer} initialCadence={this.getAttribute("cadence") === "year" ? "year" : "month"} onCadence={onCadence} />
-          </div>,
-        )
-      }
+      case "estimator": return this.renderPricing()
       case "showcase": return this.root.render(
         <div className="flex flex-col gap-16 md:gap-24" ref={(view) => {
           if (location.hash !== "#home?at=made") return

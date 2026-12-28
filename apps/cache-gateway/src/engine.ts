@@ -374,12 +374,19 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
   const confirmDuplicate = async (entry: CacheEntryRecord): Promise<PutResult | EngineFailure> => {
     const denied = replayDenied(entry);
     if (denied) return denied;
-    const current = await probeEntry(cfg, entry);
-    if (!current.ok) return current.code === "entry_changed" || current.code === "cache_expired"
-      ? fail(409, "entry_changed", "Cache entry changed during upload. Retry the transfer.") : current;
-    const changed = replayDenied(current.entry);
-    if (changed) return changed;
-    if (current.entry.sizeBytes !== sizeBytes) return conflict(current.entry);
+    const changed = () => fail(409, "entry_changed", "Cache entry changed during upload. Retry the transfer.");
+    const before = await probeEntry(cfg, entry);
+    if (!before.ok) return before.code === "entry_changed" || before.code === "cache_expired" ? changed() : before;
+    const restricted = replayDenied(before.entry);
+    if (restricted) return restricted;
+    if (before.entry.sizeBytes !== sizeBytes) return conflict(before.entry);
+    const verified = await verifiedBody(cfg, before.entry);
+    if (!verified.ok) return verified.code === "entry_changed" ? changed() : verified;
+    if (!(verified.body instanceof Uint8Array)) await verified.body.cancel().catch(() => undefined);
+    const current = await currentEntry(cfg, before.entry);
+    if (!current.ok || current.entry.sizeBytes !== sizeBytes) return changed();
+    const refused = replayDenied(current.entry);
+    if (refused) return refused;
     return { ok: true, entry: current.entry, alreadyCached: true, evictedKeys: [], evictedBytes: 0 };
   };
   if (duplicate) return confirmDuplicate(duplicate);
@@ -492,18 +499,36 @@ async function verifiedStream(cfg: ResolvedEngineConfig, record: CacheEntryRecor
   return { ok: true as const, body: copy.body };
 }
 
+async function verifiedBody(cfg: ResolvedEngineConfig, record: CacheEntryRecord) {
+  const blob = await cfg.blobStore.get(record.r2Key);
+  if (blob === null) return retireDamaged(cfg, record, "Stored cache blob is missing.");
+  if ("version" in blob) return verifiedStream(cfg, record, blob);
+  if (blob.body.byteLength !== record.sizeBytes) return retireDamaged(cfg, record, "Stored cache blob size does not match the recorded size.");
+  const actualSha256 = await sha256Hex(blob.body);
+  if (actualSha256 !== record.sha256) {
+    return retireDamaged(cfg, record, `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
+  }
+  return { ok: true as const, body: blob.body };
+}
+
 function expiredEntry(record: CacheEntryRecord) {
   return fail(404, "cache_expired", `Cache entry ${record.key} has expired.`);
 }
 
-async function probeEntry(cfg: ResolvedEngineConfig, record: CacheEntryRecord): Promise<ReadResult | EngineFailure> {
-  const head = await cfg.blobStore.head(record.r2Key);
+async function currentEntry(cfg: ResolvedEngineConfig, record: CacheEntryRecord): Promise<ReadResult | EngineFailure> {
   const current = await cfg.metadataIndex.get(record.namespace, record.key);
   if (current?.r2Key !== record.r2Key) return fail(404, "entry_changed", "The cache entry changed during the probe.");
   if (isExpired(current, cfg.now())) return expiredEntry(current);
-  if (head === null) return retireDamaged(cfg, current, "Stored cache blob is missing.");
-  if (head.size !== current.sizeBytes) return retireDamaged(cfg, current, "Stored cache blob size does not match the recorded size.");
   return { ok: true, entry: current };
+}
+
+async function probeEntry(cfg: ResolvedEngineConfig, record: CacheEntryRecord): Promise<ReadResult | EngineFailure> {
+  const head = await cfg.blobStore.head(record.r2Key);
+  const current = await currentEntry(cfg, record);
+  if (!current.ok) return current;
+  if (head === null) return retireDamaged(cfg, current.entry, "Stored cache blob is missing.");
+  if (head.size !== current.entry.sizeBytes) return retireDamaged(cfg, current.entry, "Stored cache blob size does not match the recorded size.");
+  return current;
 }
 
 async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<ReadResult | EngineFailure> {
@@ -554,21 +579,9 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
     if (!probe.ok) return probe;
     return denied ?? { ok: true, entry: record };
   }
-  const blob = await cfg.blobStore.get(record.r2Key);
-  if (blob === null) return retireDamaged(cfg, record, "Stored cache blob is missing.");
-  let body: NonNullable<ReadResult["body"]>;
-  if ("version" in blob) {
-    const verified = await verifiedStream(cfg, record, blob);
-    if (!verified.ok) return verified;
-    body = verified.body;
-  } else {
-    if (blob.body.byteLength !== record.sizeBytes) return retireDamaged(cfg, record, "Stored cache blob size does not match the recorded size.");
-    const actualSha256 = await sha256Hex(blob.body);
-    if (actualSha256 !== record.sha256) {
-      return retireDamaged(cfg, record, `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
-    }
-    body = blob.body;
-  }
+  const verified = await verifiedBody(cfg, record);
+  if (!verified.ok) return verified;
+  const { body } = verified;
   const at = cfg.now();
   try {
     const updated = await cfg.metadataIndex.touch(record, { at, isLent: ns.kind === "shared", isRelied });

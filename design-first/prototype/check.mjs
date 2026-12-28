@@ -44,12 +44,15 @@ const themes = flag("--dark") ? ["dark"] : flag("--light") ? ["light"] : ["light
 
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch();
+const context = await browser.newContext();
 const results = [];
 for (const entry of routes) {
   const [setup, route] = /^[a-z]+:/.test(entry) ? [entry.slice(0, entry.indexOf(":")), entry.slice(entry.indexOf(":") + 1)] : [null, entry];
   for (const [size, width, height] of sizes) {
     for (const theme of themes) {
-      const page = await browser.newPage({ viewport: { width, height }, colorScheme: theme });
+      const page = await context.newPage();
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: theme });
       const errors = [];
       page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
       page.on("pageerror", (e) => errors.push(String(e)));
@@ -83,6 +86,7 @@ for (const entry of routes) {
     }
   }
 }
+await context.close();
 await browser.close();
 const bad = (r) => r.errors.length || r.overflow.page > 0 || r.overflow.elements.length;
 for (const r of results) {

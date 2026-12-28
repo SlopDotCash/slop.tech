@@ -745,3 +745,21 @@ lemma lawADraftSavesOnlyWhatTheDesignHolds_ensures(doc: design_Doc, d: Draft)
     ProofLib.FilterMember((e: int) => design_hasElement(doc, e), p.links, e);
   }
 }
+
+lemma VisitorCommentsFilter(comments: seq<design_Comment>, owned: seq<int>)
+  ensures design_visitorComments(comments, owned) == ProofLib.Filter((c: design_Comment) => (c.visitor && (c.id in owned)), comments)
+{
+}
+
+lemma lawAVisitorSeesOnlyTheirOwnComments_ensures(comments: seq<design_Comment>, owned: seq<int>)
+  ensures (lawAVisitorSeesOnlyTheirOwnComments(comments, owned) == true)
+{
+  VisitorCommentsFilter(comments, owned);
+  var visible := design_visitorComments(comments, owned);
+  forall c | c in visible ensures c.visitor && c.id in owned {
+    ProofLib.FilterMember((c: design_Comment) => (c.visitor && (c.id in owned)), comments, c);
+  }
+  forall c | c in comments && c.visitor && c.id in owned ensures c in visible {
+    ProofLib.FilterMember((c: design_Comment) => (c.visitor && (c.id in owned)), comments, c);
+  }
+}

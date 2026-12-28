@@ -1,4 +1,5 @@
 export * from "./kit.ts";
+export { reviewerId } from "./principal.ts";
 export { Permits } from "./cell.vibe";
 export { ask, generationQuote, generationQuotes, buyerCost, settledCost, migrateSizes, attemptOf, functionTool, gatewayBase, gatewayBody, gatewayRequest, replyOf, tallyEnd, tallyFeed, tallyStart, usedTools } from "./completions.vibe";
 export type { Asked, Choice, Tally, ToolCall, Usage } from "./completions.vibe";

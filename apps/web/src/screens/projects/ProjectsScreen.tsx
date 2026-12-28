@@ -22,9 +22,8 @@ import { ModelPicker } from "../../ModelPicker.tsx"
 import { ids, type OrgId, type SurplusTier } from "@vc/kit"
 import { Schema } from "effect"
 import { useRef, useState, useSyncExternalStore } from "react"
-import { AttachmentChips } from "../../AttachmentChips.tsx"
-import { ALLOWED_ATTACHMENT_ACCEPT, clearSubmittedDraft, draftOwner, hasPreviousHomeDraft } from "../../attachments.ts"
-import { Icon } from "../../Icon.tsx"
+import { AttachmentChips, AttachmentPicker } from "../../AttachmentChips.tsx"
+import { clearSubmittedDraft, draftOwner, hasPreviousHomeDraft } from "../../attachments.ts"
 import { useProjectDraft } from "../public/useProjectDraft.tsx"
 import { committedCents, type ProjectRow, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
@@ -161,7 +160,7 @@ function ProjectRecoveryAlerts({ where, dialogOpen, busy, onRetry }: {
     const review = () => {
       dismiss()
       if (item.project) {
-        navigate(to.chat(where.org, item.project), { kept: { prompt: item.prompt.trim(), tier: item.tier, threadError: item.message } })
+        navigate(to.chat(where.org, item.project), { kept: { prompt: item.prompt, tier: item.tier, threadError: item.message } })
       } else {
         onRetry(item)
       }
@@ -208,13 +207,14 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
     setBusy(true)
     setError(undefined)
     const stillHere = trackVisit()
-    const trimmedPrompt = prompt.trim()
+    const request = source === "github" && !prompt.includes("\n") ? prompt.trim() : prompt
+    const brief = request.trim() ? request : undefined
     const outcome = await createProjectAndThread(where.runtime, {
       person: where.viewer.id,
       org: where.org,
       source,
       name: cleanName,
-      prompt: trimmedPrompt || undefined,
+      prompt: brief,
       tier,
       repoUrl: source === "github" ? repoUrl.trim() : undefined,
     })
@@ -238,11 +238,11 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
     onOpenChange(false)
     toast({ title: `Started ${outcome.name}`, variant: "success" })
     navigate(
-      source === "github" && !trimmedPrompt ? to.spine(where.org, outcome.id, "build") : to.chat(where.org, outcome.id),
-      outcome.threadStarted && trimmedPrompt
-        ? { kept: { sentTurn: { text: trimmedPrompt, tier, attachments: [] } } }
-        : trimmedPrompt || outcome.threadError
-          ? { kept: { tier, ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
+      source === "github" && !brief ? to.spine(where.org, outcome.id, "build") : to.chat(where.org, outcome.id),
+      outcome.threadStarted && brief
+        ? { kept: { sentTurn: { text: brief, tier, attachments: [] } } }
+        : brief || outcome.threadError
+          ? { kept: { tier, ...(brief ? { prompt: brief } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
           : {},
     )
   }
@@ -306,7 +306,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const canBuild = may(role, "build")
   const canManage = may(role, "manage")
   const meter = valueOf(useFrame(where.runtime, may(role, "billing") ? meterOf(where.org) : undefined, "missing"))
-  const waiting = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))?.waiting ?? []
+  const inbox = valueOf(useFrame(where.runtime, waitingOf(where.org, where.viewer.id)))
+  const waiting = inbox && "waiting" in inbox ? inbox.waiting : []
   const trash = useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing")
   const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
   const [sending, setSending] = useState(false)
@@ -328,9 +329,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const orgWaits = waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
 
   const startFromPrompt = async () => {
-    const trimmed = quickPrompt.trim()
     if (quickBusy) return
-    if (!trimmed && !quickAttachments.length) return draft.fieldRef.current?.focus()
+    if (!quickPrompt.trim() && !quickAttachments.length) return draft.fieldRef.current?.focus()
     draft.setError(undefined)
     setSending(true)
     const stillHere = trackVisit()
@@ -339,19 +339,19 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       person: where.viewer.id,
       org: where.org,
       source: "prompt",
-      prompt: trimmed,
+      prompt: quickPrompt,
       tier: quickTier,
       attachments: carried,
     })
     setSending(false)
-    if (outcome.ok && outcome.threadStarted) clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
+    if (outcome.ok && outcome.threadStarted) clearSubmittedDraft({ person: where.viewer.id, prompt: quickPrompt, tier: quickTier, attachments: carried })
     if (!stillHere()) return
     if (!outcome.ok) {
       draft.setError(outcome.message)
       return
     }
-    const sentTurn = outcome.threadStarted && (trimmed || carried.length > 0)
-      ? { text: trimmed, tier: quickTier, attachments: carried }
+    const sentTurn = outcome.threadStarted
+      ? { text: quickPrompt, tier: quickTier, attachments: carried }
       : undefined
     if (outcome.threadStarted) {
       toast({ title: `Started ${outcome.name}`, variant: "success" })
@@ -360,9 +360,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       to.chat(where.org, outcome.id),
       sentTurn
         ? { kept: { sentTurn } }
-        : trimmed || carried.length > 0 || outcome.threadError
-          ? { kept: { tier: quickTier, ...(trimmed ? { prompt: trimmed } : {}), ...(carried.length > 0 ? { attachments: carried } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
-          : {},
+        : { kept: { tier: quickTier, prompt: quickPrompt, attachments: carried, ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } },
     )
   }
 
@@ -443,10 +441,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               </div>
             ) : null}
             {draft.error ? <Alert variant="warn" className="w-full">{draft.error}</Alert> : null}
-            <Input ref={draft.fileInputRef} type="file" multiple hidden accept={ALLOWED_ATTACHMENT_ACCEPT} aria-label="Choose files" disabled={quickBusy} onChange={draft.handleFileChange} />
-            <Button type="button" variant="ghost" disabled={quickBusy} onClick={() => draft.fileInputRef.current?.click()}>
-              <Icon name="paperclip" /> Add files
-            </Button>
+            <AttachmentPicker disabled={quickBusy} size="md" onAddFiles={draft.onAddFiles} />
             <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || sending} side="bottom" onChange={draft.updateTier} />
             <Button className="ml-auto" type="submit" disabled={quickBusy} loading={quickBusy && !blocked}>Start</Button>
           </form>

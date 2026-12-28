@@ -140,7 +140,8 @@ function removeVisit(program: Program, originalLength: number) {
   const index = body.findIndex(statement => statement.type === "VariableDeclaration" && statement.declarations.length === 1 &&
     statement.declarations.some(({ init }) => init?.type === "AwaitExpression" && init.argument.type === "CallExpression" &&
       !init.argument.arguments.length && pageMethod(init.argument, site) === "open"))
-  if (index < 1 || body.slice(0, index).some(row => row.type === "ReturnStatement" || row.type === "ThrowStatement")) return false
+  const before = body.slice(0, index)
+  if (index < 1 || returnsFromCheck(before) || before.some(row => row.type === "ThrowStatement")) return false
   const declaration = body[index]
   if (declaration?.type !== "VariableDeclaration") return false
   const page = declaration.declarations[0].id
@@ -179,20 +180,26 @@ function receiver(node: Expression | undefined, method: string) {
     member.property.type === "Identifier" && member.property.name === method && member.object.type !== "Super") return member.object
 }
 
-function syntaxNodes(program: Program) {
+function syntaxNodes(program: Program | readonly Statement[], enterFunctions = true) {
   const nodes: AnyNode[] = []
   const astNode = (value: unknown): value is AnyNode =>
     !!value && typeof value === "object" && "type" in value && typeof value.type === "string"
-  function visit(value: unknown) {
-    if (Array.isArray(value)) {
-      for (const child of value) visit(child)
-    } else if (astNode(value)) {
+  const pending: unknown[] = [program]
+  while (pending.length) {
+    const value = pending.pop()
+    if (astNode(value)) {
+      if (!enterFunctions && (value.type === "FunctionDeclaration" || value.type === "FunctionExpression" ||
+        value.type === "ArrowFunctionExpression")) continue
       nodes.push(value)
-      for (const child of Object.values(value)) visit(child)
-    }
+    } else if (!Array.isArray(value)) continue
+    const children: readonly unknown[] = Array.isArray(value) ? value : Object.values(value)
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i])
   }
-  visit(program)
   return nodes
+}
+
+export function returnsFromCheck(body: readonly Statement[]) {
+  return syntaxNodes(body, false).some(node => node.type === "ReturnStatement")
 }
 
 function databaseStatement(node: Expression | undefined) {
@@ -741,7 +748,7 @@ export function visitChoices(source: string) {
     const program = parse(source, moduleOptions)
     const entry = steps(program)
     if (!entry || entry.site !== "site" || /\botherVisitor\b/.test(source) ||
-      entry.body.some(row => row.type === "ReturnStatement" || row.type === "ThrowStatement")) return
+      returnsFromCheck(entry.body) || entry.body.some(row => row.type === "ThrowStatement")) return
     const inputs = filledInputs(program)
     return inputs.length ? { inputs, end: entry.end } : undefined
   } catch {

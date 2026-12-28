@@ -60,6 +60,7 @@ import {
   grace,
   graceEnded,
   holding,
+  waitsForPayment,
   initial,
   left,
   marginOf,
@@ -296,11 +297,19 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
   })),
   {
     name: "billing_close",
-    when: (accepted, event) => event.type === "closeAccount" && accepted.session !== "",
+    when: (accepted, event) => (event.type === "closeAccount" || event.type === "orderOpened") && accepted.closed &&
+      (accepted.session !== "" || accepted.orders.some((order) => order.stage === "Open" && order.session !== "")),
     perform: (_key, accepted) => effect {
       const providers = try BillingProviders
       if (!Object.hasOwn(accepted, "owed") && accepted.subscription !== "") try (providers.cancelSubscription(accepted.subscription) |> Effect.mapError(%, retryableOf))
-      if (accepted.session !== "") try (providers.closeCheckout(accepted.session) |> Effect.mapError(%, retryableOf))
+      const sessions = [accepted.session, ...(accepted.orders ?? []).filter((order) => order.stage === "Open").map((order) => order.session)]
+      let again = false
+      for (const session of sessions) {
+        if (session === "") continue
+        const checked = providers.closeCheckout(session) catch () => undefined
+        if (checked === undefined) again = true
+      }
+      if (again) throw { retryable: true }
       return []
     },
     keepsTrying: true,
@@ -352,6 +361,7 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const person = try personOf(cell)
       const order = accepted.orders[accepted.orders.length - 1]
       if (order === undefined || order.stage !== "Opening") return []
+      if ((try accountNow()).closed) return [{ type: "orderFailed" as const, order: order.id }]
       const providers = try BillingProviders
       const credits = order.about === "credits"
       const idempotencyKey = credits ? `credits-${person}-${order.id}` : `order-${order.id}`
@@ -632,7 +642,10 @@ const billingEmits = [
     emitBillingUnpaidHosting.instance,
     (after, before) => {
       const ended = settled(after, before, "Ended")
-      return ended === undefined ? undefined : { order: ended.id, about: ended.about, opened: (before as Account).orders.some((order) => order.id === ended.id) }
+      if (ended) return { order: ended.id, about: ended.about, opened: (before as Account).orders.some((order) => order.id === ended.id) }
+      const returned = after.closed ? settled(after, before, "Refunding") : undefined
+      return returned && waitsForPayment(before as Account, returned.id)
+        ? { order: returned.id, about: returned.about, opened: true } : undefined
     },
     (msg) => domainAt(msg.about),
   ),

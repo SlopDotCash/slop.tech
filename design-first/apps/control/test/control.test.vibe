@@ -379,7 +379,7 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     const { endpoints } = try Twins
     const secrets = { GATEWAY_BUILD_KEY: "inf_twin_build", GATEWAY_CHAT_KEY: "inf_twin_chat", CALLS_BUCKET: "vc-calls", ...r2TwinSecrets }
     try promise(() => sendHttp("POST", `${endpoints.r2}/__twin/buckets`, { body: { name: "vc-calls", listPageSize: 1 } }))
-    const script = (reply: unknown) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies: [reply] } }))
+    const script = (...replies: ReadonlyArray<unknown>) => promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reset: true, replies } }))
     const faults = `${new URL(endpoints.r2).origin}/__control/fault`
     const lists = d1ListsStore(memoryD1().db)
     const staffLog = memoryStaffAudit()
@@ -543,6 +543,13 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
     try script({ kind: "tool_use", name: "ping", input: {} })
     const probed = try cli(["gateway", "probe", "--url", endpoints.llm, "--key", "inf_twin_probe", "--json"])
     const unprobed = try cli(["gateway", "probe", "--url", endpoints.llm, "--key", " ", "--required", "--json"])
+    const both = ["gateway", "probe", "both", "--url", endpoints.llm, "--key", "inf_twin_probe", "--json"]
+    const noCredential = try cli(["gateway", "probe", "both", "--url", endpoints.llm, "--key", " ", "--json"])
+    const ping = { kind: "tool_use", name: "ping", input: {}, usage: { input_tokens: 30, output_tokens: 10, cached_tokens: 20 } }
+    try script(ping, { ...ping, name: "wrong" })
+    const highMissingPing = try cli(both)
+    try script(ping, ping)
+    const verified = try cli(both)
     try promise(() => loopback.close())
     const projectDb = cellDb(dir, { kind: "project", org, project })
     const logged = try Effect.try(() => projectDb.rows<{ readonly event: string }>("select event from log where area = 'models'").map((row) => JSON.parse(row.event) as { readonly type: string; readonly request?: string; readonly response?: string }))
@@ -617,6 +624,12 @@ it.live(`Record every model call: a build helper's call goes through the proxy b
       assert.strictEqual((listed.json.data?.calls ?? []).find((row: { readonly call: string }) => row.call === leased)?.trace, goal)
       assert.deepStrictEqual((traced.json.data?.calls ?? []).map((row: { readonly call: string; readonly phase: string }) => [row.call, row.phase]).sort(), [[split, "Answered"], [whole, "Answered"]].sort())
       assert.deepStrictEqual([probed.code, probed.json.data?.missing, probed.json.data?.streamed, probed.json.data?.toolUse, unprobed.code], [0, [], true, true, 1])
+      const normal = { size: "Normal", model: "gpt-6.2-sol", streamed: true, toolUse: true }
+      const high = { size: "High", model: "gpt-6.3-astra", streamed: true, toolUse: true }
+      assert.deepStrictEqual([probed.json.data?.checks, probed.json.data?.bothVerified, noCredential.code], [[normal], false, 1])
+      assert.deepStrictEqual([highMissingPing.code, highMissingPing.json.data?.checks, highMissingPing.json.data?.bothVerified], [1, [normal, { ...high, toolUse: false }], false])
+      assert.deepStrictEqual([verified.code, verified.json.data?.checks, verified.json.data?.bothVerified], [0, [normal, high], true])
+      assert.deepStrictEqual([verified.json.data?.usage?.input, verified.json.data?.usage?.output, verified.json.data?.usage?.cached], [60, 20, 40])
     })
   }
 })

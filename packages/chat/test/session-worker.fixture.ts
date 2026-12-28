@@ -256,7 +256,7 @@ export async function verifyEntries(entry: string, sessions: string, migration: 
   }
 }
 
-export async function verifyWorkflow(entry: string, sessions: string, migration: string) {
+export async function verifyWorkflow(entry: string, sessions: string, migration: string, history = false) {
   const worker = sessionWorker(entry, sessions)
   try {
     const db = await worker.getD1Database("DB")
@@ -279,6 +279,15 @@ export async function verifyWorkflow(entry: string, sessions: string, migration:
     const created = await send("POST", "plants", owner, { name: "Fern", owner: "Max", status: "Cared for" }, ownerTag)
     assert.equal(created.status, 201)
     assert.deepEqual(await created.json(), { id: 1, name: "Fern", owner: "Ari", assignee: null, status: "Open" })
+    if (history) {
+      assert.equal(await workflowTag(worker, owner, "Ari"), ownerTag)
+      assert.equal((await send("GET", "history")).status, 401)
+      assert.equal((await send("GET", "history", owner, undefined, firstTag)).status, 412)
+      const mine = await send("GET", "history", owner, undefined, ownerTag)
+      assert.equal(mine.headers.get("etag"), null)
+      assert.deepEqual(await mine.json(), [{ id: 1 }])
+      assert.deepEqual(await (await send("GET", "history", first, undefined, firstTag)).json(), [])
+    }
     const claim = (cookie: string) => send("PATCH", "plants/1/claim", cookie, { userId: 1 })
     const finish = (cookie: string) => send("PUT", "plants/1/complete", cookie)
     assert.equal((await claim(owner)).status, 403)

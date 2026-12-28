@@ -1,11 +1,10 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { Button, cn, Input, Textarea, writeClipboard } from "@repo/ui"
+import { Button, cn, Textarea, writeClipboard } from "@repo/ui"
 import type { PersonId } from "@vc/kit"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
-import { AttachmentChips } from "../../AttachmentChips.tsx"
+import { AttachmentChips, AttachmentPicker } from "../../AttachmentChips.tsx"
 import {
-  ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
   hasPreviousHomeDraft,
   saveHomeDraft,
@@ -76,21 +75,22 @@ interface HomeProps {
   readonly runtime: AppRuntime
   readonly person: PersonId | undefined
   readonly retryIdentity: (() => void) | undefined
+  readonly renderTour: (deferred: boolean) => ReactNode
 }
 
-export function Home({ runtime, person, retryIdentity }: HomeProps) {
+export function Home({ runtime, person, retryIdentity, renderTour }: HomeProps) {
+  const [deferTour, setDeferTour] = useState(false)
   const [starting, setStarting] = useState(false)
   const previous = person && hasPreviousHomeDraft(person)
   const {
     prompt, tier = "Normal", attachments, error: attachError, setError: setAttachError, busy, dragging, setDragging, fieldRef,
-    fileInputRef, updatePrompt, updateTier, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste,
+    onAddFiles, updatePrompt, updateTier, chooseDraft, removeAttachment, handleDrop, handlePaste,
   } = useProjectDraft(runtime, person, starting)
 
   const start = async () => {
     if (busy) return
-    const text = prompt.trim()
-    if (!text && attachments.length === 0) return fieldRef.current?.focus()
-    saveHomeDraft({ person, prompt: text, tier, attachments })
+    if (!prompt.trim() && attachments.length === 0) return fieldRef.current?.focus()
+    saveHomeDraft({ person, prompt, tier, attachments })
     setStarting(true)
     setAttachError(undefined)
     retryIdentity?.()
@@ -127,11 +127,11 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
       org: home.org,
       source: "prompt",
       tier,
-      prompt: text,
+      prompt,
       attachments,
     })
     if (outcome.ok && outcome.threadStarted) {
-      clearSubmittedDraft({ person: home.person, prompt: text, tier, attachments })
+      clearSubmittedDraft({ person: home.person, prompt, tier, attachments })
     }
     if (!fieldRef.current) return
     setStarting(false)
@@ -140,13 +140,13 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
       return
     }
     if (outcome.threadStarted) {
-      navigate(to.chat(home.org, outcome.id), { kept: { sentTurn: { text, tier, attachments } } })
+      navigate(to.chat(home.org, outcome.id), { kept: { sentTurn: { text: prompt, tier, attachments } } })
       return
     }
     navigate(to.chat(home.org, outcome.id), {
       kept: {
         tier,
-        prompt: text,
+        prompt,
         attachments,
         ...(outcome.threadError ? { threadError: outcome.threadError } : {}),
       },
@@ -163,8 +163,11 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
         <form
           data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
           data-dragging={dragging ? "true" : "false"}
+          onFocus={() => setDeferTour(true)}
+          onChangeCapture={() => setDeferTour(true)}
           onDragEnter={(event) => {
             event.preventDefault()
+            setDeferTour(true)
             setDragging(true)
           }}
           onDragOver={(event) => {
@@ -184,17 +187,6 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
             void start()
           }}
         >
-          <span className="sr-only">
-            <Input
-              ref={fileInputRef}
-              type="file"
-              accept={ALLOWED_ATTACHMENT_ACCEPT}
-              multiple
-              aria-label="Add files"
-              disabled={busy}
-              onChange={handleFileChange}
-            />
-          </span>
           <label className="sr-only" htmlFor="app-brief">What do you want to build?</label>
           <Textarea
             ref={fieldRef}
@@ -235,18 +227,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-2">
               <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                onClick={() => fileInputRef.current?.click()}
-                title="Attach images, PDFs and other files"
-                className="h-11 gap-2 px-2 text-sm font-medium text-muted-foreground hover:text-foreground"
-              >
-                <Icon name="paperclip" className="size-3.5" />
-                Add files
-              </Button>
+              <AttachmentPicker disabled={busy} onAddFiles={onAddFiles} className="h-11 gap-2 text-sm" />
             </div>
             <Button type="submit" disabled={busy} loading={busy} className="ml-auto h-12 px-5 text-base font-bold">
               Start <Icon name="arrow" className="size-4" />
@@ -257,6 +238,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
       </section>
       <AgentBar draft={prompt} files={attachments.length > 0} />
       <Showcase />
+      {renderTour(deferTour)}
     </div>
   )
 }

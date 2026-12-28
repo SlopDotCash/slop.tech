@@ -314,7 +314,7 @@ effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   const idem = evidence.kind === "review"
-    ? try sure(() => `review/${jsonText([evidence.link, evidence.name ?? "", header])}`)
+    ? try sure(() => `review/${jsonText([evidence.link, header])}`)
     : `api/${subjectOf(evidence)}/${header}`
   const { reply, status } = try call(offeredTo(edge.tools, evidence), name, try body(edge), evidence, idem as IdemKey, edge.url.origin)
   return json(reply, status)

@@ -88,6 +88,7 @@ interface FakeServerOptions {
   readonly pendingLaunch?: { readonly tool: "projects_create" | "chat_startThread"; readonly reply: Promise<Response> }
   readonly person?: string
   readonly additionalMember?: string
+  readonly additionalOrg?: typeof orgId
   readonly pendingProjectList?: boolean
   readonly goalRunning?: boolean
   readonly stagedFiles?: ReadonlyArray<unknown>
@@ -97,6 +98,8 @@ export function appJourney(webRequest?: typeof validateRequest) {
   function makeFakeServer(options: FakeServerOptions = {}) {
     let isSignedIn = options.signedIn ?? true
     let sessionPerson = options.person ?? "mara"
+    let sessionReady = options.sessionReady
+    let sessionReads = 0
     let disconnectChat = (): void => assert.fail("Chat has no live connection")
     const goalRunning = options.goalRunning ?? false
     const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown>; readonly idem: string | null }> = []
@@ -169,6 +172,14 @@ export function appJourney(webRequest?: typeof validateRequest) {
     }
 
     if (options.additionalMember) scenes[`org:${orgId}/identity/${options.additionalMember}`] = scenes[`org:${orgId}/identity/${sessionPerson}`]
+    const orgs = [{ id: orgId, slug: "tidewater", name: "Tidewater Studio" }]
+    if (options.additionalOrg) {
+      orgs.push({ id: options.additionalOrg, slug: "portlab", name: "Port Lab" })
+      scenes[`org:${options.additionalOrg}/identity/${sessionPerson}`] = { name: "Port Lab", role: "Owner", phase: "Active", suspended: false, daysDeleted: 0 }
+      scenes[`thread:${options.additionalOrg}/harbor/t4/chat/`] = {
+        autoMerge: false, threads: [{ id: "t4", title: "Check fares", state: "waiting", messages: [] }],
+      }
+    }
 
     const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response | Promise<Response> => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
@@ -181,9 +192,10 @@ export function appJourney(webRequest?: typeof validateRequest) {
       }
       if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ message: "Passkey request cancelled" }, 400)
       if (path === "/auth/get-session") {
+        sessionReads++
         if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
         const session = jsonResponse({ user: { id: sessionPerson, name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
-        return options.sessionReady?.then(() => session) ?? session
+        return sessionReady?.then(() => session) ?? session
       }
       if (path === "/auth/sign-out" && init?.method === "POST") {
         isSignedIn = false
@@ -191,7 +203,7 @@ export function appJourney(webRequest?: typeof validateRequest) {
       }
       if (path === "/auth/organization/list") {
         if (!isSignedIn) return jsonResponse([], 401)
-        return jsonResponse([{ id: orgId, slug: "tidewater", name: "Tidewater Studio" }])
+        return jsonResponse(orgs)
       }
       const headers = new Headers(init?.headers)
       const expected = headers.get("x-slop-person")
@@ -240,7 +252,7 @@ export function appJourney(webRequest?: typeof validateRequest) {
       if (path === "/api/v1/watch") {
         const sub = url.searchParams.get("sub") ?? ""
         if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
-        if (sub.startsWith(`list:${orgId}:`)) return sseResponse([], true)
+        if (orgs.some(({ id }) => sub.startsWith(`list:${id}:`))) return sseResponse([], true)
         const supplied = options.frames?.[sub]
         if (supplied || Object.hasOwn(scenes, sub)) {
           const frame = { seq: 1, state: scenes[sub], ...supplied }
@@ -254,7 +266,11 @@ export function appJourney(webRequest?: typeof validateRequest) {
 
     return {
       fetcher: ((input, init) => Promise.resolve(handleFetch(input, init))) as typeof globalThis.fetch,
-      switchPerson: (person: string) => { sessionPerson = person },
+      get sessionReads() { return sessionReads },
+      switchPerson: (person: string, ready?: Promise<void>) => {
+        sessionPerson = person
+        sessionReady = ready
+      },
       disconnectChat: () => disconnectChat(),
       social,
       toolCalls,
@@ -706,7 +722,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
   it(`Recover one project and one initial build after both responses are lost (spec/projects/index.md, "Story: Start a project from a prompt"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice")`, async () => {
     const page = mountApp("/", { signedIn: true })
     await page.shows("What do you want to build?")
-    setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), "Build a customer portal")
+    const formatted = "  Build a customer portal\n    Keep this indentation.\n"
+    setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), formatted)
     selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().markdown])
     await page.shows("spec.md")
     const { server } = page
@@ -731,11 +748,35 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.deepStrictEqual(accepted, ["projects_create", "chat_startThread"])
     const sends = server.toolCalls.filter(({ tool }) => tool === "chat_startThread")
     assert.strictEqual(sends.length, 3)
+    assert.deepInclude(sends[0]?.input, { prompt: formatted, message: formatted })
     assert.deepStrictEqual(sends[2], sends[0])
     assert.deepStrictEqual(sends[1], sends[0])
     assert.isString(sends[0]?.idem)
     assert.strictEqual(sends[0]?.input.clientId, sends[0]?.idem)
     assert.isEmpty(loadHomeDraft().attachments)
+    await recovered.close()
+
+    const projects = mountApp("/tidewater")
+    await projects.shows("Harbor Booking")
+    const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("No prompt")
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker")
+    const file = makeSampleFiles().text
+    setTextarea(box, formatted)
+    selectFiles(picker, [file])
+    await projects.shows("notes.txt")
+    const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]') ?? assert.fail("No attachment")
+    act(() => remove.click())
+    assert.notInclude(projects.text(), "notes.txt")
+    selectFiles(picker, [file])
+    await projects.shows("notes.txt")
+    clickButton("Start")
+    const sent = await waitForUi(() => projects.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
+    assert.deepInclude(sent.input, { org: orgId, prompt: formatted, message: formatted })
+    assert.deepStrictEqual((sent.input.attachments as ReadonlyArray<Record<string, unknown>>).map((item) => item.name), ["notes.txt"])
+    assert.deepInclude(projects.server.toolCalls.find(({ tool }) => tool === "projects_create")?.input, { name: "Build a customer portal", prompt: formatted })
+    await projects.lands(`/${orgId}/${String(sent.input.project)}/chat`)
+    assert.isEmpty(loadHomeDraft().attachments)
+    await projects.close()
   }, timeout)
 
   it(`Changing account cannot resume a previous user's pending project (spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
@@ -784,6 +825,41 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       visibility.mockRestore()
     }
     await second.close()
+
+    const gallery = mountApp("/")
+    await gallery.shows("Open workspace")
+    setTextarea(field(), "Private launch notes")
+    selectHigh()
+    selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
+    await gallery.shows("notes.txt")
+    const before = gallery.server.sessionReads
+    act(() => navigate("/examples"))
+    await gallery.shows("No sign-in required")
+    const nextSession = Promise.withResolvers<void>()
+    gallery.server.switchPerson("teammate", nextSession.promise)
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"))
+      await Promise.resolve()
+    })
+    assert.strictEqual(gallery.server.sessionReads, before)
+    act(() => window.history.back())
+    await gallery.lands("/")
+    try {
+      await waitForUi(() => assert.isAbove(gallery.server.sessionReads, before))
+      assert.strictEqual(field().value, "")
+      assert.notInclude(gallery.text(), "notes.txt")
+      assert.isNotNull(document.querySelector('button[aria-label^="Model quality, Normal,"]'))
+      assert.notInclude(gallery.text(), "Open workspace")
+    } finally {
+      nextSession.resolve()
+    }
+    await gallery.shows("Open workspace")
+    assert.strictEqual(loadHomeDraft().person, "teammate")
+    assert.strictEqual(field().value, "")
+    assert.notInclude(gallery.text(), "notes.txt")
+    assert.notInclude(gallery.text(), "Restore saved draft")
+    assert.isEmpty(gallery.server.toolCalls)
+    await gallery.close()
 
     const reconnect = mountApp("/tidewater", { person: "returning" })
     await reconnect.shows("Harbor Booking")
@@ -837,7 +913,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await connecting.close()
 
     const marina = "A calendar for the marina"
-    for (const [path, edited] of [["/examples", ""], ["/", ""], ["/", "A second brief"], ["/", makeSampleFiles().text]] as const) {
+    for (const [path, edited] of [["/examples", ""], ["/", ""], ["/", "A second brief"], ["/", "  " + marina + "\n"], ["/", makeSampleFiles().text]] as const) {
       const sent = Promise.withResolvers<Response>()
       const exploring = mountApp("/start?step=project", { pendingLaunch: { tool: "chat_startThread", reply: sent.promise } })
       await exploring.shows("Start your first project")
@@ -1010,18 +1086,46 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.shows("landing.html")
     await page.close()
 
-    const waiting = mountApp("/tidewater/harbor/chat/t4", { signedIn: true })
+    const waiting = mountApp("/tidewater/harbor/chat/t4", { signedIn: true, additionalMember: "teammate", additionalOrg: ids.make("OrgId") })
     await waiting.shows("Approve refund window")
     const answerInput = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Add files"]') ?? assert.fail("no waiting file input")
     const answerBox = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no waiting composer")
     setTextarea(answerBox, "Approve with 24h policy")
     selectFiles(answerInput, [markdown])
     await waiting.shows("spec.md")
+    const billing = document.querySelector<HTMLAnchorElement>('header a[aria-label*="monthly cap"][href$="/billing"]') ?? assert.fail("No billing link")
+    act(() => billing.click())
+    await waiting.shows("December settled spending")
+    act(() => window.history.back())
+    await waiting.shows("Approve refund window")
+    const answer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("No composer")
+    assert.strictEqual(answer().value, "Approve with 24h policy")
+    assert.include(waiting.text(), "spec.md")
+    assert.lengthOf(waiting.server.toolCalls.filter((call) => call.tool === "chat_attachFile"), 1)
     clickButton("Send")
     await waitForUi(() => assert.isTrue(waiting.server.toolCalls.some((c) => c.tool === "chat_answer")))
     const answerCall = waiting.server.toolCalls.find((c) => c.tool === "chat_answer")
     assert.isDefined(answerCall)
     assert.deepStrictEqual((answerCall.input.attachments as ReadonlyArray<Record<string, unknown>>).map((a) => a.name), ["spec.md"])
+    await waitForUi(() => assert.strictEqual(answer().value, ""))
+    setTextarea(answer(), "Private follow-up")
+    selectFiles(document.querySelector<HTMLInputElement>('input[aria-label="Add files"]') ?? assert.fail("No picker"), [text])
+    await waiting.shows("notes.txt")
+    waiting.server.switchPerson("teammate")
+    act(() => { window.dispatchEvent(new Event("focus")) })
+    await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "teammate"))
+    await waiting.shows("Approve refund window")
+    assert.strictEqual(answer().value, "")
+    assert.notInclude(waiting.text(), "notes.txt")
+    waiting.server.switchPerson("mara")
+    act(() => { window.dispatchEvent(new Event("focus")) })
+    await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "mara"))
+    await waiting.shows("Approve refund window")
+    assert.strictEqual(answer().value, "")
+    setTextarea(answer(), "Tidewater only")
+    act(() => navigate("/portlab/harbor/chat/t4"))
+    await waiting.shows("Check fares")
+    assert.strictEqual(answer().value, "")
     await waiting.close()
 
     const goal = mountApp("/tidewater/harbor/chat/root", { signedIn: true, goalRunning: true })

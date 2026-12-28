@@ -202,6 +202,10 @@ const designLens: Lens<DesignState, DesignState, DesignDetail | undefined> = {
       store.run("insert into row (area, kind, id, body) values (?, 'revision', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", area, revisionId(key, index), try json(entry))
     }
     try keepComments(store, key, accepted.comments)
+    const added = accepted.comments.at(-1)
+    if (detail?.guest && added?.visitor) {
+      store.run("insert into row (area, kind, id, body) values (?, 'visitor_comment', ?, ?)", area, commentId(key, added.id), detail.guest)
+    }
     const head: Head = { revisions: accepted.revisions, cursor: accepted.cursor, shown, redo: accepted.redo, nextId: accepted.nextId, turns: accepted.turns }
     store.run(
       "insert into machine (area, key, state, seq) values (?, ?, ?, 1) on conflict (area, key) do update set state = excluded.state, seq = machine.seq + 1",
@@ -296,7 +300,15 @@ effect function versionOf(store: SqlDriver | undefined, state: DesignState, vers
 
 effect function viewOf(store: SqlDriver | undefined, state: DesignState, acting: Acting): DocumentView!never {
   const shown = { version: state.cursor, versions: state.revisions.length, doc: state.doc }
-  if (visiting(acting)) return { ...shown, comments: state.comments.filter((c) => c.visitor && c.author === whoOf(acting)) }
+  if (acting.principal.kind === "reviewer") {
+    const guest = acting.principal.guest
+    const prefix = revisionsOf(designKey)
+    const owned = store === undefined || !guest ? [] : store.rows<{ readonly id: number }>(
+      "select cast(substr(id, ?) as integer) as id from row where area = ? and kind = 'visitor_comment' and substr(id, 1, ?) = ? and body = ?",
+      prefix.length + 1, area, prefix.length, prefix, guest,
+    ).map((row) => row.id)
+    return { ...shown, comments: Design.visitorComments(state.comments, owned) }
+  }
   const undo = Design.parentOf(state) >= 0 ? try versionOf(store, state, state.cursor) : undefined
   const redo = state.redo.length > 0 ? try versionOf(store, state, Design.topOfRedo(state)) : undefined
   return {
@@ -705,8 +717,9 @@ const designTools = bindTools(
     comment: {
       at: designAt,
       run: (acting, input, send) => effect {
-        if (!commenting(acting)) return try rejected("comment")
-        return try change(send, acting, { type: "comment", element: input.element, text: input.text.trim(), author: whoOf(acting) }, {})
+        const guest = acting.principal.kind === "reviewer" ? acting.principal.guest : undefined
+        if (!commenting(acting) || (visiting(acting) && !guest)) return try rejected("comment")
+        return try change(send, acting, { type: "comment", element: input.element, text: input.text.trim(), author: whoOf(acting) }, guest ? { guest } : {})
       },
     },
     rewordComment: {

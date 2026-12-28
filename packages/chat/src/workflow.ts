@@ -353,7 +353,7 @@ export function workflowFiles(group: SessionBatch, input: unknown) {
     { path: "server/migrations/0001_schema.sql", content: members + (plan.collections.length ? records(mode) : "") + entryStorage(links) },
     ...(file ? [{ path: "src/PersonalFile.tsx", content: filePanel }] : []),
     { path: "src/App.tsx", content: workflowScreen(config, !!file, !!links, !!entries?.claim || mode === "steps", mode, live) },
-    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!links, mode, live) },
+    { path: "server/check.mjs", content: workflowJourney(config, !!file, repeats, !!links, mode, live, plan.collections.length) },
   ]
 }
 
@@ -432,7 +432,7 @@ export function workflowRevisions(files: Readonly<Record<string, string>>, check
   const modules = (text: string, live?: boolean) => [
     service(text, !!plan.file, actions, modeled),
     workflowScreen(text, !!plan.file, !!actions, !!entries?.claim || modeled === "steps", modeled, live),
-    workflowJourney(text, !!plan.file, repeats, !!actions, modeled, live),
+    workflowJourney(text, !!plan.file, repeats, !!actions, modeled, live, plan.collections.length),
   ]
   const same = modules(config, plan.live).every((contents, i) => files[source[i]] === contents)
   if (!same) return []

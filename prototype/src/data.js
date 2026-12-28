@@ -78,7 +78,7 @@ const VC_SEED = {
     project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
     thread: "root", chatDrafts: {}, prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
     prdSection: "booking", prdEdit: null,
-    designVersion: 4, pin: 2, reviewName: "", reviewDraft: "", reviewMode: "comment",
+    pin: 2, reviewName: "", reviewDraft: "", reviewMode: "comment",
     keyDraft: "", joinKey: null,
     signinStep: "choose", newProject: VC_PROJECT_DRAFT(),
     connect: {},
@@ -296,7 +296,7 @@ const VC_SEED = {
   ],
   /* The prototype a client reviews. A pin names the panel it was left on and sits in percent of that panel, so it stays on its target when the screen reflows. */
   design: {
-    versions: [{ n: 4, minutesAgo: 95, by: "Claude Code", note: "Report page, print view" }, { n: 3, minutesAgo: 1500, by: "Antigravity", note: "Tide at arrival" }, { n: 2, minutesAgo: 4300, by: "Codex CLI", note: "Checkout with deposit" }, { n: 1, minutesAgo: 8700, by: "Claude Code", note: "Berth calendar" }],
+    versions: [{ n: 4, thread: "t4", revision: "r-481", minutesAgo: 95, by: "Claude Code", note: "Report page, print view" }, { n: 3, thread: "t5", revision: "r-479", minutesAgo: 1500, by: "Antigravity", note: "Tide at arrival" }, { n: 2, minutesAgo: 4300, by: "Codex CLI", note: "Checkout with deposit" }, { n: 1, minutesAgo: 8700, by: "Claude Code", note: "Berth calendar" }],
     share: { on: true, url: "review.slop.tech/r/astoria-7fk2", expires: "never", views: 14 },
     reviewers: [{ name: "Dale Whitcombe", org: "Port of Astoria", lastSeenMin: 38, verdict: "changes" }, { name: "Rin Takeda", org: "Port of Astoria", lastSeenMin: 52, verdict: "approved" }],
     comments: [
@@ -631,7 +631,7 @@ VC_SEED.records.fieldnotes = {
   ],
   storyDrafts: {},
   design: {
-    versions: [{ n: 2, minutesAgo: 1500, by: "Claude Code", note: "Photos on a note", fixes: [1] }, { n: 1, minutesAgo: 2950, by: "Codex CLI", note: "Offline queue", fixes: [], outcome: "approved" }],
+    versions: [{ n: 2, thread: "f2", revision: "r-31", minutesAgo: 1500, by: "Claude Code", note: "Photos on a note", fixes: [1] }, { n: 1, thread: "f1", revision: "r-29", minutesAgo: 2950, by: "Codex CLI", note: "Offline queue", fixes: [], outcome: "approved" }],
     share: { on: true, url: "review.slop.tech/r/fieldnotes-3pk8", expires: "never", views: 6 },
     reviewers: [{ name: "Kai Moreno", org: "Tidewater docks", lastSeenMin: 1440, verdict: "approved" }],
     comments: [{ n: 1, panel: "waiting to send", x: 50, y: 18, by: "Kai Moreno", text: "Show how many notes are still waiting to send.", state: "resolved", thread: null, minutesAgo: 2700, v: 2, fixedIn: 2, replies: [] }],
@@ -752,7 +752,7 @@ VC_SEED.records.ledgerline = {
   ],
   storyDrafts: {},
   design: {
-    versions: [{ n: 3, minutesAgo: 4380, by: "Claude Code", note: "Statement as PDF", fixes: [] }, { n: 2, minutesAgo: 26000, by: "Claude Code", note: "Refunds", fixes: [], outcome: "approved" }, { n: 1, minutesAgo: 41000, by: "Codex CLI", note: "Invoice list", fixes: [], outcome: "approved" }],
+    versions: [{ n: 3, thread: "l1", revision: "r-58", minutesAgo: 4380, by: "Claude Code", note: "Statement as PDF", fixes: [] }, { n: 2, minutesAgo: 26000, by: "Claude Code", note: "Refunds", fixes: [], outcome: "approved" }, { n: 1, minutesAgo: 41000, by: "Codex CLI", note: "Invoice list", fixes: [], outcome: "approved" }],
     share: { on: false, url: "review.slop.tech/r/ledgerline-9qd1", expires: "never", views: 3 },
     reviewers: [{ name: "Ruth Calloway", org: "Moorage office", lastSeenMin: 4300, verdict: "approved" }],
     comments: [],

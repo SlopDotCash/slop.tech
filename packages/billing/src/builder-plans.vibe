@@ -8,7 +8,7 @@ import {
 } from "./plan.ts"
 import { WorkspaceOffer, offerPrice } from "./offers.ts"
 import { StripeBilling, StripePaymentIntentId, type WalletAdjustment, planTotal } from "./providers.vibe"
-import { checkoutAllowed, trackCash } from "./refunds.vibe"
+import { checkoutAllowed, checkoutClosed, checkoutRecorded, trackCash } from "./refunds.vibe"
 
 const second = 1000
 const quoteLife = 5 * 60 * second
@@ -307,11 +307,21 @@ export effect function packEvents(payment: typeof PointPack.Type | typeof Wallet
   const pack = Schema.decodeUnknownOption(PackDetails)(payment)
   if (Option.isNone(pack)) return []
   const { amount, points, paymentIntent } = pack.value
-  const plan = try readPlan()
-  if (!plan) return []
   const db = try CellStore
   const prior = try readPack(db, paymentIntent)
   if (prior && !samePack(prior, pack.value)) return []
+  if (!("status" in payment)) {
+    if (prior?.paidAt || checkoutRecorded(db, paymentIntent)) return []
+    if (checkoutClosed(db)) {
+      const notices = (prior?.notices ?? []).map(({ reference, affectedAmount, status }) => ({
+        kind: "checkout" as const, ...pack.value, reference, affectedAmount, status: status === "partial" ? "refunded" as const : status,
+      }))
+      return [{ event: { type: "returnCheckoutPayment" as const },
+        detail: { kind: "paidCheckout" as const, amount, paymentIntent, pack: { orgId: pack.value.orgId, notices } } }]
+    }
+  }
+  const plan = try readPlan()
+  if (!plan) return []
   const { contract } = plan
   const active = contract?.offer && !contract.expired
   let credits = active ? settleUsage(contract.credits, storedBalance(db)) : [...(contract?.credits ?? plan.frozen ?? [])]
@@ -332,7 +342,6 @@ export effect function packEvents(payment: typeof PointPack.Type | typeof Wallet
       return { ...grant, adjustments: notices, remaining: Math.max(0, grant.remaining - removed) }
     })
   } else {
-    if (prior?.paidAt) return []
     const { paidAt } = payment
     const term = { anchor: paidAt, expiresAt: anniversary(paidAt, 12), monthly: granted, months: 1, released: 1, amount, paidAt, topUp: true as const }
     const remaining = granted - refundedCredit(granted, amount, notices)

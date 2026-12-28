@@ -9,7 +9,7 @@ import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import { mine } from "../../lists.vibe"
 import { useLive } from "../../live.ts"
-import { useOnPricing } from "../../location.ts"
+import { clearPricingOffer, useOnPricing } from "../../location.ts"
 import { featuredPlans, to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
@@ -36,21 +36,12 @@ const usage = (plan: Plan) => plan === "Free" ? "Try designing an app."
 
 const levels = plans.filter((p) => p !== "Free" && !annualPlan(p) && !businessPlan(p))
 
-function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice, back: string) {
-  const { toast } = useToast()
-  const [busy, setBusy] = useState(false)
-  const go = async () => {
-    if (busy || viewer === undefined || plan === "Free") return
-    setBusy(true)
-    const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, back) : openPortal(viewer.id, plan))
-    setBusy(false)
-    if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
-  }
-  return { busy, go }
+type StripeAction = {
+  readonly busy: PaidPlan | undefined
+  readonly go: (plan: Plan, choice: PlanChoice) => void
 }
 
-function PlanButton({ runtime, viewer, account, plan, choice, back }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice; readonly back: string }) {
-  const { busy, go } = useStripe(runtime, viewer, plan, choice, back)
+function PlanButton({ runtime, viewer, account, plan, choice, busy, go }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly plan: Plan; readonly choice: PlanChoice } & StripeAction) {
   const [cancelling, setCancelling] = useState(false)
   switch (choice) {
     case "SignInFirst":
@@ -58,13 +49,13 @@ function PlanButton({ runtime, viewer, account, plan, choice, back }: { readonly
     case "Yours":
       return <span className="flex items-center gap-1.5 text-sm font-medium"><Icon name="check" />Your plan</span>
     case "Checkout":
-      return <Button {...binding} loading={busy} disabled={busy} onClick={() => void go()}>Choose {planLabel(plan)}</Button>
+      return <Button {...binding} loading={busy === plan} disabled={busy !== undefined} onClick={() => go(plan, choice)}>Choose {planLabel(plan)}</Button>
     case "Portal":
-      return <Button {...binding} variant="outline" loading={busy} disabled={busy} onClick={() => void go()}>Move to {planLabel(plan)}</Button>
+      return <Button {...binding} variant="outline" loading={busy === plan} disabled={busy !== undefined} onClick={() => go(plan, choice)}>Move to {planLabel(plan)}</Button>
     case "EndPlan":
       return (
         <>
-          <Button {...binding} variant="outline" onClick={() => setCancelling(true)}>Move to {planLabel(plan)}</Button>
+          <Button {...binding} variant="outline" disabled={busy !== undefined} onClick={() => setCancelling(true)}>Move to {planLabel(plan)}</Button>
           {cancelling && viewer !== undefined && account !== undefined ? <CancelPlan runtime={runtime} viewer={viewer} account={account} onClose={() => setCancelling(false)} /> : null}
         </>
       )
@@ -75,18 +66,6 @@ function PlanButton({ runtime, viewer, account, plan, choice, back }: { readonly
       return _exhaustive
     }
   }
-}
-
-function Chosen({ runtime, viewer, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly plan: PaidPlan; readonly choice: "Checkout" | "Portal" }) {
-  const { busy, go } = useStripe(runtime, viewer, plan, choice, "")
-  return (
-    <Alert role="status">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="grow">{offerText(plan)}</span>
-        <Button {...binding} size="sm" loading={busy} disabled={busy} onClick={() => void go()}>Continue to Stripe</Button>
-      </div>
-    </Alert>
-  )
 }
 
 function BackTo({ runtime, viewer, project }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly project: ProjectId }) {
@@ -101,7 +80,7 @@ function YourPlans({ runtime, viewer, chosen, from }: { readonly runtime: AppRun
   const notice = live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your plan" /> : undefined
   const project = from === undefined ? undefined : ids.parse("ProjectId", from)
   const back = project === undefined ? undefined : <BackTo runtime={runtime} viewer={viewer} project={project} />
-  return <Plans key={chosen ?? account?.plan} runtime={runtime} viewer={viewer} account={account} chosen={chosen} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
+  return <Plans runtime={runtime} viewer={viewer} account={account} chosen={chosen} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
 }
 
 export function Pricing({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
@@ -114,8 +93,28 @@ const choiceFor = (viewer: Viewer | undefined, account: Account | undefined, pla
 function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly chosen?: PaidPlan; readonly notice: ReactNode; readonly back: ReactNode; readonly returnTo: string }) {
   const pricing = useOnPricing()
   const initial = tierOf(chosen ?? account?.plan ?? "Free")
-  const [yearly, setYearly] = useState(initial.annual)
-  const [points, setPoints] = useState(initial.points || 100)
+  const [annual, setAnnual] = useState<boolean>()
+  const [allowance, setAllowance] = useState<number>()
+  const yearly = chosen ? initial.annual : annual ?? initial.annual
+  const points = allowance ?? (initial.points || 100)
+  const { toast } = useToast()
+  const [busy, setBusy] = useState<PaidPlan>()
+  const go = async (plan: Plan, choice: PlanChoice) => {
+    if (busy !== undefined || viewer === undefined || plan === "Free" || (choice !== "Checkout" && choice !== "Portal")) return
+    if (chosen && chosen !== plan) {
+      setAnnual(yearly)
+      clearPricingOffer()
+    }
+    setBusy(plan)
+    const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, returnTo) : openPortal(viewer.id, plan))
+    setBusy(undefined)
+    if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
+  }
+  const changeInterval = (next: boolean) => {
+    if (next === yearly) return
+    setAnnual(next)
+    if (chosen) clearPricingOffer()
+  }
   const shown: ReadonlyArray<Plan> = pricing
     ? ["Free", ...(yearly ? featuredPlans.yearly : featuredPlans.monthly)]
     : plans.filter((p) => p === "Free" || (annualPlan(p) === yearly && tierOf(p).points === points))
@@ -127,18 +126,25 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
         <h1 className="text-3xl font-semibold tracking-tight">{pricing ? "Pricing" : "Change plan"}</h1>
         {pricing ? null : (
           <label className="flex flex-col gap-2 text-sm font-medium">Monthly points
-            <Select id="plan-points" value={String(points)} onValueChange={(next) => setPoints(Number(next))}>
+            <Select id="plan-points" disabled={busy !== undefined} value={String(points)} onValueChange={(next) => setAllowance(Number(next))}>
               {levels.map((p) => <option key={p} value={tierOf(p).points}>{count(tierOf(p).points)}</option>)}
             </Select>
           </label>
         )}
         <div role="group" aria-label="Billing interval" className="flex gap-1 rounded-lg bg-muted p-1">
-          <Button size="sm" variant={yearly ? "ghost" : "outline"} aria-pressed={!yearly} onClick={() => setYearly(false)}>Monthly</Button>
-          <Button size="sm" variant={yearly ? "outline" : "ghost"} aria-pressed={yearly} onClick={() => setYearly(true)}>Yearly</Button>
+          <Button {...binding} size="sm" disabled={busy !== undefined} variant={yearly ? "ghost" : "outline"} aria-pressed={!yearly} onClick={() => changeInterval(false)}>Monthly</Button>
+          <Button {...binding} size="sm" disabled={busy !== undefined} variant={yearly ? "outline" : "ghost"} aria-pressed={yearly} onClick={() => changeInterval(true)}>Yearly</Button>
         </div>
       </div>
       {notice}
-      {viewer && chosen && (pending === "Checkout" || pending === "Portal") ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} choice={pending} /> : null}
+      {viewer && chosen && (pending === "Checkout" || pending === "Portal") ? (
+        <Alert role="status">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="grow">{offerText(chosen)}</span>
+            <Button {...binding} size="sm" loading={busy === chosen} disabled={busy !== undefined} onClick={() => void go(chosen, pending)}>Continue to Stripe</Button>
+          </div>
+        </Alert>
+      ) : null}
       <ul aria-label="Plans" className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {shown.map((plan) => (
           <li key={plan} aria-label={planLabel(plan)} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>
@@ -148,7 +154,7 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
             <ul className="flex flex-1 flex-col gap-2 text-sm text-muted-foreground">
               {(pricing ? gives(plan) : [...gives(plan), ...privateTerms(plan)]).map((give) => <li key={give} className="flex items-start gap-2"><Icon name="check" className="mt-0.5 shrink-0" />{give}</li>)}
             </ul>
-            <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} back={returnTo} /></div>
+            <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} busy={busy} go={(next, action) => void go(next, action)} /></div>
           </li>
         ))}
       </ul>

@@ -159,7 +159,13 @@ jobs:
           restore-keys: studio-browser-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm exec playwright install chromium --only-shell
       - name: Walk the committed Studio prototype
-        run: pnpm exec node prototype/journeys.mjs
+        run: |
+          pnpm exec node prototype/journeys.mjs
+          pnpm exec node prototype/check.mjs --both
+      - name: Walk the committed design-first prototype
+        run: |
+          pnpm exec node design-first/prototype/journeys.mjs
+          pnpm exec node design-first/prototype/check.mjs --both
 
   design-first:
     defaults:

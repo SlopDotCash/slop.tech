@@ -281,13 +281,15 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   if (live.kind !== "value" || !live.value || (!browser && !live.value.native)) return <Alert variant="destructive">
     Could not verify this device session. <Button size="sm" variant="outline" onClick={retry}>Check again</Button>
   </Alert>
-  const { state, metadata, deviceConfigured, deviceAvailable, native } = live.value
+  const { state, metadata, deviceConfigured, deviceAvailable, native, production } = live.value
   const thread = valueOf(frame)?.threads.find((row) => row.id === selected)
   const merged = thread?.merged ? thread.buildState?.sha : undefined
   const intended = revision ?? merged
   const resolving = watch && frame.kind === "waiting"
   const stale = invalid || (selected && (!merged || merged !== intended)) || (intended !== undefined && native?.revision !== intended)
   const matchesPackage = !native?.previewFile || native.previewFile.revision === (intended ?? native.revision)
+  const previewFile = native?.previewFile
+  const selection = browser ? production && { production } : previewFile && { previewFile }
   const canPreview = browser || (!resolving && !stale && matchesPackage)
   const rate = `${points(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
@@ -297,6 +299,10 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   const latest = state.device === "Ended" && metadata.recordingForLatest === true && !!recording
   const idleMinutes = Math.floor(state.idle / minuteSeconds)
   const ready = state.device === "NoDevice" || state.device === "Ended" || state.device === "Unavailable"
+  const offer = ready && !state.paused && deviceConfigured && deviceAvailable && canPreview
+  const launch = async () => {
+    if (selection && !await act.run("builds_openDevice", { key, target, device, ...selection }, "Session requested")) retry()
+  }
   return (
     <>
     {native && key !== "web" && key !== "pwa" ? resolving ? <p role="status">Checking the selected thread…</p>
@@ -307,10 +313,15 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
         <CardTitle>Device test</CardTitle>
         {state.device === "Live" && session ? (
           <Button size="sm" variant="destructive" disabled={act.busy} onClick={() => void act.run("builds_endRun", { key, session }, "Stop requested")}>Stop</Button>
-        ) : ready && !state.paused && deviceConfigured && deviceAvailable && canPreview ? (
-          <Button size="sm" variant="outline" disabled={act.busy} onClick={() => void act.run("builds_openDevice", { key, target, device }, "Session requested")}>{action}</Button>
+        ) : offer && selection ? (
+          <Button size="sm" variant="outline" disabled={act.busy} data-story={`spec/builds/index.md, "Story: Try it on a device I don't own"`} data-quint="openDevice" onClick={() => void launch()}>{action}</Button>
         ) : null}
       </div>
+      {offer && !selection ? <Alert variant="warn">Could not verify the test version. <Button size="sm" variant="outline" onClick={retry}>Check again</Button></Alert> : null}
+      {offer && selection ? <p className="break-all text-sm">
+        {selection.production ? `Live release ${selection.production.version} · ${selection.production.sha.slice(0, 8)}`
+          : `Build ${selection.previewFile.build} · ${selection.previewFile.appId} · SHA-256 ${selection.previewFile.sha256.slice(0, 12)}`}
+      </p> : null}
       {deviceConfigured || !ready ? <p className="text-sm text-muted-foreground">{rate}, billed by the second for confirmed usage. Sessions end after {SESSION_IDLE_LIMIT} idle minutes.</p> : null}
       {state.paused ? <p>Device billing is paused. New sessions are disabled and live sessions incur no charge.</p>
         : ready && !deviceConfigured ? <p>{deviceConfigured === false ? "Remote testing is not configured for this target." : "Could not verify remote testing for this target."}</p>

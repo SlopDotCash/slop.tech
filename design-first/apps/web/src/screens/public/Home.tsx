@@ -4,9 +4,10 @@ import { Exit } from "effect"
 import { useRef, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
-import type { AppRuntime } from "../../runtime.vibe"
+import { type AppRuntime, keptPrompt } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { Said } from "./Said.tsx"
 
@@ -17,8 +18,9 @@ const examples = [
 ] as const
 
 export function Home({ runtime, viewer, typed, setTyped }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly typed: string | undefined; readonly setTyped: (value: string | undefined) => void }) {
-  const { state, send } = useMachine(runtime)
-  const prompt = typed ?? state?.kept ?? ""
+  const { send } = useMachine(runtime)
+  const saved = useLive(runtime, `prompt/${viewer?.id ?? ""}`, () => keptPrompt)
+  const prompt = typed ?? (saved.kind === "value" ? saved.value : "")
   const [blank, setBlank] = useState(false)
   const [held, setHeld] = useState(false)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
@@ -90,7 +92,7 @@ export function Home({ runtime, viewer, typed, setTyped }: { readonly runtime: A
         <Alert variant="warn" className="mx-auto w-full max-w-2xl">
           <div className="flex flex-col gap-3">
             <span>Your earlier prompt is still starting a project. Wait for it, or let it go and start this one.</span>
-            <Said text={state?.kept ?? ""} />
+            <Said text={saved.kind === "value" ? saved.value : ""} />
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={() => navigate(onward)}>Wait for it</Button>
               <Button size="sm" variant="ghost" onClick={() => void replace()}>Let it go and start this one</Button>

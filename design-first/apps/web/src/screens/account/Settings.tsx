@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Answer a support question"
-import { Button, Label, Skeleton, Switch, useToast } from "@repo/ui"
+import { Button, Input, Label, Skeleton, Switch, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
 import { copyOf, deleteAccount, devicesOf, passkeysOf, setAdvanced, staffReadsOf } from "../../account.vibe"
@@ -159,7 +159,10 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
 function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | undefined>(undefined)
+  const [email, setEmail] = useState("")
+  const matches = email.trim() !== "" && email.trim().toLowerCase() === viewer.email.toLowerCase()
   const submit = async () => {
+    if (!matches) return setProblem("Enter the email address shown below to confirm deletion.")
     setBusy(true)
     const outcome = await attempt(runtime, deleteAccount(viewer.id))
     setBusy(false)
@@ -173,6 +176,13 @@ function DeleteAccount({ runtime, viewer, onClose }: { readonly runtime: AppRunt
         <li>A paid plan is cancelled.</li>
         <li>This cannot be undone. Signing in again later starts a new, empty account.</li>
       </ul>
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="delete-email" className="break-all">{`Type ${viewer.email} to confirm`}</Label>
+        <Input id="delete-email" inputMode="email" autoComplete="off" autoCapitalize="none" spellCheck={false} value={email} aria-invalid={problem !== undefined && !matches} disabled={busy} onChange={(event) => {
+          setEmail(event.target.value)
+          setProblem(undefined)
+        }} />
+      </div>
     </FormDialog>
   )
 }

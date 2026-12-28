@@ -20,6 +20,7 @@ export const SeedMessage = Schema.Struct({
 }).check(Schema.makeFilter((m) => m.doc.screens.every((s) => Object.hasOwn(m.pages, s.page)), { description: "every screen's page is in pages" }))
 
 export interface DesignDetail {
+  readonly guest?: string
   readonly pages?: Readonly<Record<string, string>>
   readonly who?: string
   readonly note?: string

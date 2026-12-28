@@ -81,7 +81,7 @@ const walker = (page, errors) => {
     await tap(`[data-act="open-thread"][data-id="${id}"]`);
     await route(id === "root" ? "chat" : `chat/${id}`);
   };
-  const project = async (id) => { await reach(`[data-act="open-project"][data-id="${id}"]`); await route("chat"); };
+  const project = async (id, target = "chat") => { await reach(`[data-act="open-project"][data-id="${id}"]`); await route(target); };
   const avatar = async (name) => {
     if (await has('.avatar-menu [data-act="menu"]')) { await tap('.avatar-menu [data-act="menu"]'); await tap(`.menu-pop [role="menuitem"]:has-text("${name}")`); return; }
     await tap('[data-act="toggle-rail"]');
@@ -249,6 +249,16 @@ const JOURNEYS = [
     await press("Remove copy.txt");
     if (await has('.composer-attachments .att-chip:has-text("copy.txt")')) throw new Error("removed attachment chip stayed in home composer");
     await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "10 prompts", "2 hours of machine builds", "$5 of extra usage", "The trial ends after 30 days or when that runs out.", "No card", "Google", "GitHub");
+    at("switch sign-in mode without dropping the brief or starting a project");
+    const identity = 'spec/identity/index.md, "Story: Sign in and stay signed in"';
+    for (const [label, mode] of [["Sign in", "in"], ["Sign up", "join"]]) {
+      const control = page.getByRole(label === "Sign in" ? "button" : "link", { name: label, exact: true });
+      deepStrictEqual(await control.getAttribute("data-story"), identity);
+      deepStrictEqual(await control.getAttribute("data-quint"), "signIn");
+      await press(label); await route("signin?mode=" + mode);
+      await see("A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf", mode === "in" ? "Sign in with passkey" : "Start free");
+      deepStrictEqual(await page.evaluate(() => VC.state.me.signedIn), false);
+    }
     at("sign up by email"); await fill("#signin-email", "sam@kayaks.example"); await press("Email me a link"); await see("Check your email", "sam@kayaks.example"); if (await has('#app [data-act="signin-join"]')) throw new Error("the page opens the link itself"); await demo("email-link"); await toast("sam@kayaks.example confirmed. Trial started"); await route("start"); await see("Connect your agent", "A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf");
     at("explore the one-screen tour without losing the brief");
     await page.getByRole("list", { name: "Project stages" }).waitFor({ timeout: 4000 });
@@ -365,12 +375,23 @@ const JOURNEYS = [
     await press("Preview account deletion");
     await see("Delete my account · prototype only");
     await fill("#prefs-delete", "other@example.test");
-    const confirm = '.dialog [data-run="delete-account"], .dialog button[data-act="delete-account"]';
+    const confirm = '.dialog button[data-quint="deleteAccount"]';
     if (await has(confirm)) throw new Error("Wrong email enables deletion");
     await fill("#prefs-delete", "  Sam@Kayaks.Example  ");
     await expect(confirm);
     await press("Cancel", dialog());
     await press("Preview account deletion");
+    if (await has(confirm) || await page.locator("#prefs-delete").inputValue()) throw new Error("confirmation survived cancel");
+    await fill("#prefs-delete", "Sam@Kayaks.Example");
+    for (const input of ["Enter", "Control+Enter", "button"]) {
+      if (input === "button") await page.locator(confirm).click();
+      else await page.locator("#prefs-delete").press(input);
+      await see("Confirm it's you");
+      deepStrictEqual(await page.evaluate(() => VC.state.ui.pending?.act), "delete-account");
+      await press("Cancel", dialog());
+      await press("Preview account deletion");
+      if (input !== "button") await fill("#prefs-delete", "Sam@Kayaks.Example");
+    }
     if (await has(confirm) || await page.locator("#prefs-delete").inputValue()) throw new Error("confirmation survived cancel");
     await press("Cancel", dialog());
     at("signed-in home carries dropped attachment directly into chat");
@@ -453,6 +474,14 @@ const JOURNEYS = [
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait, offlinePicker }) => {
     const chooseModel = await offlinePicker();
+    at("old run links open the most recent active thread or the selected device");
+    await open("runs"); await route("chat/t7?panel=checks");
+    await expect('section[aria-label="Get the Android app ready for Play testing"] section[aria-label="Checks"]');
+    for (const [device, target] of [["ios", "ios"], ["android", "android"], ["desktop", "macos"], ["browser", "web"], ["constructor", "web"]]) {
+      await open("runs?device=" + device); await route(`ship/${target}?session=${device}`);
+      await expect(`.ship-dest [data-go="ship/${target}"][aria-current="page"]`);
+    }
+    await open("chat");
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="thread-computer"]');
     await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894");
     at("keep the pairing code during a background update"); await page.evaluate(() => VC.render());
@@ -562,14 +591,22 @@ const JOURNEYS = [
     await demo("phone");
     if (await has("#phone-input") || await has(".dialog " + files)) throw new Error("private draft visible in client review");
   }],
-  ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page, project }) => {
+  ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page, project, avatar }) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     at("copy the client link"); await press("Copy link"); await toast("Copied");
+    const copiedReview = async () => {
+      const url = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+      deepStrictEqual(url.origin, "https://review.slop.tech");
+      deepStrictEqual(url.search + url.hash, "");
+      if (!/^\/r\/[\w-]+$/.test(url.pathname)) throw new Error("Invalid client link");
+      return "review/" + url.pathname.slice(3);
+    };
+    const firstLink = await copiedReview();
     at("retry a failed review without marking it seen");
     const views = () => page.evaluate(() => VC.state.design.share.views);
     const beforeOpen = await views();
     await demo("fail-load");
-    await open("review");
+    await open(firstLink);
     await see("Couldn't load Review");
     deepStrictEqual(await views(), beforeOpen);
     at("the client opens v4"); await press("Retry"); await wait(1); await see("v4", "Approve v4");
@@ -604,8 +641,22 @@ const JOURNEYS = [
     at("and leaves an email"); await fill("#review-email input, input#review-email", "ines@portofastoria.example"); await page.locator('form[data-submit="review-email"]').evaluate((f) => f.requestSubmit()); await toast("ines@portofastoria.example");
     at("stop and restart version emails"); await press("Stop emailing me"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     at("the builder selects the pin"); await demo("builder"); await route("design"); await tap('[data-act="design-pin"][data-n="4"]');
-    at("the builder sends it to an agent"); await press("Send to an agent"); await toast("Sent to an agent");
+    at("the builder sends it to an agent");
+    const story = 'spec/review/index.md, "Story: Comment and approve as a client"';
+    deepStrictEqual(await visible('#comment-4 [data-quint="sendToAgent"]').getAttribute("data-story"), story);
+    deepStrictEqual(await visible('#comment-4 [data-quint="sendToAgent"]').getAttribute("data-version"), "4");
+    await press("Send to an agent"); await toast("Sent to an agent");
+    at("open the comment's saved thread without starting a second one");
+    const link = await page.evaluate(() => VC.state.design.comments.find((comment) => comment.n === 4).thread);
+    const count = await page.evaluate(() => VC.state.threads.length);
+    deepStrictEqual(await visible(`#comment-4 [data-go="chat/${link}"]`).getAttribute("data-story"), story);
+    await press("Open thread", page.locator("#comment-4"));
+    await route(`chat/${link}`);
+    deepStrictEqual(await page.evaluate(() => VC.state.threads.length), count);
+    await open("design"); await tap('[data-act="design-pin"][data-n="4"]');
     at("the agent's fix is merged"); await wait(60); await press("Merge"); await wait(2); await see("v5");
+    const fix = await page.evaluate((thread) => VC.state.runs.find((r) => r.thread === thread && r.state === "ok").id, link);
+    const target = `chat/${link}?revision=${encodeURIComponent(fix)}`;
     at("the client sees what changed"); await open("review"); await expect(".review-since", "no New since your last visit"); await see("New since your last visit", "v5");
     at("and approves"); await press("Approve v5"); await toast("Approved v5"); await see("You approved v5");
     at("open the example email without changing anything"); await press("Stop version emails");
@@ -616,16 +667,96 @@ const JOURNEYS = [
     at("old mail cannot stop a later subscription"); await open("design"); await tap("#design-share"); await open("review"); await see("You approved v5"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     await open(stop); await press("Stop emailing me"); await open("review"); await see("Version emails on", "You approved v5");
     at("keep a design request with its project while building in another");
-    await demo("builder"); await press("Ask for a change"); await route("chat");
+    await demo("builder"); await press("Ask for a change"); await route(target);
+    deepStrictEqual(await page.evaluate(() => VC.chatDraft(VC.state).draft.designChange), { thread: link, revision: fix, version: 5 });
     const change = "Emphasize arrival times on the harbor map";
     await fill("#chat-input", change);
     await open("projects"); await project("ledgerline");
     const invoice = "Show the refund date on statements";
     await fill("#chat-input", invoice); await press("Send");
     if (await page.evaluate(() => VC.state.goal?.text) !== invoice) throw new Error("The Harbor design request stopped Ledgerline from building");
-    await open("projects"); await project("harbor");
+    await open("projects"); await project("harbor", target);
     if (await page.locator("#chat-input").inputValue() !== change) throw new Error("Harbor lost its design request");
     await press("Send"); await expect('[data-act="build-plan"]', "The design change skipped approval");
+    deepStrictEqual(await page.evaluate((id) => VC.state.messages[id].findLast((m) => m.from === "me").text, link), `Design v5 · ${fix}\n${change}`);
+    at("select an earlier design and edit its exact thread and revision");
+    const toggleLink = async (action) => {
+      const toggle = page.getByRole("checkbox", { name: "Client link" });
+      deepStrictEqual(await toggle.getAttribute("data-story"), 'spec/review/index.md, "Story: Share a prototype with a client"');
+      deepStrictEqual(await toggle.getAttribute("data-quint"), action);
+      await tap("#design-share");
+    };
+    await open("design"); await toggleLink("stopSharing");
+    await press("Version 5, pick a version");
+    await tap('[role="menuitemradio"][data-act="design-version"][data-n="3"]');
+    const selected = "design?view=review&thread=t5&revision=r-479";
+    await route(selected); await see("Viewing v3");
+    await press("Ask for a change"); await route("chat/t5?revision=r-479");
+    await see("Design v3 · r-479", "Import NOAA tide tables");
+    deepStrictEqual(await page.evaluate(() => VC.chatDraft(VC.state).draft.designChange), { thread: "t5", revision: "r-479", version: 3 });
+    await fill("#chat-input", "Round tide height to one decimal"); await press("Send");
+    await expect('[data-act="build-plan"]');
+    deepStrictEqual(await page.evaluate(() => VC.state.messages.t5.findLast((m) => m.from === "me").text), "Design v3 · r-479\nRound tide height to one decimal");
+    at("recover from a stale, ambiguous or mismatched review without exposing sharing");
+    for (const invalid of ["thread=t5&revision=r-481", "thread=t5&thread=t4", "revision=", "revision=gone", "thread=root", "view=edit"]) {
+      await open("design?view=review&" + invalid);
+      await see("This review link no longer identifies an available preview.");
+      deepStrictEqual(await page.locator(".design-frame, #design-share, [data-act=design-change]").count(), 0);
+    }
+    await press("Choose a current preview"); await route("design");
+    at("protect a replacement link and open the copied address as a signed-out visitor");
+    const password = "misty seaside morning";
+    await fill("#share-password", "short");
+    await page.evaluate(() => VC.render());
+    deepStrictEqual(await page.locator("#design-share").isDisabled(), true);
+    await fill("#share-password", password);
+    await page.evaluate(() => VC.render());
+    await toggleLink("share");
+    await see("Password required"); await press("Copy link"); await toast("Copied");
+    const protectedLink = await copiedReview();
+    if (protectedLink === firstLink || await page.evaluate((secret) => JSON.stringify(VC.state.design).includes(secret), password)) throw new Error("Reused a link or saved its password in the project");
+    await open(selected); await see("Open current review");
+    deepStrictEqual(await page.locator(".design-frame, #design-share").count(), 0);
+    await press("Open current review");
+    const previousViews = await views();
+    await avatar("Sign out"); await open(firstLink); await see("This link has ended");
+    await open(protectedLink);
+    deepStrictEqual(await page.evaluate(() => VC.state.me.signedIn), false);
+    const locked = async () => {
+      deepStrictEqual(await page.locator(".review-head, .design-frame, .design-side, #review-new").count(), 0);
+      if ((await page.locator("#app").innerText()).includes("Harbor Booking")) throw new Error("Locked review exposed the project");
+    };
+    const unlock = async (secret) => {
+      const button = page.getByRole("button", { name: "Open review" });
+      deepStrictEqual(await button.getAttribute("data-story"), 'spec/review/index.md, "Story: Share a prototype with a client"');
+      deepStrictEqual(await button.getAttribute("data-quint"), "openLink");
+      await fill("#review-password", secret);
+      await page.evaluate(() => VC.render());
+      await press("Open review");
+    };
+    await locked(); await unlock("incorrect password"); await see("Incorrect password"); await locked();
+    deepStrictEqual(await views(), previousViews);
+    await unlock(password); await see("Approve v5"); await expect("#review-name");
+    deepStrictEqual(await views(), previousViews + 1);
+    at("restore the same visitor's comment and pin without replaying feedback");
+    const countPosts = () => page.evaluate(() => VC.state.design.comments.length);
+    const beforePost = await countPosts();
+    await tap(".review-drop", [0.4, 0.6]); await fill("#review-name", "Noah"); await fill("#review-new", "Show the monthly total");
+    await demo("review-expire"); await press("Post"); await see("Your session expired"); await locked();
+    await unlock(password); await expect(".review-new");
+    deepStrictEqual(await draft.inputValue(), "Show the monthly total");
+    deepStrictEqual(await countPosts(), beforePost);
+    await press("Post"); await toast("Comment 5 posted");
+    deepStrictEqual(await countPosts(), beforePost + 1);
+    at("hide unsent replies and comments from a different visitor");
+    await fill("#review-reply", "Keep the mobile spacing"); await fill("#review-new", "Use blue");
+    await demo("review-expire"); await press("Approve v5"); await locked(); await unlock(password);
+    await see("Approve v5");
+    deepStrictEqual(await page.locator("#review-reply").inputValue(), "Keep the mobile spacing");
+    await demo("review-visitor"); await locked(); await unlock(password);
+    deepStrictEqual(await draft.inputValue(), ""); await expect("#review-name");
+    await tap("#comment-5 .design-c-head");
+    deepStrictEqual(await page.locator("#review-reply").inputValue(), "");
   }],
   ["A limit hits", "agents", async ({ at, press, toast, see, tap, fill, demo, expect, project, page, has, dialog, thread }) => {
     at("the 5-hour window fills"); await demo("limit"); await toast("ChatGPT Pro");
@@ -701,6 +832,10 @@ const JOURNEYS = [
     await page.evaluate(() => VC.state.org.domainPilotOrders.push({ status: "checking", sandbox: false }));
     await passkey();
     if (await deposits() !== beforeHold || await has('[data-act="open-top-up"],[data-name="refund"]')) throw new Error("a pending domain order allowed a wallet change");
+    await nav("team"); await press("Close organization");
+    await see("Refundable cash now", "$0.00", "Refunds are on hold until the domain order is settled.");
+    deepStrictEqual(await dialog().locator('[data-tick="refundable"]').innerText(), "$0.00");
+    await press("Cancel", dialog()); await nav("usage");
     await page.evaluate(() => { VC.state.org.domainPilotOrders[0].status = "released"; VC.render(); });
     await expect('[data-act="open-top-up"]', "a released hold still prevents deposits");
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 points");
@@ -883,6 +1018,23 @@ const JOURNEYS = [
     await press("Start");
     await route("chat");
     await see("sunrise.txt", "Review plan");
+    at("require the same approval for closing a workspace by keyboard or button");
+    const beforeClosing = () => page.evaluate(() => [VC.state.org.name, VC.state.projects.length, VC.state.org.deleted, VC.state.audit.length]);
+    const active = await beforeClosing();
+    await nav("team");
+    for (const input of ["Enter", "Control+Enter", "button"]) {
+      await press("Close organization"); await fill("#team-delete-org", "Mara Okafor");
+      const confirm = dialog().getByRole("button", { name: "Close organization", exact: true });
+      deepStrictEqual(await confirm.getAttribute("data-story"), 'spec/identity/index.md, "Story: Close the organization"');
+      deepStrictEqual(await confirm.getAttribute("data-quint"), "closeOrganization");
+      if (input === "button") await press("Close organization", dialog());
+      else await page.locator("#team-delete-org").press(input);
+      await see("Confirm it's you", "Close Mara Okafor");
+      deepStrictEqual(await beforeClosing(), active);
+      if (input !== "button") await press("Cancel", dialog());
+    }
+    await passkey(); await route("projects"); await toast("Mara Okafor closed. Restore it within 30 days");
+    deepStrictEqual(await page.evaluate(() => VC.state.orgs.find((o) => o.org.name === "Mara Okafor").org.deleted.daysLeft), 30);
   }],
   ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has, open, route }) => {
     at("open the failed reminder check on the affected stay");
@@ -990,6 +1142,7 @@ const JOURNEYS = [
     at("open a replacement request in a new Chat thread");
     const pause = '#prd-notify .prd-story:has-text("Pause reminders")';
     const request = async (action) => {
+      deepStrictEqual(await page.locator(`${pause} [data-quint="sendToAgent"]`).getAttribute("data-story"), 'spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"');
       await tap(`${pause} button:has-text("${action}")`);
       const thread = await page.evaluate(() => location.hash.slice(1));
       if (!thread.startsWith("chat/")) throw new Error("The story request did not open Chat");
@@ -1008,8 +1161,10 @@ const JOURNEYS = [
     await expect(`${pause}:has-text("Skip the next two reminders."):has-text("No rule results") button:has-text("Update story")`);
     await expect(`${pause} button:has-text("Add to PRD")`);
   }],
-  ["Ship and take it back", "chat", async ({ at, press, toast, see, tap, fill, route, thread, passkey, nav, has, page, dialog, wait, demo, open }) => {
-    at("merge from the thread"); await thread("t4"); await press("Merge"); await toast("Merged"); await see("Checking v42");
+  ["Ship and take it back", "chat", async ({ at, press, toast, see, tap, fill, route, thread, passkey, nav, has, page, dialog, wait, demo, open, avatar }) => {
+    at("merge from the thread"); await thread("t4");
+    await see("Goal running · 7 tasks · 2 merged · 0 dropped");
+    await press("Merge"); await toast("Merged"); await see("Checking v42", "Goal running · 7 tasks · 3 merged · 0 dropped");
     at("main is checked"); await wait(50); await see("Production is behind");
     at("then deploy it"); await press("Deploy to production"); await see("SQLite and private files", "Preview data stays separate"); await passkey(); await toast("Deployed v42 to production");
     at("roll back on Ship"); await nav("ship"); await route("ship"); await see("v42 uses SQLite and private files."); await tap('[data-act="ship-rollback"][data-v="v40"]'); if (await dialog().count()) await passkey(); await toast("Rolled back to v40. Data kept.");
@@ -1045,6 +1200,19 @@ const JOURNEYS = [
     deepStrictEqual(retried, { ...failed, id: retried.id, state: "ok" });
     await open("build?run=" + failed.id);
     if (await has('[data-act="retry-checks"]') || await download.count()) throw new Error("a superseded run still offers setup or retry");
+    at("discard pending secret values on cancellation and when signing out");
+    await open("settings/secrets");
+    for (const action of ["Cancel", "Sign out"]) {
+      await press("Add secret");
+      const value = page.locator('input[data-model="ui.secret.value"]');
+      deepStrictEqual(await value.inputValue(), "");
+      await fill("#settings-secret-name", "NOT_SAVED");
+      await value.fill("simulated draft only");
+      if (action === "Cancel") await press("Cancel", page.locator(".set-secret"));
+      else { await avatar("Sign out"); await route("signin?mode=in"); }
+      deepStrictEqual(await page.evaluate(() => VC.state.ui.secret), null);
+      deepStrictEqual(await value.count(), 0);
+    }
   }],
   ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, expect, page, nav, reach, demo, open, has, exportActivity, passkey }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
@@ -1731,13 +1899,28 @@ const JOURNEYS = [
     await nav("usage");
     if ((await snapshot()).paid !== migrated.paid) throw new Error("adding a builder charged the workspace");
     at("top up once and retain the cash amount separately");
+    const cash = () => page.locator('[data-tick="refundable"]').innerText();
+    const beforePack = await cash();
     await press("Buy 50 points"); await see("$15.00", "Expires"); await passkey();
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 1500 && VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("Pro top-up price or point units are wrong");
+    at("the closure estimate excludes point packs and agrees with Billing");
+    const verifyClosure = async () => {
+      const refundable = await cash();
+      await nav("team"); await press("Close organization");
+      deepStrictEqual(await dialog().locator('[data-tick="refundable"]').innerText(), refundable);
+      if ((await dialog().innerText()).includes("goes back to")) throw new Error("closure promised a refund to a card");
+      await press("Cancel", dialog()); await nav("usage");
+    };
+    deepStrictEqual(await cash(), beforePack);
+    await verifyClosure();
     at("a separate domain payment leaves a paid workspace's points intact");
     const afterPack = await snapshot();
     await press("Add domain funds"); await press("Simulate payment of $10.00"); await passkey();
     deepStrictEqual(await snapshot(), afterPack);
     if (!await page.evaluate(() => VC.state.billing.ledger[0].domain && VC.state.billing.ledger[0].cashCents === 1000)) throw new Error("workspace domain payment was not kept separately");
+    const cashCents = (value) => Number(value.replace(/\D/g, ""));
+    deepStrictEqual(cashCents(await cash()) - cashCents(beforePack), 1000);
+    await verifyClosure();
     at("a completed pilot keeps refunds and point packs available");
     await page.evaluate(() => { VC.state.org.domainPilotOrders.push({ status: "registered", sandbox: false }); VC.render(); });
     if (await has('[data-act="open-top-up"]') || !await has('[data-name="refund"]') || !await has('[data-act="workspace-top-up"]')) throw new Error("a completed registration disabled the wrong payments");
@@ -1813,6 +1996,10 @@ const JOURNEYS = [
     await tap('summary:has-text("Full price list")');
     await publicCopy();
     at("retain annual billing across the estimator, browser history and sign-up");
+    await tap('[aria-label="Examples"] button:has-text("Busy app")');
+    await page.reload();
+    deepStrictEqual(await page.getByRole("button", { name: /Busy app/ }).getAttribute("aria-pressed"), "true");
+    deepStrictEqual(await page.getByLabel("Workspace payment").innerText(), "$1,000.00");
     await route("pricing/usage?cadence=year");
     await press("Compare plans");
     await route("pricing?cadence=year");
@@ -1847,6 +2034,8 @@ const JOURNEYS = [
     await press("Get started", page.getByLabel("Business plan"));
     await press("Sign in");
     await see("Continue with Business", "$100 / month", "Review your plan before any payment.");
+    await press("Sign up"); await see("Continue with Business", "$100 / month", "Review your plan before any payment.");
+    await press("Sign in"); await see("Continue with Business", "$100 / month", "Sign in with passkey");
     if (await has('.public-nav [data-act="signin-mode"]')) throw new Error("the sign-in page links back to itself");
     await press("Sign in with passkey");
     await checkSelection("Business", "200", "month");

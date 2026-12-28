@@ -4,7 +4,7 @@ import { ids, type OrgId, type ProjectId } from "@vc/kit"
 import { type FormEvent, useState } from "react"
 import type { Comment, Doc } from "../../../gen/design.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
-import { type Seen, seenAs, screenOfStep, theirs } from "../../../gen/web.effect.vibe"
+import { type Seen, seenAs, screenOfStep } from "../../../gen/web.effect.vibe"
 import { designOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -13,7 +13,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { Viewer } from "../../session.vibe"
 import { Paused } from "../../shell/Shell.tsx"
-import type { AppRuntime } from "../../runtime.vibe"
+import { type AppRuntime, nameVisitor, visitorName } from "../../runtime.vibe"
 import { projectNamed, report } from "../../sharing.vibe"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { DesignCanvas } from "../project/Design.tsx"
@@ -22,16 +22,15 @@ import { elementIn, partName } from "../project/words.ts"
 
 const seenSaid: Readonly<Record<Seen, string>> = { WaitsOnTheOwner: "Sent to the owner", Landed: "Done", SetAside: "Set aside" }
 
-function GiveName({ runtime }: { readonly runtime: AppRuntime }) {
-  const { send, can } = useMachine(runtime)
+function GiveName({ runtime, link }: { readonly runtime: AppRuntime; readonly link: string }) {
   const [name, setName] = useState("")
   const given = name.trim().slice(0, 60)
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (can({ type: "giveName", name: given })) void send({ type: "giveName", name: given })
+    if (given) void attempt(runtime, nameVisitor(link, given))
   }
   return (
-    <form className="flex flex-col gap-2" onSubmit={submit}>
+    <form data-story='spec/web/index.md, "Story: Share a project and open what is shared"' data-quint="giveName" className="flex flex-col gap-2" onSubmit={submit}>
       <Label htmlFor="visitor-name">Your name, so the owner knows who commented</Label>
       <Input id="visitor-name" autoFocus autoComplete="name" maxLength={60} value={name} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" size="sm" className="self-end" disabled={given === ""}>Continue</Button>
@@ -102,8 +101,8 @@ function Report({ runtime, org, project, onClose }: { readonly runtime: AppRunti
 }
 
 function Visit({ runtime, viewer, org, project, link }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly org: OrgId; readonly project: ProjectId; readonly link: string }) {
-  const { state } = useMachine(runtime)
-  const visitor = state?.visitor ?? ""
+  const saved = useLive(runtime, `visitor/${link}`, () => visitorName)
+  const visitor = saved.kind === "value" ? saved.value : ""
   const named = useLive(runtime, `named/${project}/${link}`, () => projectNamed(org, project))
   const design = useLive(runtime, `design/${org}/${project}/${link}`, () => designOf(org, project))
   const [reporting, setReporting] = useState(false)
@@ -131,7 +130,7 @@ function Visit({ runtime, viewer, org, project, link }: { readonly runtime: AppR
       <main id="view" className="flex min-h-0 flex-1 flex-col md:flex-row">
         <div className="flex min-h-[60dvh] flex-1 flex-col md:min-h-0">
           {shown === undefined ? <Skeleton className="m-4 flex-1 rounded-xl" /> : (
-            <DesignCanvas place={{ runtime, org, project, nameOf: () => "Someone" }} shown={shown} talk={undefined} canEdit={false} storiesAt="#stories" ask={visitor === "" ? <GiveName runtime={runtime} /> : undefined} />
+            <DesignCanvas place={{ runtime, org, project, nameOf: () => "Someone" }} shown={shown} talk={undefined} canEdit={false} storiesAt="#stories" ask={visitor === "" ? <GiveName runtime={runtime} link={link} /> : undefined} />
           )}
         </div>
         <div className="flex flex-col gap-6 overflow-y-auto border-t border-border p-4 md:w-80 md:border-t-0 md:border-l">
@@ -141,7 +140,7 @@ function Visit({ runtime, viewer, org, project, link }: { readonly runtime: AppR
           </section>
           <section aria-labelledby="your-comments" className="flex flex-col gap-3">
             <h2 id="your-comments" className="text-sm font-semibold">Your comments</h2>
-            {shown === undefined ? null : <YourComments shown={shown} comments={theirs([...shown.view.comments], visitor)} />}
+            {shown === undefined ? null : <YourComments shown={shown} comments={shown.view.comments} />}
           </section>
           <footer className="mt-auto">
             <Button size="sm" variant="ghost" onClick={() => setReporting(true)}><Icon name="flag" />Report this page</Button>

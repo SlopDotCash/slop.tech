@@ -54,6 +54,12 @@
   };
   const offers = m.OFFERS.filter((p) => p.points === (p.name === "Pro" ? 100 : 200));
   const offerText = (plan) => `${plan.name} · ${ui.usd(plan.price * 100)} a ${plan.cadence}`;
+  VC.on("price-cadence", (el) => {
+    const cadence = el.dataset.value;
+    if (VC.state.ui.priceCadence === cadence) return;
+    VC.state.ui.priceCadence = cadence;
+    if (VC.route().params.plan) history.replaceState(null, "", "#pricing");
+  });
   const pendingOffer = (s, id) => {
     const plan = s.signedIn && offers.find((p) => p.id === id && p.cadence === s.ui.priceCadence);
     if (!plan || plan.id === m.planOf().id || plan.id === s.me.plan.next) return "";
@@ -69,7 +75,7 @@
     render: (s, r) => `<div class="page pricing" data-story='spec/web/index.md, "Story: Choose a plan and know what is left"' data-quint="choiceOn">
         <div class="stack tight">${backTo(s)}<div class="row between wrap">
           <h1 class="display">Pricing</h1>
-          ${ui.seg("ui.priceCadence", [["month", "Monthly"], ["year", "Yearly"]], { label: "Billing interval" })}
+          ${ui.seg("ui.priceCadence", [["month", "Monthly"], ["year", "Yearly"]], { label: "Billing interval", act: "price-cadence" })}
         </div></div>
         ${pendingOffer(s, r.params.plan)}
         ${VC.parts.planCards(s, offers.filter((p) => p.cadence === s.ui.priceCadence))}

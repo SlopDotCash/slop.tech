@@ -468,6 +468,7 @@ export const SurplusEntry = Schema.Struct({
 export type SurplusEntry = typeof SurplusEntry.Type
 export interface SurplusJournal {
   readonly begin: (attempt: SurplusAttempt, turn?: string) => BuildEffect<void>
+  readonly pending: (attempt: SurplusAttempt, requestId: string, timeoutSeconds: number) => BuildEffect<void>
   readonly record: (entry: SurplusEntry) => BuildEffect<void>
   readonly finish: (key: string, outcome: "settled" | "declined") => BuildEffect<void>
 }

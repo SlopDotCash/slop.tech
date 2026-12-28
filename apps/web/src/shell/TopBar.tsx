@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"
 import { Badge, Button, cn } from "@repo/ui"
 import { type ReactNode, useSyncExternalStore } from "react"
-import type { MeterFrame, WaitingFrame } from "../frames.vibe"
+import type { MeterFrame, WaitingList } from "../frames.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
 import type { StudioProgress } from "./useBuildNotice.ts"
@@ -19,7 +19,7 @@ interface TopBarProps {
   readonly progress: StudioProgress
   readonly railId: string
   readonly meter: MeterFrame | undefined
-  readonly waiting: Frame<WaitingFrame>
+  readonly waiting: Frame<WaitingList>
   readonly openRunning: () => void
   readonly openBell: (() => void) | undefined
 }
@@ -44,8 +44,12 @@ function ConnectionIndicator() {
 }
 
 function Right({ where, meter, waiting, openBell, extra }: Pick<TopBarProps, "where" | "meter" | "waiting" | "openBell"> & { readonly extra?: ReactNode }) {
-  const count = waiting.kind === "value" ? waiting.value.waiting.length : undefined
-  const words = count !== undefined ? `${count} waiting on you` : waiting.kind !== "failed" ? "Waiting on you" : waiting.trouble === "broken" ? "Waiting on you could not load" : "Waiting on you is not shown"
+  const count = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting.length : undefined
+  const failed = waiting.kind !== "waiting" && count === undefined
+  const words = count !== undefined ? `${count} waiting on you`
+    : !failed ? "Waiting on you"
+    : waiting.kind === "failed" && waiting.trouble !== "broken" ? "Waiting on you is not shown"
+    : "Waiting on you could not load"
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1.5">
       <ConnectionIndicator />
@@ -54,7 +58,7 @@ function Right({ where, meter, waiting, openBell, extra }: Pick<TopBarProps, "wh
       {openBell ? <Button variant="ghost" size="icon" aria-label={words} title={words} onClick={openBell} className="relative gap-0.5">
         <Icon name="bell" />
         {count ? <span className="text-xs text-warn tabular-nums">{count}</span> : null}
-        {waiting.kind === "failed" ? <span aria-hidden className="text-xs text-destructive">!</span> : null}
+        {failed ? <span aria-hidden className="text-xs text-destructive">!</span> : null}
       </Button> : null}
       <AccountMenu where={where} />
     </div>

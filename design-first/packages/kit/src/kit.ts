@@ -61,7 +61,7 @@ export type ServiceName = "scheduler" | "platform" | "repo" | "checks" | "sweepe
 
 export type Principal =
   | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel }
-  | { readonly kind: "reviewer"; readonly link: string; readonly name?: string }
+  | { readonly kind: "reviewer"; readonly link: string; readonly name?: string; readonly guest?: string }
   | { readonly kind: "run"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "service"; readonly service: ServiceName; readonly cause: LogPosition }
   | { readonly kind: "staff"; readonly person: PersonId }
@@ -71,7 +71,7 @@ export type Verified<P extends Principal = Principal> = P & { readonly [verified
 
 export type Evidence =
   | { readonly kind: "session"; readonly person: PersonId; readonly via: Channel }
-  | { readonly kind: "review"; readonly link: string; readonly name?: string }
+  | { readonly kind: "review"; readonly link: string; readonly name?: string; readonly guest?: string }
   | { readonly kind: "runToken"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId; readonly lease: LeaseId; readonly trusted: boolean }
   | { readonly kind: "delivered"; readonly service: ServiceName; readonly cause: LogPosition }
   | { readonly kind: "access"; readonly person: PersonId; readonly opening?: string }

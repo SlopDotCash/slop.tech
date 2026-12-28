@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, useRef, useState, useSyncExternalStore } from "react"
+import { type ClipboardEvent, type DragEvent, useRef, useState, useSyncExternalStore } from "react"
 import { type HomeDraft, draftOwner, homeDraftUnsaved, loadHomeDraft, readBrowserFiles, releaseDraftFiles, beginHomeFiles, homeFileRead, resolveHomeDraft, saveHomeDraft, subscribeHomeDraft, validateAttachmentBatch } from "../../attachments.ts"
 import { storageWarning, storeFiles } from "../../drafts.vibe"
 import { attempt } from "../../run.ts"
@@ -25,7 +25,6 @@ export function useProjectDraft(runtime: AppRuntime, person: string | undefined,
   const [dragging, setDragging] = useState(false)
   const busy = submitting || files.reading
   const fieldRef = useRef<HTMLTextAreaElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
   const update = (next: HomeDraft) => {
     saveHomeDraft(next)
     setProblem(undefined)
@@ -63,20 +62,16 @@ export function useProjectDraft(runtime: AppRuntime, person: string | undefined,
     saveHomeDraft({ ...current, attachments: [...current.attachments, ...result.attachments] })
     read.finish(saved.kind === "failed" ? storageWarning : undefined)
   }
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const files = [...(event.currentTarget.files ?? [])]
-    event.currentTarget.value = ""
-    void addFiles(files)
-  }
+  const onAddFiles = (files: ReadonlyArray<File>) => void addFiles(files)
   const handleDrop = (event: DragEvent<HTMLFormElement>) => {
     event.preventDefault()
     setDragging(false)
-    void addFiles([...event.dataTransfer.files])
+    onAddFiles([...event.dataTransfer.files])
   }
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!event.clipboardData.files.length) return
     if (!event.clipboardData.getData("text/plain")) event.preventDefault()
-    void addFiles([...event.clipboardData.files])
+    onAddFiles([...event.clipboardData.files])
   }
-  return { ...draft, error, setError: setProblem, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, updateTier, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste }
+  return { ...draft, error, setError: setProblem, busy, dragging, setDragging, fieldRef, updatePrompt, updateTier, chooseDraft, removeAttachment, onAddFiles, handleDrop, handlePaste }
 }

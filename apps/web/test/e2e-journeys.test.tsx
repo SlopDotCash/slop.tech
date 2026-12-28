@@ -238,6 +238,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let rejectNextRestore = false
   let denyDeletedList = false
   let waitingWatches = 0
+  const inbox = { status: 200, failures: 0 }
   const questionThread = ids.make("ThreadId")
   let waitingRows = [
     ...(options.workspaceApproval ? [{ ask_id: pendingApproval, org_id: organizationId, data: { title: "Review spending cap increase" }, created_at: Date.now() - 120_000 }] : []),
@@ -252,6 +253,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   ]
 
   const replyResponses: Array<Promise<200 | 409 | "disconnect">> = []
+  const delegationResponses: Array<Promise<"disconnect" | {
+    thread: string
+    state?: { version: number } | { prdVersion: number }
+    standings?: Array<{ id: number; specVersion: number }>
+  }>> = []
   const stopEmailResponses: Array<{ status: number; stopped: boolean }> = []
   const reviewState: ReviewState = {
     project: "Harbor Booking",
@@ -538,6 +544,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         scenes[`org:${created.id}/billing/`] = { spent: 0, cap: 20000, balance: 0 }
         return writeJson(req, res, 503, { error: "Try again." })
       }
+      if (path === "/auth/human-check") return writeJson(req, res, 200, { siteKey: null })
       if (path === "/auth/sign-in/magic-link") {
         signInReturns.push((await readJsonBody(req)).callbackURL)
         return writeJson(req, res, 200, { ok: true })
@@ -734,6 +741,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn || url.searchParams.get("person") !== "mara") return writeJson(req, res, 403, { error: "forbidden" })
         const orgParam = url.searchParams.get("org")
         if (!orgParam) return writeJson(req, res, 400, { error: "org query parameter is required" })
+        if (inbox.status !== 200) {
+          inbox.failures += 1
+          return writeJson(req, res, inbox.status, {})
+        }
         const items = orgParam === joinedOrg.id ? [] : waitingRows.filter((row) =>
           "ask_id" in row && !("project_id" in row) ? role === "Owner" || role === "Billing" : role !== "Billing")
         const release = orgParam === organizationId && releaseStatus === "requested" && (role === "Owner" || role === "Admin")
@@ -906,6 +917,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ...nativeTarget(key, target, state, metadata),
             deviceConfigured, deviceAvailable: deviceConfigured && key !== "android",
             browserUrl: key === "web" || key === "pwa" ? "https://harbor.slop.example" : undefined,
+            production: key === "web" || key === "pwa" ? { revisionId: "main-12", sha: "9".repeat(40), version: 12 } : undefined,
           } })
         }
 
@@ -1187,11 +1199,22 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           publish(`${harborCell}/review/review`, { version: 2 }, [board])
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
         }
-        if (tool === "review_sendToAgent") {
-          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
-        }
-        if (tool === "prd_sendToAgent") {
-          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { thread: "t-rev" } })
+        if (tool === "review_sendToAgent" || tool === "prd_sendToAgent") {
+          const response = await delegationResponses.shift()
+          if (response === "disconnect") {
+            res.destroy()
+            return
+          }
+          if (tool === "review_sendToAgent" && response?.state && "version" in response.state &&
+              response.state.version === board.version && ids.parse("ThreadId", response.thread)) {
+            const index = reviewState.comments.findIndex((pin) => pin.n === body.comment)
+            const comment = reviewState.comments[index]
+            if (!comment) return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: tool } })
+            reviewState.comments[index] = { ...comment, state: "sent" }
+            board.comments = board.comments.map((pin) => pin.n === body.comment ? { ...pin, state: "sent" as const, thread: response.thread } : pin)
+            publish(`${harborCell}/review/review`, { version: board.version }, [board])
+          }
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: response })
         }
         if (tool === "approvals_setSpendLimit" || tool === "approvals_requireApproval") {
           if (body.org !== organizationId || body.key !== "mara") return writeJson(req, res, 403, {})
@@ -1248,6 +1271,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     deletionAsk,
     watchConnections: () => [...watchers.values()].map((subs) => [...subs]),
     waitingWatches: () => waitingWatches,
+    inbox,
     answerQuestion: () => { waitingRows = waitingRows.filter((row) => "ask_id" in row) },
     interruptRestore: () => { rejectNextRestore = true },
     removeMembership: (id: string) => {
@@ -1289,7 +1313,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     scenes,
     devices,
     reviewState,
+    rebindReview: (threadId: string) => {
+      board.share.threadId = threadId
+      publish(`${harborCell}/review/review`, { version: board.version }, [board])
+    },
     replyResponses,
+    delegationResponses,
     stopEmailResponses,
     publish,
     updateWithoutPush: (sub: string, rows: ReadonlyArray<unknown>) => {
@@ -2281,7 +2310,9 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await autoStart.shows("Build a todo app with reminders")
   const draftOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for kept draft")
   setInput(draftOrgInput, "Reminder Labs")
-  await clickButton("Continue")
+  const newProject = document.querySelector(`button[data-story='spec/projects/index.md, "Story: Start a project from a prompt"'][data-quint="create"]`) ?? assert.fail("missing project action")
+  assert.strictEqual(newProject.textContent, "Create workspace and start project")
+  await clickButton("Create workspace and start project")
   await waitForUi(() => assert.isTrue(autoStart.srv.toolCalls.some((c) => c.tool === "projects_create")))
   const autoProjectId = String(autoStart.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
   await autoStart.lands(`/${orgWithDraft}/${autoProjectId}/chat`)
@@ -2297,7 +2328,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
     await delayed.shows("Name your organization")
     await delayed.shows(originalPrompt)
     setInput(document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input"), "Library Studio")
-    await clickButton("Continue")
+    await clickButton("Create workspace and start project")
     await delayed.lands("/start?step=project")
     act(() => navigate("/"))
     await delayed.shows("Open workspace")
@@ -2325,7 +2356,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await autoFail.shows("Name your organization")
   const failOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for draft fail")
   setInput(failOrgInput, "Quota Studio")
-  await clickButton("Continue")
+  await clickButton("Create workspace and start project")
   await autoFail.lands("/start?step=project")
   await autoFail.shows("Start your first project")
   await autoFail.shows("Project quota exceeded in control")
@@ -2390,7 +2421,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   recovery.srv.publish(createdIdentity, {})
   await recovery.shows("Name your organization")
   setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("no org name input"), "Repair Studio")
-  await clickButton("Continue")
+  await clickButton("Create workspace and start project")
   await recovery.shows("Could not check your organizations.")
   assert.isEmpty(recovery.srv.toolCalls)
   recovery.srv.scenes[createdIdentity] = { ...active, name: "Repair Studio", role: "Owner" }
@@ -2573,14 +2604,50 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await verifyLaunch(returning, org, pinnedPrompt)
   await returning.close()
 
-  for (const goal of ["", "Let members reply to a post. Keep visitors read-only."]) {
+  const withAgent = `/start?org=${org}&agent=codex&step=project`
+  for (const door of ["passkey", "Google", "email"]) {
+    clearHomeDraft()
+    saveHomeDraft({ prompt: pinnedPrompt, tier: "High", attachments: [] })
+    const resumedStart = await mountLoopback(withAgent, { signedIn: false, checkoutOrg: org, anotherWorkspace: true })
+    await resumedStart.shows(pinnedPrompt)
+    clickLink("Sign in")
+    const signInPath = `${withAgent}&mode=in`
+    await resumedStart.lands(signInPath)
+    await resumedStart.shows("Sign in with passkey")
+    if (door === "email") {
+      setInput(document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"), "mara@tidewater.example")
+      await clickButton("Email me a link")
+      await resumedStart.shows("Check your email")
+      assert.exists(document.querySelector(`main a[href="${signInPath}"]`))
+      resumedStart.srv.setSignedIn(true)
+      clickLink("Continue with my draft")
+    } else if (door === "Google") await resumedStart.throughProvider("Google")
+    else await clickButton("Sign in with passkey")
+    await resumedStart.shows("Start your first project")
+    await resumedStart.shows("Tidewater Studio")
+    await resumedStart.lands(signInPath)
+    assert.deepStrictEqual(resumedStart.srv.signInReturns, door === "passkey" ? [] : [signInPath])
+    assert.strictEqual(document.querySelector("textarea")?.value, pinnedPrompt)
+    await clickButton("Connect your coding agent instead")
+    await resumedStart.lands(`/start?org=${org}&agent=codex`)
+    await resumedStart.shows("slop connect codex")
+    assert.isEmpty(resumedStart.srv.toolCalls)
+    await resumedStart.close()
+  }
+  clearHomeDraft()
+
+  for (const [typed, goal] of [
+    ["   ", ""],
+    ["  Let members reply to a post. Keep visitors read-only.  ", "Let members reply to a post. Keep visitors read-only."],
+    ["  Keep these roles:\n    editor\n    reader\n", "  Keep these roles:\n    editor\n    reader\n"],
+  ] as const) {
     const imported = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false })
     await imported.shows("Harbor Booking")
     await clickButton("Import from GitHub")
     const github = await waitForUi(() => document.querySelector<HTMLInputElement>("#project-repo") ?? assert.fail("no repository field"))
     setInput(github, "feedforagents/feed.git")
     const change = document.querySelector<HTMLTextAreaElement>("#project-prompt") ?? assert.fail("no import request")
-    setInput(change, goal ? "  " + goal + "  " : "   ")
+    setInput(change, typed)
     await clickButton(goal ? "Import and plan" : "Import project")
     const createImport = await waitForUi(() => imported.srv.toolCalls.find((call) => call.tool === "projects_create") ?? assert.fail("missing import"))
     const project = ids.parse("ProjectId", createImport.input.project) ?? assert.fail("invalid import id")
@@ -2847,10 +2914,82 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   act(() => pin.click())
   choose(2)
   await builder.shows(tide)
+  const thread = ids.make("ThreadId")
+  const reviewStory = 'spec/review/index.md, "Story: Comment and approve as a client"'
+  assert.strictEqual(document.querySelector('button[data-quint="sendToAgent"]')?.getAttribute("data-story"), reviewStory)
+  const sends = () => builder.srv.toolCalls.filter((call) => call.tool === "review_sendToAgent")
+  builder.srv.delegationResponses.push(Promise.resolve("disconnect" as const), Promise.resolve({ thread: ids.make("ThreadId") }),
+    Promise.resolve({ thread: "../settings", state: { version: 2 } }),
+    Promise.resolve({ thread, state: { version: 2 } }))
+  await clickButton("Send to agent")
+  await builder.shows("Could not start a thread")
+  act(() => navigate(`/${org}`))
+  await builder.shows("Domain project")
+  act(() => navigate(`${project}/design`))
+  await builder.shows(`${globalThis.location.origin}/r/${sharedLink}`)
+  choose(2)
+  await clickButton("Send to agent")
+  await builder.shows("Thread not confirmed")
+  await clickButton("Send to agent")
+  await builder.shows("Thread not confirmed")
+  assert.strictEqual(builder.here(), `${project}/design`)
+  assert.notInclude(builder.text(), "Comment 2 sent to an agent")
   await clickButton("Send to agent")
   await waitForUi(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_sendToAgent")))
-  assert.strictEqual(builder.srv.toolCalls.find((c) => c.tool === "review_sendToAgent")?.input.comment, 2)
-  await builder.lands(`${project}/chat/t-rev`)
+  assert.deepEqual(sends()[0]?.input, {
+    org, project: reviewedProject, comment: 2, expected: { version: 2, sha: "2".repeat(40), threadId: "t1" },
+  })
+  await builder.lands(`${project}/chat/${thread}`)
+  assert.lengthOf(sends(), 4)
+  assert.isString(sends()[0]?.idem)
+  assert.strictEqual(new Set(sends().map((call) => call.idem)).size, 1)
+  act(() => navigate(`${project}/design`))
+  await builder.shows(`${globalThis.location.origin}/r/${sharedLink}`)
+  choose(2)
+  await builder.shows("Open thread")
+  assert.notInclude(builder.text(), "Send to agent")
+  assert.notInclude(builder.text(), "No change needed")
+  const open = document.querySelector(`a[href="${project}/chat/${thread}"]`) ?? assert.fail("no link to the sent comment")
+  assert.strictEqual(open.getAttribute("data-story"), reviewStory)
+  clickLink("Open thread")
+  await builder.lands(`${project}/chat/${thread}`)
+  assert.lengthOf(sends(), 4)
+  assert.strictEqual(builder.srv.reviewState.comments[1]?.state, "sent")
+
+  act(() => navigate(`${project}/design`))
+  await builder.shows(`${globalThis.location.origin}/r/${sharedLink}`)
+  choose(1)
+  const delayed = Promise.withResolvers<{ thread: string; state: { version: number } }>()
+  builder.srv.delegationResponses.push(delayed.promise)
+  try {
+    await clickButton("Send to agent")
+    await waitForUi(() => assert.lengthOf(sends(), 5))
+    assert.notStrictEqual(sends()[4]?.idem, sends()[0]?.idem)
+    act(() => navigate(`/${org}`))
+    await builder.shows("Domain project")
+  } finally {
+    delayed.resolve({ thread: ids.make("ThreadId"), state: { version: 2 } })
+  }
+  await waitForUi(() => assert.strictEqual(builder.srv.reviewState.comments[0]?.state, "sent"))
+  assert.strictEqual(builder.here(), `/${org}`)
+  assert.notInclude(builder.text(), "Comment 1 sent to an agent")
+
+  act(() => navigate(`${project}/design`))
+  await builder.shows(`${globalThis.location.origin}/r/${sharedLink}`)
+  choose(3)
+  const rebound = Promise.withResolvers<{ thread: string; state: { version: number } }>()
+  builder.srv.delegationResponses.push(rebound.promise)
+  try {
+    await clickButton("Send to agent")
+    await waitForUi(() => assert.lengthOf(sends(), 6))
+    act(() => builder.srv.rebindReview("t2"))
+    await builder.shows("The shared preview is unavailable")
+  } finally {
+    rebound.resolve({ thread: ids.make("ThreadId"), state: { version: 2 } })
+  }
+  await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>("#design-share")?.disabled))
+  assert.strictEqual(builder.here(), `${project}/design`)
+  assert.notInclude(builder.text(), "Comment 3 sent to an agent")
 
   builder.srv.reviewState.versions.unshift(nextVersion)
   builder.srv.reviewState.since = { versions: [3], fixed: [1] }
@@ -2861,6 +3000,11 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   setInput(clientName, "Ines Ortega")
   await clickButton("Continue")
   await builder.shows("Looks good")
+  choose(2)
+  await builder.shows(tide)
+  assert.notInclude(builder.text(), "Open thread")
+  assert.notInclude(builder.text(), "Send to agent")
+  assert.notInclude(document.body.innerHTML, thread)
   await clickButton("Looks good")
   await waitForUi(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_approve")))
   await builder.shows("You approved v3")
@@ -2904,6 +3048,13 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.isNull(document.querySelector("button"))
   assert.lengthOf(builder.srv.toolCalls, opened)
   await builder.close()
+
+  const billing = await mountLoopback(`${project}/design`, { checkoutOrg: org, role: "Billing", sharedComments: comments })
+  await billing.shows("Billing members manage payments")
+  assert.notInclude(billing.text(), "Open thread")
+  assert.notInclude(billing.text(), tide)
+  assert.isFalse(billing.srv.toolCalls.some(({ tool }) => tool.startsWith("review_")))
+  await billing.close()
 }, journeyTimeout)
 
 it(`Journey 5 — Manage authorized agents across tabs and see setup steps for each vendor (spec/handoff/index.md, "Story: Connect the agent I already use")`, async () => {
@@ -3023,8 +3174,10 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
 
   await clickButton("Windows")
   await page.shows("https://releases.slop.example/harbor/windows/latest.json")
+  await page.shows("Build 3 · com.tidewater.harbor · SHA-256 dddddddddddd")
   await clickButton("Try on PC")
-  await waitForUi(() => assert.deepStrictEqual(launches(), [{ ...project, key: "windows", target: "Windows", device: "desktop" }]))
+  await waitForUi(() => assert.deepStrictEqual(launches(), [{ ...project, key: "windows", target: "Windows", device: "desktop",
+    previewFile: { platform: "Windows", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "d".repeat(64) } }]))
   const windows = { platform: "Windows", added: true, paused: false, idle: 0, keptRecordings: 0 }
   page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Starting" })
   await page.shows("Waiting for the device")
@@ -3044,8 +3197,10 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   assert.lengthOf(launches(), 1)
   await clickButton("PWA")
   await page.shows("Start PWA build")
+  await page.shows("Live release 12 · 99999999")
   await clickButton("Try PWA in browser")
-  await waitForUi(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser" }))
+  await waitForUi(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser",
+    production: { revisionId: "main-12", sha: "9".repeat(40), version: 12 } }))
   page.srv.publish("project:tidewater/harbor/builds/pwa", { platform: "WebApp", added: true, device: "Unavailable", paused: true, idle: 0, keptRecordings: 0 })
   await page.shows("Session unavailable")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try PWA in browser"))
@@ -3072,7 +3227,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approval link with HTTP 403 NeedsBrowser, and WebAuthn passkey ceremony (spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
+it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approval link with HTTP 403 NeedsBrowser, and WebAuthn passkey ceremony (spec/chat/index.md, "Story: Decide what waits on me"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
   const originalCreds = navigator.credentials
   Object.defineProperty(navigator, "credentials", {
     configurable: true,
@@ -3143,10 +3298,34 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     })
     await bothQuestions()
     await waitForUi(() => assert.strictEqual(page.srv.waitingWatches(), 1))
-    page.srv.answerQuestion()
+    const inboxBell = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="4 waiting on you"]') ?? assert.fail("missing workspace inbox"))
+    act(() => inboxBell.click())
+    const drawer = await waitForUi(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing inbox drawer"))
+    assert.include(drawer.textContent ?? "", "Approve deposit refund grace period")
+    page.srv.inbox.status = 503
     act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await page.shows("What waits on you could not load. Retrying automatically.")
+    assert.isAtLeast(page.srv.inbox.failures, 3)
+    assert.strictEqual(inboxBell.getAttribute("aria-label"), "Waiting on you could not load")
+    assert.notInclude(page.text(), "Approve deposit refund grace period")
+    assert.notInclude(page.text(), "Nothing waits on you")
+    page.srv.answerQuestion()
+    page.srv.inbox.status = 200
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await waitForUi(() => assert.strictEqual(inboxBell.getAttribute("aria-label"), "3 waiting on you"), { timeout: 4000 })
+    assert.include(drawer.textContent ?? "", "Review spending cap increase")
+    assert.notInclude(drawer.textContent ?? "", "Retrying automatically.")
+    assert.exists(document.querySelector("#projects-waiting-heading"))
+    await bothQuestions()
     await waitForUi(() => assert.notInclude(page.text(), "Approve deposit refund grace period"))
     assert.strictEqual(page.srv.waitingWatches(), 1)
+    page.srv.inbox.status = 403
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    await page.shows("What waits on you is not shown to you.")
+    assert.notInclude(page.text(), "Review spending cap increase")
+    assert.notInclude(page.text(), "Choose an address")
+    assert.strictEqual(inboxBell.getAttribute("aria-label"), "Waiting on you is not shown")
+    page.srv.inbox.status = 200
     act(() => navigate("/account/notifications"))
     await page.shows("Open inbox")
     setSelect(organization(), org)
@@ -3223,7 +3402,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.strictEqual(total(), "$262.47")
   assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$232.47")
   example("First version")
-  assert.strictEqual(total(), "$7.57")
+  assert.strictEqual(total(), "$7.58")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
   assert.include(receipt.textContent ?? "", "$0.35")
   expand("Every line")
@@ -3237,11 +3416,11 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "$13.44")
+  assert.strictEqual(total(), "$13.45")
   const tier = document.querySelectorAll<HTMLSelectElement>('[aria-label="Estimate"] select')[1] ?? assert.fail("Missing monthly plan")
   setSelect(tier, "400")
-  assert.strictEqual(total(), "$13.44")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$13.44")
+  assert.strictEqual(total(), "$13.45")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$13.45")
   example("Busy app")
   assert.strictEqual(receipt.querySelector('output[aria-label="Workspace payment"]')?.textContent, "$100.00")
   assert.strictEqual(receipt.querySelector('output[aria-label="Included usage applied"]')?.textContent, "−$120.00")
@@ -4054,17 +4233,20 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   assert.notInclude(page.text(), "Update story")
   assert.notInclude(page.text(), "Refund a cancelled stay")
 
-  act(() => {
+  const publishSection = (version: number, thread?: string) => act(() => {
     page.srv.publish("project:tidewater/harbor/prd/", {
       sections: [
         {
           id: "deposits",
+          version,
           title: "Deposits and refunds",
-          body: "Guests pay a 30% deposit and may extend by one night when free.",
+          body: `Guests pay a ${version === 4 ? 30 : 40}% deposit and may extend by one night when free.`,
           stories: [
             {
               spec: "payments",
               story: "s4",
+              specVersion: 3,
+              thread,
               title: "Refund a cancelled stay",
               drift: "prd",
               rules: [
@@ -4078,14 +4260,65 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
       ],
     })
   })
+  publishSection(4)
   await page.shows("PRD ahead")
   await page.shows("2 proved")
   assert.notInclude(page.text(), "Stories with no PRD section")
   await clickButton("Quint")
   await page.shows("noOverRefund")
+  const thread = ids.make("ThreadId")
+  const replacement = ids.make("ThreadId")
+  const storyPath = page.here()
+  const chatPath = (target: string) => `/tidewater/harbor/chat/${target}?section=deposits&story=s4`
+  const sends = () => page.srv.toolCalls.filter((call) => call.tool === "prd_sendToAgent")
+  const story = 'spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"'
+  assert.strictEqual(document.querySelector('button[data-quint="sendToAgent"]')?.getAttribute("data-story"), story)
+  const receipt = { state: { prdVersion: 5 }, standings: [{ id: 4, specVersion: 3 }] }
+  const delayed = Promise.withResolvers<typeof receipt & { thread: string }>()
+  page.srv.delegationResponses.push(Promise.resolve("disconnect" as const),
+    Promise.resolve({ thread: ids.make("ThreadId") }),
+    Promise.resolve({ thread: ids.make("ThreadId"), state: { prdVersion: 4 } }),
+    Promise.resolve({ thread: ids.make("ThreadId"), state: { prdVersion: 3 }, standings: receipt.standings }),
+    Promise.resolve({ thread: ids.make("ThreadId"), state: { prdVersion: 4 }, standings: [{ id: 4, specVersion: 2 }] }),
+    delayed.promise, Promise.resolve({ thread, ...receipt }), Promise.resolve({ thread: replacement, ...receipt }))
+  await clickButton("Update story")
+  await page.shows("Could not start a thread")
+  for (let i = 0; i < 4; i += 1) {
+    await clickButton("Update story")
+    await page.shows("Thread not confirmed")
+    assert.strictEqual(page.here(), storyPath)
+  }
+  try {
+    await clickButton("Update story")
+    await waitForUi(() => assert.lengthOf(sends(), 6))
+    assert.isString(sends()[0]?.idem)
+    assert.strictEqual(new Set(sends().map((call) => call.idem)).size, 1)
+    publishSection(5)
+    await page.shows("Guests pay a 40% deposit")
+  } finally {
+    delayed.resolve({ thread: ids.make("ThreadId"), state: { prdVersion: 4 }, standings: receipt.standings })
+  }
+  await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('button[data-quint="sendToAgent"]')?.disabled))
+  assert.strictEqual(page.here(), storyPath)
   await clickButton("Update story")
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
-  await page.lands("/tidewater/harbor/chat/t-rev?section=deposits&story=s4")
+  await page.lands(chatPath(thread))
+  assert.notStrictEqual(sends()[6]?.idem, sends()[5]?.idem)
+  assert.deepEqual(sends().map(({ input }) => [input.expectedVersion, input.expectedSpecVersion]), [
+    [4, 3], [4, 3], [4, 3], [4, 3], [4, 3], [4, 3], [5, 3],
+  ])
+  publishSection(5, thread)
+  act(() => navigate(storyPath))
+  await page.shows("Replace request")
+  assert.strictEqual(document.querySelector(`a[href="${chatPath(thread)}"]`)?.getAttribute("data-story"), story)
+  clickLink("Open thread")
+  await page.lands(chatPath(thread))
+  assert.lengthOf(sends(), 7)
+  act(() => navigate(storyPath))
+  await clickButton("Replace request")
+  await page.lands(chatPath(replacement))
+  assert.lengthOf(sends(), 8)
+  assert.notStrictEqual(sends()[7]?.idem, sends()[6]?.idem)
   await page.close()
 }, journeyTimeout)
 

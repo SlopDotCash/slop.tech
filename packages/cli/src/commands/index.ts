@@ -15,11 +15,12 @@ import { twinCommand } from "./twin.ts";
 const deployCommand = defineLazyCommand({
   name: "deploy",
   summary: "Plan, deploy, verify, or destroy Cloudflare infrastructure via Alchemy",
-  usage: "pnpm cli deploy [--stage <name>] [--check-connections <request.json>] [--dry-run] [--verify] [--destroy] [--url <url>] [--dist <directory>] [--json]",
+  usage: "pnpm cli deploy [--stage <name>] [--dry-run | --destroy | --verify [--url <url> [--dist <directory>]]] [--json]\n       pnpm cli deploy --stage <name> --check-connections <request.json> [--json]",
   flags: {
     stage: {
       kind: "string",
       short: "s",
+      once: true,
       description: "Target stage (defaults to worktree-scoped dev_<user>_<worktree>)",
     },
     dist: {
@@ -36,7 +37,7 @@ const deployCommand = defineLazyCommand({
     },
     verify: {
       kind: "boolean",
-      description: "Verify live HTTP endpoints after deploy (or verify --url directly)",
+      description: "Deploy and verify live HTTP endpoints, or use --url to verify without deploying",
     },
     destroy: {
       kind: "boolean",
@@ -44,7 +45,8 @@ const deployCommand = defineLazyCommand({
     },
     url: {
       kind: "string",
-      description: "Explicit base URL to verify when running --verify",
+      once: true,
+      description: "Verify an existing release at this base URL (requires --verify)",
     },
   },
   load: async () => (await import("./deploy.ts")).runDeploy,

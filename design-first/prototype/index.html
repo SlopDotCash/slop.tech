@@ -172,6 +172,7 @@ a.link { display: inline-flex; align-items: center; gap: 0.25rem; max-width: 100
 .pbar-left { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
 .pbar-name { display: inline-flex; align-items: center; gap: 0.25rem; max-width: 100%; font-weight: 600; padding: 0.3125rem 0.5rem; border-radius: calc(var(--radius) - 2px); }
 .pbar-name:hover { background: var(--muted); }
+.pbar-left > .row { flex: none; }
 .pbar-left > .menu-wrap { flex: 0 1 auto; min-width: 3rem; }
 .pbar-tabs { display: flex; gap: 0.125rem; padding: 2px; border-radius: var(--radius); background: var(--muted); }
 .pbar-tabs a { padding: 0.25rem 0.875rem; border-radius: calc(var(--radius) - 2px); color: var(--muted-foreground); white-space: nowrap; }
@@ -203,12 +204,28 @@ a.link { display: inline-flex; align-items: center; gap: 0.25rem; max-width: 100
 .ws-canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
 .ws-switch { display: none; }
 @media (max-width: 767px) {
-  .ws { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .ws { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .pbar .ws-switch { grid-column: 1 / -1; padding: 0; border: 0; }
   .ws[data-side="canvas"] > .ws-chat, .ws[data-side="chat"] > .ws-canvas { display: none; }
   .ws-chat { border-right: 0; }
   .ws-switch { display: flex; padding: 0.375rem 0.5rem calc(0.375rem + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--card); }
   .ws-switch > .seg { display: flex; width: 100%; }
   .ws-switch > .seg > button { flex: 1 1 0; justify-content: center; padding-block: 0.375rem; }
+}
+
+@media (max-width: 23rem) {
+  .pbar-tabs a { padding-inline: 0.25rem; }
+  .pbar-left, .pbar-right, .pbar-meta { gap: 0.25rem; }
+}
+@media (min-width: 30rem) and (max-width: 767px) {
+  .pbar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .pbar-meta { grid-area: 1 / 3; }
+  .pbar .ws-switch { grid-area: 2 / 2 / auto / -1; justify-self: end; }
+}
+
+@media (max-height: 30rem) {
+  .pbar { padding-block: 0.25rem; row-gap: 0.25rem; }
+  .pbar .ws-switch > .seg > button { padding-block: 0.25rem; }
 }
 
 /* public shell */
@@ -335,7 +352,7 @@ pre.code { font: 400 0.75rem/1.6 var(--mono); background: var(--muted); border-r
   .dialog .row.end { flex-wrap: wrap; }
   .dialog .row.end > .btn { flex: 1 1 8rem; }
 }
-.popover { position: fixed; z-index: 65; top: 0; left: 0; width: max-content; max-width: min(20rem, calc(100vw - 16px)); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 0.5rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.popover { position: fixed; max-height: calc(100dvh - 1rem); overflow-y: auto; z-index: 65; top: 0; left: 0; width: max-content; max-width: min(20rem, calc(100vw - 16px)); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 0.5rem; display: flex; flex-direction: column; gap: 0.5rem; }
 .toasts { position: fixed; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 1rem); bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); z-index: 80; display: flex; flex-direction: column; gap: 0.5rem; align-items: center; pointer-events: none; }
 @media (max-width: 767px) { body:has(.ws) .toasts { bottom: calc(4rem + env(safe-area-inset-bottom, 0px)); } body:has(.overlay) .toasts { bottom: auto; top: calc(0.5rem + env(safe-area-inset-top, 0px)); } }
 .toast { display: flex; align-items: baseline; gap: 0.875rem; background: var(--primary); color: var(--primary-foreground); padding: 0.5rem 0.875rem; border-radius: var(--radius); box-shadow: var(--shadow); font-weight: 500; }
@@ -343,7 +360,8 @@ pre.code { font: 400 0.75rem/1.6 var(--mono); background: var(--muted); border-r
 
 /* menus */
 .menu-wrap { position: relative; display: inline-flex; min-width: 0; }
-.menu-pop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 45; min-width: 13rem; max-width: min(20rem, calc(100vw - 16px)); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 0.25rem; display: flex; flex-direction: column; }
+.menu-pop { position: absolute; overflow-y: auto; top: calc(100% + 4px); right: 0; z-index: 45; min-width: 13rem; max-width: min(20rem, calc(100vw - 16px)); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 0.25rem; display: flex; flex-direction: column; }
+.menu-pop > * { flex: none; }
 .menu-pop.left { right: auto; left: 0; }
 .menu-pop.up { top: auto; bottom: calc(100% + 4px); }
 .menu-pop > button, .popover [role="menuitem"] { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.4375rem 0.625rem; border: 0; background: none; border-radius: calc(var(--radius) - 2px); text-align: left; color: var(--foreground); font-weight: 400; }
@@ -911,6 +929,15 @@ strong.canvas-name { padding-left: 0.375rem; }
   .strip-item { width: 5.5rem; }
   .only-phone { display: inline-flex; }
 }
+
+@media (max-height: 30rem) {
+  .canvas-bar { min-height: 0; padding-block: 0.25rem; flex-wrap: nowrap; }
+  .canvas-hint { order: 0; flex-basis: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-wrap: nowrap; }
+  .canvas-stage { min-height: 9rem; padding: 0.25rem; }
+  .strip { padding-block: 0.375rem; }
+  .strip-item { width: 7rem; flex-direction: row; align-items: center; gap: 0.5rem; min-height: 2rem; }
+  .strip-item > .thumb { flex: none; width: 2.5rem; }
+}
 /* The Stories tab: stories, steps, links, and the rules shown in Advanced mode. */
 .st-wrap { container: stories / inline-size; flex: 1 0 auto; width: 100%; min-width: 0; }
 .st { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; align-items: start; max-width: 44rem; margin-inline: auto; padding: 1.25rem 1rem 5rem; }
@@ -1205,6 +1232,7 @@ const VC = (() => {
     const redo = m.redoable(p);
     const st = m.appState(p);
     const here = tab();
+    const side = panes[here]?.title || "";
     const lit = route().seg === "history" ? state.ui.lastTab || "design" : route().seg;
     const made = p.doc.screens.length > 0;
     const name = m.setupText(p) ? `<span class="clip">${esc(p.name)}</span>` : ui.menu("project-name", {
@@ -1228,6 +1256,7 @@ const VC = (() => {
     return `<header class="topbar pbar"><h1 class="sr">${esc(p.name)}</h1>
       <div class="pbar-left"><a class="btn ghost icon" href="#projects" data-go="projects" aria-label="Back to Projects">${ui.icon("back")}</a>${name}<span class="row tight">${step("undo", undo, "Undo")}${step("redo", redo, "Redo")}</span></div>
       <nav class="pbar-tabs" aria-label="Project">${TABS.map(([id, label]) => `<a href="#project/${id}" data-act="open-tab" data-tab="${id}"${lit === id ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
+      <nav class="ws-switch" aria-label="Chat or ${esc(side)}" data-story='spec/web/index.md, "Story: Work on the design on its canvas"' data-quint="switchSide">${ui.seg("ui.side", [["chat", "Chat", "chat"], ["canvas", side, ICON_OF[here] || "history"]], { act: "ws-side" })}</nav>
       <div class="pbar-end">
         <div class="pbar-right"><span class="presence" aria-label="Here now">${p.present.filter((id) => id !== state.meId).slice(0, 3).map((id) => ui.avatar(m.person(id).name)).join("")}</span>${made ? ui.btn("Share", null, { go: `project/${lit}?dialog=share`, size: "sm" }) : ""}${primary}</div>
         <div class="pbar-meta">${reconnecting()}${creditsLeft()}${accountMenu()}</div>
@@ -1262,6 +1291,15 @@ const VC = (() => {
     return out;
   };
 
+  const placeMenu = () => {
+    const menu = document.querySelector("#app .menu-pop");
+    if (!menu) return;
+    const { top, bottom } = menu.parentElement.getBoundingClientRect();
+    const below = innerHeight - bottom;
+    const up = below < menu.scrollHeight + 12 && top > below;
+    menu.classList.toggle("up", up);
+    menu.style.maxHeight = `${Math.max(0, (up ? top : below) - 12)}px`;
+  };
   const placePopover = () => {
     const el = document.querySelector("#app > .popover");
     const po = state.ui.popover;
@@ -1320,8 +1358,7 @@ const VC = (() => {
     state.ui.reveal = null;
     if (reveal) reveal.scrollIntoView({ block: "nearest" });
     if (root.querySelector(".shell")) document.scrollingElement.scrollTop = 0;
-    const pop = root.querySelector(".menu-pop");
-    if (pop && pop.getBoundingClientRect().bottom > innerHeight && pop.parentElement.getBoundingClientRect().top > pop.offsetHeight) pop.classList.add("up");
+    placeMenu();
     fitThumbs();
     painters.forEach((fn) => fn(state, name));
     placePopover();
@@ -1472,7 +1509,6 @@ const VC = (() => {
       return `<div class="ws" data-side="${s.ui.side}">
         <section class="ws-chat" aria-label="Chat">${panes.chat ? panes.chat.render(s, p, r) : ""}</section>
         <section class="ws-canvas" aria-label="${esc(here ? here.title : "")}" data-scroll="canvas-${tab()}">${parts.buildNotice(s, p)}${here ? here.render(s, p, r) : ""}</section>
-        <nav class="ws-switch" aria-label="Chat or ${esc(here ? here.title : "")}">${ui.seg("ui.side", [["chat", "Chat", "chat"], ["canvas", here ? here.title : "", ICON_OF[tab()] || "history"]], { act: "ws-side" })}</nav>
       </div>`;
     },
   };
@@ -1563,7 +1599,7 @@ const VC = (() => {
       items[at < 0 && ev.key === "ArrowUp" ? items.length - 1 : next].focus();
     });
     document.addEventListener("scroll", placePopover, true);
-    window.addEventListener("resize", () => { fitThumbs(); placePopover(); });
+    window.addEventListener("resize", () => { fitThumbs(); placeMenu(); placePopover(); });
     window.addEventListener("hashchange", () => {
       if (!navigating) Object.assign(state.ui, { dialog: null, dialogArg: null, popover: null });
       navigating = false;
@@ -2252,11 +2288,18 @@ VC.model = (() => {
   const queue = (p) => p.comments.filter((c) => c.state === "queued");
   const commentsOn = (p, elId) => p.comments.filter((c) => (elId == null || c.el === elId) && c.state !== "done");
   const commentGone = (p, c) => !element(p, c.el);
+  const viewerKey = (p) => {
+    const s = S();
+    if (s.signedIn) return `person:${s.meId}`;
+    const keys = (s.ui.viewer.keys ||= {});
+    return (keys[p.share.design.token] ||= crypto.randomUUID());
+  };
+  const theirComment = (p, c) => c.viewer && c.viewerKey === viewerKey(p);
   const addComment = (pid, o) => {
     const p = project(pid);
     const e = element(p, o.el);
     if (!e || !o.text.trim()) return null;
-    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: shortName(e), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, state: "queued", rev: null };
+    const c = { id: `c${p.nextId++}`, el: e.id, screen: e.screen, label: shortName(e), text: o.text.trim(), by: o.by || me().name, viewer: !!o.viewer, viewerKey: o.viewer ? o.viewerKey : undefined, state: "queued", rev: null };
     p.comments.push(c);
     return c;
   };
@@ -2743,11 +2786,11 @@ VC.model = (() => {
   const report = (o) => { const s = S(); const rp = { id: `rp-${s.reports.length + 1}`, minutesAgo: 0, state: "open", down: null, ...o }; s.reports.unshift(rp); return rp; };
 
   /* Domains: connect one you own, or search and buy one. Prices are per year, in cents. A bought domain is the person's: taken off a project, it waits with them. */
-  const ENDINGS = [[".com", 1200], [".app", 1600], [".studio", 2400], [".co", 2800]];
+  const ENDINGS = [[".com", 1200, 1450], [".app", 1600, 0], [".studio", 2400, 2400], [".co", 2800, 2800]];
   const searchDomains = (query) => {
     const base = slug(String(query).replace(/\.[a-z.]+$/i, "")).replace(/-/g, "");
     const held = new Set([...S().projects.map((p) => p.domain && p.domain.name), ...S().people.flatMap((x) => x.domains.map((d) => d.name))]);
-    return base ? ENDINGS.map(([end, cents], i) => ({ name: `${base}${end}`, cents, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
+    return base ? ENDINGS.map(([end, cents, renewalPrice], i) => ({ name: `${base}${end}`, cents, renewalPrice, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
   const buyDomain = (pid, name) => {
@@ -2991,7 +3034,7 @@ VC.model = (() => {
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
     editText, deleteElement, renameScreen, moveScreen, deleteScreen, saveStory, updateDesign, deleteStory, moveStory,
-    queue, commentsOn, commentGone, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
+    queue, commentsOn, commentGone, viewerKey, theirComment, addComment, updateComment, removeComment, restoreComment, send, sending, streamed, stopSend, applyTurn: (pid, turn = {}) => { const out = send(pid, turn); if (out.send) { const p = project(pid); while (p.sends.length) land(p); } return out; },
     setShare, shareWords, shareLink, invite, shareTeam, setRole, unshare, sharedWith, invitation,
     appState, nameProblem, addresses, startBuild, buildView, finishBuild, stopBuild, dismissBuild, buildMinutes, publish, unpublish, republish, goBack, renameApp,
     searchDomains, buyDomain, connectDomain, removeDomain, checkDomain, flagDomain, useDomain, setAutoRenew,
@@ -3382,7 +3425,7 @@ const VC_SEED = VC.model.seed();
             ${setting("Download a copy", "The design and stories of every project you own.", ui.btn("Download", "copy-download", { size: "sm", icon: "download", label: "Download a copy" }))}
             ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="normal" href="#privacy" data-go="privacy">What we keep</a>`)}
           </ul>${reads}</section>
-        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
+        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "account-delete-start", { kind: "ghost danger" })}</div>
       </div>`;
     },
   });
@@ -3403,6 +3446,10 @@ const VC_SEED = VC.model.seed();
     view().devices[s.meId] = devices(s).filter((x) => x.here);
     VC.toast("Signed out everywhere else");
   });
+  VC.on("account-delete-start", () => {
+    Object.assign(view(), { deleteEmail: "", deleteError: "" });
+    VC.openDialog("delete-account");
+  });
   VC.dialog("delete-account", {
     title: "Delete your account?",
     render: (s) => {
@@ -3421,13 +3468,21 @@ const VC_SEED = VC.model.seed();
         bought.length ? `${ui.list(bought)} ${bought.length === 1 ? "stays" : "stay"} yours to move to another company.` : "",
         "This cannot be undone. Signing in again later starts a new, empty account.",
       ].filter(Boolean);
-      return `<div class="stack loose"><ul class="facts">${facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
-        <div class="row end wrap">${ui.btn("Keep my account", "close-dialog", { kind: "ghost" })}${mine.length ? ui.btn("Download a copy", "copy-download", { icon: "download" }) : ""}${ui.btn("Delete my account", "account-delete", { kind: "destructive" })}</div></div>`;
+      return `<form class="stack loose" data-submit="account-delete"><ul class="facts">${facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+        ${ui.field(`Type ${s.me.email} to confirm`, ui.input({ id: "delete-email", model: "ui.account.deleteEmail", invalid: !!view().deleteError }))}
+        ${view().deleteError ? problem(view().deleteError) : ""}
+        <div class="row end wrap">${ui.btn("Keep my account", "close-dialog", { kind: "ghost" })}${mine.length ? ui.btn("Download a copy", "copy-download", { icon: "download" }) : ""}${ui.btn("Delete my account", null, { kind: "destructive", submit: true })}</div></form>`;
     },
   });
   VC.on("account-delete", () => {
     const s = VC.state;
     const a = view();
+    const email = (a.deleteEmail || "").trim().toLowerCase();
+    if (!email || email !== s.me.email.toLowerCase()) {
+      a.deleteError = "Enter the email address shown below to confirm deletion.";
+      s.ui.focus = "delete-email";
+      return;
+    }
     a.devices[s.meId] = [DEVICES[0]];
     s.ui.wantPlan = null;
     model.deleteAccount();
@@ -3490,7 +3545,7 @@ const VC_SEED = VC.model.seed();
     if (r.params.for === "domain") {
       const p = VC.project();
       const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
-      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
+      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "for the first year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `${hit.renewalPrice > 0 ? `Estimated renewal ${ui.usd(hit.renewalPrice)} a year` : "Renewal price not quoted"}. Renewal prices can change. We remind you 30 days and 7 days before expiry. Unless you switch off renewal, we charge your card five days before expiry.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
     if (!plan?.price || !plan.cadence) return null;
@@ -3908,6 +3963,12 @@ const VC_SEED = VC.model.seed();
   };
   const offers = m.OFFERS.filter((p) => p.points === (p.name === "Pro" ? 100 : 200));
   const offerText = (plan) => `${plan.name} · ${ui.usd(plan.price * 100)} a ${plan.cadence}`;
+  VC.on("price-cadence", (el) => {
+    const cadence = el.dataset.value;
+    if (VC.state.ui.priceCadence === cadence) return;
+    VC.state.ui.priceCadence = cadence;
+    if (VC.route().params.plan) history.replaceState(null, "", "#pricing");
+  });
   const pendingOffer = (s, id) => {
     const plan = s.signedIn && offers.find((p) => p.id === id && p.cadence === s.ui.priceCadence);
     if (!plan || plan.id === m.planOf().id || plan.id === s.me.plan.next) return "";
@@ -3923,7 +3984,7 @@ const VC_SEED = VC.model.seed();
     render: (s, r) => `<div class="page pricing" data-story='spec/web/index.md, "Story: Choose a plan and know what is left"' data-quint="choiceOn">
         <div class="stack tight">${backTo(s)}<div class="row between wrap">
           <h1 class="display">Pricing</h1>
-          ${ui.seg("ui.priceCadence", [["month", "Monthly"], ["year", "Yearly"]], { label: "Billing interval" })}
+          ${ui.seg("ui.priceCadence", [["month", "Monthly"], ["year", "Yearly"]], { label: "Billing interval", act: "price-cadence" })}
         </div></div>
         ${pendingOffer(s, r.params.plan)}
         ${VC.parts.planCards(s, offers.filter((p) => p.cadence === s.ui.priceCadence))}
@@ -4282,9 +4343,9 @@ const VC_SEED = VC.model.seed();
       <div class="row wrap">${s.signedIn ? `${ui.btn("Sign out", "shared-sign-out")}${ui.btn("Projects", null, { go: "projects", kind: "ghost" })}` : ui.btn("Sign in", null, { go: "signin", kind: "primary" })}</div>
     </div></main>`;
 
-  const myComments = (s, p) => { const name = who(s); return name ? p.comments.filter((c) => c.viewer && c.by === name) : []; };
+  const myComments = (p) => p.comments.filter((c) => m.theirComment(p, c));
   const commentList = (s, p) => {
-    const list = myComments(s, p);
+    const list = myComments(p);
     const owner = first(m.person(p.owner).name);
     if (!list.length) return "";
     return `<section class="stack tight"><h2>Your comments</h2><ul class="list shared-comments">${list.map((c) => {
@@ -4296,7 +4357,7 @@ const VC_SEED = VC.model.seed();
   };
   const designView = (s, p) => {
     const v = view();
-    const n = myComments(s, p).length;
+    const n = myComments(p).length;
     const plan = s.signedIn && m.access(p) === "edit" && !m.paid() ? `<p class="banner small"><span class="grow">You can view and comment. With a paid plan you can edit this design too.</span><a href="#pricing" data-go="pricing">See plans</a></p>` : "";
     return `<div class="shared" data-side="${v.side}">${bar(s, p, "design")}${plan}
       <div class="shared-main">
@@ -4398,10 +4459,10 @@ const VC_SEED = VC.model.seed();
   /* Demo tray: the other people in a share. */
   const at = (s, screen) => ((screen === "project" || screen === "shared") ? VC.project() : null);
   const linked = (p, which) => !!p && p.share[which].on && p.share[which].mode === "link" && (which === "design" || !!p.app);
-  const asStranger = (s, which) => { m.signOut(); s.ui.viewer.name = ""; VC.go(`shared/${which}`); };
+  const asStranger = (s, which) => { m.signOut(); s.ui.viewer = { name: "" }; VC.go(`shared/${which}`); };
   const invitee = (s, p) => (p ? [...p.share.design.people].reverse().map((x) => s.people.find((y) => y.email === x.email)).find((x) => x && x.id !== s.meId) : null);
   VC.demo("open-link", () => "Open the design link as a stakeholder", (s, screen) => s.signedIn && linked(at(s, screen), "design"), (s) => asStranger(s, "design"));
-  VC.demo("open-published", () => "Open the published app as a visitor", (s, screen) => s.signedIn && published(at(s, screen)), (s) => { m.signOut(); s.ui.viewer.name = ""; VC.go("shared/app?live=1"); });
+  VC.demo("open-published", () => "Open the published app as a visitor", (s, screen) => s.signedIn && published(at(s, screen)), (s) => asStranger(s, "app?live=1"));
   VC.demo("open-preview-link", () => "Open the app preview link as a stakeholder", (s, screen) => s.signedIn && linked(at(s, screen), "app"), (s) => asStranger(s, "app"));
   VC.demo("open-invited", (s) => { const x = invitee(s, VC.project()); return x ? `Open it as ${first(x.name)}, who was invited` : ""; }, (s, screen) => screen === "project" && s.signedIn && !!invitee(s, VC.project()) && VC.project().share.design.on, (s) => {
     const p = VC.project();
@@ -5147,7 +5208,7 @@ const VC_SEED = VC.model.seed();
     ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
   /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
   const yearly = (d) => `<div class="stack ap-yearly">
-      ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
+      ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: "Renew every year", note: d.autoRenew ? `Expires ${d.renews}. The registrar sets the price at renewal. We charge your card five days before expiry. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
       ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name. You can transfer your domain with or without a plan once the registrar’s transfer lock expires. Requesting a code unlocks the domain. Only give this code to the company you’re moving to.</p>
         ${transferFor === d.name ? ui.copy(transferCode(d), "Copy code") : ""}
         ${ui.btn(transferFor === d.name ? "Hide code" : "Get the transfer code", "app-domain-code", { size: "sm", data: { name: d.name } })}`)}
@@ -5182,9 +5243,9 @@ const VC_SEED = VC.model.seed();
     const buy = `<div class="stack">
         ${ui.input({ id: "app-domain-q", model: "ui.app.q", live: true, placeholder: "yourname", label: "Search for a domain" })}
         ${found.length ? `<ul class="card flush list">${found.map((x) => `<li class="ap-row"><strong class="grow ap-wrap">${esc(x.name)}</strong>${x.free
-          ? `<span class="num nowrap">${ui.usd(x.cents)} a year</span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} a year` })}`
+          ? `<span class="stack tight num"><span>${ui.usd(x.cents)} for the first year</span><span class="small quiet">${x.renewalPrice > 0 ? `Estimated renewal ${ui.usd(x.renewalPrice)} a year` : "Renewal price not quoted"}</span></span>${ui.btn("Buy", null, { size: "sm", go: `checkout?for=domain&name=${encodeURIComponent(x.name)}`, label: `Buy ${x.name} for ${ui.usd(x.cents)} the first year` })}`
           : `<span class="quiet">${kept.some((k) => k.name === x.name) ? "Yours already" : "Taken"}</span>`}</li>`).join("")}</ul>` : `<p class="small quiet">Type a name to see what is free.</p>`}
-        <p class="small quiet">The price is for a year and is what the domain costs us; it renews at the same price, with a reminder first. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
+        <p class="small quiet">Unless you switch off renewal, it renews each year at cost, with a reminder first. Renewal prices can change. It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.</p>
       </div>`;
     const own = `<form class="stack" data-submit="app-domain-connect">
         <div class="row top">${ui.input({ id: "app-domain-own", model: "ui.app.own", placeholder: "yourname.com", label: "Your domain", invalid: !!v.ownWhy })}${ui.btn("Connect", null, { submit: true })}</div>
@@ -5672,7 +5733,7 @@ const VC_SEED = VC.model.seed();
   const anchor = (id) => `.canvas [data-el="${id}"]`;
   const popped = (s) => (s.ui.popover && s.ui.popover.name === "element" ? s.ui.popover.arg : null);
   const editingId = (s) => { const d = D(); return d.editing && popped(s) === d.editing ? d.editing : null; };
-  const waiting = (s, p, id, viewer) => model.commentsOn(p, id).filter((c) => !viewer || (c.viewer && c.by === who(s)));
+  const waiting = (p, id, viewer) => model.commentsOn(p, id).filter((c) => !viewer || model.theirComment(p, c));
   const done = (out) => { if (out) VC.toast(out.text, { act: "undo" }); return out; };
 
   /* What an element sits inside and holds, and what a delete would take with it (Stories and links 8). */
@@ -5712,10 +5773,10 @@ const VC_SEED = VC.model.seed();
     const sel = [].concat(s.ui.sel || []).filter((id) => id !== edit);
     const hl = (s.ui.hl || []).filter((id) => !sel.includes(id));
     const flash = s.ui.flash && !o.viewer ? s.ui.flash.ids : [];
-    const order = model.commentsOn(p, null).filter((c) => !o.viewer || (c.viewer && c.by === who(s)));
+    const order = model.commentsOn(p, null).filter((c) => !o.viewer || model.theirComment(p, c));
     t.content.querySelectorAll("[data-el]").forEach((n) => {
       const id = n.dataset.el;
-      const notes = waiting(s, p, id, o.viewer);
+      const notes = waiting(p, id, o.viewer);
       if (sel.includes(id)) n.classList.add("x-sel");
       if (hl.includes(id)) n.classList.add("x-hl");
       if (flash.includes(id)) n.classList.add("x-flash");
@@ -5775,8 +5836,8 @@ const VC_SEED = VC.model.seed();
   const strip = (s, p, sc, viewer) => {
     const all = model.elements(p);
     const lit = (s.ui.hl || []).map((id) => (all.find((e) => e.id === id) || {}).screen);
-    return `<nav class="strip" aria-label="Screens" data-scroll="strip">${model.screens(p).map((x) => {
-      const notes = all.filter((e) => e.screen === x.id).reduce((n, e) => n + waiting(s, p, e.id, viewer).length, 0);
+    return `<nav class="strip" aria-label="Screens" data-story='spec/web/index.md, "Story: Work on the design on its canvas"' data-quint="showScreen" data-scroll="strip">${model.screens(p).map((x) => {
+      const notes = all.filter((e) => e.screen === x.id).reduce((n, e) => n + waiting(p, e.id, viewer).length, 0);
       return `<button type="button" class="plain strip-item${lit.includes(x.id) ? " lit" : ""}" id="strip-${esc(x.id)}" data-act="design-screen" data-pid="${esc(p.id)}" data-id="${esc(x.id)}" aria-current="${x.id === sc.id}">${ui.thumb(p, x.id)}<span class="strip-name"><span class="clip">${esc(x.name)}</span>${notes ? `<span class="dot strip-dot" role="img" aria-label="${ui.plural(notes, "comment")} waiting"></span>` : ""}</span></button>`;
     }).join("")}</nav>`;
   };
@@ -5839,7 +5900,7 @@ const VC_SEED = VC.model.seed();
 
   /* The popover beside the selected element. */
   const notesOf = (s, p, id, d) => {
-    const list = waiting(s, p, id, d.viewer);
+    const list = waiting(p, id, d.viewer);
     return list.length ? `<ul class="pick-notes">${list.map((c) => `<li>${ui.icon("comment", 14)}<span class="grow">${c.by === who(s) ? "" : `<span class="quiet">${esc(c.by)}</span> `}${esc(c.text)}</span>${c.state === "queued" ? `<button type="button" class="plain chip-x" data-act="design-uncomment" data-id="${esc(c.id)}" aria-label="Remove the comment ${esc(c.text)}">${ui.icon("x", 12)}</button>` : ""}</li>`).join("")}</ul>` : "";
   };
   const storyOf = (p, id, d) => {
@@ -5939,7 +6000,7 @@ const VC_SEED = VC.model.seed();
     if (!p || !id) return;
     if (d.viewer && !by) { d.nameBad = true; s.ui.focus = "design-who"; return; }
     if (!d.note.trim()) { s.ui.focus = "design-note"; return; }
-    if (!model.addComment(p.id, { el: id, text: d.note, by, viewer: d.viewer })) return;
+    if (!model.addComment(p.id, { el: id, text: d.note, by, viewer: d.viewer, viewerKey: d.viewer ? model.viewerKey(p) : undefined })) return;
     Object.assign(d, { note: "", nameBad: false });
     s.ui.sel = null;
     VC.closePopover();

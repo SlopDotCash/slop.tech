@@ -266,21 +266,24 @@
       const machines = s.projects.flatMap((p) => VC.records(p.id).containers).filter((c) => c.state === "busy" || c.state === "ready").length;
       const live = s.projects.filter((p) => VC.records(p.id).envs.some((e) => e.id === "production")).length;
       const text = `${ui.plural(s.projects.length, "project")} and ${ui.plural(machines, "machine")} stop now, and ${ui.plural(live, "app")} go${live === 1 ? "es" : ""} offline. Everything is kept 30 days, then deleted on ${purgeDay(s)}.`;
-      const paid = s.billing.trial ? 0 : Math.max(0, VC.wallet(s).balance);
-      const back = paid && s.billing.card ? ` Your ${ui.usd(Math.floor(paid / 1.5))} balance goes back to ${s.billing.card.replace(/^Card ending /, "card ")} then.` : "";
+      const { amount, held } = VC.refundable(s);
+      const back = held ? "Refunds are on hold until the domain order is settled." : "The final invoice shows the refund status after deletion.";
       const ok = s.ui.orgDraft.trim() === s.org.name;
-      return `<form class="stack loose" data-submit="delete-org">
-        <p>${esc(text + back)}</p>
+      return `<form class="stack loose" data-submit="delete-org" data-story='spec/identity/index.md, "Story: Close the organization"'>
+        <p>${esc(text)}</p>
+        <p data-story='spec/billing/index.md, "Story: Never be surprised by a bill"'>Refundable cash now <strong data-tick="refundable">${ui.usd(amount)}</strong>. ${back}</p>
         <label class="field"><span>Type ${esc(s.org.name)}</span><input class="input" id="team-delete-org" data-model="ui.orgDraft" data-model-live value="${esc(s.ui.orgDraft)}" autocomplete="off" spellcheck="false"></label>
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ok ? ui.confirm("Close organization", "delete-org", { key: "deletes", what: `Close ${s.org.name}`, kind: "destructive" }) : ""}</div>
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ok ? `<button type="submit" class="btn destructive" data-story='spec/identity/index.md, "Story: Close the organization"' data-quint="closeOrganization">Close organization</button>` : ""}</div>
       </form>`;
     },
   });
-  VC.on("delete-org", () => {
+  VC.on("delete-org", (el) => {
     const s = VC.state;
     if (!owns(s)) return;
     if (s.ui.orgDraft.trim() !== s.org.name) { VC.toast(`Type ${s.org.name} to close it`); return; }
     const name = s.org.name;
+    if (VC.ask("deletes", "delete-org", el.dataset, { title: `Close ${name}`, verb: "Close organization" })) return;
+    s.ui.orgDraft = "";
     VC.halt(s, "Stopped: organization closed");
     s.inbox.forEach((i) => { i.done = true; });
     s.deleted.push(...s.projects.map((p) => ({ ...p, running: 0, waiting: 0, daysLeft: 30 })));

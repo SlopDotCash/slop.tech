@@ -117,10 +117,9 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
         </div>
       </Bare>
     )
-    const mode = target.offer && target.mode === "in" ? "in" : "join"
-    const signInTo = target.offer ? startHref({ place: "start", offer: target.offer, mode: "in" }) : undefined
+    const mode = target.mode ?? "join"
     return (
-      <PublicLayout place="start" viewer={viewer} joining={!viewer && mode === "join"} signInTo={signInTo}>
+      <PublicLayout place="start" viewer={viewer} joining={!viewer && mode === "join"} start={target}>
         {viewer
           ? <Start key={viewer.id} runtime={runtime} viewer={viewer} destination={target} />
           : <SignIn key={startHref(target)} runtime={runtime} mode={mode} returnTo={target} onEntered={() => undefined} />}
@@ -134,11 +133,15 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
   )
   const layout = (page: ReactNode) => <PublicLayout place={route.place} viewer={viewer}>{page}</PublicLayout>
   if (route.place !== "pricing") return layout(signIn)
-  const Plans = route.pattern === "/pricing/usage" ? UsageEstimator : Pricing
-  return layout(<Plans
+  const cadence = route.query.get("cadence") === "year" ? "year" : "month"
+  const path = (annual: boolean) => annual ? route.pattern + "?cadence=year" : route.pattern
+  if (route.pattern !== "/pricing/usage") return layout(<Pricing viewer={viewer} cadence={cadence} onCadence={(value) => navigate(path(value === "year"), { replace: true })} />)
+  return layout(<UsageEstimator
     viewer={viewer}
-    initialCadence={route.query.get("cadence") === "year" ? "year" : "month"}
-    onCadence={(value) => navigate(value === "year" ? route.pattern + "?cadence=year" : route.pattern, { replace: true })}
+    cadence={cadence}
+    estimate={here.kept.estimate}
+    initialUsage={here.kept.usage}
+    onChange={(estimate, usage) => navigate(path(estimate.cadence === "year"), { replace: true, kept: { estimate, usage } })}
   />)
 }
 

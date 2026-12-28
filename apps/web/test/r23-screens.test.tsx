@@ -145,7 +145,11 @@ function makeServer(options: ServerOptions = {}) {
   const sessions = ["MacBook Pro · Chrome", "iPhone · slop.tech", "Windows · Firefox"].map((userAgent, i) => ({
     id: `s${i}`, token: `device-${i}`, userId, userAgent, updatedAt: createdAt,
   }))
-  let passkeyAt = Date.now() - 12 * 60_000
+  const devices = {
+    current: "s0", switchOnWrite: "", passkeyAt: Date.now() - 12 * 60_000,
+    unchanged: false, status: 200, revocations: new Array<string>(), delays: new Array<Promise<void>>(),
+  }
+  const tablet = { id: "tablet", token: "sam-tablet", userId: "sam", userAgent: "Sam’s tablet", updatedAt: createdAt }
   const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
   const watches = new Set<string>()
 
@@ -275,7 +279,7 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path === "/auth/get-session") {
       if (!signedIn) return jsonResponse({ error: "unauthorized" }, 401)
-      return jsonResponse({ session: { id: "s0", passkeyAt }, user: { id: userId, name: userId === "mara" ? "Mara Okafor" : "Sam Lee", email: `${userId}@tidewater.example`, staff: true, role: "admin" } })
+      return jsonResponse({ session: { id: userId === "mara" ? devices.current : tablet.id, passkeyAt: devices.passkeyAt }, user: { id: userId, name: userId === "mara" ? "Mara Okafor" : "Sam Lee", email: `${userId}@tidewater.example`, staff: true, role: "admin" } })
     }
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
@@ -328,7 +332,7 @@ function makeServer(options: ServerOptions = {}) {
     if (path.startsWith("/auth/")) {
       if (!signedIn || new Headers(init?.headers).get("x-slop-person") !== userId) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
-      if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys)
+      if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys.filter((key) => key.userId === userId))
       if (path === "/auth/agent-connections") return jsonResponse({ connections: agents.connections })
       if (path === "/auth/agent-connections/disconnect" && init?.method === "POST") {
         const index = agents.connections.findIndex((connection) => connection.id === body.id)
@@ -336,12 +340,12 @@ function makeServer(options: ServerOptions = {}) {
         if (!agents.unchanged) agents.connections.splice(index, 1)
         return jsonResponse({ success: true })
       }
-      if (path === "/auth/list-sessions") return jsonResponse(sessions)
+      if (path === "/auth/list-sessions") return jsonResponse(userId === "mara" ? sessions : [tablet], devices.status)
       if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ challenge: "Y2hhbGxlbmdl", allowCredentials: [{ id: "cGsx" }] })
       if (path === "/auth/passkey/verify-authentication" && body.response) {
         const ask = new Headers(init?.headers).get("x-vibecloud-ask")
         if (ask && !approvals.verify(ask)) return jsonResponse({}, 403)
-        passkeyAt = Date.now()
+        devices.passkeyAt = Date.now()
         return jsonResponse({ user: { id: userId } })
       }
       if (path === "/auth/passkey/generate-register-options") return jsonResponse({
@@ -360,14 +364,22 @@ function makeServer(options: ServerOptions = {}) {
         passkeys.splice(target, 1)
         return jsonResponse({ status: true })
       }
+      if (path === "/auth/revoke-session" || path === "/auth/revoke-other-sessions") {
+        if (devices.switchOnWrite) {
+          devices.current = devices.switchOnWrite
+          devices.switchOnWrite = ""
+        }
+        if (new Headers(init?.headers).get("x-slop-session") !== devices.current) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
+        devices.revocations.push(path)
+      }
       if (path === "/auth/revoke-session") {
         const target = sessions.findIndex((session) => session.token === body.token)
         if (target <= 0) return jsonResponse({}, 404)
-        sessions.splice(target, 1)
+        if (!devices.unchanged) sessions.splice(target, 1)
         return jsonResponse({ status: true })
       }
       if (path === "/auth/revoke-other-sessions") {
-        sessions.splice(1)
+        if (!devices.unchanged) sessions.splice(1)
         return jsonResponse({ status: true })
       }
       if (path === "/auth/sign-out") {
@@ -523,10 +535,11 @@ function makeServer(options: ServerOptions = {}) {
     const response = handleFetch(input, init)
     if (typeof input === "string" && input.endsWith("/api/v1/tools/review_readReview")) await options.publication?.delay
     if (typeof input === "string" && input.endsWith("/api/v1/staff/access")) await staff.accessDelays.shift()
+    if (typeof input === "string" && input.endsWith("/auth/list-sessions")) await devices.delays.shift()
     return response
   }
   return {
-    fetcher, toolCalls, watches, passkeys, sessions, staff, agents, membership, windows, serviceQuote, providerSetup, domain, privateAccess,
+    fetcher, toolCalls, watches, passkeys, sessions, devices, staff, agents, membership, windows, serviceQuote, providerSetup, domain, privateAccess,
     switchAccount: () => {
       userId = "sam"
       scenes[`org:${org}/identity/sam`] = scenes[`org:${org}/identity/mara`]
@@ -692,7 +705,7 @@ it(`Billing reads the saved Plan and follows rule links without Chat or editing 
 
 it(`Builders write linked stories, retain stale edits, and reconnect orphan stories without starting a generation (spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds")`, async () => {
   const page = mountApp("/tidewater/harbor/prd", { requirements: "## Arrivals\nProposed arrival plan." })
-  await page.shows("Approve plan & build")
+  await page.shows("Review full plan")
   await page.shows("Deposits and refunds")
   const section = { id: "plan-arrivals", title: "Saved arrivals", body: "Help guests check in.", version: 4 }
   const base = { org: "tidewater", project: "harbor", section: section.id, expectedVersion: 4 }
@@ -703,8 +716,9 @@ it(`Builders write linked stories, retain stale edits, and reconnect orphan stor
     const title = await waitForUi(() => document.querySelector<HTMLInputElement>("#prd-title") ?? assert.fail("no title field"))
     const body = document.querySelector<HTMLTextAreaElement>("#prd-body") ?? assert.fail("no text field")
     const save = document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]') ?? assert.fail("no save button")
-    const approve = [...document.querySelectorAll("button")].find((node) => node.textContent === "Approve plan & build")
+    const approve = [...document.querySelectorAll("button")].find((node) => node.textContent === "Review full plan")
     assert.isTrue(approve?.disabled)
+    assert.notInclude(page.text(), "Approve plan & build")
     return { title, body, save }
   }
   const submit = async (button: string, tool: string, input: Record<string, unknown>) => {
@@ -722,7 +736,13 @@ it(`Builders write linked stories, retain stale edits, and reconnect orphan stor
   act(() => savedLink.click())
   await waitForUi(() => assert.notInclude(page.text(), "Proposed arrival plan."))
   await page.shows("Write the story")
-  await page.shows("Approve plan & build")
+  await page.shows("Review full plan")
+  assert.notInclude(page.text(), "Approve plan & build")
+  clickByText("Review full plan")
+  const review = await waitForUi(() => document.querySelector('[role="dialog"]') ?? assert.fail("Missing proposal"))
+  assert.include(review.textContent ?? "", "Proposed arrival plan.")
+  assert.include(review.textContent ?? "", "Approve plan & build")
+  clickByText("Cancel")
   const first = await open("Write the story")
   assert.isTrue(first.save.disabled)
   setInput(first.title, story.title)
@@ -1102,6 +1122,14 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   clickByText("Linux")
   await web.shows("Submit to Snap Store")
   await web.shows("Try on Linux")
+  const launch = document.querySelector<HTMLButtonElement>('button[data-quint="openDevice"]') ?? assert.fail("Missing device launch")
+  assert.strictEqual(launch.textContent, "Try on Linux")
+  assert.strictEqual(launch.dataset.story, `spec/builds/index.md, "Story: Try it on a device I don't own"`)
+  clickByText("Try on Linux")
+  await waitForUi(() => assert.deepStrictEqual(web.server.toolCalls.find((call) => call.tool === "builds_openDevice")?.input, {
+    org: "tidewater", project: "harbor", key: "linux", target: "Linux", device: "desktop",
+    previewFile: { platform: "Linux", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "d".repeat(64) },
+  }))
 
   clickByText("Windows")
   await web.shows("Could not verify this device session")
@@ -1250,22 +1278,104 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     clickByText("Refresh organizations")
     await waitForUi(() => assert.isNotNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]')))
     assert.notInclude(account.text(), "Make another member an Owner before you leave.")
-    const clickAction = async (label: string) => {
-      const action = await waitForUi(() => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
+    const clickAction = async (label: string, quint?: "signOut" | "signOutOthers") => {
+      const action = await waitForUi(() => [...document.querySelectorAll("button")].find((button) => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
+      if (quint) {
+        assert.strictEqual(action.dataset.story, 'spec/identity/index.md, "Story: Sign in and stay signed in"')
+        assert.strictEqual(action.dataset.quint, quint)
+      }
       act(() => action.click())
     }
     clickByText("Verify with a passkey")
     await account.shows("Add a passkey")
     clickByText("Add a passkey")
     await account.shows("YubiKey 5")
+    const { devices, sessions } = account.server
+    const resume = (name: string) => act(() => { window.dispatchEvent(new Event(name)) })
+    await clickAction("Remove passkey YubiKey 5")
+    await account.shows("Remove YubiKey 5?")
+    devices.passkeyAt = 0
+    resume("pageshow")
+    await account.shows("Verify with a passkey")
+    await waitForUi(() => assert.isNull(document.querySelector('[role="dialog"]')))
+    assert.lengthOf(account.server.passkeys, 2)
+    await clickAction("Verify with a passkey")
+    await account.shows("Add a passkey")
+    await clickAction("Remove passkey MacBook Touch ID")
+    await account.shows("Remove MacBook Touch ID?")
+    account.server.passkeys.pop()
+    resume("pageshow")
+    await waitForUi(() => {
+      assert.isNull(document.querySelector('[role="dialog"]'))
+      assert.include(account.text(), "MacBook Touch ID")
+      assert.notInclude(account.text(), "YubiKey 5")
+    })
+    clickByText("Add a passkey")
+    await account.shows("YubiKey 5")
     await clickAction("Remove passkey YubiKey 5")
     clickByText("Remove passkey")
     await waitForUi(() => assert.deepStrictEqual(account.server.passkeys.map((key) => key.id), ["pk1"]))
-    await clickAction("Sign out iPhone · slop.tech")
+    await waitForUi(() => {
+      assert.notInclude(account.text(), "YubiKey 5")
+      assert.include(account.text(), "iPhone · slop.tech")
+    })
+    // spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"
+    devices.current = "s1"
+    await clickAction("Sign out iPhone · slop.tech", "signOut")
+    await account.shows("Your sign-in changed.")
+    assert.isEmpty(devices.revocations)
+    devices.current = "s0"
+    resume("pageshow")
+    await account.shows("That device is still signed in.")
+    devices.unchanged = true
+    await clickAction("Sign out iPhone · slop.tech", "signOut")
+    await account.shows("That device is still signed in.")
+    assert.notInclude(account.text(), "Device signed out")
+    assert.deepStrictEqual(sessions.map((session) => session.id), ["s0", "s1", "s2"])
+    devices.unchanged = false
+    await clickAction("Sign out iPhone · slop.tech", "signOut")
     await waitForUi(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0", "s2"]))
+    await account.shows("That sign-in is no longer listed.")
     await account.shows("Sign out other devices")
-    clickByText("Sign out other devices")
+    devices.switchOnWrite = "s2"
+    await clickAction("Sign out other devices", "signOutOthers")
+    await account.shows("Your sign-in changed.")
+    assert.deepStrictEqual(sessions.map((session) => session.id), ["s0", "s2"])
+    assert.deepStrictEqual(devices.revocations, ["/auth/revoke-session", "/auth/revoke-session"])
+    devices.current = "s0"
+    resume("pageshow")
+    await account.shows("Another device is still signed in.")
+    devices.unchanged = true
+    await clickAction("Sign out other devices", "signOutOthers")
+    await account.shows("Another device is still signed in.")
+    assert.notInclude(account.text(), "Other devices signed out")
+    assert.include(account.text(), "Windows · Firefox")
+    devices.unchanged = false
+    devices.status = 503
+    await clickAction("Sign out other devices", "signOutOthers")
     await waitForUi(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
+    await account.shows("Could not verify device sign-out.")
+    assert.notInclude(account.text(), "Only this device is signed in.")
+    devices.status = 200
+    const delayed = Promise.withResolvers<void>()
+    devices.delays.push(delayed.promise)
+    clickByText("Try again")
+    await waitForUi(() => assert.isEmpty(devices.delays))
+    resume("offline")
+    await account.shows("Reconnect to check your signed-in devices.")
+    sessions.push({ id: "s3", token: "device-3", userAgent: "Travel laptop", userId: "mara", updatedAt: new Date().toISOString() })
+    resume("online")
+    await account.shows("Travel laptop")
+    delayed.resolve()
+    await account.shows("Another device is still signed in.")
+    assert.notInclude(account.text(), "Only this device is signed in.")
+    sessions.pop()
+    resume("pageshow")
+    await account.shows("Only this device is signed in.")
+    assert.include(account.text(), "This device")
+    assert.notInclude(account.text(), "Sign out other devices")
+    assert.deepStrictEqual(devices.revocations, ["/auth/revoke-session", "/auth/revoke-session", "/auth/revoke-other-sessions", "/auth/revoke-other-sessions"])
+    assert.deepStrictEqual(account.server.agents.connections.map((agent) => agent.id), ["grant-a", "grant-b"])
 
     clickByText("Notifications")
     await account.shows("Open inbox")
@@ -1283,9 +1393,20 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     setSelect(themeSelect, "dark")
     await waitForUi(() => assert.isTrue(document.documentElement.classList.contains("dark")))
     clickByText("Sign-in")
-    await clickAction("Sign out this device")
+    await clickAction("Sign out this device", "signOut")
     await waitForUi(() => assert.isEmpty(account.server.sessions))
     await account.close()
+
+    const switched = mountApp("/account/sign-in")
+    await switched.shows("iPhone · slop.tech")
+    switched.server.switchAccount()
+    await clickAction("Sign out other devices", "signOutOthers")
+    await switched.shows("Sam’s tablet")
+    assert.isEmpty(switched.server.devices.revocations)
+    assert.notInclude(switched.text(), "iPhone · slop.tech")
+    assert.notInclude(switched.text(), "Only this device is signed in.")
+    assert.notInclude(switched.text(), "Your sign-in changed.")
+    await switched.close()
 
     const approval = (key: string) => mountApp(`/approve/${key}?org=${designOrg}`, { canonicalOrg: true })
     const approve = approval(pending)

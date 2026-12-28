@@ -9,7 +9,7 @@ export function memberOf(org: OrgId, role: Acting["role"] = "Editor", who: Perso
 }
 
 export function visitorOf(org: OrgId, name: string): Acting {
-  return { principal: verifiedFrom({ kind: "review", link: "lnk_design", name }), org, role: "Viewer" }
+  return { principal: verifiedFrom({ kind: "review", link: "lnk_design", name, guest: ids.make("Guest") }), org, role: "Viewer" }
 }
 
 export function runOf(org: OrgId, project: ProjectId): Acting {

@@ -25,7 +25,7 @@ import {
   useToast,
 } from "@repo/ui"
 import type { InstanceKey, OrgId, PersonId } from "@vc/kit"
-import { Schema, Stream } from "effect"
+import { Result, Schema } from "effect"
 import { useReducer, useState, useSyncExternalStore } from "react"
 import { firstOpenWorkspace, type Watch, workspaceMemberships } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
@@ -42,7 +42,7 @@ import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.t
 import { to, useSignOut } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { AuthorizedAgents } from "../agents/AgentsScreen.tsx"
-import type { AccessChange, AccountAccess } from "./access.vibe"
+import type { AccessChange, AccountAccess, DeviceChange } from "./access.vibe"
 
 const Cents = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Policy = Schema.Struct({
@@ -73,48 +73,70 @@ function deviceName(agent: string | null | undefined) {
   return [platform, browser].filter(Boolean).join(" · ") || agent
 }
 
+function DeviceStatus({ change, access, refresh }: { readonly change: DeviceChange; readonly access: AccountAccess; readonly refresh: () => void }) {
+  if (access.current !== change.current) return <Alert variant="warn">Your sign-in changed. Review the devices below.</Alert>
+  const remaining = change.kind === "others" ? access.sessions.length > 1 : access.sessions.some((device) => device.id === change.id)
+  if (remaining) return (
+    <Alert variant="warn">
+      {change.kind === "others" ? "Another device is still signed in." : "That device is still signed in."}
+      <Button size="sm" variant="outline" onClick={refresh}>Check again</Button>
+    </Alert>
+  )
+  return <p role="status" className="text-sm">{change.kind === "others" ? "Only this device is signed in." : "That sign-in is no longer listed."}</p>
+}
+
 function SignInSection({ self }: { readonly self: Self }) {
   const { toast } = useToast()
   const { busy: leaving, leave } = useSignOut(self)
   const person = self.viewer.id
   const [revision, refresh] = useReducer((prior: boolean) => !prior, false)
-  const access = useLive(self.runtime, `account/${person}/${revision}`, () => Stream.fromEffect(accountAccess(person)))
-  const [removing, setRemoving] = useState<Key>()
+  const access = useLive(self.runtime, `account/${person}/${revision}`, () => accountAccess(person))
+  const [selection, setSelection] = useState<Pick<AccountAccess, "current"> & Pick<Key, "id">>()
+  const [checking, setChecking] = useState<DeviceChange>()
   const [changing, setChanging] = useState(false)
   const busy = changing || leaving
-  const change = async (action: AccessChange | { readonly kind: "register" }, message: string) => {
+  const change = async (action: AccessChange | { readonly kind: "register" }) => {
     if (busy) return
+    setChecking(undefined)
     setChanging(true)
     const operation = action.kind === "register" ? registerPasskey(person) : changeAccess(person, action)
     const result = await attempt(self.runtime, operation)
     setChanging(false)
-    setRemoving(undefined)
+    setSelection(undefined)
     refresh()
+    if (action.kind === "revoke" || action.kind === "others") {
+      setChecking(action)
+      return
+    }
     if (result.kind === "failed") {
       toast({ title: result.error?.reason ?? "Could not confirm that change.", variant: "danger" })
       return
     }
-    toast({ title: message, variant: "success" })
+    toast({ title: action.kind === "register" ? "Passkey added" : action.kind === "remove" ? "Passkey removed" : "Passkey verified", variant: "success" })
   }
 
-  if (access.kind === "waiting") return <Spinner aria-label="Loading sign-in details" />
-  if (access.kind === "failed") return (
+  const retry = (reason: string) => (
     <Alert variant="destructive">
-      {access.error?.reason ?? "Could not load your sign-in details."}
+      {checking ? "Could not verify device sign-out." : reason}
       <Button size="sm" variant="outline" onClick={refresh}>Try again</Button>
     </Alert>
   )
-  const { fresh, passkeys, sessions } = access.value
+  if (access.kind === "failed") return retry("Could not load your sign-in details.")
+  if (access.kind === "waiting" || access.value === undefined) return <Spinner aria-label="Loading sign-in details" />
+  if (access.value === null) return <Alert>Reconnect to check your signed-in devices.</Alert>
+  if (Result.isFailure(access.value)) return retry(access.value.failure.reason)
+  const { current, fresh, passkeys, sessions } = access.value.success
   const verify = passkeys.length > 0 && !fresh
+  const removing = fresh && passkeys.length > 1 && selection?.current === current ? passkeys.find((p) => p.id === selection.id) : undefined
   return (
     <div className="flex flex-col gap-6">
       <section aria-label="Passkeys" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Passkeys</CardTitle>
           {verify ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "verify" }, "Passkey verified")}>Verify with a passkey</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "verify" })}>Verify with a passkey</Button>
           ) : (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "register" }, "Passkey added")}>Add a passkey</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "register" })}>Add a passkey</Button>
           )}
         </div>
         {verify ? <Alert variant="info">Adding or removing a passkey needs one you already have, presented in the last 5 minutes.</Alert> : null}
@@ -123,17 +145,17 @@ function SignInSection({ self }: { readonly self: Self }) {
             <div key={p.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
               <span className="min-w-0 break-words">{keyName(p)}</span>
               <span className="text-xs text-muted-foreground">Added {new Date(p.createdAt).toLocaleDateString()}</span>
-              {passkeys.length > 1 ? <Button size="sm" variant="ghost" aria-label={`Remove passkey ${keyName(p)}`} disabled={busy || verify} onClick={() => setRemoving(p)}>Remove</Button> : null}
+              {passkeys.length > 1 ? <Button size="sm" variant="ghost" aria-label={`Remove passkey ${keyName(p)}`} disabled={busy || verify} onClick={() => setSelection({ id: p.id, current })}>Remove</Button> : null}
             </div>
           ))}
         </Card>
-        <Dialog open={!!removing} onOpenChange={(open) => { if (!open && !busy) setRemoving(undefined) }}>
+        <Dialog open={!!removing} onOpenChange={(open) => { if (!open && !busy) setSelection(undefined) }}>
           <DialogContent>
             <DialogTitle>Remove {removing && keyName(removing)}?</DialogTitle>
             <p className="text-sm text-muted-foreground">It can no longer sign in or approve.</p>
             <CardFooter>
               <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-              <Button variant="destructive" disabled={busy} loading={busy} onClick={() => removing && void change({ kind: "remove", id: removing.id }, "Passkey removed")}>Remove passkey</Button>
+              <Button variant="destructive" disabled={busy || !removing} loading={busy} onClick={() => removing && void change({ kind: "remove", id: removing.id })}>Remove passkey</Button>
             </CardFooter>
           </DialogContent>
         </Dialog>
@@ -141,14 +163,16 @@ function SignInSection({ self }: { readonly self: Self }) {
       <section aria-label="Signed-in devices" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Signed-in devices</CardTitle>
-          {sessions.length > 1 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "others" }, "Other devices signed out")}>Sign out other devices</Button> : null}
+          {sessions.length > 1 ? <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signOutOthers" size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "others", current })}>Sign out other devices</Button> : null}
         </div>
+        <p className="text-sm text-muted-foreground">Signing out leaves running work, authorized agents and vendor logins unchanged.</p>
+        {checking ? <DeviceStatus change={checking} access={access.value.success} refresh={refresh} /> : null}
         <Card className="gap-0 p-0">
           {sessions.map((s) => (
             <div key={s.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
               <span className="min-w-0 truncate" title={s.userAgent ?? undefined}>{deviceName(s.userAgent)}</span>
-              {s.here ? <Badge variant="success" dot>This device</Badge> : <span className="text-xs text-muted-foreground">{new Date(s.updatedAt).toLocaleString()}</span>}
-              <Button size="sm" variant="ghost" disabled={busy} aria-label={s.here ? "Sign out this device" : `Sign out ${deviceName(s.userAgent)}`} onClick={() => s.here ? void leave() : void change({ kind: "revoke", id: s.id }, "Device signed out")}>Sign out</Button>
+              {s.id === current ? <Badge variant="success" dot>This device</Badge> : <span className="text-xs text-muted-foreground">{new Date(s.updatedAt).toLocaleString()}</span>}
+              <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signOut" size="sm" variant="ghost" disabled={busy} aria-label={s.id === current ? "Sign out this device" : `Sign out ${deviceName(s.userAgent)}`} onClick={() => s.id === current ? void leave() : void change({ kind: "revoke", id: s.id, current })}>Sign out</Button>
             </div>
           ))}
         </Card>

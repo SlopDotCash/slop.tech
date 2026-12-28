@@ -144,8 +144,8 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
     : state?.switched ? undefined : canEdit ? "To comment on a part or change it, switch to Comment" : "To comment on a part, switch to Comment"
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 [@media(max-height:30rem)]:py-1">
         {canEdit ? (
           <DropdownMenu>
             <DropdownMenuTrigger aria-label={`${screen.name}, screen menu`} className="flex max-w-48 items-center gap-1 rounded-md px-2 py-1 text-sm font-medium hover:bg-muted">
@@ -200,9 +200,10 @@ export function DesignCanvas({ place: where, shown, talk = quiet, canEdit, stori
           ))}
         </div>
       </div>
-      <div className="relative min-h-0 flex-1 bg-muted p-2 md:p-4">
+      <div className="relative min-h-40 flex-1 bg-muted p-2 md:p-4 [@media(max-height:30rem)]:p-1">
         <iframe
           ref={attach}
+          data-design-canvas=""
           title={`The ${screen.name} screen`}
           sandbox="allow-scripts"
           srcDoc={srcDoc}
@@ -272,8 +273,8 @@ function Picked({ place, shown, element, box, talk, canEdit, storiesAt, ask, edi
   const name = partName(shownElement)
   const waiting = chips([...comments], talk).filter((c) => c.element === element)
   const places = placesOf(doc, element)
-  const top = box === undefined ? 16 : Math.max(16, box.y + box.height + 24)
-  const left = box === undefined ? 16 : Math.max(16, box.x + 16)
+  const top = `clamp(0.5rem, ${box === undefined ? 16 : box.y + box.height + 24}px, 100% - ${editing ? "7rem" : "14rem"})`
+  const left = `clamp(0.5rem, ${(box?.x ?? 0) + 16}px, 100% - 18.5rem)`
   const addComment = async (event: FormEvent) => {
     event.preventDefault()
     if (note.trim() === "") return
@@ -287,10 +288,10 @@ function Picked({ place, shown, element, box, talk, canEdit, storiesAt, ask, edi
     <div
       role="dialog"
       aria-label={capital(name)}
-      style={{ top, left }}
-      className="absolute z-20 flex w-72 max-w-[calc(100%-2rem)] flex-col gap-3 rounded-lg border border-border bg-popover p-3 text-sm text-popover-foreground shadow-md"
+      style={{ top, left, maxHeight: `calc(100% - ${top} - 0.5rem)` }}
+      className="absolute z-20 flex w-72 max-w-[calc(100%-1rem)] flex-col gap-3 overflow-y-auto rounded-lg border border-border bg-popover p-3 text-sm text-popover-foreground shadow-md"
       onKeyDown={(event) => {
-        if (event.key === "Escape") onDone()
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) onDone()
       }}
     >
       <div className="flex items-center gap-2">
@@ -307,7 +308,7 @@ function Picked({ place, shown, element, box, talk, canEdit, storiesAt, ask, edi
           <span className="text-xs text-muted-foreground">Type on the design</span>
           <span className="flex gap-1">
             <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-            <Button size="sm" onClick={onSave}>Save</Button>
+            <Button size="sm" data-story='spec/design/index.md, "Story: Edit the design by hand"' data-quint="editText" onClick={onSave}>Save</Button>
           </span>
         </div>
       ) : noting && ask !== undefined ? ask : noting ? (
@@ -373,7 +374,7 @@ function StepLabel({ doc, step, onShow }: { readonly doc: Doc; readonly step: nu
 function Strip({ shown, talk, current, onShow }: { readonly shown: Shown; readonly talk: Conversation; readonly current: number; readonly onShow: (screen: number) => void }) {
   const open = chips([...shown.view.comments], talk)
   return (
-    <nav aria-label="Screens" className="flex shrink-0 gap-2 overflow-x-auto border-t border-border bg-card p-2">
+    <nav aria-label="Screens" data-story='spec/web/index.md, "Story: Work on the design on its canvas"' data-quint="showScreen" className="flex shrink-0 gap-2 overflow-x-auto border-t border-border bg-card p-2 [@media(max-height:30rem)]:py-0.5">
       {shown.view.doc.screens.map((s) => {
         const view = shown.screens.find((v) => v.id === s.id)
         const waiting = open.filter((c) => view?.elements.some((e) => e.id === c.element)).length
@@ -384,9 +385,9 @@ function Strip({ shown, talk, current, onShow }: { readonly shown: Shown; readon
             aria-current={s.id === current ? "true" : undefined}
             aria-label={waiting > 0 ? `${s.name}, ${waiting} ${waiting === 1 ? "comment" : "comments"} waiting` : s.name}
             onClick={() => onShow(s.id)}
-            className="flex w-28 shrink-0 flex-col gap-1 rounded-md border border-transparent p-1 text-left hover:bg-muted aria-[current=true]:border-ring"
+            className="flex w-28 shrink-0 flex-col gap-1 rounded-md border border-transparent p-1 text-left hover:bg-muted aria-[current=true]:border-ring [@media(max-height:30rem)]:flex-row [@media(max-height:30rem)]:items-center"
           >
-            <Thumb view={view} />
+            <Thumb view={view} className="h-16 [@media(max-height:30rem)]:h-6 [@media(max-height:30rem)]:w-10 [@media(max-height:30rem)]:shrink-0" />
             <span className="flex items-center gap-1 truncate text-xs">
               <span className="truncate">{s.name}</span>
               {waiting > 0 ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}

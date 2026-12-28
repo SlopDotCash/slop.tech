@@ -344,13 +344,16 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     const org = url.searchParams.get("org") ?? ""
     if (path === "/api/v1/lists/spaces") {
       const teams = kept.teams.flatMap((t) => (roleIn(t, who) === "Outsider" ? [] : [spaceRow(t.org, "Team", t.name, roleIn(t, who), t.phase)]))
-      return json({ kind: "spaces", person: who.id, items: [spaceRow(who.org, "Own", "", "Owner"), ...teams], limit: 50, offset: 0 })
+      const items = [spaceRow(who.org, "Own", "", "Owner"), ...teams]
+      const { limit, offset } = pageOf(url)
+      return json({ kind: "spaces", person: who.id, items: items.slice(offset, offset + limit), limit, offset })
     }
     if (path === "/api/v1/lists/members") {
       const t = live(org)
       if (t === undefined || (roleIn(t, who) !== "Owner" && roleIn(t, who) !== "Member")) return json({ error: "forbidden" }, 403)
       const items = [...t.owners.map((key) => memberRow(key, "Owner")), ...t.members.map((key) => memberRow(key, "Member")), ...t.invited.map((email) => ({ key: `invite:${email}`, name: "", email, watched: "Invited" }))]
-      return json({ kind: "members", org, items })
+      const { limit, offset } = pageOf(url)
+      return json({ kind: "members", org, items: items.slice(offset, offset + limit), limit, offset })
     }
     if (path === "/api/v1/lists/record") {
       if (org !== who.org) return json({ error: "forbidden" }, 403)

@@ -6,9 +6,8 @@ import { ids } from "@vc/kit"
 import { Stream } from "effect"
 import { useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
-import { AttachmentChips } from "../../AttachmentChips.tsx"
+import { AttachmentChips, AttachmentPicker } from "../../AttachmentChips.tsx"
 import {
-  ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
   draftOwner,
   saveHomeDraft,
@@ -53,7 +52,7 @@ type FirstOrganizationProps = {
   readonly kept: Kept
 } & (
   | { readonly offer: WorkspaceOffer; readonly agent?: never; readonly onCreated?: never }
-  | { readonly offer?: never; readonly agent?: Vendor; readonly onCreated: (org: OrgLink) => Promise<void> }
+  | { readonly offer?: never; readonly agent?: Vendor; readonly onCreated?: (org: OrgLink) => Promise<void> }
 )
 
 function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: FirstOrganizationProps) {
@@ -95,7 +94,7 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
     }
     if (offer) return navigate(billingHref(outcome.value.id, offer), { replace: true })
     if (!first || agent) navigate(startHref({ place: "start", org: outcome.value.id, ...destination }), { replace: true })
-    if (!agent) await onCreated(outcome.value)
+    await onCreated?.(outcome.value)
   }
 
   return (
@@ -137,9 +136,15 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
           />
         </div>
         {error ? <Alert variant="destructive">{error}</Alert> : null}
-        <Button type="submit" size="lg" disabled={busy} loading={busy} className="w-full">
-          Continue
-        </Button>
+        {onCreated ? (
+          <Button
+            data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
+            data-quint="create"
+            type="submit" size="lg" disabled={busy} loading={busy} className="h-auto min-h-10 w-full py-2 whitespace-normal"
+          >
+            Create workspace and start project
+          </Button>
+        ) : <Button type="submit" size="lg" disabled={busy} loading={busy} className="w-full">Continue</Button>}
       </form>
     </div>
   )
@@ -156,7 +161,7 @@ interface FirstProjectProps {
 function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstProjectProps) {
   const {
     prompt, tier = "Normal", attachments, error, busy, dragging, setDragging, fieldRef,
-    fileInputRef, updatePrompt, updateTier, removeAttachment, handleFileChange, handleDrop, handlePaste,
+    onAddFiles, updatePrompt, updateTier, removeAttachment, handleDrop, handlePaste,
   } = draft
 
   return (
@@ -193,17 +198,6 @@ function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstPr
           void onStart()
         }}
       >
-        <span className="sr-only">
-          <Input
-            ref={fileInputRef}
-            type="file"
-            accept={ALLOWED_ATTACHMENT_ACCEPT}
-            multiple
-            aria-label="Add files"
-            disabled={busy}
-            onChange={handleFileChange}
-          />
-        </span>
         <Textarea
           ref={fieldRef}
           aria-label="What do you want to build?"
@@ -225,17 +219,7 @@ function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstPr
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-2">
             <ModelPicker runtime={runtime} tier={tier} disabled={busy} onChange={updateTier} />
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={() => fileInputRef.current?.click()}
-              className="h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
-            >
-              <Icon name="paperclip" className="size-3.5" />
-              Add files
-            </Button>
+            <AttachmentPicker disabled={busy} onAddFiles={onAddFiles} />
             <span className="hidden text-xs text-muted-foreground sm:inline">⌘↵ to start</span>
           </div>
           <Button type="submit" disabled={busy} loading={busy} className="ml-auto">
@@ -325,19 +309,18 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
 
   const launchFromPrompt = async (org: OrgLink) => {
     if (draft.busy) return
-    const text = prompt.trim()
-    if (!text && !attachments.length) {
+    if (!prompt.trim() && !attachments.length) {
       setError("Describe what you want to build to start your project.")
       draft.fieldRef.current?.focus()
       return
     }
-    saveHomeDraft({ person: viewer.id, prompt: text, tier, attachments })
+    saveHomeDraft({ person: viewer.id, prompt, tier, attachments })
     setStarting(true)
     setError(undefined)
     const stillHere = trackVisit()
     if (rotatesMemberships(orgIds)) {
       const fresh = await readWorkspace(runtime, firstOpenWorkspace(viewer.id, orgIds, "build"), viewer.id)
-      if (fresh.kind === "left" || !stillHere() || draftOwner() !== viewer.id || !submittedDraft({ person: viewer.id, prompt: text, tier, attachments })) {
+      if (fresh.kind === "left" || !stillHere() || draftOwner() !== viewer.id || !submittedDraft({ person: viewer.id, prompt, tier, attachments })) {
         setStarting(false)
         return
       }
@@ -353,12 +336,12 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
       org: org.id,
       source: "prompt",
       tier,
-      prompt: text,
+      prompt,
       attachments,
     })
     setStarting(false)
     if (outcome.ok && outcome.threadStarted) {
-      clearSubmittedDraft({ person: viewer.id, prompt: text, tier, attachments })
+      clearSubmittedDraft({ person: viewer.id, prompt, tier, attachments })
     }
     if (!stillHere()) return
     if (!outcome.ok) {
@@ -366,7 +349,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
       return
     }
     if (outcome.threadStarted) {
-      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
+      navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text: prompt, tier, attachments } } })
       return
     }
     navigate(to.chat(org.id, outcome.id), {
@@ -379,7 +362,6 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
   }
 
   const handleOrgCreated = async (org: OrgLink) => {
-    if (draft.busy || (!prompt.trim() && !attachments.length)) return
     const stillHere = trackVisit()
     setStarting(true)
     const checked = await readWorkspace(runtime, firstOpenWorkspace(viewer.id, [org.id], "build"), viewer.id)
@@ -388,7 +370,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
     if (submittedDraft({ person: viewer.id, prompt, tier, attachments })) await launchFromPrompt(org)
   }
 
-  if (setup) return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} agent={agent} onCreated={handleOrgCreated} />
+  if (setup) return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} agent={agent} onCreated={!agent && canStartInBrowser && !draft.busy ? handleOrgCreated : undefined} />
   const choice = target.kind === "value" ? target.value : target
   if (choice.kind === "waiting") return <PageLoading>Your organizations</PageLoading>
   if (choice.kind === "failed" || choice.kind === "unavailable") {

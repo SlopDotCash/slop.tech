@@ -37,16 +37,19 @@ export function surplusCredits(buyerCostMicro: number) {
   return buyerCostMicro * 2.5 / 1_000_000
 }
 
-function readSurplus(request: ReturnType<typeof HttpClientRequest.get>, budget: "8 seconds" | "3 minutes") {
+const generationSeconds = 180
+
+function readSurplus(request: ReturnType<typeof HttpClientRequest.get>, budgetSeconds: number, pending?: (requestId: string) => void!{ readonly retryable: boolean }) {
   return effect {
     let requestId: string | undefined
     const exchange = effect {
       const response = try HttpClient.execute(request)
       requestId = response.headers["x-request-id"]
+      if (requestId && pending) try Effect.retry(pending(requestId), { times: 2, while: (failure) => failure.retryable })
       const body = response.json catch () => undefined
       return { status: response.status, headers: response.headers, body }
     }
-    const result = Effect.timeout(exchange, budget) catch () => undefined
+    const result = Effect.timeout(exchange, budgetSeconds * 1000) catch () => undefined
     return { requestId, result }
   }
 }
@@ -54,7 +57,7 @@ function readSurplus(request: ReturnType<typeof HttpClientRequest.get>, budget: 
 export function surplusQuote(tier: SurplusTier, base = "https://api.surplusintelligence.ai") {
   return Effect.provide(effect {
     const { model } = surplusModels[tier]
-    const market = readSurplus(HttpClientRequest.get(`${base}/api/markets/${model}`), "8 seconds")
+    const market = readSurplus(HttpClientRequest.get(`${base}/api/markets/${model}`), 8)
       |> Effect.provideService(%, HttpClient.TracerPropagationEnabled, false)
       |> Effect.provideService(%, FetchHttpClient.RequestInit, { credentials: "omit" })
     const { result } = try market
@@ -100,7 +103,7 @@ function settleSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKe
     let buyerCostMicro = entry.buyerCostMicro
     if (buyerCostMicro === undefined) {
       const lookup = HttpClientRequest.get(`${base}/v1/requests/${uriPart(requestId)}`)
-      const { result } = try readSurplus(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`), "8 seconds")
+      const { result } = try readSurplus(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`), 8)
       if (result?.status !== 200 || !Schema.is(Charge)(result.body)) throw unresolvedCharge
       const detail = result.body
       const ids = [detail.request_id, detail.request?.id, detail.request?.request_id]
@@ -172,7 +175,9 @@ export function generateSurplus(
       "x-min-discount": String(quote.minimumDiscount),
       "idempotency-key": key,
     }
-    const { requestId: headerId, result: response } = try readSurplus(HttpClientRequest.setHeaders(post, headers), "3 minutes")
+    const journal = settle.surplus
+    const pending = journal && ((requestId: string) => journal.pending(attempt, requestId, generationSeconds))
+    const { requestId: headerId, result: response } = try readSurplus(HttpClientRequest.setHeaders(post, headers), generationSeconds, pending)
     const raw = response?.body
     const usageReceived = Schema.is(Receipt)(raw)
     const finalize = (entry: SurplusEntry) => effect {

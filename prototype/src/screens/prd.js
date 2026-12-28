@@ -253,6 +253,7 @@
     const data = { key, id: sec.id };
     const editable = VC.may("build") && !s.ui.prdEdit;
     const thread = threadOf(s, sec, key);
+    const request = 'spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"';
     const active = s.ui.prdStory === st.title;
     const selected = s.ui.prdDiagram === key;
     return `<li class="prd-story"${active ? ' aria-current="true"' : ""}>
@@ -261,8 +262,8 @@
         ${backendChecks(checks.get(st))}
         <div class="row wrap">
           ${editable ? ui.btn("Edit story", "prd-story-edit", { kind: "ghost", size: "sm", data }) : ""}
-          ${editable && PRD_AHEAD.includes(markOf(link)) ? (thread ? ui.btn("Open thread", null, { go: "chat/" + thread.id, size: "sm" }) : "") +
-            ui.btn(thread ? "Replace request" : "Update story", "prd-start", { title: thread ? "Only the new request will be able to update this story" : "Send to an agent", size: "sm", data }) : ""}
+          ${editable && PRD_AHEAD.includes(markOf(link)) ? (thread ? ui.btn("Open thread", null, { go: "chat/" + thread.id, size: "sm", data: { story: request } }) : "") +
+            ui.btn(thread ? "Replace request" : "Update story", "prd-start", { title: thread ? "Only the new request will be able to update this story" : "Send to an agent", size: "sm", data: { ...data, story: request, quint: "sendToAgent" } }) : ""}
           ${editable && SPEC_AHEAD.includes(markOf(link)) ? ui.btn("Add to PRD", "prd-edit", { size: "sm", data }) : ""}
           ${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build" + scope, kind: "ghost", size: "sm" })}</div>
         ${selected ? diagram(spec) : ""}

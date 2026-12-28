@@ -101,7 +101,7 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
     return names.flatMap((name) => {
       const whole = wholeDomainOf(name)
       const d = domainAt(`www.${name}`)
-      return whole === name && d.standing === "NoDomain" && d.purchase === "NotBought" ? [{ name, price: priceOf(name), renewalPrice: priceOf(name), available: true }] : []
+      return whole === name && d.standing === "NoDomain" && d.purchase === "NotBought" ? [{ name, price: priceOf(name), renewalPrice: name.endsWith(".com") ? 1450 : 0, available: true }] : []
     })
   }
 

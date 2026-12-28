@@ -1,6 +1,8 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { cn } from "@repo/ui"
+import { Button, cn, Input } from "@repo/ui"
+import { useRef } from "react"
 import {
+  ALLOWED_ATTACHMENT_ACCEPT,
   attachmentKindLabel,
   attachmentKindName,
   attachmentPreviewSrc,
@@ -8,6 +10,49 @@ import {
   type PromptAttachment,
 } from "./attachments.ts"
 import { Icon } from "./Icon.tsx"
+
+interface AttachmentPickerProps {
+  readonly disabled: boolean
+  readonly onAddFiles: (files: ReadonlyArray<File>) => void
+  readonly size?: "sm" | "md"
+  readonly className?: string
+}
+
+export function AttachmentPicker({ disabled, onAddFiles, size = "sm", className }: AttachmentPickerProps) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  return (
+    <>
+      <Input
+        ref={inputRef}
+        type="file"
+        hidden
+        multiple
+        accept={ALLOWED_ATTACHMENT_ACCEPT}
+        aria-label="Add files"
+        disabled={disabled}
+        onChange={(event) => {
+          const selected = [...(event.currentTarget.files ?? [])]
+          event.currentTarget.value = ""
+          if (selected.length) onAddFiles(selected)
+        }}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size={size}
+        disabled={disabled}
+        data-story='spec/chat/index.md, "Story: Attach files to a prompt or message"'
+        data-quint="attachFile"
+        title="Attach images, PDFs and other files"
+        onClick={() => inputRef.current?.click()}
+        className={cn(size === "sm" && "h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground", className)}
+      >
+        <Icon name="paperclip" className={size === "sm" ? "size-3.5" : undefined} />
+        Add files
+      </Button>
+    </>
+  )
+}
 
 interface AttachmentChipsProps {
   readonly attachments: ReadonlyArray<PromptAttachment>

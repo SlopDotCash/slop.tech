@@ -381,7 +381,7 @@
             ${setting("Download a copy", "The design and stories of every project you own.", ui.btn("Download", "copy-download", { size: "sm", icon: "download", label: "Download a copy" }))}
             ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="normal" href="#privacy" data-go="privacy">What we keep</a>`)}
           </ul>${reads}</section>
-        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "open-dialog", { kind: "ghost danger", data: { name: "delete-account" } })}</div>
+        <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "account-delete-start", { kind: "ghost danger" })}</div>
       </div>`;
     },
   });
@@ -402,6 +402,10 @@
     view().devices[s.meId] = devices(s).filter((x) => x.here);
     VC.toast("Signed out everywhere else");
   });
+  VC.on("account-delete-start", () => {
+    Object.assign(view(), { deleteEmail: "", deleteError: "" });
+    VC.openDialog("delete-account");
+  });
   VC.dialog("delete-account", {
     title: "Delete your account?",
     render: (s) => {
@@ -420,13 +424,21 @@
         bought.length ? `${ui.list(bought)} ${bought.length === 1 ? "stays" : "stay"} yours to move to another company.` : "",
         "This cannot be undone. Signing in again later starts a new, empty account.",
       ].filter(Boolean);
-      return `<div class="stack loose"><ul class="facts">${facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
-        <div class="row end wrap">${ui.btn("Keep my account", "close-dialog", { kind: "ghost" })}${mine.length ? ui.btn("Download a copy", "copy-download", { icon: "download" }) : ""}${ui.btn("Delete my account", "account-delete", { kind: "destructive" })}</div></div>`;
+      return `<form class="stack loose" data-submit="account-delete"><ul class="facts">${facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+        ${ui.field(`Type ${s.me.email} to confirm`, ui.input({ id: "delete-email", model: "ui.account.deleteEmail", invalid: !!view().deleteError }))}
+        ${view().deleteError ? problem(view().deleteError) : ""}
+        <div class="row end wrap">${ui.btn("Keep my account", "close-dialog", { kind: "ghost" })}${mine.length ? ui.btn("Download a copy", "copy-download", { icon: "download" }) : ""}${ui.btn("Delete my account", null, { kind: "destructive", submit: true })}</div></form>`;
     },
   });
   VC.on("account-delete", () => {
     const s = VC.state;
     const a = view();
+    const email = (a.deleteEmail || "").trim().toLowerCase();
+    if (!email || email !== s.me.email.toLowerCase()) {
+      a.deleteError = "Enter the email address shown below to confirm deletion.";
+      s.ui.focus = "delete-email";
+      return;
+    }
     a.devices[s.meId] = [DEVICES[0]];
     s.ui.wantPlan = null;
     model.deleteAccount();
@@ -489,7 +501,7 @@
     if (r.params.for === "domain") {
       const p = VC.project();
       const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
-      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
+      return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "for the first year", what: `A domain for ${p.name}. It is yours, and you can move it to another company once the registrar’s transfer lock expires.`, after: `${hit.renewalPrice > 0 ? `Estimated renewal ${ui.usd(hit.renewalPrice)} a year` : "Renewal price not quoted"}. Renewal prices can change. We remind you 30 days and 7 days before expiry. Unless you switch off renewal, we charge your card five days before expiry.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
     if (!plan?.price || !plan.cadence) return null;

@@ -232,7 +232,7 @@
         <ul class="prefs-goes"><li>${ui.plural(s.prefs.passkeys.length, "passkey")}</li><li>${ui.plural(s.prefs.sessions.length, "signed-in device")}</li>${VC.loginList(s, s.me) ? `<li>${VC.loginList(s, s.me)}</li>` : ""}<li>${ui.plural(paired, "paired computer")}</li><li>${ui.plural(1 + (s.orgs || []).length, "membership")}</li>${closes.map((name) => `<li>${esc(name)}, closed; deleted for good in 30 days</li>`).join("")}</ul>
         ${paired ? `<p class="small quiet">Logins on your own computers stay there for you to remove.</p>` : ""}
         <label class="field"><span>Type ${esc(s.me.email)}</span><input class="input" id="prefs-delete" data-model="ui.deleteDraft" data-model-live value="${esc(s.ui.deleteDraft)}" autocomplete="off" spellcheck="false"></label>
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ok ? ui.confirm(closes.length ? `Close ${closes.join(" and ")} and delete my account` : "Delete my account", "delete-account", { key: "deletes", what: closes.length ? `Close ${closes.join(" and ")} and delete your account` : "Delete your account", kind: "destructive" }) : ""}</div>
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ok ? `<button type="submit" class="btn destructive" data-story='spec/identity/index.md, "Story: Delete my account"' data-quint="deleteAccount">${closes.length ? `Close ${closes.map(esc).join(" and ")} and delete my account` : "Delete my account"}</button>` : ""}</div>
       </form>`;
     },
   });
@@ -241,10 +241,12 @@
     if (el.dataset.name !== s.org.name) VC.switchOrg(el.dataset.name);
     VC.go("team/members");
   });
-  VC.on("delete-account", () => {
+  VC.on("delete-account", (el) => {
     const s = VC.state;
     if (s.ui.deleteDraft.trim().toLowerCase() !== s.me.email.toLowerCase() || owned(s).some((o) => !o.solo)) return;
     const closes = owned(s).map((o) => o.name);
+    const title = closes.length ? `Close ${closes.join(" and ")} and delete your account` : "Delete your account";
+    if (VC.ask("deletes", "delete-account", el.dataset, { title, verb: "Delete my account" })) return;
     if (closes.includes(s.org.name)) VC.halt(s, "Stopped: organization closed");
     [s, ...(s.orgs || [])].filter((o) => closes.includes(o.org.name)).forEach((o) => {
       o.inbox.forEach((i) => { i.done = true; });

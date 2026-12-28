@@ -346,8 +346,9 @@ pure def stepTheNameIsCheckedAgainBeforePaying(before: Domain, via: str, after: 
 ### A bought domain is registered only after its payment clears, in its buyer's name
 
 Billing says when the Checkout is paid, with the registrant Stripe
-collected; a Checkout that ends unpaid, or that Billing would not open,
-gives the name up, and nothing is registered. The app it was for is told
+collected. If Billing would not open Checkout, Checkout ends unpaid or
+Billing returns a payment confirmed after account closure, Domains gives
+the name up without registering it. The app it was for is told
 which: a Checkout Billing would not open needs a paid plan, and one that
 was opened and ended unpaid was not finished. A Checkout left unfinished
 ends about half an hour after it opens, so a purchase waiting on it keeps
@@ -717,7 +718,7 @@ pure val acceptBillingPaidHosting: W::Wire = {
 }
 pure val acceptBillingUnpaidHosting: W::Wire = {
   name: "billingUnpaidHosting", side: W::Accept, from: "billing",
-  after: Set("openOrder", "orderEnded", "orderFailed"), to: "hosting__domains",
+  after: Set("openOrder", "orderEnded", "orderFailed", "orderPaid"), to: "hosting__domains",
   does: "unpaid", as: "Billing", onRefused: W::Drop, machine: reflected
 }
 pure val emitHostingRefundBilling: W::Wire = {

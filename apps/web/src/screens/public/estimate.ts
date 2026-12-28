@@ -31,6 +31,14 @@ export const dials: Readonly<Record<Dial, Uses>> = {
   domains: { label: "Custom domains", max: 10, step: 1, line: "Custom domains", of: [["Custom domain", 1]] },
 }
 
+export function isUsage(value: unknown): value is Usage {
+  if (typeof value !== "object" || value === null || !("postgres" in value) || typeof value.postgres !== "boolean") return false
+  return (Object.keys(dials) as Dial[]).every((dial) => {
+    const n = (value as Record<string, unknown>)[dial]
+    return typeof n === "number" && n >= 0 && n <= dials[dial].max && n % dials[dial].step === 0
+  })
+}
+
 const postgres: Uses["of"] = [["CPU", 0.025], ["Memory", 0.5], ["Disk", 1], ["Egress", 1]]
 
 export const none: Usage = { machineHours: 0, checkRuns: 0, appleMinutes: 0, requestsM: 0, dbGb: 0, cacheGb: 0, filesGb: 0, domains: 0, postgres: false }
@@ -68,8 +76,9 @@ export function quote(usage: Usage, offer: WorkspaceOffer): Quote {
       const rate = byItem.get(item)
       if (!rate || typeof rate.millicents !== "number") throw new Error(`No unit price for ${item}`)
       const quantity = (once ? 1 : n) * each
-      const cost = dayLine(Math.round(rate.millicents * quantity))
-      const added = markup(cost, "Building")
+      const millicents = Math.round(rate.millicents * quantity)
+      const cost = dayLine(millicents)
+      const added = item === "Cache" ? dayLine(millicents + markup(millicents, "Building")) - cost : markup(cost, "Building")
       const pay = rate === defaultMachine ? Math.floor(defaultMachine.hourlyCents * Math.round(hourSeconds * quantity) / hourSeconds) : cost + added
       row.provider += cost
       row.pay += pay

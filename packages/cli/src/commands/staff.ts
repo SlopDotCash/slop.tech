@@ -95,8 +95,7 @@ async function requestControl(
   }
   const url = `${baseUrl}${pathname}`;
   try {
-    const direct = pathname === "/api/v1/tools" || pathname.startsWith("/api/v1/tools/keys_") || pathname.startsWith("/api/v1/lists/margins?");
-    const response = await fetch(url, { method, headers, body, ...(direct ? { cache: "no-store", redirect: "error" } : {}) });
+    const response = await fetch(url, { method, headers, body, cache: "no-store", redirect: "error" });
     const text = await response.text();
     return {
       ok: true,
@@ -125,7 +124,7 @@ async function listOrgs(baseUrl: string, token: string | undefined): Promise<Com
       const org = asRecord(entry);
       const id = textOf(org?.id ?? org?.orgId, "?");
       const name = textOf(org?.name ?? org?.slug, id);
-      const status = org?.suspended === true ? "suspended" : textOf(org?.status, "active");
+      const status = org?.suspended === true ? "suspended" : org?.suspended === false ? "active" : "unknown";
       const balance = org?.balanceCents !== undefined ? `  balance:${formatCents(org.balanceCents)}` : "";
       return `  ${id}  ${name}  [${status}]${balance}`;
     }),
@@ -133,8 +132,16 @@ async function listOrgs(baseUrl: string, token: string | undefined): Promise<Com
   return { ok: true, data: { orgs }, lines };
 }
 
+// spec/identity/index.md, "Story: Suspend an organization"
+const suspension = Schema.is(Schema.Struct({
+  kind: Schema.Literal("done"), value: Schema.Struct({ suspended: Schema.Boolean, org: Schema.optional(Schema.String) }),
+}));
+const directSuspension = Schema.is(Schema.Struct({
+  ok: Schema.Literal(true), org: Schema.String, suspended: Schema.Boolean, kind: Schema.optionalKey(Schema.Never),
+}));
+
 async function toggleOrg(baseUrl: string, token: string | undefined, action: "suspend" | "reinstate", org: string | undefined, reason: string | undefined): Promise<CommandResult> {
-  if (org === undefined || org.trim() === "") {
+  if (!org?.trim() || org !== org.trim()) {
     return { ok: false, message: `Usage: pnpm cli staff ${action} <org> [--reason <text>]`, exitCode: 2 };
   }
   const tool = action === "suspend" ? "identity_suspend" : "identity_reinstate";
@@ -145,9 +152,14 @@ async function toggleOrg(baseUrl: string, token: string | undefined, action: "su
   });
   if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
   if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `${action} ${org}`), exitCode: 1, data: response.res.json };
+  const result = response.res.json;
+  const receipt = suspension(result) ? result.value : directSuspension(result) ? result : undefined;
+  if (response.res.status !== 200 || !receipt || receipt.suspended !== (action === "suspend") || (receipt.org !== undefined && receipt.org !== org)) {
+    return { ok: false, message: "Organization status is unconfirmed. Check staff orgs before trying again.", exitCode: 1 };
+  }
   return {
     ok: true,
-    data: { action, org, result: response.res.json },
+    data: { action, org, result },
     lines: [`${action === "suspend" ? "suspended" : "reinstated"} ${org}`],
   };
 }
@@ -375,6 +387,15 @@ async function showMargins(baseUrl: string, token: string | undefined, filter: s
   return { ok: true, data: { margins }, lines };
 }
 
+// spec/containers/index.md, "Story: Clean up after me"
+const orphanDeletion = Schema.is(Schema.Struct({
+  deleted: Schema.Literal(true), org: Schema.String, project: Schema.String, container: Schema.String, id: Schema.String,
+  kind: Schema.optional(Schema.Literal("done")), status: Schema.optional(Schema.Literal("deleted")), ok: Schema.optional(Schema.Literal(true)),
+}));
+const destroyedContainer = Schema.is(Schema.Struct({
+  kind: Schema.Literal("done"), value: Schema.Struct({ phase: Schema.Literal("Destroyed") }),
+}));
+
 async function cleanupOrphans(
   baseUrl: string,
   token: string | undefined,
@@ -383,24 +404,31 @@ async function cleanupOrphans(
   project: string | undefined,
   reason: string | undefined,
 ): Promise<CommandResult> {
-  if (deleteId !== undefined && deleteId.trim() !== "") {
+  if (deleteId !== undefined) {
+    if (!deleteId.trim() || !org?.trim() || !project?.trim()) {
+      return { ok: false, message: "Use staff cleanup orphans --delete <id> --org <org> --project <project>.", exitCode: 2 };
+    }
+    const target = { org: org.trim(), project: project.trim(), container: deleteId.trim(), id: deleteId.trim() };
     const response = await requestControl(baseUrl, token, "/api/v1/tools/containers_destroy", {
       method: "POST",
       idempotencyKey: `cli-staff-cleanup-${randomUUID()}`,
       body: {
-        org: org?.trim() || "platform",
-        project: project?.trim() || "default",
-        container: deleteId.trim(),
-        id: deleteId.trim(),
+        ...target,
         ...(reason !== undefined ? { reason } : {}),
       },
     });
     if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
     if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `Delete orphan ${deleteId}`), exitCode: 1, data: response.res.json };
+    const result = response.res.json;
+    if (response.res.status !== 200 || !orphanDeletion(result) || result.org !== target.org || result.project !== target.project ||
+      result.container !== target.container || result.id !== target.id) {
+      const state = destroyedContainer(result) ? "Control marked the container destroyed." : "Cleanup is unconfirmed.";
+      return { ok: false, message: `${state} Check ${target.id} at the provider before trying again.`, exitCode: 1 };
+    }
     return {
       ok: true,
-      data: { deleted: deleteId.trim(), result: response.res.json },
-      lines: [`deleted orphan ${deleteId.trim()}`],
+      data: { deleted: target.id, result },
+      lines: [`deleted orphan ${target.id}`],
     };
   }
 
@@ -426,12 +454,12 @@ async function cleanupOrphans(
 export const staffCommand = defineCommand({
   name: "staff",
   summary: "Staff operator console for orgs, suspend/reinstate, local deal records, margins, and orphan cleanup",
-  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|keys list|keys issue --org <org>|keys revoke <code> --org <org>|margins [--org <org>]|cleanup orphans> [--url <url>] [--token <token>] [--org <org>] [--project <project>] [--json]",
+  usage: "pnpm cli staff <orgs|suspend <org>|reinstate <org>|keys list|keys issue --org <org>|keys revoke <code> --org <org>|margins [--org <org>]|cleanup orphans [--delete <id> --org <org> --project <project>]> [--url <url>] [--token <token>] [--org <org>] [--project <project>] [--json]",
   flags: {
-    url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
-    token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
+    url: { kind: "string", short: "u", once: true, description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
+    token: { kind: "string", short: "t", once: true, description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
     org: { kind: "string", short: "o", once: true, description: "Target organization ID for margins, deal keys, or orphan cleanup" },
-    project: { kind: "string", short: "p", description: "Target project ID for orphan container cleanup" },
+    project: { kind: "string", short: "p", once: true, description: "Target project ID for orphan container cleanup" },
     reason: { kind: "string", short: "r", description: "Optional audit reason for suspend, reinstate, or cleanup" },
     kind: { kind: "string", short: "k", description: "Local record type for `keys issue` (percent or unlimited). Has no effect on billing." },
     percent: { kind: "string", description: "Percentage (1..100) for `keys issue --kind percent`" },
@@ -439,7 +467,7 @@ export const staffCommand = defineCommand({
     uses: { kind: "string", description: "Number of allowed redemptions for `keys issue` (default: 1)" },
     days: { kind: "string", description: "Days until expiry for `keys issue` (default: 30)" },
     label: { kind: "string", short: "l", description: "Optional display label for `keys issue`" },
-    delete: { kind: "string", description: "Orphan resource ID to delete at the provider for `cleanup orphans --delete <id>`" },
+    delete: { kind: "string", once: true, description: "Orphan resource ID to delete at the provider for `cleanup orphans --delete <id>`" },
   },
   run: async ({ flags, positionals }) => {
     const baseUrl = resolveUrl(flags.url);
@@ -449,9 +477,14 @@ export const staffCommand = defineCommand({
     const token = resolveToken(flags.token);
     const [action, sub, third] = positionals;
 
+    if (action !== "cleanup" && (flags.delete !== undefined || flags.project !== undefined)) {
+      return { ok: false, message: "Use --delete and --project only with staff cleanup orphans.", exitCode: 2 };
+    }
     if (action === "orgs") return listOrgs(baseUrl, token);
-    if (action === "suspend") return toggleOrg(baseUrl, token, "suspend", sub, flags.reason);
-    if (action === "reinstate") return toggleOrg(baseUrl, token, "reinstate", sub, flags.reason);
+    if (action === "suspend" || action === "reinstate") {
+      if (third !== undefined || flags.org !== undefined) return { ok: false, message: "Specify one organization as a positional argument.", exitCode: 2 };
+      return toggleOrg(baseUrl, token, action, sub, flags.reason);
+    }
     if (action === "margins") {
       if (third !== undefined || (flags.org !== undefined && sub !== undefined)) {
         return { ok: false, message: "Choose at most one organization for margins.", exitCode: 2 };
@@ -475,6 +508,9 @@ export const staffCommand = defineCommand({
       return { ok: false, message: `Unknown keys subcommand "${sub}". Use list, issue, or revoke.`, exitCode: 2 };
     }
     if (action === "cleanup") {
+      if (third !== undefined || (flags.delete !== undefined && sub !== "orphans")) {
+        return { ok: false, message: "Choose one resource with staff cleanup orphans --delete <id> --org <org> --project <project>.", exitCode: 2 };
+      }
       if (sub === "orphans" || sub === undefined) {
         return cleanupOrphans(baseUrl, token, flags.delete, flags.org, flags.project, flags.reason);
       }

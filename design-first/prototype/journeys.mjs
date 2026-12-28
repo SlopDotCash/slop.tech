@@ -56,6 +56,15 @@ const walker = (page) => {
     await target.click();
     await settle();
   };
+  const escapeDialog = async (name) => {
+    const opener = page.getByRole("button", { name, exact: true });
+    await opener.press("Enter");
+    await settle();
+    if (!(await page.getByRole("dialog").evaluate((el) => el.contains(document.activeElement)))) throw new Error(`${name} did not take focus`);
+    await page.keyboard.press("Escape");
+    await settle();
+    if (!(await opener.evaluate((el) => el === document.activeElement))) throw new Error(`${name} lost focus after Escape`);
+  };
   const tap = async (selector, at) => {
     const target = visible(selector);
     if (!(await target.count())) throw new Error(`no control ${selector}`);
@@ -91,7 +100,7 @@ const walker = (page) => {
     await item.click();
     await settle();
   };
-  return { at, see, gone, toast, press, tap, route, fill, value, text, count, wait, until, settle, dialog, popover, side, tab, account, visible, expect, demo, page, wide, reload, goto, step: () => step };
+  return { at, see, gone, toast, press, escapeDialog, tap, route, fill, value, text, count, wait, until, settle, dialog, popover, side, tab, account, visible, expect, demo, page, wide, reload, goto, step: () => step };
 };
 
 const el = (id) => `.canvas .proto [data-el="${id}"]`;
@@ -250,6 +259,37 @@ const JOURNEYS = [
   }],
 
   ["Direct edit and delete, and the story follows", "project/design", async (w) => {
+    if (!(await w.wide())) {
+      w.at("rotate the phone and use the screen strip");
+      const original = w.page.viewportSize();
+      await w.page.setViewportSize({ width: 320, height: 568 });
+      const overlaps = await w.page.locator(".pbar").evaluate((bar) => {
+        const boxes = [...bar.querySelectorAll("button, a, .calls")].map((el) => el.getBoundingClientRect());
+        return boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom));
+      });
+      if (overlaps) throw new Error("project controls overlap on a narrow phone");
+      await w.page.setViewportSize({ width: 568, height: 320 });
+      await w.tap('[data-act="menu"][data-id="account"]');
+      await w.page.keyboard.press("End");
+      const last = await w.page.getByRole("menuitem", { name: "Sign out" }).boundingBox();
+      if (!last || last.y + last.height > 320) throw new Error("the last account action is off screen");
+      await w.page.keyboard.press("Escape");
+      const stage = await w.visible(".canvas-stage").boundingBox();
+      if (!stage || stage.height < 144 || stage.y + stage.height > 320) throw new Error("the design is squeezed off screen");
+      const bound = (name, action) => w.page.getByRole("navigation", { name, exact: true }).and(w.page.locator(`[data-story='spec/web/index.md, "Story: Work on the design on its canvas"'][data-quint="${action}"]`));
+      const screens = bound("Screens", "showScreen");
+      const strip = await screens.boundingBox();
+      if (!strip || strip.y + strip.height > 320) throw new Error("the screen strip is out of reach");
+      await w.press("Menu", screens);
+      await w.expect('#strip-menu[aria-current="true"]');
+      await w.press("Home", screens);
+      const sides = bound("Chat or Design", "switchSide");
+      await w.press("Chat", sides);
+      await w.expect("#chat-input");
+      await w.press("Design", sides);
+      await w.expect(el("h-title"));
+      await w.page.setViewportSize(original);
+    }
     w.at("retype a heading");
     await commentMode(w);
     await w.tap(el("h-title"));
@@ -399,6 +439,7 @@ const JOURNEYS = [
     await w.value("#find-project", "");
     await w.see("Harbour Table");
     w.at("New project asks only what to make, and names it from that");
+    await w.escapeDialog("New project");
     await w.press("New project");
     await w.count("#new-name", 0);
     await w.fill("#new-prompt", "A page where my book club picks the next book");
@@ -459,8 +500,10 @@ const JOURNEYS = [
     await w.toast("There is no page at project/nothing");
   }],
 
+  // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
   ["Share the design with a stakeholder who comments", "project/design", async (w) => {
     w.at("Share: anyone with the link");
+    await w.escapeDialog("Share");
     await w.press("Share");
     await w.route("project/design?dialog=share");
     await w.see("Share Harbour Table", "Only me", "People I invite", "Anyone with the link", "Viewing and commenting are free.");
@@ -499,6 +542,9 @@ const JOURNEYS = [
     await w.side("stories");
     await w.see("Your comments", "Confirm booking", "Make this say Reserve", "Sent to Mara", "Report this page");
     await w.gone("Nothing in the design leads to this story yet");
+    await w.reload();
+    await w.side("stories");
+    await w.see("Your comments", "Make this say Reserve");
     w.at("the owner finds it as a chip and sends");
     await w.demo("back-as-owner");
     await w.route("project/design");
@@ -512,6 +558,18 @@ const JOURNEYS = [
     await w.side("canvas");
     await w.tap('.strip-item[data-id="booking"]');
     await w.text(el("b-confirm"), "Reserve");
+    w.at("another visitor with the same name sees only their own feedback");
+    await w.demo("open-link");
+    await w.side("design");
+    await w.tap('.canvas-mode [data-value="comment"]');
+    await w.tap('.strip-item[data-id="booking"]');
+    await w.tap(el("b-confirm"));
+    await w.fill("#design-who", "Tom");
+    await w.fill("#design-note", "Keep the button here");
+    await w.press("Add comment", w.popover());
+    await w.side("stories");
+    await w.see("Your comments", "Keep the button here");
+    await w.gone("Make this say Reserve");
   }],
 
   // spec/web/index.md, "Story: Choose a plan and know what is left"
@@ -638,6 +696,7 @@ const JOURNEYS = [
     await w.expect('.pbar [data-act="app-publish"]', "the primary button is not Publish");
   }],
 
+  // spec/web/index.md, "Story: Share a project and open what is shared"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
   ["Preview, publish and go back", "project/design", async (w) => {
     w.at("open the preview at its address");
     await openProject(w, "Linden Hair");
@@ -725,11 +784,36 @@ const JOURNEYS = [
     await w.press("Open the published app");
     await w.see("linden-hair.slop.tech", "Fresh cut, no waiting");
     await w.press("Close");
+    w.at("a guest leaves a queued note on the shared design");
+    await w.tab("design");
+    await w.press("Share");
+    await w.tap('.share-access [data-value="link"]');
+    await w.press("Done");
+    await w.demo("open-link");
+    await w.tap('.canvas-mode [data-value="comment"]');
+    await w.tap(".canvas-stage .proto h1");
+    await w.fill("#design-who", "Tom");
+    await w.fill("#design-note", "Keep the shorter heading");
+    await w.press("Add comment", w.popover());
+    await w.side("stories");
+    await w.see("Your comments", "Keep the shorter heading");
+    await w.count('[data-act="shared-uncomment"]', 1);
+    await w.demo("back-as-owner");
     w.at("a visitor sees the published app, with a way to report it");
     await w.demo("open-published");
     await w.route("shared/app?live=1");
     await w.see("Linden Hair", "linden-hair.slop.tech", "Fresh cut, no waiting", "Report this page");
     await w.gone("Sign in");
+    w.at("the published app visitor cannot see or remove the other guest's queued note");
+    await w.goto("#shared/design");
+    await w.see("Design shared by Mara Lind");
+    await w.count(".canvas-stage .x-note", 0);
+    await w.side("stories");
+    await w.gone("Your comments", "Keep the shorter heading");
+    await w.count('[data-act="shared-uncomment"]', 0);
+    await w.demo("back-as-owner");
+    await w.side("chat");
+    await w.see("Keep the shorter heading");
   }],
 
   ["Update the app after a design change", "project/design", async (w) => {
@@ -794,17 +878,18 @@ const JOURNEYS = [
     await w.route("project/app/domain");
     w.at("search, see the price, pay");
     await w.fill("#app-domain-q", "lindenhair");
-    await w.see("lindenhair.com", "$12 a year", "lindenhair.app", "$16 a year", "It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.");
-    await w.press("Buy lindenhair.com for $12 a year");
+    await w.see("lindenhair.com", "$12 for the first year", "Estimated renewal $14.50 a year", "lindenhair.app", "$16 for the first year", "Renewal price not quoted", "It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.");
+    await w.gone("renews at the same price");
+    await w.press("Buy lindenhair.com for $12 the first year");
     await w.route("checkout?for=domain&name=lindenhair.com");
-    await w.see("lindenhair.com", "$12", "a year", "Renews at cost price on this day each year.");
+    await w.see("lindenhair.com", "$12", "for the first year", "Estimated renewal $14.50 a year", "Renewal prices can change.");
     await w.press("Pay $12");
     await w.route("project/app/domain");
     await w.toast("lindenhair.com is yours. Setting it up now");
     w.at("Setting up, then Active");
     await w.see("Setting up", "lindenhair.com", "There is nothing to add");
     await w.wait(5);
-    await w.see("Active", "Your app answers here, and linden-hair.slop.tech sends visitors here.", "Renew every year · $12", "Move it to another company");
+    await w.see("Active", "Your app answers here, and linden-hair.slop.tech sends visitors here.", "Renew every year", "The registrar sets the price at renewal.", "Move it to another company");
     await w.tap(".ap-back");
     await w.route("project/app");
     await w.text('.ap-track [data-act="app-open"][data-which="live"].link', "lindenhair.com");
@@ -820,7 +905,7 @@ const JOURNEYS = [
     await w.press("Stop using it");
     await w.see("Disconnecting");
     await w.wait(4);
-    await w.see("Yours already", "lindenhair.com", "Find a new one", "Use one I own", "Renew every year · $12", "Move it to another company");
+    await w.see("Yours already", "lindenhair.com", "Find a new one", "Use one I own", "Renew every year", "The registrar sets the price at renewal.", "Move it to another company");
     await w.tap('summary:has-text("Move it to another company")');
     await w.see("registrar’s transfer lock");
     await w.gone("Copy code");
@@ -1243,11 +1328,24 @@ const JOURNEYS = [
     await w.route("pricing?plan=business-200-year");
     await publicPlans(w, true);
     await w.see("Business · $1,000 a year", "Continue to Stripe");
+    await w.press("Yearly", pricing);
+    await w.press("Continue to Stripe", pricing);
+    await w.route("portal?plan=business-200-year");
+    await w.see("$1,000 charged", "200 points added");
+    await w.page.goBack();
+    await w.settle();
+    await w.route("pricing?plan=business-200-year");
     await w.press("Monthly", pricing);
+    await w.route("pricing");
+    await publicPlans(w);
+    await w.gone("Continue to Stripe");
+    await w.reload();
     await publicPlans(w);
     await w.gone("Continue to Stripe");
     await w.press("Yearly", pricing);
-    await w.press("Continue to Stripe", pricing);
+    await publicPlans(w, true);
+    await w.gone("Continue to Stripe", "Business · $1,000 a year");
+    await w.press("Move to Business", pricing);
     await w.route("portal?plan=business-200-year");
     await w.see("$1,000 charged", "200 points added");
     if (await w.page.evaluate(() => VC.state.me.plan.id) !== "builder") throw new Error("Signing in changed the plan before approval");

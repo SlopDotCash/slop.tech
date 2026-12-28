@@ -247,6 +247,8 @@ it.live(`A turn, a delete, undo, redo and restore move the design and its storie
     const seen = try done<DocumentView>(try visitor.tool("design_readDocument", base, ids.make("IdemKey")), "a visitor reads the design")
     try same({ comments: seen.comments.map((c) => c.author), undo: seen.undo, redo: seen.redo }, { comments: ["Sam"], undo: undefined, redo: undefined })
     const otherVisitor = try done<DocumentView>(try cells.transport(visitorOf(org, "Ana")).tool("design_readDocument", base, ids.make("IdemKey")), "another visitor of the link reads the design")
+    const sameName = try done<DocumentView>(try cells.transport(visitorOf(org, "Sam")).tool("design_readDocument", base, ids.make("IdemKey")), "another visitor gives the same display name")
+    try same(sameName.comments, [])
     const visitorSays = (text: string) => effect {
       const outcome = visitor.tool("design_comment", { ...base, element: 3, text }, ids.make("IdemKey")) |> Effect.map(%, (reply) => reply.kind as string) catch (error) => error.kind
       return outcome

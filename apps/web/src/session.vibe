@@ -11,7 +11,7 @@ import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRed
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
 import { staffDirectory, StaffUnavailable, type InviteRequest, type Suspension, type Visit } from "./screens/staff/directory.vibe"
 import { decodeAcceptance, decodeInvitations, decodeMembers, decodeReview, type InviteReview, roleOf, type TeamChange, type TeamMember, teamRequest, type TeamRow } from "./screens/team/team.vibe"
-import { browserRedirect, defaultFetch, fromBase64Url, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
+import { browserRedirect, defaultFetch, fromBase64Url, requestHumanProof, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
 import type { Role } from "./shell/may.ts"
 
 export interface OrgLink {
@@ -37,7 +37,7 @@ export type Provider = "GitHub" | "Google"
 export type Door =
   | { readonly kind: "passkey" }
   | { readonly kind: "provider"; readonly provider: Provider }
-  | { readonly kind: "email"; readonly email: string }
+  | { readonly kind: "email"; readonly email: string; readonly challenge?: HTMLElement | null }
 
 export type Entry =
   | { readonly kind: "signedIn"; readonly viewer: Viewer }
@@ -71,6 +71,7 @@ interface StreamActor {
 export service Session {
   readonly staff?: ReturnType<typeof staffDirectory>
   readonly streamActor?: () => StreamActor!never
+  readonly beginVisit?: () => void!never
   readonly identity: Stream.Stream<Pick<Viewer, "id" | "workspaceTourPending"> | undefined, SignInRefused>
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
   refreshViewer(): (Viewer | undefined)!SignInRefused
@@ -163,10 +164,16 @@ export effect function disconnectAgent(person: PersonId, id: AgentConnection["id
   try session.disconnectAgent(person, id)
 }
 
-export effect function accountAccess(person: PersonId) {
-  const session = try Session
-  if (!session.accountAccess) throw new SignInRefused({ reason: "Could not load your sign-in details." })
-  return try session.accountAccess(person)
+export function accountAccess(person: PersonId) {
+  const read = effect {
+    const session = try Session
+    if (!session.accountAccess) throw new SignInRefused({ reason: "Could not load your sign-in details." })
+    return try session.accountAccess(person)
+  }
+  return Stream.switchMap(accessChecks, (available) => {
+    if (!available) return Stream.make(null)
+    return Stream.concat(Stream.make(undefined), Stream.fromEffect(Effect.result(read)))
+  })
 }
 
 export effect function changeAccess(person: PersonId, change: AccessChange) {
@@ -260,6 +267,8 @@ export effect function acceptInvite(review: InviteReview) {
 }
 
 export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
+// spec/projects/index.md, "Story: Start a project from a prompt"
+export const beginVisit = Stream.fromEffect(Session.use((session) => session.beginVisit?.() ?? Effect.void))
 export const identity = Stream.unwrap(Session.use((session) => succeed(session.identity)))
 
 export interface HttpSessionOptions {
@@ -344,6 +353,8 @@ const serializeAssertion = (credential: PublicKeyCredential) => {
   }
 }
 
+const decodeEmailCheck = Schema.decodeUnknownOption(Schema.Struct({ siteKey: Schema.NullOr(Schema.NonEmptyString) }))
+
 function authRequests(options: HttpSessionOptions) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
@@ -376,7 +387,7 @@ function authRequests(options: HttpSessionOptions) {
   }
 
   const fetchUser = effect {
-    const sess = try jsonReq("/auth/get-session")
+    const sess = try jsonReq("/auth/get-session", { cache: "no-store", redirect: "error" })
     if (sess.status === 401 || (sess.ok && sess.body === null)) return undefined
     const session = decodeSession(sess.body)
     if (!sess.ok || Option.isNone(session)) throw new SignInRefused({ reason: "Could not check your session." })
@@ -709,9 +720,9 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
   return Layer.effect(Session, effect {
     const state = try viewerState(requests)
     const { ref, refreshViewer, changed, viewerStream } = state
-    const accountRequest = (person: PersonId, path: string, body?: object) => effect {
+    const accountRequest = (person: PersonId, path: string, body?: object, expected?: AccountAccess["current"]) => effect {
       const response = try jsonReq(`/auth/${path}`, {
-        headers: { "x-slop-person": person }, cache: "no-store", redirect: "error",
+        headers: { "x-slop-person": person, ...(expected ? { "x-slop-session": expected } : {}) }, cache: "no-store", redirect: "error",
         ...(body ? { method: "POST", body: jsonText(body) } : {}),
       })
       if (response.status === 401 || (isRecord(response.body) && response.body.code === "ACCOUNT_CHANGED")) {
@@ -720,6 +731,15 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       }
       if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm your sign-in details.") })
       return response.body
+    }
+    const currentSession = (person: PersonId) => effect {
+      const current = decodeCurrent(try accountRequest(person, "get-session"))
+      if (Option.isNone(current)) throw changed
+      if (current.value.user.id !== person) {
+        try refreshViewer
+        throw changed
+      }
+      return current.value.session
     }
     const devices = (person: PersonId) => effect {
       const result = decodeDevices(try accountRequest(person, "list-sessions"))
@@ -731,6 +751,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       ...agentSession(requests, state),
       staff: staffDirectory(requests),
       streamActor: state.streamActor,
+      beginVisit: () => SubscriptionRef.set(ref, null),
       identity: state.identity,
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
@@ -751,10 +772,25 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const retry = callbackURL === "/" ? "/signin?mode=in" : callbackURL
         const errorCallbackURL = `${retry}${retry.includes("?") ? "&" : "?"}signInFailed=${door.kind}`
         if (door.kind === "email") {
+          const challenge = try jsonReq("/auth/human-check", { cache: "no-store", redirect: "error" })
+          const check = challenge.ok ? Option.getOrUndefined(decodeEmailCheck(challenge.body)) : undefined
+          if (!check) throw new SignInRefused({ reason: "Email sign-in is unavailable. Try again or choose another way." })
+          const container = door.challenge
+          const siteKey = check.siteKey
+          const refused = new SignInRefused({ reason: "Verification did not finish. Request a new link or choose another way." })
+          const headers: Record<string, string> = {}
+          if (siteKey) {
+            if (!container) throw refused
+            const proof = try Effect.tryPromise((signal) => requestHumanProof(container, siteKey, signal)).pipe(
+              Effect.timeout("30 seconds"), Effect.mapError(() => refused),
+            )
+            headers["cf-turnstile-response"] = proof
+          }
           const res = try jsonReq("/auth/sign-in/magic-link", {
-            method: "POST",
+            method: "POST", headers, redirect: "error",
             body: jsonText({ email: door.email, callbackURL, errorCallbackURL }),
           })
+          if (siteKey && res.status === 403) throw refused
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
           return { kind: "linkSent", email: door.email } satisfies Entry
         }
@@ -813,18 +849,17 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         if (!isRecord(result) || result.success !== true) throw new SignInRefused({ reason: "Could not confirm the disconnect." })
       },
       effect accountAccess(person: PersonId) {
-        const current = decodeCurrent(try accountRequest(person, "get-session"))
-        if (Option.isNone(current) || current.value.user.id !== person) throw changed
+        const { id, passkeyAt } = try currentSession(person)
         const keys = decodePasskeys(try accountRequest(person, "passkey/list-user-passkeys"))
         if (Option.isNone(keys) || keys.value.some((key) => key.userId !== person)) throw changed
         const sessions = try devices(person)
-        const { id, passkeyAt } = current.value.session
         if (!sessions.some((session) => session.id === id)) throw changed
         const now = try Clock.currentTimeMillis
         return {
           passkeys: keys.value,
           fresh: passkeyAt != null && passkeyAt <= now && now - passkeyAt <= 5 * 60_000,
-          sessions: sessions.map((device) => ({ id: device.id, userAgent: device.userAgent, updatedAt: device.updatedAt, here: device.id === id })),
+          current: id,
+          sessions: sessions.map((device) => ({ id: device.id, userAgent: device.userAgent, updatedAt: device.updatedAt })),
         } satisfies AccountAccess
       },
       effect changeAccess(person: PersonId, change: AccessChange) {
@@ -838,12 +873,15 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         }
         const refused = new SignInRefused({ reason: "Could not confirm that change. Check your sign-in details and try again." })
         const update = (path: string, body: object) => effect {
-          const result = try accountRequest(person, path, body)
+          const result = try accountRequest(person, path, body, "current" in change ? change.current : undefined)
           if (!isRecord(result) || result.status !== true) throw refused
         }
         if (change.kind === "remove") return try update("passkey/delete-passkey", { id: change.id })
+        const current = try currentSession(person)
+        if (current.id !== change.current) throw changed
         if (change.kind === "others") return try update("revoke-other-sessions", {})
         const active = try devices(person)
+        if (change.id === current.id || !active.some((device) => device.id === current.id)) throw changed
         const session = active.find((other) => other.id === change.id)
         if (!session) throw refused
         try update("revoke-session", { token: session.token })

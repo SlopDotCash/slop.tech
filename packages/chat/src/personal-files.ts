@@ -12,7 +12,7 @@ const declaration = JSON.stringify({ sessionCookie: cookie, buckets: ["UPLOADS"]
 
 function supported(method: string, results: Set<number>) {
   const success = [...results].filter(code => code < 300)
-  if (success.length !== 1) return false
+  if (success.length !== 1 || method === "GET" && !results.has(401)) return false
   if (method === "GET" || method === "DELETE") return success[0] === (method === "GET" ? 200 : 204) &&
     [...results].every(code => code === success[0] || code === 401 || code === 404)
   return (method === "PUT" || method === "POST") && [200, 201, 204].includes(success[0]) &&

@@ -16,6 +16,8 @@ import {
 } from "@repo/ui"
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { BackendOutcomes } from "../BackendOutcomes.tsx"
+import { PlanApproval, type ReviewedPlan } from "../PlanApproval.tsx"
+import { useDelegation } from "../useDelegation.ts"
 import { ApiChecks, ids, type SurplusTier, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ReactNode, useState } from "react"
@@ -309,6 +311,14 @@ function SectionCard(props: SectionProps) {
   const stories = selected ? [selected] : section.stories
   const allRules = stories.flatMap((s) => s.rules)
   const key = sectionKey(section)
+  const delegation = useDelegation(where, setBusy, (request, thread) => {
+    if (request.tool !== "prd_sendToAgent" || editing || request.input.section !== section.id ||
+        request.focus.section !== key || request.input.expectedVersion !== section.version) return false
+    const target = stories.find((story) => story.story === request.focus.story)
+    return !!target && target.specVersion === request.input.expectedSpecVersion &&
+      (target.drift === "prd" || target.drift === "both") &&
+      (target.thread === request.previous || (thread !== undefined && target.thread === thread))
+  })
   const outdated = stories.filter((s) => s.drift === "prd" || s.drift === "both").length
   const beginEdit = (story?: StoryRow) => {
     setSyncStory(story)
@@ -358,28 +368,9 @@ function SectionCard(props: SectionProps) {
     props.write({ section: section.id, expectedVersion: section.version, target: { kind: "story", sectionTitle: section.title, story } })
   }
 
-  const sendToAgent = async (story: StoryRow) => {
-    if (busy || editing || !canBuild) return
-    const from = window.location.href
-    setBusy(true)
-    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "prd_sendToAgent", {
-      org: where.org, project: projectId, section: section.id, id: Number(story.story.replace(/^s/, "")),
-      expectedVersion: section.version, expectedSpecVersion: story.specVersion,
-    }))
-    setBusy(false)
-    if (outcome.kind === "failed" || outcome.value.kind !== "done") {
-      toast({ title: replyFailureMessage(outcome, "Could not start a thread") ?? "Thread not confirmed", variant: "danger" })
-      return
-    }
-    const value = outcome.value.value
-    const thread = typeof value === "object" && value !== null && "thread" in value && typeof value.thread === "string" ? value.thread : undefined
-    if (from !== window.location.href) return
-    if (thread) navigate(to.spine(where.org, projectId, "chat", thread, { section: key, story: story.story }))
-    else toast({ title: "Thread not confirmed", variant: "danger" })
-  }
-
   return (
     <section
+      ref={canBuild ? delegation.container : undefined}
       id={`prd-${key}`}
       aria-labelledby={`prd-${key}-title`}
       aria-current={current ? "true" : undefined}
@@ -418,6 +409,7 @@ function SectionCard(props: SectionProps) {
         <Card className="gap-0 p-0">
           {stories.map((story) => {
             const focus = { section: key, story: story.story }
+            const savedThread = ids.parse("ThreadId", story.thread)
             const actionable = canBuild && !editing && /^s?\d+$/.test(story.story) && Number.isSafeInteger(Number(story.story.replace(/^s/, "")))
             const versioned = section.version !== undefined && story.specVersion !== undefined
             return (
@@ -427,8 +419,14 @@ function SectionCard(props: SectionProps) {
                     {versioned ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => writeStory(story)}>Edit story</Button> : null}
                     {story.drift === "prd" || story.drift === "both" ? (
                       <>
-                        {story.thread ? <Link to={to.spine(where.org, projectId, "chat", story.thread, focus)}>Open thread</Link> : null}
-                        <Button size="sm" title={story.thread ? "Only the new request will be able to update this story" : "Send to an agent"} disabled={busy} onClick={() => void sendToAgent(story)}>{story.thread ? "Replace request" : "Update story"}</Button>
+                        {savedThread ? <Link data-story='spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"'
+                          to={to.spine(where.org, projectId, "chat", savedThread, focus)}>Open thread</Link> : null}
+                        <Button size="sm" title={story.thread ? "Only the new request will be able to update this story" : "Send to an agent"}
+                          data-story='spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"' data-quint="sendToAgent"
+                          disabled={busy} onClick={() => void delegation.send({
+                            tool: "prd_sendToAgent", previous: story.thread, focus,
+                            input: { section: section.id, id: Number(story.story.replace(/^s/, "")), expectedVersion: section.version, expectedSpecVersion: story.specVersion },
+                          })}>{story.thread ? "Replace request" : "Update story"}</Button>
                       </>
                     ) : null}
                     {(story.drift === "spec" || story.drift === "both") && versioned ? (
@@ -502,7 +500,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const designUrl = to.spine(where.org, projectId, "design", thread, {
     section: focused && sectionKey(focused), story: openStory ?? undefined, revision: ready ? undefined : active?.buildState?.sha,
   })
-  const build = async () => {
+  const build = async (reviewed: ReviewedPlan) => {
     if (!ready || !active || locked) return
     if (active.draftAttachments?.length) {
       toast({ title: "Send or remove your files in Chat before starting a build.", variant: "danger" })
@@ -510,7 +508,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
     }
     setStarting(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements, expectedChecks: active.buildState?.apiChecks })
+    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, tier, ...reviewed })
     setStarting(false)
     if (failure) toast({ title: failure, variant: "danger" })
     else if (from === window.location.href) navigate(chatUrl)
@@ -544,7 +542,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
           <div className="flex flex-wrap items-center gap-2">
             {!openStory && canBuild && !savedProposal ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
             {ready ? <ModelPicker runtime={where.runtime} tier={tier} side="bottom" disabled={locked} onChange={(tier) => setSelection({ thread: threadId, tier })} /> : null}
-            {ready ? <Button size="sm" disabled={locked} onClick={() => void build()}>Approve plan & build</Button>
+            {ready && active ? <PlanApproval active={active} disabled={locked} onApprove={(reviewed) => void build(reviewed)} />
               : canBuild && !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
           </div>
         </div>

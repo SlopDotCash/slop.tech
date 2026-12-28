@@ -1,5 +1,19 @@
 export const defaultFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init)
 
+export function guestKey(storage: () => Storage, link: string): string {
+  const slot = `slop.guest.${link}`
+  try {
+    const store = storage()
+    const kept = store.getItem(slot)
+    if (kept) return kept
+    const key = crypto.randomUUID()
+    store.setItem(slot, key)
+    return key
+  } catch {
+    return crypto.randomUUID()
+  }
+}
+
 export const browserRedirect = (url: string) => {
   if (typeof window !== "undefined") window.location.assign(url)
 }
@@ -90,19 +104,28 @@ export const turnstileFrom = (script: string): Promise<TurnstileWidgets> => {
     const tag = document.createElement("script")
     tag.src = script
     tag.async = true
+    const deadline = AbortSignal.timeout(15_000)
+    const settled = () => {
+      deadline.removeEventListener("abort", stalled)
+      tag.onload = null
+      tag.onerror = null
+    }
     const failed = (reason: string) => {
-      turnstileLoads.delete(script)
+      settled()
       tag.remove()
       reject(new Error(reason))
     }
+    const stalled = () => failed("Turnstile took too long to load")
+    deadline.addEventListener("abort", stalled, { once: true })
     tag.onload = () => {
       const loaded: unknown = Reflect.get(window, "turnstile")
-      if (isTurnstile(loaded)) resolve(loaded)
-      else failed("Turnstile loaded without its widgets")
+      if (!isTurnstile(loaded)) return failed("Turnstile loaded without its widgets")
+      settled()
+      resolve(loaded)
     }
     tag.onerror = () => failed("Turnstile did not load")
     document.head.append(tag)
-  })
+  }).finally(() => turnstileLoads.delete(script))
   turnstileLoads.set(script, loading)
   return loading
 }

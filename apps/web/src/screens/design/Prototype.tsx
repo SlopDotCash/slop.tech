@@ -1,5 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Badge, Button, Card, Input } from "@repo/ui"
+import { Link } from "../../Link.tsx"
 import { PreviewFrame } from "../PreviewFrame.tsx"
 import { PreviewPicker } from "../PreviewPicker.tsx"
 import { type CommentRow, commentVariant, type VersionRow } from "./frames.ts"
@@ -54,10 +55,11 @@ interface ThreadProps extends CommentSelection {
     readonly post: (n: number, text: string) => void
   }
   readonly onSend?: (n: number) => void
+  readonly openThread?: string
   readonly onResolve?: (n: number) => void
 }
 
-export function CommentThreads({ version, comments, selected, onSelect, busy, replies, onSend, onResolve }: ThreadProps) {
+export function CommentThreads({ version, comments, selected, onSelect, busy, replies, onSend, onResolve, openThread }: ThreadProps) {
   const comment = comments.find((c) => c.n === selected)
   const reply = comment ? replies?.drafts[comment.n] ?? "" : ""
   if (!comments.length) return <p className="text-sm text-muted-foreground">No comments on this version.</p>
@@ -107,9 +109,15 @@ export function CommentThreads({ version, comments, selected, onSelect, busy, re
               <Button type="submit" size="sm" variant="outline" disabled={busy || !reply.trim()}>Reply</Button>
             </form>
           ) : null}
+          {comment.state === "sent" && openThread ? (
+            <Link data-story='spec/review/index.md, "Story: Comment and approve as a client"' className="text-sm font-medium" to={openThread}>Open thread</Link>
+          ) : null}
           {comment.state === "open" && onResolve ? (
             <div className="flex flex-wrap gap-2">
-              {comment.v === version && onSend ? <Button size="sm" disabled={busy} onClick={() => onSend(comment.n)}>Send to agent</Button> : null}
+              {comment.v === version && onSend ? (
+                <Button size="sm" disabled={busy} onClick={() => onSend(comment.n)}
+                  data-story='spec/review/index.md, "Story: Comment and approve as a client"' data-quint="sendToAgent">Send to agent</Button>
+              ) : null}
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => onResolve(comment.n)}>No change needed</Button>
             </div>
           ) : null}

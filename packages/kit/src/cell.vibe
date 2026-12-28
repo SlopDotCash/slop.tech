@@ -1151,7 +1151,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     })
   }
 
-  effect function settle<A>(now: number, program: (r: Run) => A!ToolError!Store) {
+  effect function settle<A>(now: number | undefined, program: (r: Run) => A!ToolError!Store) {
     const outcome = try exclusive(now, program)
     if (Exit.isFailure(outcome)) return try orDie(Effect.failCause(outcome.cause))
     return outcome.value
@@ -1166,14 +1166,14 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     return { kind: "refused", why }
   }
 
-  function permitsFor(job: string) {
+  function permitsFor(row: OutboxRow, target: JobTarget) {
+    const job = row.id
     const taken: Array<Bucket> = []
-    const attempt = { asked: false }
+    const attempt = { handled: false }
     const take = (bucket: Bucket) => effect {
       taken.push(bucket)
-      const now = try clock.now
-      const outcome = try settle(now, (r) => effect {
-        if (cell.erased && (try rows("select id from outbox where id = ?", job)).length === 0) return "gone" as const
+      const outcome = try settle(undefined, (r) => effect {
+        if (try unleased(r, row, target)) return "gone" as const
         const held = (try kept<JobPermits>("permits", job)) ?? noPermits
         const left = held.granted[bucket] ?? 0
         if (left > 0) {
@@ -1193,11 +1193,11 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
           }
         }
         try note("permits", job, { granted: held.granted, asked, asks } satisfies JobPermits)
-        try run("update outbox set due = ? where id = ?", now + permitWaitMs, job)
+        try run("update outbox set due = ? where id = ?", r.now + permitWaitMs, job)
         return "asked" as const
       })
       if (outcome === "taken") return
-      attempt.asked ||= outcome === "asked"
+      attempt.handled ||= outcome === "asked" || outcome === "gone"
       throw { retryable: true }
     }
     const permits: Permits.Shape = { take }
@@ -1230,8 +1230,8 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     const host = hostOf(cell, target.module)
     const job = host?.jobs.find((j) => j.name === target.job)
     if (!host || !job) return try drop(row, { job: jobRef, why: "no such job here" })
-    if (try settle(try clock.now, (r) => unleased(r, row, target))) return
-    const permitted = permitsFor(row.id)
+    if (try settle(undefined, (r) => unleased(r, row, target))) return
+    const permitted = permitsFor(row, target)
     const currentState = Effect.suspend(() => inStore(inArea(target.module, job.readForDelivery?.(target.key) ?? host.lens.load(target.key))))
     const now = (try clock.now) as Instant
     const lastAttempt = !job.keepsTrying && row.attempts + 1 >= jobAttempts
@@ -1256,7 +1256,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
         ? { kind: "jobDone", job: row.id, events: done.events, result: done.result }
         : { kind: "jobDone", job: row.id, events: done })
     }
-    if (permitted.attempt.asked) return
+    if (permitted.attempt.handled) return
     const failure = Cause.findErrorOption(outcome.cause)
     if (Option.isSome(failure) && failure.value.retryable && !lastAttempt) return try retry(row)
     const attempts = row.attempts + 1

@@ -46,7 +46,7 @@ import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
-import { encodeManifest } from "../src/revision.platform.ts"
+import { encodeManifest, readCheckArtifact } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
 import { checkApiFailures, checkBrowserControls, checkBrowserDownloads, checkBrowserFailures, checkBrowserSharing, checkExpectationLimit, checkInvalidApiCalls, checkPreviewStorageInWorker, checkPrivateAssertions, checkPrivateForwarding, checkTransientMemory, checkUnverifiedSubmission, checksInstallation, gitWorkspace, githubApp, localFetch, packDatabaseChecks, packPreviewReads, packWorkspace, packageCommit, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
@@ -976,6 +976,30 @@ effect function revisionSession(sha: string) {
   observations.sandboxState = "running"
   return { config, revision, checkout, observations }
 }
+
+it.live(`spec/checks/index.md, "Story: Check every change" — retain every missing outcome through both revision runners and bound oversized reports`, () => effect {
+  provide revisionTwinLayer {
+    const { config, revision, checkout, observations } = try revisionSession(repeatText("a", 40))
+    const missing = { expectation: 1, method: "GET", status: 200, alsoMissing: Array.from({ length: 1023 }, (_, index) => index + 2) }
+    const revisionId = { request: "check-1", sha: revision.sha, branch: "main" }
+    const expected = { ...revisionId, conclusion: "failure" } as const
+    const failure = { seconds: [1, 2, 3, 4, 5, 6, 7, 8, 9], failedSeconds: 1, issue: "serverJourney" }
+    for (const { probe, padding, valid } of [
+      { probe: missing, padding: "", valid: true },
+      { probe: { ...missing, alsoMissing: [...missing.alsoMissing.slice(0, -1), 1025] }, padding: "", valid: false },
+      { probe: missing, padding: repeatText(" ", 8192), valid: false },
+    ]) {
+      observations.serverFailure = "SLOP_SERVER:serverJourney {" + padding + jsonText(probe).slice(1) + " Missing API result from the plan"
+      const build = try Effect.result(buildRevision(config, revision, checkout))
+      if (Result.isSuccess(build)) return try Effect.die("A failed backend journey cannot be published")
+      try same([build.failure.stage, build.failure.issue, build.failure.probe], ["build", failure.issue, valid ? missing : undefined])
+      const bytes = new TextEncoder().encode("{" + padding + jsonText({ ...revisionId, ...failure, probe }).slice(1) + "\n")
+      const artifact = try Effect.result(Effect.tryPromise(() => readCheckArtifact(bytes, expected)))
+      try same(Result.isSuccess(artifact), valid)
+      if (Result.isSuccess(artifact)) try same(artifact.success, { kind: "failed", ...failure, probe: missing })
+    }
+  }
+})
 
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () => effect {
   provide revisionTwinLayer {
@@ -2161,7 +2185,16 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
           const before = try usage()
           for (const [target, expected] of [["Web", [0, 300, 0]], ["WebApp", [1, 600, 1]]] as const) {
             try same(try browserAvailable(target), true)
-            const coord = browser(target)
+            const read = try session.tool("builds_readTarget", browser(target), ids.make("IdemKey"))
+            const { production } = try Schema.decodeUnknownEffect(Schema.Struct({
+              production: Schema.Struct({ revisionId: Schema.String, sha: Schema.String, version: Schema.Int }),
+            }))(read.kind === "done" ? read.value : undefined)
+            try same(production, { revisionId: id, sha, version: 1 })
+            const coord = { ...browser(target), production }
+            for (const stale of [undefined, { ...production, version: 2 }, { ...production, sha: failedSha }, { ...production, revisionId: failedId }]) {
+              const refused = try Effect.result(session.tool("builds_openDevice", { ...coord, production: stale }, ids.make("IdemKey")))
+              try same(Result.isFailure(refused) ? refused.failure.kind : refused.success.kind, "NotAnInput")
+            }
             const request = ids.make("IdemKey")
             try session.tool("builds_openDevice", coord, request)
             try session.tool("builds_openDevice", coord, request)
@@ -3822,10 +3855,19 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
         try expectStatus(try env.apiTool("builds_completeItem", `session:${owner}`, { org, project, key: "ios" }), 200, `j6 ios completeItem ${i}`)
       }
       const ios = try env.nativePackage(owner, { org, project, key: "ios" }, "store")
+      const selectedDevice = () => effect {
+        const read = try env.apiTool("builds_readTarget", `session:${developer}`, iosDevice)
+        const { previewFile } = try Schema.decodeUnknownEffect(Schema.Struct({ previewFile: Schema.Struct({
+          platform: Schema.String, appId: Schema.String, build: Schema.Int, revision: Schema.String, sha256: Schema.String, version: Schema.String,
+        }) }))(read.json.value)
+        return { ...iosDevice, previewFile }
+      }
+      const firstDevice = try selectedDevice()
+      try same(firstDevice.previewFile.build, ios.build)
       const root = env.endpoints.clock.replace(/\/clock$/, "")
       const idem = ids.make("IdemKey")
-      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice, idem), 200, "j6 ios openDevice")
-      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice, idem), 200, "j6 retry ios openDevice")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, firstDevice, idem), 200, "j6 ios openDevice")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, firstDevice, idem), 200, "j6 retry ios openDevice")
       const advanceDevice = (ms: number) => effect {
         try Effect.promise(() => sendHttp("POST", `${root}/__control/clock`, { body: { advance: ms } }))
         try env.stack.advanceClock(ms)
@@ -3923,7 +3965,11 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, { ...iosDevice, key: "other" }), 409, "j6 cap applies to new keys")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 500 }), 200, "j6 resume paid work")
       try same(try usage(), [180, 100000, 320])
-      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice), 200, "j6 second device")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, firstDevice), 400, "j6 reject superseded preview")
+      try same(try usage(), [180, 100000, 320])
+      const secondDevice = try selectedDevice()
+      try same(secondDevice.previewFile.build, newer.build)
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, secondDevice), 200, "j6 second device")
       const liveTarget = try env.apiTool("builds_readTarget", `session:${developer}`, iosDevice)
       const live = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({ activeDeviceSessionId: Schema.String }) }))(liveTarget.json.value)
       try advanceDevice(10_000)
@@ -3949,7 +3995,7 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try same(try usage(), settled)
       const staff = ids.make("PersonId")
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j6 suspend organization")
-      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice), 409, "j6 suspended owner blocks paid work")
+      try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, secondDevice), 409, "j6 suspended owner blocks paid work")
       try same(try usage(), settled)
     }
   }),

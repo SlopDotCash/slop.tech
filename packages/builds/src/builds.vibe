@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
 import {
-  BuildOwnerSchema, BuildRequester, CellStore, Channel, nativeChannels, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown, stagingAppOrigin,
+  BuildOwnerSchema, BuildRequester, CellStore, Channel, nativeChannels, ReleasePin, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown, stagingAppOrigin,
   type SendIn, type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError, type UsageSink,
   jsonText,
 } from "@vc/kit"
@@ -62,16 +62,19 @@ const PlatformSchema = Schema.Literals(["Web", "WebApp", "Ios", "Android", "MacO
 const Version = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/))
 const Revision = SourceRevisionSchema.fields.sha
 const CheckedRevision = Schema.Struct({ ...SourceRevisionSchema.fields, scriptName: Schema.NonEmptyString })
-const candidateFields = {
-  org: shown(Schema.String),
-  project: shown(Schema.String),
-  key: Schema.optional(shown(Schema.String)),
+const PreviewFile = Schema.Struct({
   platform: shown(PlatformSchema),
   appId: shown(Schema.NonEmptyString),
   revision: shown(Revision),
   build: shown(Schema.Int),
   sha256: shown(NativeArtifact.fields.sha256),
   version: shown(Version),
+})
+const candidateFields = {
+  org: shown(Schema.String),
+  project: shown(Schema.String),
+  key: Schema.optional(shown(Schema.String)),
+  ...PreviewFile.fields,
 }
 schema BuildInput { org: string; project: string; key?: string; version: Version; revision: Revision }
 
@@ -81,18 +84,24 @@ schema TargetCoord {
   key?: string
 }
 
+schema DeviceProduction { revisionId: ReleasePin.fields.revisionId; sha: Revision; version: ReleasePin.fields.version }
+const sameProduction = Schema.toEquivalence(DeviceProduction)
 schema OpenDeviceInput {
   org: string
   project: string
   key?: string
   target?: "Web" | "WebApp" | "Ios" | "Android" | "MacOs" | "Windows" | "Linux"
   device?: "browser" | "ios" | "android" | "desktop"
+  production?: DeviceProduction
+  previewFile?: PreviewFile
 }
 
 schema StopDeviceInput { org: string; project: string; key?: string; session?: string }
 const NativeApprovalSchema = Schema.Struct({ owner: Schema.optional(BuildOwnerSchema), queuedAt: Schema.Number, github: Schema.optional(Schema.Boolean) })
 type NativeApproval = typeof NativeApprovalSchema.Type
-schema DeviceRequest { approval?: NativeApprovalSchema; source: string; job?: string; artifact?: NativeArtifact; url?: string }
+schema DeviceSource { job?: string; artifact?: NativeArtifact; url?: string; production?: DeviceProduction }
+const sameDeviceSource = Schema.toEquivalence(DeviceSource)
+schema DeviceRequest { approval?: NativeApprovalSchema; source: string; device?: DeviceSource }
 const DeviceUrl = Schema.optional(Schema.NullOr(Schema.String))
 class FinishedDevice extends Schema.Class<FinishedDevice>("FinishedDevice")({
   id: Schema.String,
@@ -104,7 +113,8 @@ schema UsageInterval { at: number; seconds: number }
 schema DeviceSettlement { confirmed: boolean; seconds: number; periods: Array<UsageInterval>; recordingUrl?: string }
 schema DeviceInterval { at: number; start: number; duration: number }
 schema DeviceClose { source: string; id: string; intervals: Array<DeviceInterval>; receipt?: FinishedDevice }
-schema ProductionReceipt { version: number; active: number; stopped: number; url: string }
+const StoredProduction = Schema.fromJsonString(DeviceProduction)
+schema ProductionReceipt { release: StoredProduction; active: number; stopped: number; url: string }
 
 schema AddTargetInput {
   org: string
@@ -288,8 +298,8 @@ effect function browserRelease(meta: Pick<TargetMetadata, "org" | "project">) {
   const org = ids.parse("OrgId", meta.org)
   const project = ids.parse("ProjectId", meta.project)
   if (Option.isNone(store) || org === undefined || project === undefined) return undefined
-  const [row] = store.value.rows<{ readonly url: string; readonly version: number; readonly active: number; readonly stopped: number }>(
-    `select json_extract(r.body, '$.url') as url, json_extract(r.body, '$.release.version') as version,
+  const [row] = store.value.rows<{ readonly url: string; readonly release: string; readonly active: number; readonly stopped: number }>(
+    `select json_extract(r.body, '$.url') as url, json_extract(r.body, '$.release') as release,
       json_extract(m.state, '$.production') as active, json_extract(m.state, '$.stopped') as stopped
       from row r join machine m on m.area = r.area and m.key = r.id
       join machine p on p.area = 'projects' and p.key = ? and json_extract(p.state, '$.phase') = 'Active'
@@ -298,18 +308,15 @@ effect function browserRelease(meta: Pick<TargetMetadata, "org" | "project">) {
   )
   const release = Schema.decodeUnknownOption(ProductionReceipt)(row)
   if (Option.isNone(release)) return undefined
-  const { version, active, stopped, url } = release.value
-  if (version <= 0 || version !== active || stopped !== 0) return undefined
+  const { release: production, active, stopped, url } = release.value
+  if (production.version !== active || stopped !== 0) return undefined
   const slug = `${org.toLowerCase().replace("_", "-")}--${project.toLowerCase().replace("_", "-")}`
   const staging = "https://tenant-stage.slop.tech"
-  return url === `https://${slug}.slop.tech` || url === stagingAppOrigin(org, project) || url === `${staging}/_slop/app/${slug}/` || url === staging ? url : undefined
+  return url === `https://${slug}.slop.tech` || url === stagingAppOrigin(org, project) || url === `${staging}/_slop/app/${slug}/` || url === staging ? { url, production } : undefined
 }
 
-effect function deviceSource(state: StoreTarget, meta: TargetMetadata, platform: Platform) {
-  if (triedOn(platform) === "Browser") {
-    const url = try browserRelease(meta)
-    return url ? { url } : undefined
-  }
+effect function deviceSource(state: StoreTarget, meta: TargetMetadata, platform: Platform): (DeviceSource | undefined)!! {
+  if (triedOn(platform) === "Browser") return try browserRelease(meta)
   const job = meta.candidate
   const artifact = job && nativeArtifact(job, "preview")
   return retained(state) && job && job.target === runnerTargetOf(platform) && job.build === state.tracked && artifact
@@ -374,7 +381,7 @@ function jobEvents(meta: TargetMetadata, current: StoreTarget, job: NativeJob): 
   return [...signing, { type: "finishBuild" }]
 }
 
-function approval(meta: TargetMetadata, input: SubmitForReviewInput | PublishDownloadInput) {
+function approval(meta: TargetMetadata, input: SubmitForReviewInput | typeof PreviewFile.Type) {
   const job = meta.candidate
   const file = job && nativeArtifact(job, "track" in input ? "store" : "preview")
   const appId = applicationId(meta)
@@ -815,16 +822,42 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
     prepare: ({ cell, key, accepted, detail, now }) => effect {
       if (cell.kind !== "project") throw { kind: "Rejected", event: "openDevice" } satisfies ToolError
       const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
-      const target = try deviceSource(accepted, meta, accepted.platform)
-      const input = { approval: requestedBy(detail, now, false), source: cellName(cell), ...target }
+      const device = try deviceSource(accepted, meta, accepted.platform)
+      const selection = Option.getOrUndefined(Schema.decodeUnknownOption(OpenDeviceInput)(detail))
+      const matches = device?.production
+        ? selection?.production && !selection.previewFile && sameProduction(device.production, selection.production)
+        : device?.artifact && selection?.previewFile && !selection.production &&
+          approval(meta, selection.previewFile) && selection.previewFile.revision === (try currentSource(meta, config))?.sha
+      if (!matches && (device || selection?.production || selection?.previewFile)) {
+        throw { kind: "NotAnInput", issues: "The test target changed. Review the current build or live release and try again." } satisfies ToolError
+      }
+      const input = { approval: requestedBy(detail, now, false), source: cellName(cell), device }
       return { kind: "run" as const, input }
     },
-    perform: (key, accepted, idem, { cell, input, lastAttempt }) => effect {
+    readForDelivery: (key) => effect {
+      const state = try readBuildsState(key)
+      if (state.device !== "Starting" || state.paused) return undefined
+      const [row] = (try CellStore).rows<{ readonly body: string }>(
+        "select body from row where area = 'builds' and kind = 'target_meta' and id = ?", key,
+      )
+      const coord = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(TargetCoord))(row?.body))
+      if (!coord || coord.key !== key) return undefined
+      const meta = try targetMeta(coord)
+      if (triedOn(state.platform) !== "Browser" && meta.candidate?.ref !== (try currentSource(meta, config))?.sha) return undefined
+      return try deviceSource(state, meta, state.platform)
+    },
+    perform: (key, accepted, idem, { cell, currentState, input, lastAttempt }) => effect {
       const request = Schema.decodeUnknownOption(DeviceRequest)(input)
       const unavailable = [{ type: "deviceReady" as const, ready: false }]
       if (Option.isNone(request) || cell.kind !== "project" || request.value.source !== cellName(cell) ||
           !(try admitted(config, cell, "device", request.value.approval))) return unavailable
-      const { source, job, artifact, url } = request.value
+      const { source, device } = request.value
+      const stillCurrent = effect {
+        const current = try currentState
+        return !!device && Schema.is(DeviceSource)(current) && sameDeviceSource(device, current)
+      }
+      if (!device || !(try stillCurrent)) return unavailable
+      const { job, artifact, url } = device
       const providers = try BuildsProviders
       const target = runnerTargetOf(accepted.platform)
       if (triedOn(accepted.platform) === "Browser" ? !url : (!job || !artifact || !target)) return unavailable
@@ -835,7 +868,7 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
         if (err.retryable && !lastAttempt) throw err
         return undefined
       }
-      return live === undefined ? unavailable : { events: [{ type: "deviceReady" as const, ready: try admitted(config, cell, "device", request.value.approval) }], result: live }
+      return live === undefined ? unavailable : { events: [{ type: "deviceReady" as const, ready: (try admitted(config, cell, "device", request.value.approval)) && (try stillCurrent) }], result: live }
     },
     complete: (key, input, result) => effect {
       const request = try orDie(Schema.decodeUnknownEffect(DeviceRequest)(input))
@@ -1053,6 +1086,7 @@ function buildTools(config?: NativeBuildConfig) {
             deviceAvailable: configured && device !== undefined,
             revision: (try currentSource(meta, config))?.sha,
             browserUrl: device?.url,
+            production: device?.production,
             storeFile: release("store"),
             previewFile: release("preview"),
             releaseTracks: [...releaseTracks(platform)],
@@ -1195,7 +1229,7 @@ function buildTools(config?: NativeBuildConfig) {
           const target = input.target ?? (current.added || !input.device ? current.platform : choices[input.device])
           if (input.device && input.device !== devicePlatformOf(target)) throw { kind: "NotAnInput", issues: "Device does not match the target" } satisfies ToolError
           if (!deviceConfigured(target)) throw { kind: "NotAnInput", issues: "Remote testing is not configured for this target." } satisfies ToolError
-          const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting), { owner: acting.owner })
+          const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting), { ...input, owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },

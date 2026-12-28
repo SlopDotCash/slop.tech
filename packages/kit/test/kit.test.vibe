@@ -280,7 +280,7 @@ it.effect(`Work runs only while the organization may pay for it: a start queued 
   const org = try serve(made, at.org, { deliver: (signal: Signal) => (grants.held && signal.body.kind === "grant" ? Effect.fail({ kind: "Unreachable" as const }) : network.deliver(signal)) })
   try serve(made, at.project)
   const container = try serve(made, at.container)
-  try serve(made, at.platform)
+  const platform = try serve(made, at.platform)
   const spare = (key: string) => state<SpareState>(container, "toy__spare", key)
   const late = "late"
   try same(try callTool(container, "boot", { key: late }), { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
@@ -314,6 +314,27 @@ it.effect(`Work runs only while the organization may pay for it: a start queued 
   try check((try callTool(container, "boot", { key: fresh })).kind === "done", "the box did not boot on the lease the late grant brought back")
   try finish(made)
   try same([booting.started.slice(started), try spare(fresh)], [[fresh], { booting: false, up: true }])
+
+  const expiring = "expiring"
+  made.time.now = leaseUntil(container)! - 1
+  try same((try callTool(container, "boot", { key: expiring })).kind, "done")
+  try container.runtime.pump
+  try container.runtime.pump
+  try platform.runtime.pump
+  try same(container.db.rows("select json_extract(body, '$.granted.boatStart') as starts from row where kind = 'permits'"), [{ starts: 1 }])
+  booting.setupMs = 1
+  try container.runtime.pump
+  try same([booting.started.slice(started), try spare(expiring), count(container, "outbox")], [[fresh], { booting: false, up: false }, 0])
+  try same(container.db.rows("select id from row where kind in ('permits', 'stuck')"), [])
+
+  container.db.close()
+  const resumed = try serve(made, at.container)
+  try same(try callTool(resumed, "boot", { key: expiring }), { kind: "refused", why: { kind: "NoLease" } } satisfies Reply)
+  try drain(made)
+  try same((try callTool(resumed, "boot", { key: expiring })).kind, "done")
+  try finish(made)
+  try same([booting.started.slice(started), count(resumed, "outbox")], [[fresh, expiring], 0])
+  try same(try state<SpareState>(resumed, "toy__spare", expiring), { booting: false, up: true })
 })
 
 effect function finish(made: World) {

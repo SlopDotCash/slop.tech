@@ -1542,6 +1542,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
     const awaited = try env.status("identity_invite", ada, { org: team, email: newcomer })
     const peopleOf = (listed: { readonly status: number; readonly items: ReadonlyArray<Record<string, unknown>> }) => [listed.status, listed.items.map((item) => [item.watched, item.email])]
     const awaitedPeople = peopleOf(try env.list(`session:${ada}`, "members", team))
+    const invitedPage = peopleOf(try env.list(`session:${ada}`, "members", team, "&limit=2&offset=3"))
     const dee = try env.account(newcomer)
     const othersAccept = try env.status("identity_acceptInvite", cy, { org: team, key: dee })
     const deeJoins = [try env.status("identity_acceptInvite", dee, { org: team, key: dee })]
@@ -1557,6 +1558,7 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       try env.status("identity_deleteAccount", cy, { org: own, key: ada }),
     ]
     const bobsSpaces = try env.list(`session:${bob}`, "spaces")
+    const bobsTeamPage = try env.list(`session:${bob}`, "spaces?limit=1&offset=1")
     const lastOwnerLeaves = try env.status("identity_leave", ada, { org: team, key: ada })
     const memberRemoves = try env.status("identity_remove", bob, { org: team, key: cy })
     const removed = try env.status("identity_remove", ada, { org: team, key: cy })
@@ -1692,6 +1694,8 @@ it.live(`Work as a team: signing up makes each person's own space and starts the
       assert.deepStrictEqual([full?.owners, full?.members, full?.name], [1, 3, "Studio"])
       const invitedPeople = [["Owner", env.mail(ada)], ...[env.mail(bob), env.mail(cy)].sort().map((email) => ["Member", email]), ...[eve, newcomer].sort().map((email) => ["Invited", email])]
       assert.deepStrictEqual(awaitedPeople, [200, invitedPeople])
+      assert.deepStrictEqual(invitedPage, [200, invitedPeople.slice(3)])
+      assert.deepStrictEqual([bobsTeamPage.status, placesOf(bobsTeamPage)], [200, [[team, "Team", "Studio", "Member", "Active"]]])
       assert.deepStrictEqual(peopleSeen, [[200, [["Owner", env.mail(ada)], ...[env.mail(bob), env.mail(cy), newcomer].sort().map((email) => ["Member", email]), ["Invited", eve]]], [403, []], [403, []]])
       assert.deepStrictEqual([lastOwnerLeaves, memberRemoves, removed, left], [409, 403, 200, 200])
       assert.deepStrictEqual([...after.map((place) => place.watched), after[2]?.members], ["Removed", "Removed", "Owner", 1])
@@ -1853,11 +1857,13 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const comment = { ...at, element: 3, text: "Make the title bigger" }
     const send = { ...at, size: "Normal", text: "Make it purple" }
     const commentKey = ids.make("IdemKey")
+    const samKey = "00000000-0000-4000-8000-000000000001"
+    const otherKey = "00000000-0000-4000-8000-000000000002"
 
-    effect function answerWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown) {
+    effect function answerWith(handler: (request: Request) => Promise<Response>, authorization: string, name: string, tool: string, input: unknown, key = "") {
       const answered = try promise(() => httpCall(handler, `${base}/api/v1/tools/${tool}`, {
         method: "POST",
-        headers: { authorization, "content-type": "application/json", ...(name === "" ? {} : { "x-reviewer-name": name }), ...(tool === "design_comment" ? { "idempotency-key": commentKey } : {}) },
+        headers: { authorization, "content-type": "application/json", ...(key === "" ? {} : { "x-reviewer-key": key }), ...(name === "" ? {} : { "x-reviewer-name": name }), ...(tool === "design_comment" ? { "idempotency-key": commentKey } : {}) },
         body: jsonText(input),
       }))
       try env.stack.cells.settle()
@@ -1883,7 +1889,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const privately = [try env.status("design_readDocument", bea, at), try visit("no-such-link", "Sam", "design_readDocument", at)]
     const [opened, link] = try designLink("Anyone")
     const usedBefore = (try env.accountOf(ada))?.used
-    const samComments = try answerWith(env.handler, `Bearer review:${link}`, "Sam", "design_comment", comment)
+    const samComments = try answerWith(env.handler, `Bearer review:${link}`, "Sam", "design_comment", comment, samKey)
     const visiting = [
       try visit(link, "", "design_readDocument", at),
       try visit(link, "", "design_comment", comment),
@@ -1904,7 +1910,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     try promise(() => wrongKey.close())
     const shared = try designWatch(designSub)
     const firstDesign = try promise(() => shared.next())
-    const post = answerWith(env.production, authorization, "Lee", "design_comment", comment)
+    const post = answerWith(env.production, authorization, "Lee", "design_comment", comment, "00000000-0000-4000-8000-000000000003")
     const lee = try post
     const repeated = try post
     const own = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -1919,7 +1925,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const changedDesign = try promise(() => shared.next())
     const throughProduction = [
       lee.status,
-      (try answerWith(env.production, authorization, repeatText("L", 61), "design_comment", comment)).status,
+      (try answerWith(env.production, authorization, repeatText("L", 61), "design_comment", comment, "00000000-0000-4000-8000-000000000004")).status,
       (try answerWith(env.production, authorization, "Lee", "design_readDocument", { org, project: ids.make("ProjectId") })).status,
     ]
     const usedAfter = (try env.accountOf(ada))?.used
@@ -1934,6 +1940,26 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     try promise(() => shared.close())
     const [reopenedStatus, reopenedLink] = try designLink("Anyone")
     const whileOn = try visit(link, "Sam", "design_readDocument", at)
+    const texts = (reply: { readonly body: unknown }) => decoded(Schema.Struct({
+      value: Schema.Struct({ comments: Schema.Array(Schema.Struct({ text: Schema.String })) }),
+    }), reply.body).value.comments.map((entry) => entry.text)
+    const historyFor = (key: string, name = "Sam") => answerWith(env.production, authorization, name, "design_readDocument", at, key)
+    const noKey = try historyFor("")
+    const malformed = try historyFor("Sam")
+    const nameAlone = try answerWith(env.production, authorization, "Sam", "design_comment", comment)
+    const otherBefore = try historyFor(otherKey)
+    const otherComment = try answerWith(env.production, authorization, "Sam", "design_comment", { ...comment, text: "Use more blue" }, otherKey)
+    const samAgain = try historyFor(samKey)
+    const otherAgain = try historyFor(otherKey)
+    const renamed = try historyFor(samKey, "Lee")
+    const ownerHistory = try env.tool("design_readDocument", ada, at)
+    try Effect.try(() => {
+      assert.deepStrictEqual([texts(noKey), texts(malformed), nameAlone.status, texts(otherBefore)], [[], [], 409, []])
+      assert.deepStrictEqual([texts(otherComment), texts(samAgain), texts(otherAgain), texts(renamed)], [["Use more blue"], [comment.text], ["Use more blue"], [comment.text]])
+      assert.deepStrictEqual(texts(ownerHistory), [comment.text, comment.text, "Private note", "Use more blue"])
+      assert.notInclude(samAgain.text, samKey)
+      assert.notInclude(otherAgain.text, otherKey)
+    })
 
     const [invitedStatus] = try designLink("Invited")
     const byLinkOnceInvited = try visit(link, "Sam", "design_readDocument", at)
@@ -2134,9 +2160,26 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const calHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer session:${cal}` }))
     const calSees = hereIn(try promise(() => calHere.next()))
     const adaSeesCal = presenceOf(try promise(() => adaHere.next()))
-    const samHere = try promise(() => openSse(env.handler, watchSub, { authorization: `Bearer review:${link}`, "x-reviewer-name": uriPart("Sam O’Brien 李") }))
+    const presentAsSam = (key: string) => promise(() => openSse(env.handler, watchSub, { authorization: `Bearer review:${link}`, "x-reviewer-name": uriPart("Sam O’Brien 李"), "x-reviewer-key": key }))
+    const samHere = try presentAsSam(samKey)
     const samSees = hereIn(try promise(() => samHere.next()))
     const adaSeesSam = presenceOf(try promise(() => adaHere.next()))
+    const secondHere = try presentAsSam(otherKey)
+    const secondSees = hereIn(try promise(() => secondHere.next())).filter((here) => here.kind === "Visitor")
+    const adaSeesBoth = hereIn(try promise(() => adaHere.next())).filter((here) => here.kind === "Visitor")
+    try promise(() => secondHere.close())
+    const oneLeft = hereIn(try promise(() => adaHere.next())).filter((here) => here.kind === "Visitor")
+    try Effect.try(() => {
+      const first = samSees.find((here) => here.kind === "Visitor")?.spot
+      const second = secondSees.find((here) => here.self === true)?.spot
+      assert.isNumber(first)
+      assert.isNumber(second)
+      assert.notStrictEqual(first, second)
+      const sam = { kind: "Visitor", name: "Sam O’Brien 李", self: false, spot: first }
+      assert.deepStrictEqual(adaSeesBoth, [sam, { ...sam, spot: second }])
+      assert.deepStrictEqual(secondSees, [sam, { ...sam, spot: second, self: true }])
+      assert.deepStrictEqual(oneLeft, [sam])
+    })
     try promise(() => samHere.close())
     const adaSeesSamLeave = presenceOf(try promise(() => adaHere.next()))
     try promise(() => calHere.close())
@@ -2233,7 +2276,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
         ["Design", "CanEdit", "Person", beaAddress, beaAddress, true, false, 0],
       ]])
       assert.deepStrictEqual([adaHere.status, adaAlone, beaRefused.text.startsWith("event: forbidden"), calHere.status, calSees, adaSeesCal], [200, [adaName], true, 200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }], [adaName, calName]])
-      assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam O’Brien 李" }], [adaName, "Sam O’Brien 李", calName], [adaName, calName], [adaName], 403])
+      assert.deepStrictEqual([samHere.status, samSees, adaSeesSam, adaSeesSamLeave, adaSeesCalLeave, danHere.status], [200, [{ kind: "Someone", name: "" }, { kind: "Someone", name: adaName }, { kind: "Visitor", name: "Sam O’Brien 李", spot: samSees[2]?.spot, self: true }], [adaName, "Sam O’Brien 李", calName], [adaName, calName], [adaName], 403])
       assert.deepStrictEqual([editorBefore, previewDown, editorWhilePreviewDown, previewBack, editorAfter], [200, 200, [403, 200, 200], 200, 200])
       assert.deepStrictEqual([takenDown, whileDown, putBack, afterPutBack], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])
       assert.deepStrictEqual([removed, whileDeleted, restored, afterRestore], [200, [403, 403, [200, []], 200], 200, [200, 200, [200, [[project, adaName, "CanView"]]]]])

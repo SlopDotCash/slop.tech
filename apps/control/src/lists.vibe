@@ -175,6 +175,10 @@ function activityStart(now: number) {
 }
 
 const activityOrder = "occurred_at DESC, json_extract(data_json, '$.identityOrder') DESC, event_id"
+const personalQuestion = "w.project_id <> '' AND w.requested_by = ?"
+const pendingApproval = "w.project_id = '' AND w.expires_at > ?"
+const productionApproval = "w.ask_kind = ? AND w.requested_by = ''"
+const activeRelease = "p.project_id = json_extract(w.data_json, '$.release.project') AND lower(p.status) = 'active'"
 const visibleProject = `NOT EXISTS (
   SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id
     AND lower(p.status) IN ('deleted','purged','absent')
@@ -195,6 +199,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_running (org_id TEXT NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, container_id))",
   "CREATE TABLE IF NOT EXISTS lists_waiting (org_id TEXT NOT NULL, project_id TEXT NOT NULL, ask_id TEXT NOT NULL, ask_kind TEXT NOT NULL, requested_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, ask_id))",
   "CREATE INDEX IF NOT EXISTS lists_personal_questions ON lists_waiting (requested_by, updated_at DESC, org_id, ask_id) WHERE project_id <> ''",
+  "CREATE INDEX IF NOT EXISTS lists_project_questions ON lists_waiting (org_id, project_id, requested_by) WHERE project_id <> ''",
   "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   `CREATE INDEX IF NOT EXISTS lists_recent_activity ON lists_activity (org_id, ${activityOrder})`,
@@ -287,14 +292,13 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     await db.prepare(
       `INSERT INTO lists_projects (org_id, project_id, name, slug, status, seq, updated_at, data_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, json_set(?,
-         '$.running', (SELECT COUNT(*) FROM lists_running WHERE org_id = ? AND project_id = ?),
-         '$.waiting', (SELECT COUNT(*) FROM lists_waiting WHERE org_id = ? AND project_id = ?)))
+         '$.running', (SELECT COUNT(*) FROM lists_running WHERE org_id = ? AND project_id = ?)))
        ON CONFLICT (org_id, project_id) DO UPDATE SET name = excluded.name, slug = excluded.slug,
          status = excluded.status, seq = excluded.seq, updated_at = MAX(lists_projects.updated_at, excluded.updated_at),
          data_json = CASE WHEN lists_projects.status = 'Deleted' THEN excluded.data_json ELSE json_patch(lists_projects.data_json, excluded.data_json) END
        WHERE lists_projects.status <> 'Purged' AND excluded.seq > lists_projects.seq`,
     ).bind(update.orgId, update.projectId, update.name, update.slug, update.status, update.seq, update.updatedAt, jsonOf(update.data),
-      update.orgId, update.projectId, update.orgId, update.projectId).run()
+      update.orgId, update.projectId).run()
     return
   }
   if (update.kind === "threads") {
@@ -569,9 +573,10 @@ async function queryListRows(
       }
     })
   }
+  const personal = waiting?.questions ? waiting.person : null
+  const production = waiting?.production ? "ApproveProduction" : null
   if (kind === "waiting") {
     if (!waiting?.person) return []
-    const personal = waiting.questions ? waiting.person : null
     const capOwner = waiting.managed ? `EXISTS (
       SELECT 1 FROM control_membership h
       JOIN member m ON m.organizationId = h.org_id AND m.userId = h.person
@@ -579,7 +584,7 @@ async function queryListRows(
       WHERE h.org_id = w.org_id AND h.person = json_extract(NULLIF(w.requested_by, ''), '$.person')
         AND h.tenure = json_extract(NULLIF(w.requested_by, ''), '$.tenure') AND m.role IN ('owner','admin','developer')
     )` : "requested_by = ''"
-    const question = `project_id <> '' AND requested_by = ? AND (? IS NULL OR project_id = ?) AND ${visibleProject}`
+    const question = `${personalQuestion} AND (? IS NULL OR project_id = ?) AND ${visibleProject}`
     const stmt = orgId === undefined
       ? db.prepare(
         `SELECT * FROM lists_waiting w WHERE ${question}
@@ -588,15 +593,14 @@ async function queryListRows(
       : db.prepare(
         `SELECT * FROM lists_waiting w WHERE org_id = ? AND (
            (${question}) OR
-           (project_id = '' AND expires_at > ? AND ((ask_kind = ? AND ${capOwner}) OR (ask_kind = ? AND requested_by = '')) AND (
+           (${pendingApproval} AND ((ask_kind = ? AND ${capOwner}) OR (${productionApproval})) AND (
              (? IS NULL AND ask_id NOT GLOB 'release:*') OR EXISTS (
-               SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = json_extract(w.data_json, '$.release.project')
-                 AND lower(p.status) = 'active' AND (? IS NULL OR p.project_id = ?)
+               SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND ${activeRelease} AND (? IS NULL OR p.project_id = ?)
              )
            )))
          ORDER BY updated_at DESC, ask_id LIMIT ? OFFSET ?`,
       ).bind(orgId, personal, projectId ?? null, projectId ?? null, now, waiting.caps ? "SetCaps" : null,
-        waiting.production ? "ApproveProduction" : null, projectId ?? null, projectId ?? null, projectId ?? null, limit, offset)
+        production, projectId ?? null, projectId ?? null, projectId ?? null, limit, offset)
     return (await stmt.all()).results.map((row) => {
       const decoded = decodeRow(row)
       if (row.project_id === "") return { ask_id: row.ask_id, org_id: row.org_id, created_at: row.created_at, data: decoded.data }
@@ -624,7 +628,17 @@ async function queryListRows(
       + (SELECT count(*) FROM control_revision_project r JOIN control_active_build b USING (marker)
         WHERE r.project = p.project_id AND b.org = p.org_id AND b.sandbox IS NOT NULL
           AND b.revoked = 0 AND b.deleted = 0 AND b.expires > unixepoch()) AS leases` : ""
-    const res = await db.prepare(`SELECT p.*${leases} FROM lists_projects p WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC, project_id LIMIT ? OFFSET ?`).bind(orgId, limit, offset).all()
+    const questions = waiting ? personalQuestion : "w.project_id <> ''"
+    const res = await db.prepare(
+      `SELECT p.org_id, p.project_id, p.name, p.slug, p.status, p.seq, p.updated_at,
+         json_set(p.data_json, '$.waiting',
+           (SELECT COUNT(*) FROM lists_waiting w WHERE w.org_id = p.org_id AND w.project_id = p.project_id AND ${questions})
+           + EXISTS (SELECT 1 FROM lists_waiting w WHERE w.org_id = p.org_id AND w.ask_id = 'release:' || p.project_id
+             AND ${pendingApproval} AND ${productionApproval} AND ${activeRelease})
+         ) AS data_json${leases}
+       FROM lists_projects p WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent')
+       ORDER BY updated_at DESC, project_id LIMIT ? OFFSET ?`,
+    ).bind(...(waiting ? [personal] : []), now, production, orgId, limit, offset).all()
     return res.results.map(decodeRow)
   }
   const table = `lists_${kind}`
@@ -762,13 +776,13 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
         }
       }
       if (recipient) notify?.({ kind: "waiting", scope: recipient, updatedAt })
+      if (update.kind === "waiting" && update.op === "release") notify?.({ kind: "projects", scope: update.orgId, updatedAt })
     },
     syncProjectCounts: async (orgId, projectId, updatedAt) => {
       await ensureSchema()
       await db.prepare(
         `UPDATE lists_projects SET updated_at = MAX(updated_at, ?), data_json = json_set(data_json,
-           '$.running', (SELECT COUNT(*) FROM lists_running WHERE org_id = lists_projects.org_id AND project_id = lists_projects.project_id),
-           '$.waiting', (SELECT COUNT(*) FROM lists_waiting WHERE org_id = lists_projects.org_id AND project_id = lists_projects.project_id))
+           '$.running', (SELECT COUNT(*) FROM lists_running WHERE org_id = lists_projects.org_id AND project_id = lists_projects.project_id))
          WHERE org_id = ? AND project_id = ? AND lower(status) NOT IN ('deleted','purged','absent')`,
       ).bind(updatedAt, orgId, projectId).run()
       notify?.({ kind: "projects", scope: orgId, updatedAt })
@@ -1307,14 +1321,15 @@ effect function listAccess(evidence: Evidence, kind: ListKind, org?: OrgId, pers
     const who = try Effect.option(acting(evidence, { kind: "platform" }, "read", `lists:${kind}`))
     return Option.isSome(who) && who.value.role === "Staff"
   }
-  if (kind === "waiting") {
+  if (kind === "waiting" || kind === "projects") {
     const current = personOfEvidence(evidence)
     if (!current || (person !== undefined && person !== current)) return false
-    if (org === undefined) return person === current && { person, questions: true, caps: false, production: false }
-    const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", "lists:waiting"))
+    if (org === undefined) return kind === "waiting" && person === current && { person, questions: true, caps: false, production: false }
+    const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
     if (Option.isNone(who)) return false
     const session = who.value.principal.kind === "person" && who.value.principal.via === "web"
     const questions = permits(who.value, "Build", "read")
+    if (kind === "projects" && !questions) return false
     const caps = session && permits(who.value, "SetCaps", "write")
     const production = session && permits(who.value, "ApproveProduction", "write")
     return (questions || caps || production) && { person: current, questions, caps, production, managed: !!(try Cells).membershipCeiling }

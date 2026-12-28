@@ -610,7 +610,7 @@ const VC = (() => {
         ${state.me.signedIn
           ? ui.btn("Open workspace", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
           : name === "signin" && state.ui.signinMode !== "join" ? ""
-          : ui.btn("Sign in", "signin-mode", { kind: ownPrimary(name) ? "" : "primary", size: "sm", data: { mode: "in" } })}
+          : ui.btn("Sign in", "signin-mode", { kind: ownPrimary(name) ? "" : "primary", size: "sm", data: { mode: "in", story: 'spec/identity/index.md, "Story: Sign in and stay signed in"', quint: "signIn" } })}
       </nav>
     </header>`;
 
@@ -641,11 +641,11 @@ const VC = (() => {
     const raw = String(hash || "").replace(/^#/, "");
     const q = raw.indexOf("?");
     const [name, ...segs] = (q < 0 ? raw : raw.slice(0, q)).split("/");
-    const params = Object.fromEntries(new URLSearchParams(q < 0 ? "" : raw.slice(q + 1)));
+    const query = new URLSearchParams(q < 0 ? "" : raw.slice(q + 1));
     const kept = segs.filter(Boolean);
-    return { name, seg: kept[0] || null, segs: kept, params, hash: raw };
+    return { name, seg: kept[0] || null, segs: kept, query, params: Object.fromEntries(query), hash: raw };
   };
-  const DEVICE_TARGET = { ios: "ios", android: "android", browser: "web", desktop: "macos" };
+  const DEVICE_TARGET = new Map([["ios", "ios"], ["android", "android"], ["browser", "web"], ["desktop", "macos"]]);
   const sectionOf = (spec) => {
     const linked = state.prd.find((x) => x.stories.some(([id]) => id === spec));
     const sp = state.specs.find((x) => x.id === spec);
@@ -660,9 +660,10 @@ const VC = (() => {
       return `prd/${section}`;
     },
     runs: (r) => {
-      if (r.params.device) return `ship/${DEVICE_TARGET[r.params.device] || "web"}?session=${r.params.device}`;
-      const run = state.runs.find((x) => x.state === "run" && x.thread !== "root") || state.runs.find((x) => x.state === "fail" && x.thread !== "root");
-      return run ? `build?run=${encodeURIComponent(run.id)}` : "build";
+      const { device } = r.params;
+      if (device) return `ship/${DEVICE_TARGET.get(device) || "web"}?${new URLSearchParams({ session: device })}`;
+      const thread = project() && VC.newestRunning(state);
+      return thread ? `chat/${thread.id}?panel=checks` : "chat";
     },
     containers: () => "settings/machines",
     cache: () => "settings/machines",
@@ -797,6 +798,7 @@ const VC = (() => {
     else if (route().name === "closed" && state.me.signedIn && !state.org.deleted) history.replaceState(null, "", "#projects");
     const r = route();
     const screen = screens[r.name];
+    if (r.name !== "settings") state.ui.secret = null;
     if (r.name !== "admin" && state.ui.adminOrg) Object.assign(state.ui, { adminOrg: null, supportActivity: [] });
     if (state.ui.failed !== r.name) state.ui.failed = null;
     if (state.ui.failNext && screen && screen.shell !== "public" && (screen.shell !== "bare" || r.name === "review")) Object.assign(state.ui, { failNext: false, failed: r.name });
@@ -849,7 +851,7 @@ const VC = (() => {
   on("close-drawer", () => { state.ui.drawer = null; });
   on("open-dialog", (el) => { state.ui.rail = false; state.ui.dialog = el.dataset.name; state.ui.dialogArg = el.dataset.arg || null; });
   on("close-dialog", () => { state.ui.dialog = null; });
-  on("open-project", (el) => { state.ui.project = el.dataset.id; go("chat"); });
+  on("open-project", (el) => { state.ui.project = el.dataset.id; go(VC.projectChat(state, state.ui.project)); });
   on("new-project", (el) => {
     state.ui.rail = false;
     if (!may("build")) return;
@@ -859,7 +861,9 @@ const VC = (() => {
   });
   const clearViewer = () => Object.assign(state.ui, {
     prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
+    secret: null, connect: {}, orgDraft: "", signinEmail: "", signinStep: "choose",
     newProject: VC_PROJECT_DRAFT(), chatDrafts: {}, reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null,
+    reviewAccess: null, reviewVisitor: null, reviewScope: null, reviewerId: null, reviewName: "", reviewNameDraft: "", reviewEmailDraft: "", reviewAsk: null, previewing: false,
     menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
     adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null, manageAccess: null, accessName: "", revoking: null,
     workspaceCode: "", inviteCode: "", inviteMonths: "", invitePercent: "",
@@ -1186,7 +1190,7 @@ const VC = (() => {
       if (ev.key === "Escape" && (state.ui.dialog || state.ui.drawer || state.ui.rail || state.ui.menu)) { Object.assign(state.ui, { dialog: null, drawer: null, rail: false, menu: null }); render(); }
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
         const form = ev.target.closest("form[data-submit]");
-        if (form) form.requestSubmit();
+        if (form) { ev.preventDefault(); form.requestSubmit(); }
       }
     });
     window.addEventListener("hashchange", () => {

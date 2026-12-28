@@ -7,7 +7,7 @@ import { decodeState as decodeOrg, initial as orgInitial } from "../gen/identity
 import type { Org, Role } from "../gen/identity.effect.vibe"
 import type { Credentials } from "../src/edge.auth.vibe"
 import { needsNothing } from "../src/edge.auth.vibe"
-import { visitorName } from "../src/credentials.auth.vibe"
+import { reviewEvidence } from "../src/credentials.auth.vibe"
 import { hmacOf } from "./http.ts"
 
 export function sameDayNextMonth(at: number): number {
@@ -245,12 +245,11 @@ export const stripeTwice = ["charges", "refunds"].map((name) => defineArea({
   name, hosts: [], tools: [], emits: [], accepts: [], listens: [], webhooks: [unsigned], secrets: [], providers: () => Layer.empty,
 }))
 
-function evidenceOf(credential: string, name = "", opening = ""): Evidence | undefined {
+function evidenceOf(credential: string, opening = ""): Evidence | undefined {
   const [kind = "", ...parts] = credential.split(":")
   const person = ids.parse("PersonId", parts.at(-1))
   if (kind === "session" && person !== undefined) return { kind, person, via: "web" }
   if (kind === "staff" && person !== undefined) return { kind: "access", person, ...(opening === "" ? {} : { opening }) }
-  if (kind === "review") return { kind, link: parts.join(":"), ...(name === "" ? {} : { name }) }
   const [runOrg, runProject, runContainer] = [ids.parse("OrgId", parts[0]), ids.parse("ProjectId", parts[1]), ids.parse("ContainerId", parts[2])]
   if (kind === "run" && runOrg !== undefined && runProject !== undefined && runContainer !== undefined) {
     return { kind: "runToken", org: runOrg, project: runProject, container: runContainer, lease: fixed("lse_", 1) as LeaseId, trusted: false }
@@ -259,7 +258,11 @@ function evidenceOf(credential: string, name = "", opening = ""): Evidence | und
 }
 
 export const stubCredentials: Credentials.Shape = {
-  evidence: (request) => Effect.map(visitorName(request.headers["x-reviewer-name"]), (name) => evidenceOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""), name, request.headers["x-slop-opening"]?.trim())),
+  evidence: (request) => effect {
+    const credential = (request.headers["authorization"] ?? "").replace(/^Bearer /, "")
+    if (credential.startsWith("review:")) return try reviewEvidence(credential.slice("review:".length), request.headers)
+    return evidenceOf(credential, request.headers["x-slop-opening"]?.trim())
+  },
 }
 
 export effect function clockTwin(scope: Scope.Scope): Endpoints!! {

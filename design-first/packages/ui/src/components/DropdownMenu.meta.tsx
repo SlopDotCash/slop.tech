@@ -33,7 +33,11 @@ export const meta: ComponentMeta<DropdownMenuProps> = {
   examples: {
     Open: { defaultOpen: true },
   },
-  decorator: (Story) => <div className="pb-44">{Story()}</div>,
+  decorator: (Story) => (
+    <div role="region" aria-label="Actions panel" className="h-48 overflow-auto">
+      <div className="pb-52">{Story()}</div>
+    </div>
+  ),
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onSelect.mockClear();
@@ -55,6 +59,27 @@ export const meta: ComponentMeta<DropdownMenuProps> = {
       await userEvent.keyboard("{Escape}");
       await expect(canvas.queryByRole("menu")).toBeNull();
       await expect(document.activeElement).toBe(trigger);
+      await userEvent.click(trigger);
+      const menu = canvas.getByRole("menu");
+      const box = menu.getBoundingClientRect();
+      await expect(box.top).toBeGreaterThanOrEqual(0);
+      await expect(box.bottom).toBeLessThanOrEqual(window.innerHeight);
+      menu.dispatchEvent(new Event("scroll"));
+      await expect(canvas.getByRole("menu")).toBe(menu);
+      const panel = canvas.getByRole("region", { name: "Actions panel" });
+      panel.dispatchEvent(new Event("scroll"));
+      await expect(canvas.getByRole("menu")).toBe(menu);
+      if ("happyDOM" in window) {
+        await userEvent.keyboard("{Escape}");
+      } else {
+        const top = trigger.getBoundingClientRect().top;
+        panel.scrollTop = 12;
+        await expect(trigger.getBoundingClientRect().top).toBeLessThan(top);
+      }
+      await expect(canvas.findByRole("button", { name: "Actions", expanded: false })).resolves.toBe(trigger);
+      await expect(canvas.queryByRole("menu")).toBeNull();
+      panel.scrollTop = 0;
+      trigger.focus();
       const next = document.createElement("button");
       next.textContent = "Continue";
       canvasElement.append(next);

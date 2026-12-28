@@ -88,6 +88,13 @@
   const open = (t) => t.state === "working" || t.state === "waiting";
   const merged = (t) => t.state === "done" && /^Merged/.test(t.summary);
   const planned = (c, t) => c.goal?.threads.includes(t.id);
+  const goalSummary = (c, t) => {
+    if (!VC.may("build") || !planned(c, t)) return "";
+    const tasks = c.threads.filter((item) => planned(c, item));
+    const count = tasks.filter(merged).length;
+    const dropped = tasks.filter((item) => item.dropped).length;
+    return `<p class="small quiet" role="status" data-story='spec/swarm/index.md, "Story: Give a goal and let it run"'>Goal ${c.goal.passed ? "complete" : "running"} · ${ui.plural(c.goal.total, "task")} · ${count} merged · ${dropped} dropped</p>`;
+  };
   const externalWorkers = "External workers may still be running.";
   const schedulingStopped = `Scheduling stopped. ${externalWorkers}`;
   const activeWorker = (c, t) => planned(c, t) && t.state === "working" && !t.stopped && !t.retry;
@@ -169,6 +176,7 @@
   const mains = (c) => c.runs.filter((r) => r.state === "run" && !r.held);
   const held = (s, p, t) => t.stopped || asleep(s, VC.account(t.account)) || full(VC.account(t.account)) || s.inbox.some((i) => !i.done && i.kind === "switch" && i.project === p.id && i.thread === t.id);
   const runningThreads = (s, p, c) => c.threads.filter((t) => t.state === "working" && !held(s, p, t));
+  VC.newestRunning = (s) => runningThreads(s, VC.project(), chat(s)).sort((a, b) => a.startedMin - b.startedMin)[0];
   const sync = (p) => {
     const s = VC.state;
     const c = VC.records(p.id);
@@ -625,7 +633,6 @@
     VC.free.accept(s);
     s.design.screen.panels[0].rows[0][0] = overview.body || overview.title;
     s.design.versions.unshift({ n: 1, minutesAgo: 0, by: s.me.name, note: "First screen", fixes: [] });
-    s.ui.designVersion = 1;
     VC.go("design");
   });
 
@@ -876,14 +883,26 @@
 @media (max-width: 52rem) { .build-work { grid-template-columns: minmax(0, 1fr); } }
 `);
 
+  const draftKey = (s, project, id) => encodeURIComponent(JSON.stringify([s.me.email, s.org.slug, project, id])).replaceAll(".", "%2E");
+  VC.projectChat = (s, project) => {
+    const draft = (id) => s.ui.chatDrafts[draftKey(s, project, id)];
+    const root = draft("root");
+    if (root?.text || root?.attachments.length || root?.designChange) return "chat";
+    const changes = chatOf(s, project).threads.map((t) => draft(t.id)?.designChange).filter(Boolean);
+    if (changes.length !== 1) return "chat";
+    const [{ thread, revision }] = changes;
+    return `chat/${thread}?revision=${encodeURIComponent(revision)}`;
+  };
   VC.chatDraft = (s, id = viewing(s) || "root", project = VC.project().id) => {
-    const key = encodeURIComponent(JSON.stringify([s.me.email, s.org.slug, project, id])).replaceAll(".", "%2E");
+    const key = draftKey(s, project, id);
     const draft = s.ui.chatDrafts[key] ||= { text: "", attachments: [], error: "" };
     const c = chatOf(s, project);
     draft.tier ??= c.messages[id]?.findLast((m) => m.from === "me")?.tier ?? c.threads.find((t) => t.id === id)?.tier ?? "Normal";
     const path = `ui.chatDrafts.${key}`;
     const fields = { model: path + ".text", tier: path + ".tier", attachments: path + ".attachments", attachmentError: path + ".error" };
-    const spot = draft.mark ? `<div class="row wrap small"><span>${esc(draft.mark.label)}</span>${ui.btn("Remove mark", "remove-mark", { kind: "plain" })}</div>` : "";
+    const change = draft.designChange;
+    const context = change ? `<div class="row wrap small"><span>Design v${change.version} · ${esc(change.revision)}</span>${ui.btn("Remove version", "remove-design", { kind: "plain" })}</div>` : "";
+    const spot = context + (draft.mark ? `<div class="row wrap small"><span>${esc(draft.mark.label)}</span>${ui.btn("Remove mark", "remove-mark", { kind: "plain" })}</div>` : "");
     return { key, id, draft, fields, spot };
   };
   const buildRun = (s) => {
@@ -991,10 +1010,13 @@
       const at = viewing(s);
       const t = at && at !== "root" ? thread(s, at) : null;
       const msgs = chat(s).messages[t ? t.id : "root"] || [];
+      const run = t && runOf(s, t);
+      const checks = t && VC.route().params.panel === "checks"
+        ? `<section class="row wrap small" aria-label="Checks"><strong>Checks</strong>${run ? runDot(run) + buildLink(run, WORD[run.state]) : "No checks yet"}</section>` : "";
       const pinned = VC.may("build") || VC.project().capPaused ? strip(s, t) : "";
       const primary = !/class="btn primary/.test(pinned) && !(!t && goalOpen(chat(s)) && ready(s).length >= 2 && !s.repo.mirror.on && !VC.project().capPaused);
-      const { fields, spot } = VC.chatDraft(s);
-      const composer = !VC.may("build") ? `<p class="chat-read">${ui.readOnly()}</p>` : t && t.state === "done" ? `<p class="chat-read">${merged(t) ? "Merged" : "Closed"}</p>` : t && (VC.project().capPaused || t.left || theirs(s, t)) ? "" : ui.composer({
+      const { draft, fields, spot } = VC.chatDraft(s);
+      const composer = !VC.may("build") ? `<p class="chat-read">${ui.readOnly()}</p>` : t && t.state === "done" && !draft.designChange ? `<p class="chat-read">${merged(t) ? "Merged" : "Closed"}</p>` : t && (VC.project().capPaused || t.left || theirs(s, t)) ? "" : ui.composer({
         ...fields, id: "chat-input", placeholder: t ? "Message this thread" : "Say what to build",
         verb: "Send", icon: "send", submit: "send", primary,
       });
@@ -1002,8 +1024,8 @@
         <div class="chat-list">${list(s, at || "root")}</div>
         <section class="chat-main" aria-label="${t ? esc(t.title) : "Project chat"}">
           <div class="chat-head${t || chat(s).goal ? "" : " bare"}">${t ? threadHead(s, t) : goalHead(s)}</div>
-          <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) : ""}</div>
-          <div class="chat-foot">${pinned}${VC.canGenerate(s) ? "" : ui.generation(s)}${spot}${composer}</div>
+          <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) + goalSummary(chat(s), t) : ""}</div>
+          <div class="chat-foot">${checks}${pinned}${VC.canGenerate(s) ? "" : ui.generation(s)}${spot}${composer}</div>
         </section>
       </div>`;
     },
@@ -1040,21 +1062,29 @@
     return true;
   };
   VC.on("remove-mark", () => { delete VC.chatDraft(VC.state).draft.mark; });
+  VC.on("remove-design", () => { delete VC.chatDraft(VC.state).draft.designChange; });
   VC.on("send", () => {
     const s = VC.state;
     const c = chat(s);
     const { key, id, draft } = VC.chatDraft(s);
-    const text = draft.text.trim();
-    const { mark, tier, attachments } = draft;
-    if (!text && !attachments.length) return;
+    const { mark, tier, attachments, designChange } = draft;
+    const body = draft.text.trim();
+    if (!body && !attachments.length) return;
+    if (designChange && (designChange.thread !== id || !VC.review.available(s, designChange))) {
+      return VC.toast("That preview is no longer available. Choose a version in Design.");
+    }
+    const text = designChange ? `Design v${designChange.version} · ${designChange.revision}\n${body}` : body;
     if (/^\/(goal|swarm)$/.test(text)) { VC.toast("Say what to build"); return; }
     const pendingPlan = id === "root" && VC.pendingPlan(s);
-    const plan = pendingPlan || draft.designChange;
+    const plan = pendingPlan || (designChange && (id === "root" || thread(s, id)?.state === "done"));
     if (VC.project().capPaused && !plan) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
     if (id === "root" && !plan && !chosen(s, order(s)).length) { VC.toast("Connect your agent first"); return; }
     s.ui.dialog = null;
-    if (id !== "root") {
+    if (id !== "root" && !plan) {
       const t = thread(s, id);
+      if (designChange && (t.state !== "review" || runOf(s, t)?.id !== designChange.revision || !passed(s, t))) {
+        return VC.toast("The preview changed. Choose a checked version in Design.");
+      }
       if (mark && (runOf(s, t)?.id !== mark.run || !ready(s).includes(t))) {
         VC.toast("The preview changed. Remove the mark or choose a new spot.");
         return;
@@ -1064,7 +1094,7 @@
       }
       return;
     }
-    const beforeReply = c.messages.root.length;
+    const beforeReply = c.messages[id].length;
     const promptForWork = text || attachments.map((a) => a.name).join(", ");
     if (pendingPlan && c.prd.length) {
       c.prd[0].body += "\n" + promptForWork;
@@ -1079,11 +1109,13 @@
   });
 
   VC.on("build-plan", (el) => {
-    const m = chat(VC.state).messages.root[Number(el.dataset.at)];
+    const id = viewing(VC.state) || "root";
+    const m = chat(VC.state).messages[id][Number(el.dataset.at)];
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
     if (!m?.build || !buildOrAsk(VC.state, m.build, m.tier)) return;
     VC.free.accept(VC.state);
     m.build = null;
+    if (id !== "root") VC.go("chat");
   });
   VC.on("goal-stop-ask", (el) => {
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
@@ -1281,6 +1313,7 @@
     const s = VC.state;
     const t = thread(s, el.dataset.id);
     const message = activeWorker(chat(s), t) ? `Task dropped. ${externalWorkers}` : `Closed ${t.title}`;
+    if (planned(chat(s), t)) t.dropped = true;
     stopThread(s, chat(s), VC.project(), t, "Closed without merging");
     progress(s, chat(s), VC.project(), t);
     VC.toast(message);
@@ -1641,7 +1674,6 @@
   VC.on("open-pin", (el) => {
     const s = VC.state;
     s.ui.project = el.dataset.project;
-    s.ui.designVersion = VC.records(el.dataset.project).design.versions[0].n;
     s.ui.pin = Number(el.dataset.pin);
     VC.go("design");
   });
@@ -1702,7 +1734,8 @@
     const repo = from === "github" ? s.github.repos.find((r) => r.name === draft.repo) : from === "push" ? s.github.pushed : null;
     if (from === "github" && !repo) { VC.toast("Pick a repository first"); return; }
     if (from === "push" && !repo) { VC.toast("Waiting for the push"); return; }
-    const prompt = from === "github" ? (draft.importGoal || "").trim() : repo ? "" : draft.prompt.trim();
+    const brief = from === "github" ? draft.importGoal : repo ? "" : draft.prompt;
+    const prompt = brief?.trim() ? brief : "";
     const attachments = repo ? [] : [...(draft.attachments || [])];
     const typed = draft.name.trim();
     if (!repo && !prompt && !typed && !attachments.length) { VC.toast("Say what to build first"); return; }

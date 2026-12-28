@@ -25,14 +25,20 @@ export function surplusJournal(db: D1DatabaseLike): SurplusJournal {
   return {
     begin: ({ key, org, project, model }) =>
       change("INSERT INTO control_surplus_usage (key,org,project,model) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING", key, org, project, model),
+    pending: ({ key, org, project, model }, requestId, timeoutSeconds) =>
+      change(`UPDATE OR IGNORE control_surplus_usage
+        SET requestId=?, retryAt=coalesce(retryAt, unixepoch()+?+1)
+        WHERE key=? AND org=? AND project=? AND model=? AND receipt IS NULL AND (requestId IS NULL OR requestId=?)`,
+        requestId, timeoutSeconds, key, org, project, model, requestId),
     record: ({ key, org, project, model, receipt, requestId, inputTokens, outputTokens, buyerCostMicro }) => {
       const usage = [receipt, requestId, inputTokens, outputTokens, buyerCostMicro ?? null]
       return change(`UPDATE OR IGNORE control_surplus_usage
         SET receipt=?, requestId=?, inputTokens=?, outputTokens=?, buyerCostMicro=?,
             retryAt=CASE WHEN receipt IS NULL THEN unixepoch() ELSE retryAt END
         WHERE key=? AND org=? AND project=? AND model=?
+          AND (requestId IS NULL OR requestId=?)
           AND (receipt IS NULL OR (receipt=? AND requestId=? AND inputTokens=? AND outputTokens=? AND (buyerCostMicro IS NULL OR buyerCostMicro=?)))`,
-        ...usage, key, org, project, model, ...usage)
+        ...usage, key, org, project, model, requestId, ...usage)
     },
     finish: (key, outcome) => outcome === "declined"
       ? change("DELETE FROM control_surplus_usage WHERE key=? AND receipt IS NULL", key)
@@ -45,7 +51,9 @@ export effect function drainSurplus(db: D1DatabaseLike, usage: UsageSink, base: 
   const claimed = try Effect.tryPromise({
     try: () => db.prepare(`UPDATE control_surplus_usage SET retryAt=unixepoch()+60
       WHERE key IN (SELECT key FROM control_surplus_usage WHERE retryAt <= unixepoch() ORDER BY retryAt LIMIT 20)
-      RETURNING key, org, project, model, receipt, requestId, inputTokens, outputTokens, buyerCostMicro`).all(),
+      RETURNING key, org, project, model, coalesce(receipt,requestId) AS receipt, requestId,
+        CASE WHEN receipt IS NULL THEN 0 ELSE inputTokens END AS inputTokens,
+        CASE WHEN receipt IS NULL THEN 0 ELSE outputTokens END AS outputTokens, buyerCostMicro`).all(),
     catch: () => unavailable,
   })
   const recovered = try Effect.forEach(claimed.results, ({ buyerCostMicro, ...row }) => effect {

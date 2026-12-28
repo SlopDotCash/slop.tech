@@ -113,7 +113,7 @@ const membershipOf = (item: unknown): ReadonlyArray<Membership> => {
 const teamChanges = ["identity"]
 
 export const spacesOf = (person: PersonId) =>
-  listed("/api/v1/lists/spaces", { sub: `list:${person}:spaces`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(membershipOf))
+  listed("/api/v1/lists/spaces", { sub: `list:${person}:spaces`, areas: teamChanges, paged: true }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(membershipOf))
 
 export interface Member {
   readonly key: string
@@ -129,7 +129,7 @@ const memberOf = (item: unknown): ReadonlyArray<Member> => {
 }
 
 export const membersOf = (org: string) =>
-  listed(`/api/v1/lists/members?org=${uriPart(org)}&limit=200`, { sub: `list:${org}:members`, areas: teamChanges }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
+  listed(`/api/v1/lists/members?org=${uriPart(org)}`, { sub: `list:${org}:members`, areas: teamChanges, paged: true }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(memberOf))
 
 export effect function makeTeam(name: string) {
   const org = ids.make("OrgId")

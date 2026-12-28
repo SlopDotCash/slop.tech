@@ -1,9 +1,10 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import { assert, it } from "@effect/vitest"
 import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type InstanceKey, jsonText } from "@vc/kit"
-import { inCells, scratchDir, sendHttp } from "@vc/harness"
+import { inCells, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { personActing } from "./acting.auth.vibe"
+import { closeOrganization, initial, restore, type Org } from "../gen/identity.effect.vibe"
 import { makeHeaders } from "../src/crypto.ts"
 import { billing, BuilderPlanSchema, BusinessReport, BusinessReports, InvoiceSummary, Schemas, StripeBilling, stripeBillingLayer, signStripePayload, UsageReceiptSchema, type WorkspaceOffer } from "../src/index.ts"
 
@@ -17,12 +18,20 @@ const april = Date.UTC(2028, 3, 30, 12)
 const ObjectBody = Schema.Record(Schema.String, Schema.Unknown)
 schema Reference { readonly id: Schema.NonEmptyString }
 schema PaidSession { readonly id: Schema.NonEmptyString; readonly invoice: Schema.NonEmptyString; readonly subscription: Schema.NonEmptyString }
+schema RefundStatus { readonly amount: Schema.Int; readonly status: string }
+schema RefundSummary {
+  readonly kind: "walletRefunds"
+  readonly refundableCents: Schema.Int
+  readonly organizationActive: boolean
+  readonly pointPackCents?: Schema.Int
+  readonly latest?: RefundStatus
+}
 const Cycle = Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.String, invoice: Schema.optional(Schema.NonEmptyString) })]) })
 
-effect function workspace() {
+effect function workspace(dir = scratchDir()) {
   const twins = try Twins
   const secrets = { STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin", VC_ORIGIN: "https://staging.slop.tech" }
-  const env = try inCells([billing], { dir: scratchDir(), secrets, webhooks: false })
+  const env = try inCells([billing], { dir, secrets, webhooks: false })
   const inputs = { secrets, endpoints: twins.endpoints }
   const stripe = try (StripeBilling |> Effect.provide(%, stripeBillingLayer(secrets, twins.endpoints)))
   const org = ids.make("OrgId")
@@ -466,18 +475,64 @@ it.live('Workspace annual releases catch up once after months offline without is
 
 it.live('Workspace cancellation suspends unexpired points; a different paid plan restores them without moving their expiry (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
   provide startTwins(["clock", "stripe"]) {
-    const h = try workspace()
+    const dir = scratchDir()
+    const h = try workspace(dir)
+    function persistIdentity(state: Org) {
+      const db = openDatabase(`${dir}/${cellName(h.cell).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+      db.run("insert into machine (area, key, state, seq) values ('identity', '', ?, 1) on conflict(area, key) do update set state=excluded.state, seq=seq+1", jsonText(state))
+      db.close()
+    }
     const first = try h.checkout(pro, 2500)
     try h.spend()
     try h.stop()
     try h.env.freezeClock(february - 1)
     const before = try h.read()
+    const pack = { orgId: h.org, plan: pro.plan, points: 50, amount: 1500 }
+    const opened = try h.stripe.createCheckoutSession(pack)
     try h.cycle(first.subscription)
     const terminal = try h.get(`subscriptions/${first.subscription}`)
     try h.env.freezeClock(february)
     try h.deliver("customer.subscription.deleted", terminal)
     const suspended = try h.read()
+    const deleted = closeOrganization(initial, "Owner")
+    persistIdentity(deleted)
+    const paid = try promise(() => sendHttp("POST", opened.url, { headers: h.headers, raw: "card=4242424242424242" }))
+    const session = try h.get(`checkout/sessions/${opened.id}`)
+    const payment = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(session.payment_intent)
+    const unverified = try h.deliver("checkout.session.completed", session, ids.make("IdemKey"), "invalid")
+    const interrupted = try promise(() => sendHttp("POST", `${h.base}/__twin/fail`, { body: { route: "refunds", status: 503, times: 1 } }))
+    const delivered = try h.deliver("checkout.session.completed", session)
+    const closed = try h.read()
+    effect function refundSummary() {
+      const live = try h.env.at(h.cell)
+      const frame = Option.getOrUndefined(try Stream.runHead(live.watch("billing", "" as InstanceKey, h.owner)))
+      return frame?.rows?.find(Schema.is(RefundSummary))
+    }
+    const pending = try refundSummary()
+    try Effect.try(() => {
+      assert.strictEqual(unverified.accepted, 0)
+      assert.deepStrictEqual([paid.status, interrupted.status, delivered.status, delivered.accepted], [303, 200, 200, 1])
+      assert.deepStrictEqual(closed, suspended)
+      assert.deepStrictEqual([pending?.organizationActive, pending?.refundableCents, pending?.pointPackCents ?? 0, pending?.latest],
+        [false, 0, 0, { amount: 1500, status: "pending" }])
+    })
     try h.env.crash(h.cell)
+    persistIdentity(restore(deleted, "Owner"))
+    const replay = try h.deliver("checkout.session.completed", session)
+    try h.env.advance(2000)
+    try h.env.settle()
+    const repeated = try h.deliver("checkout.session.completed", session)
+    const conflicting = try h.deliver("checkout.session.completed", { ...session, id: "cs_test_other_session" })
+    const returned = try refundSummary()
+    const refunds = try Schema.decodeUnknownEffect(Schema.Struct({ data: Schema.Array(Schema.Struct({
+      payment_intent: Schema.String, amount: Schema.Int, status: Schema.String,
+    })) }))(try h.get(`refunds?payment_intent=${payment}`))
+    try Effect.try(() => {
+      assert.deepStrictEqual([replay.status, repeated.status, conflicting.accepted], [200, 200, 0])
+      assert.deepStrictEqual([returned?.organizationActive, returned?.refundableCents, returned?.pointPackCents ?? 0, returned?.latest],
+        [true, 0, 0, { amount: 1500, status: "succeeded" }])
+      assert.deepStrictEqual(refunds.data, [{ payment_intent: payment, amount: 1500, status: "succeeded" }])
+    })
     const restarted = try h.checkout(business, 5000)
     const restored = try h.read()
     try h.deliver("customer.subscription.deleted", terminal)
@@ -609,6 +664,33 @@ it.live('Workspace failed renewal mints nothing, suspends old points, and restor
     const repeated = try h.read()
     const url = repeated.plan.paymentUrl
     if (!url) return try die(new Error("No failed renewal payment URL"))
+    const subscription = first.subscription
+    const customer = first.customer
+    const openPortal = () => h.stripe.createPlanPortal({ orgId: h.org, subscription, customer, attempt: ids.make("IdemKey") })
+    const previous = try h.get(`subscriptions/${subscription}`)
+    const failedCard = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(previous.default_payment_method)
+    const conflict = try Effect.result(openPortal())
+    const unchanged = try h.get(`subscriptions/${subscription}`)
+    try Effect.try(() => {
+      assert.isTrue(Result.isFailure(conflict) && conflict.failure.code === "conflicting_cards")
+      assert.deepStrictEqual(unchanged, previous)
+    })
+    const align = try promise(() => sendHttp("POST", `${h.base}/v1/customers/${customer}`, {
+      headers: h.headers, raw: `invoice_settings[default_payment_method]=${failedCard}`,
+    }))
+    try Effect.try(() => assert.strictEqual(align.status, 200))
+    const portal = try openPortal()
+    const opened = try h.get(`subscriptions/${subscription}`)
+    const saved = try promise(() => sendHttp("POST", portal.url, { headers: h.headers, raw: "card=4242424242424242" }))
+    const account = try h.get(`customers/${customer}`)
+    const settings = try Schema.decodeUnknownEffect(Schema.Struct({ default_payment_method: Schema.NonEmptyString }))(account.invoice_settings)
+    const stillDue = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([opened.status, opened.latest_invoice, opened.default_payment_method], ["past_due", due.invoice, null])
+      assert.strictEqual(saved.status, 303)
+      assert.notStrictEqual(settings.default_payment_method, failedCard)
+      assert.deepStrictEqual(stillDue, failed)
+    })
     const paid = try promise(() => sendHttp("POST", url, { headers: h.headers, raw: "card=4242424242424242" }))
     try h.paidInvoice(due.invoice)
     try h.paidInvoice(due.invoice)
@@ -621,6 +703,13 @@ it.live('Workspace failed renewal mints nothing, suspends old points, and restor
       assert.deepStrictEqual([paid.status, stale.accepted, restored.wallet.included, restored.plan.frozen, restored.wallet.planDeclined], [200, 0, 6000, 0, false])
       assert.strictEqual(restored.invoices.length, 2)
     })
+    const renewal = try h.renew(subscription, march)
+    if (!renewal.paymentIntent) return try die(new Error("No payment for the new renewal"))
+    const charged = try h.get(`payment_intents/${renewal.paymentIntent}`)
+    try h.paidInvoice(renewal.invoice)
+    const renewed = try h.read()
+    try Effect.try(() => assert.deepStrictEqual([charged.payment_method, renewal.amount, renewed.invoices.length],
+      [settings.default_payment_method, 2500, 3]))
   }
 })
 

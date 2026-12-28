@@ -23,6 +23,74 @@
   const me = (s) => (s.ui.reviewerId ? s.design.reviewers.find((r) => r.id === s.ui.reviewerId) : null);
   const notify = (s, title, pin = 0) => s.notices.unshift({ project: s.here, title, pin, minutesAgo: 0 });
   const newest = (s) => s.design.versions[0];
+  const locks = new WeakMap();
+  R.protected = (share) => locks.has(share);
+  R.toggle = (share, password) => {
+    share.on = !share.on;
+    locks.delete(share);
+    if (!share.on) return;
+    share.url = `review.slop.tech/r/${crypto.randomUUID()}`;
+    if (password) locks.set(share, { matches: (value) => password === value, attempts: 0, retryAt: 0 });
+  };
+  const linkOpens = (s) => {
+    const { share } = s.design;
+    const { name, segs } = VC.route();
+    return name === "review" && share.on && !share.expired && !!newest(s) &&
+      (!segs.length || (segs.length === 1 && share.url === `review.slop.tech/r/${segs[0]}`));
+  };
+  const scopeOf = (s) => [s.org.slug, s.here, s.design.share.url, newest(s).n, s.ui.reviewVisitor].join(":");
+  const admitted = (s) => !R.protected(s.design.share) ||
+    (s.ui.reviewAccess?.scope === scopeOf(s) && s.ui.reviewAccess.until > Date.now());
+  const writable = (s) => {
+    if (s.ui.reviewAccess?.expireOnSubmit) s.ui.reviewAccess.until = 0;
+    return linkOpens(s) && admitted(s) && !previewing(s);
+  };
+  const visit = (s) => {
+    if (previewing(s)) return;
+    s.design.share.views += 1;
+    s.ui.pin = null;
+    s.ui.reviewPinning = false;
+    const who = me(s);
+    s.ui.reviewSince = who ? R.seen(s, who) : null;
+    if (who) Object.assign(who, { seenV: newest(s).n, lastSeenMin: 0 });
+  };
+  let passwordField;
+  VC.afterRender(() => {
+    const next = document.querySelector("#share-password, #review-password");
+    if (next && next.id === passwordField?.id && next.dataset.scope === passwordField.dataset.scope) {
+      next.value = passwordField.value;
+      if (next.id === "share-password") next.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    passwordField = next;
+  });
+  const unlock = (s) => {
+    const expired = s.ui.reviewAccess?.scope === scopeOf(s);
+    return `<div class="review-page"><form class="review-ended" data-submit="review-unlock">
+      <h1>${expired ? "Your session expired" : "Password required"}</h1>
+      <label class="field"><span>Review password</span><input class="input" type="password" id="review-password" autocomplete="off" maxlength="128" data-scope="${esc(scopeOf(s))}" required></label>
+      ${s.ui.reviewError ? `<p role="alert">${esc(s.ui.reviewError)}</p>` : ""}
+      <button class="btn primary" type="submit" data-story='spec/review/index.md, "Story: Share a prototype with a client"' data-quint="openLink">Open review</button>
+    </form></div>`;
+  };
+  VC.on("review-unlock", () => {
+    const s = VC.state;
+    const lock = locks.get(s.design.share);
+    if (!lock || !linkOpens(s)) return;
+    const now = Date.now();
+    if (lock.retryAt > now) { s.ui.reviewError = "Too many attempts. Try again in a minute."; return; }
+    const password = passwordField.value;
+    passwordField.value = "";
+    if (!lock.matches(password)) {
+      if (++lock.attempts >= 5) { lock.retryAt = now + 60000; lock.attempts = 0; }
+      s.ui.reviewError = "Incorrect password. Try again.";
+      s.ui.focus = "review-password";
+      return;
+    }
+    lock.attempts = 0;
+    const scope = scopeOf(s);
+    if (s.ui.reviewAccess?.scope !== scope) visit(s);
+    Object.assign(s.ui, { reviewError: "", reviewAsk: null, reviewAccess: { scope, until: now + 15 * 60000 } });
+  });
   const nameField = (s, id = "review-name") => (s.ui.reviewName ? "" : `<label class="sr" for="${id}">Your name</label><input class="input" id="${id}" data-model="ui.reviewNameDraft" value="${esc(s.ui.reviewNameDraft)}" placeholder="Your name" autocomplete="name"${s.ui.reviewNameNote === id ? ` aria-invalid="true" aria-describedby="${id}-note"` : ""}>${s.ui.reviewNameNote === id ? `<span class="small tone-fail" id="${id}-note" role="alert">Add your name first</span>` : ""}`);
 
   const named = (s, field = "review-name") => {
@@ -85,23 +153,19 @@
   VC.screen("review", {
     shell: "bare", title: "Review",
     enter: (s) => {
-      const v = newest(s);
-      if (!v || !s.design.share.on || s.design.share.expired || previewing(s)) return;
-      s.design.share.views += 1;
-      s.ui.pin = null;
-      s.ui.reviewPinning = false;
-      const who = me(s);
-      s.ui.reviewSince = who ? R.seen(s, who) : null;
-      if (who) Object.assign(who, { seenV: v.n, lastSeenMin: 0 });
+      s.ui.reviewVisitor ??= crypto.randomUUID();
+      s.ui.reviewError = "";
+      if (linkOpens(s) && admitted(s)) visit(s);
     },
     render: (s) => {
       const d = s.design;
       const p = VC.project();
       const v = newest(s);
-      if (!d.share.on || d.share.expired || !v) return `<div class="review-page"><div class="review-ended">${ui.icon("link", 28)}<h1>This link has ended</h1></div></div>`;
+      if (!linkOpens(s)) return `<div class="review-page"><div class="review-ended">${ui.icon("link", 28)}<h1>This link has ended</h1></div></div>`;
+      if (!admitted(s)) return unlock(s);
       const list = R.commentsOn(s, v.n);
       const commenting = s.ui.reviewMode !== "try" && !previewing(s);
-      const scope = `${s.org.slug}:${s.here}:${v.n}`;
+      const scope = scopeOf(s);
       if (s.ui.reviewScope !== scope) {
         const drafts = s.ui.reviewDrafts ||= {};
         if (s.ui.reviewScope) drafts[s.ui.reviewScope] = { reviewDraft: s.ui.reviewDraft, reviewDrop: s.ui.reviewDrop, reviewReply: s.ui.reviewReply };
@@ -133,7 +197,7 @@
   });
 
   VC.on("review-back", () => { VC.state.ui.previewing = false; VC.go("design"); });
-  VC.on("review-leave", () => { Object.assign(VC.state.ui, { reviewerId: null, reviewName: "", reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null, reviewSince: null, reviewAsk: null, reviewEmailAsk: false, reviewEmailDraft: "" }); });
+  VC.on("review-leave", () => { Object.assign(VC.state.ui, { reviewVisitor: crypto.randomUUID(), reviewAccess: null, reviewScope: null, reviewerId: null, reviewName: "", reviewNameDraft: "", reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null, reviewSince: null, reviewAsk: null, reviewEmailAsk: false, reviewEmailDraft: "" }); });
 
   VC.on("review-pin", () => {
     const u = VC.state.ui;
@@ -153,7 +217,7 @@
 
   VC.on("review-post", () => {
     const s = VC.state;
-    if (previewing(s)) return;
+    if (!writable(s)) return;
     const text = s.ui.reviewDraft.trim();
     const drop = s.ui.reviewDrop;
     if (!text || s.ui.reviewPinning) { s.ui.focus = "review-new"; return; }
@@ -173,10 +237,10 @@
 
   VC.on("review-reply", () => {
     const s = VC.state;
-    if (previewing(s)) return;
+    if (!writable(s)) return;
     const text = s.ui.reviewReply.trim();
     const c = s.design.comments.find((x) => x.n === s.ui.pin);
-    if (!text || !c) return;
+    if (!text || !c || c.v !== newest(s).n) return;
     const who = named(s, "review-reply-name");
     if (!who) return;
     c.replies.push({ by: who.name, text });
@@ -187,7 +251,7 @@
 
   VC.on("review-verdict", (el) => {
     const s = VC.state;
-    if (previewing(s)) return;
+    if (!writable(s)) return;
     const value = el.dataset.value;
     if (!me(s) && !s.ui.reviewNameDraft.trim() && s.ui.reviewAsk !== value) { Object.assign(s.ui, { reviewAsk: value, focus: "review-verdict-name" }); return; }
     const who = named(s, "review-verdict-name");
@@ -203,7 +267,7 @@
   VC.on("review-change", () => {
     const s = VC.state;
     const who = me(s);
-    if (previewing(s) || !who || !who.verdict) return;
+    if (!writable(s) || !who || !who.verdict) return;
     const value = who.verdict === "approved" ? "changes" : "approved";
     const n = newest(s).n;
     Object.assign(who, { verdict: value, lastSeenMin: 0 });
@@ -216,7 +280,7 @@
     const s = VC.state;
     const email = s.ui.reviewEmailDraft.trim();
     const who = me(s);
-    if (previewing(s) || !email || !who || who.email) return;
+    if (!writable(s) || !email || !who || who.email) return;
     Object.assign(who, { email, stopToken: crypto.randomUUID() });
     Object.assign(s.ui, { reviewEmailDraft: "", reviewEmailAsk: false });
     VC.toast(`New versions will be sent to ${email}`);
@@ -228,7 +292,7 @@
   };
   VC.on("review-stop-email", () => {
     const who = me(VC.state);
-    if (previewing(VC.state) || !who?.email) return;
+    if (!writable(VC.state) || !who?.email) return;
     stopEmail(who);
     VC.toast("Version emails stopped");
   });

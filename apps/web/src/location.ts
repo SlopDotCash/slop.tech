@@ -1,9 +1,11 @@
+import { WorkspaceOffer } from "@vc/billing"
 import { SurplusTier } from "@vc/kit"
 import { type Effect, type ManagedRuntime, Schema } from "effect"
 import { useSyncExternalStore } from "react"
 import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment, submittedDraft, subscribeHomeDraft } from "./attachments.ts"
 import { type AliasFacts, canonical, match, type Route } from "./routes.ts"
 import { attempt, type Outcome } from "./run.ts"
+import { isUsage, type Usage } from "./screens/public/estimate.ts"
 
 export interface SentTurn {
   readonly tier?: SurplusTier
@@ -12,6 +14,8 @@ export interface SentTurn {
 }
 
 export interface Kept {
+  readonly estimate?: WorkspaceOffer
+  readonly usage?: Usage
   readonly tier?: SurplusTier
   readonly person?: string
   readonly prompt?: string
@@ -61,6 +65,8 @@ const keptOf = (state: unknown): Kept => {
   }
   return {
     person,
+    ...(isUsage(record.usage) ? { usage: record.usage } : {}),
+    ...(Schema.is(WorkspaceOffer)(record.estimate) ? { estimate: record.estimate } : {}),
     ...(Schema.is(SurplusTier)(record.tier) ? { tier: record.tier } : {}),
     ...(prompt === undefined ? {} : { prompt }),
     ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),

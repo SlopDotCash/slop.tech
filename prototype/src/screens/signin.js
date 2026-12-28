@@ -143,7 +143,7 @@
       if (r.params.device) return typed(s);
       if (r.params.invite) return invite(s, r.params.invite);
       const join = s.ui.signinMode === "join";
-      const prompt = s.ui.prompt.trim();
+      const prompt = s.ui.prompt.trim() ? s.ui.prompt : "";
       const atts = s.ui.promptAttachments || [];
       const offer = VC.signinOffer?.();
       return `<div class="page signin"><h1>${offer ? "Continue with " + esc(offer.plan) : join ? "Start free" : "Sign in"}</h1>
@@ -151,7 +151,7 @@
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
         ${join && !offer ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace includes ${ui.usd(TRIAL.cents, 0)} of extra usage. The trial ends after ${TRIAL.days} days or when that runs out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? joinDeal(s) : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}">Sign up</a></p>`}
+        ${join ? joinDeal(s) : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}" data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signIn">Sign up</a></p>`}
       </div>`;
     },
   });
@@ -319,7 +319,7 @@
     },
     render: (s) => {
       const done = s.ui.startDone;
-      const prompt = s.ui.newProject.prompt.trim();
+      const prompt = s.ui.newProject.prompt.trim() ? s.ui.newProject.prompt : "";
       const atts = s.ui.newProject.attachments || [];
       if (route().params.step === "project") {
         return `<div class="page start"><h1>What do you want to build?</h1>

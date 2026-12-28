@@ -638,7 +638,7 @@ function checkoutMatches(input: PlanCheckout, session: PlanContract["CheckoutSta
     session.metadata.attempt === input.attempt && session.metadata.builders === String(input.builders)
 }
 
-function sameTerm(before: PlanContract["Subscription"]["Type"], after: PlanContract["Subscription"]["Type"], target?: WorkspaceOffer) {
+function sameTerm(before: PlanContract["RenewalSubscription"]["Type"], after: PlanContract["RenewalSubscription"]["Type"], target?: WorkspaceOffer) {
   const prior = before.items.data[0]
   const item = after.items.data[0]
   return before.id === after.id && before.customer === after.customer &&
@@ -1183,7 +1183,7 @@ function subscriptionSchedules(request: PlanRequest, contract: PlanContract) {
 effect function preparePortalCard(request: PlanRequest, contract: PlanContract, sub: PlanContract["RenewalSubscription"]["Type"], attempt: IdemKey) {
   const method = sub.default_payment_method
   if (!method) return
-  if (sub.pending_update || sub.status !== "active") throw stale("Finish the outstanding payment before changing the card")
+  if (sub.pending_update) throw stale("Finish the outstanding payment before changing the card")
   const customer = Schema.Struct({
     object: Schema.Literal("customer"), id: Schema.Literal(sub.customer), livemode: Schema.Literal(contract.live),
     invoice_settings: Schema.Struct({ default_payment_method: Schema.NullOr(PaymentMethodId) }),
@@ -1191,7 +1191,9 @@ effect function preparePortalCard(request: PlanRequest, contract: PlanContract, 
   const path = "/v1/customers/" + sub.customer
   const account = Schema.decodeUnknownEffect(customer)(try request(path)) catch effect () => { throw invalidPlan }
   const current = account.invoice_settings.default_payment_method
-  if (current && current !== method) throw stale("Customer and subscription use different payment methods")
+  if (current && current !== method) throw new StripeProviderError({
+    code: "conflicting_cards", message: "Customer and subscription use different payment methods", status: 409, retryable: false,
+  })
   if (!current) {
     const updated = try request(path, { "invoice_settings[default_payment_method]": method }, workspacePurpose + ":billing-card:" + attempt)
     const saved = Schema.decodeUnknownEffect(customer)(updated) catch effect () => { throw invalidPlan }
@@ -1200,8 +1202,8 @@ effect function preparePortalCard(request: PlanRequest, contract: PlanContract, 
   const changed = try request("/v1/subscriptions/" + sub.id, {
     default_payment_method: "", proration_behavior: "none",
   }, workspacePurpose + ":subscription-card:" + attempt)
-  const result = Schema.decodeUnknownEffect(contract.Subscription)(changed) catch effect () => { throw invalidPlan }
-  if (!Schema.is(contract.Subscription)(sub) || !sameTerm(sub, result) || result.default_payment_method !== null ||
+  const result = Schema.decodeUnknownEffect(contract.RenewalSubscription)(changed) catch effect () => { throw invalidPlan }
+  if (result.status !== sub.status || !sameTerm(sub, result) || result.default_payment_method !== null ||
       result.pending_update || result.cancel_at_period_end !== sub.cancel_at_period_end || result.latest_invoice !== sub.latest_invoice ||
       result.items.data[0].quantity !== sub.items.data[0].quantity) throw invalidPlan
 }

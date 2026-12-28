@@ -1,10 +1,16 @@
 import type { Acting, CellRef, Evidence, Principal, Verified } from "./kit.ts"
+import { sha256Hex } from "./s3.ts"
+
+export async function reviewerId(link: string, key: string | undefined): Promise<string | undefined> {
+  if (key === undefined || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key)) return undefined
+  return sha256Hex(JSON.stringify([link, key]))
+}
 
 /** @throws {never} */
 function principalOf(evidence: Evidence): Principal {
   switch (evidence.kind) {
     case "session": return { kind: "person", person: evidence.person, via: evidence.via }
-    case "review": return { kind: "reviewer", link: evidence.link, ...(evidence.name === undefined ? {} : { name: evidence.name }) }
+    case "review": return { ...evidence, kind: "reviewer" }
     case "runToken": return { kind: "run", org: evidence.org, project: evidence.project, container: evidence.container, lease: evidence.lease, trusted: evidence.trusted }
     case "delivered": return { kind: "service", service: evidence.service, cause: evidence.cause }
     case "access": return { kind: "staff", person: evidence.person }

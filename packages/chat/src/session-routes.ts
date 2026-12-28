@@ -41,7 +41,7 @@ export interface SessionRoute {
 }
 
 export interface SessionBatch {
-  readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string; readonly connected?: { readonly page: string; readonly check: string } }
+  readonly append?: { readonly worker: string; readonly screen: string; readonly journey: string; readonly offset: number; readonly source: string; readonly upgradeSession?: string; readonly connected?: { readonly page: string; readonly check: string } }
   readonly routes: readonly SessionRoute[]
   readonly whole?: { readonly routes: readonly SessionRoute[]; readonly checks: typeof ApiChecks.Type }
   readonly index: number
@@ -193,7 +193,7 @@ function parseHandler(code: string) {
   }
 }
 
-function handlerSource(route: SessionRoute, input: unknown, ownerTable?: string) {
+function handlerSource(route: SessionRoute, input: unknown, ownerTable?: string, addedRead = false) {
   const handler = route.owned && Option.isSome(Schema.decodeUnknownOption(Remove)(input, strict))
     ? { access: "member", javascriptBody: route.owned.body }
     : Option.getOrUndefined(Schema.decodeUnknownOption(Handler)(input, strict))
@@ -213,7 +213,7 @@ function handlerSource(route: SessionRoute, input: unknown, ownerTable?: string)
   const issue = serviceIssue(parsed.program, route.conflict, route.removal, route.whole, ownerTable, params)
   if (issue) return { issue: route.name + " — " + issue }
   return "  " + JSON.stringify(route.name) + ": { member: " + (handler.access === "member") + ", conflict: " + route.conflict +
-    ", async handle(" + args + ") {\n" + code + "\n  } }"
+    (addedRead ? ", recovery: false" : "") + ", async handle(" + args + ") {\n" + code + "\n  } }"
 }
 
 const Submission = Schema.Struct({ handlers: Schema.Record(Schema.String, Schema.Unknown) })
@@ -222,7 +222,7 @@ const Added = Schema.Struct({ ...Submission.fields, screen: Schema.Literals(["up
 /** @throws {never} */
 export function extensionPoint(source: string, companion: string | undefined, previous: ReadonlySet<string>,
   workflow: (prefix: string, added: Set<string>) => boolean) {
-  if (companion !== sessionWorker || !source.startsWith('import { service } from "./session.mjs"\n')) return
+  if ((companion !== sessionWorker && companion !== previousSessionWorker) || !source.startsWith('import { service } from "./session.mjs"\n')) return
   try {
     const last = parse(source, { sourceType: "module", ecmaVersion: "latest" }).body.at(-1)
     if (last?.type !== "ExportDefaultDeclaration" || last.declaration.type !== "CallExpression") return
@@ -244,7 +244,7 @@ export function extensionPoint(source: string, companion: string | undefined, pr
     if (spread.length) {
       if (spread.join(",") !== "handlers,changes" || !workflow(source.slice(0, last.start), added)) return
     } else if (added.size !== previous.size) return
-    return table.start + 1
+    return { offset: table.start + 1, previousSession: companion === previousSessionWorker }
   } catch {
     return
   }
@@ -273,9 +273,11 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
     " or use ordinary handlers for every method. Match any previously staged methods for this path."
   const owners = new Map(routes.flatMap(route => route.owned && route.automatic &&
     Option.isSome(Schema.decodeUnknownOption(Remove)(data.handlers[route.name], strict)) ? [["POST /api/" + route.owned.table, route.owned.table]] as const : []))
+  const addedRead = (route: SessionRoute) => !!batch.append && route.name.startsWith("GET ") && !route.name.includes(":")
   const handlers = routes.map(route => {
     const file = batch.personal?.get(route.name)
-    return file && selected.includes(route.name) ? personalHandler(route.name, file) : handlerSource(route, data.handlers[route.name], owners.get(route.name))
+    return file && selected.includes(route.name) ? personalHandler(route.name, file) :
+      handlerSource(route, data.handlers[route.name], owners.get(route.name), addedRead(route))
   })
   const matches = routes.every(route => Object.hasOwn(data.handlers, route.name))
   const submitted = Object.keys(data.handlers).length
@@ -299,7 +301,9 @@ export function routeFiles(batch: SessionBatch, input: unknown) {
       return { files: [{ path: worker, content }, { path: screen, content: linked.page }, { path: journey, content: linked.check }] }
     }
     const remaining = update ? [screen, journey] : [journey]
-    return { files: [{ path: worker, content }], remaining }
+    const files = [{ path: worker, content }]
+    if (batch.append.upgradeSession && routes.some(addedRead)) files.push({ path: batch.append.upgradeSession, content: sessionWorker })
+    return { files, remaining }
   }
   const table = "{\n" + handlers.join(",\n") + "\n}"
   const install = selected.length > 0 && !batch.stored
@@ -393,7 +397,7 @@ function database(db) {
 }
 
 export function service(handlers) {
-  const reads = Object.keys(handlers).filter(name => name.startsWith("GET ") && handlers[name].member && !handlers[name].file && !name.includes(":"))
+  const reads = Object.keys(handlers).filter(name => name.startsWith("GET ") && handlers[name].member && !handlers[name].file && !name.includes(":") && handlers[name].recovery !== false)
   const recovery = reads.length === 1 ? reads[0] : null
   return { async fetch(request, env) {
     const url = new URL(request.url)
@@ -433,3 +437,5 @@ export function service(handlers) {
   } }
 }
 `
+
+const previousSessionWorker = sessionWorker.replace(" && handlers[name].recovery !== false", "")

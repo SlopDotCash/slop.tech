@@ -52,6 +52,7 @@ const CheckedPreview = Schema.Struct({
   passwordProtected: Schema.optional(Schema.Boolean),
 })
 const Binding = Schema.Struct({ ...CheckedPreview.fields, link: Schema.String, version: Schema.Int })
+const ExpectedPreview = Schema.Struct({ ...ReviewSource.fields, version: Schema.Int })
 const BoardSchema = Schema.Struct({
   binding: Schema.optional(Binding), expiresAt: Schema.optional(Schema.Int),
   names: Schema.Record(Schema.String, Schema.String), comments: Schema.Array(Pin),
@@ -164,6 +165,7 @@ schema SendCommentInput {
   review?: string
   thread?: string
   comment?: number
+  expected?: ExpectedPreview
 }
 
 schema OpenLinkInput {
@@ -442,7 +444,12 @@ effect function actOnComment(acting: Acting, input: SendCommentInput, send: Send
   const board = try readBoard(key)
   const selected = board.comments.find((pin) => pin.n === input.comment && pin.state === "open")
   if (board.binding && !selected) throw rejectedReview
-  if (action === "sendToAgent" && board.binding && selected?.v !== board.binding.version) throw rejectedReview
+  if (action === "sendToAgent" && (board.binding || input.expected)) {
+    const { binding } = board
+    const { expected } = input
+    if (!binding || !expected || selected?.v !== binding.version || expected.version !== binding.version ||
+      expected.threadId !== binding.threadId || expected.sha !== binding.sha) throw rejectedReview
+  }
   const thread = action === "sendToAgent" ? (selected ? ids.make("ThreadId") : input.thread ?? ids.make("ThreadId")) : undefined
   const spot = selected && selected.pinned !== false ? ` at (${selected.x}%, ${selected.y}%)` : ""
   const prompt = selected ? `Address client comment ${selected.n} on prototype v${selected.v}${spot}: ${selected.text}` : undefined

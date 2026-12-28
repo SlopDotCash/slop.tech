@@ -193,19 +193,34 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
     </>
   )
   const nav = (
-    <nav aria-label="Project" className="flex gap-1 rounded-lg bg-muted p-0.5">
-      {tabs.map(([id, label]) => (
-        <Link
-          key={id}
-          to={to.tab(project, id)}
-          onClick={toCanvas}
-          aria-current={pane === id || (pane === "domain" && id === "app") ? "page" : undefined}
-          className="rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm"
-        >
-          {label}
-        </Link>
-      ))}
-    </nav>
+    <>
+      <nav aria-label="Project" className="flex gap-1 rounded-lg bg-muted p-0.5">
+        {tabs.map(([id, label]) => (
+          <Link
+            key={id}
+            to={to.tab(project, id)}
+            onClick={toCanvas}
+            aria-current={pane === id || (pane === "domain" && id === "app") ? "page" : undefined}
+            className="rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:bg-background aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:shadow-sm"
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      <div role="group" aria-label={`Chat or ${paneTitle(pane)}`} data-story='spec/web/index.md, "Story: Work on the design on its canvas"' data-quint="switchSide" className="flex w-full gap-1 rounded-lg bg-muted p-0.5 min-[32rem]:w-auto md:hidden">
+        {sidesOf(pane).map(([id, label, icon]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={side === id}
+            onClick={() => { if (side !== id) void send({ type: "switchSide", side: id }) }}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground"
+          >
+            <Icon name={icon} />{label}
+          </button>
+        ))}
+      </div>
+    </>
   )
   const shares = shareOffers(card.access, "Design").length > 0
   const history = (
@@ -247,31 +262,26 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   ) : shown === undefined ? (
     <Skeleton className="m-4 flex-1 rounded-xl" />
   ) : pane === "stories" ? (
-    <StoriesPane place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} canEdit={canEdit} builds={view?.build.builds} />
+    <StoriesPane
+      place={place}
+      shown={shown}
+      talk={talk}
+      account={account.kind === "value" ? account.value.account : undefined}
+      canEdit={canEdit}
+      builds={view?.build.builds}
+      rulesFailed={app.kind === "failed" ? <LoadFailed why={app.error} retry={app.retry} subject="Story rules" /> : null}
+    />
   ) : (
     <DesignCanvas place={{ runtime, org, project, nameOf }} shown={shown} talk={talk} canEdit={canEdit} />
   )
 
   const workspace = (
     <Shell runtime={runtime} viewer={viewer} title={title} center={nav} actions={history} full>
-      <div role="group" aria-label={`Chat or ${paneTitle(pane)}`} className="flex gap-1 border-b border-border p-1.5 md:hidden">
-        {sidesOf(pane).map(([id, label, icon]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={side === id}
-            onClick={() => { if (side !== id) void send({ type: "switchSide", side: id }) }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5 text-sm text-muted-foreground aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
-          >
-            <Icon name={icon} />{label}
-          </button>
-        ))}
-      </div>
       <div ref={keys} className="flex min-h-0 flex-1 flex-col md:flex-row" data-side={side}>
         <div className={side === "Chat" ? "flex min-h-0 flex-1 md:flex-none" : "hidden min-h-0 md:flex"}>
           <Composer place={place} shown={shown} talk={talk} account={account.kind === "value" ? account.value.account : undefined} unloaded={unloaded} canEdit={canChat} viewer={viewer.id} people={people} />
         </div>
-        <div className={side === "Canvas" ? "flex min-h-0 flex-1 flex-col" : "hidden min-h-0 flex-1 flex-col md:flex"}>
+        <div className={side === "Canvas" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden min-h-0 min-w-0 flex-1 flex-col md:flex"}>
           <Notice />
           {toldOfPlans ? (
             <Alert variant="info" className="m-2">

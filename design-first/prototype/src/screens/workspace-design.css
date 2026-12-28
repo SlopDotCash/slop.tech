@@ -81,3 +81,12 @@ strong.canvas-name { padding-left: 0.375rem; }
   .strip-item { width: 5.5rem; }
   .only-phone { display: inline-flex; }
 }
+
+@media (max-height: 30rem) {
+  .canvas-bar { min-height: 0; padding-block: 0.25rem; flex-wrap: nowrap; }
+  .canvas-hint { order: 0; flex-basis: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-wrap: nowrap; }
+  .canvas-stage { min-height: 9rem; padding: 0.25rem; }
+  .strip { padding-block: 0.375rem; }
+  .strip-item { width: 7rem; flex-direction: row; align-items: center; gap: 0.5rem; min-height: 2rem; }
+  .strip-item > .thumb { flex: none; width: 2.5rem; }
+}

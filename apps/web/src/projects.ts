@@ -80,13 +80,13 @@ export async function createProjectAndThread(
   if (draftOwner() !== request.person) return changed
   if (loaded.kind === "failed") return { ok: false, message: loaded.error ?? "Could not load your draft files. Reattach them to continue." }
   const attachments = loaded.value
-  const trimmedPrompt = request.prompt?.trim() ?? ""
+  const prompt = request.prompt?.trim() ? request.prompt : ""
   const cleanName = request.name?.trim()
     || (request.source === "prompt"
-      ? projectNameFromPrompt(trimmedPrompt, attachments)
+      ? projectNameFromPrompt(prompt, attachments)
       : importRepo?.split("/").pop() || "Imported project")
   const promptForCreate = request.source === "prompt"
-    ? trimmedPrompt || (attachments.length > 0 ? `Attached ${attachments.map((item) => item.name).join(", ")}` : undefined)
+    ? prompt || (attachments.length > 0 ? `Attached ${attachments.map((item) => item.name).join(", ")}` : undefined)
     : undefined
   const origin: ProjectOrigin = importRepo ? "Imported" : promptForCreate ? "Prompted" : "Named"
   const fields = {
@@ -96,7 +96,7 @@ export async function createProjectAndThread(
     ...(promptForCreate ? { prompt: promptForCreate } : {}),
     ...(importRepo ? { importRepo } : {}),
   }
-  const launch = await attempt(runtime, beginLaunch(request.person, request.org, JSON.stringify([fields, trimmedPrompt, request.tier ?? "Normal"]), attachments))
+  const launch = await attempt(runtime, beginLaunch(request.person, request.org, JSON.stringify([fields, prompt, request.tier ?? "Normal"]), attachments))
   if (draftOwner() !== request.person) return changed
   if (launch.kind !== "ok") return { ok: false, message: launch.error ?? "Could not save this project submission. Try again." }
   const { project, createId, startId, key } = launch.value
@@ -107,7 +107,7 @@ export async function createProjectAndThread(
 
   let threadStarted = false
   let threadError: string | undefined
-  if (trimmedPrompt || attachments.length > 0) {
+  if (prompt || attachments.length > 0) {
     const payload = attachments.map(toAttachmentInput)
     const started = await attempt(runtime, launchTool(request.person, "chat_startThread", {
       org: request.org,
@@ -116,7 +116,7 @@ export async function createProjectAndThread(
       clientId: startId,
       mode: "plan",
       tier: request.tier ?? "Normal",
-      ...(trimmedPrompt ? { prompt: trimmedPrompt, message: trimmedPrompt } : {}),
+      ...(prompt ? { prompt, message: prompt } : {}),
       attachments: payload,
     }, startId))
     if (draftOwner() !== request.person) return changed

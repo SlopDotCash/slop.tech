@@ -15,7 +15,7 @@ import {
   Spinner,
   Textarea,
 } from "@repo/ui"
-import { ids, type OrgId } from "@vc/kit"
+import { ids, type OrgId, spaceOf } from "@vc/kit"
 import { Stream } from "effect"
 import { type ReactNode, useRef, useState } from "react"
 import { useMachine } from "../../../gen/web.react.ts"
@@ -31,7 +31,7 @@ import { firstScreenOf } from "../../design.vibe"
 import { createProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
-import type { AppRuntime } from "../../runtime.vibe"
+import { type AppRuntime, keptPrompt } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { sharedWithMe } from "../../sharing.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
@@ -269,8 +269,9 @@ function SharedShelf({ runtime, viewer, team, label, empty, onOpen }: { readonly
 }
 
 function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {
-  const org = viewer.orgs[0]?.id
-  const kept = useMachine(runtime).state?.kept ?? ""
+  const org = spaceOf(viewer.id)
+  const saved = useLive(runtime, `prompt/${viewer.id}`, () => keptPrompt)
+  const kept = saved.kind === "value" ? saved.value : ""
   const live = useLive(runtime, `mine/${viewer.id}`, () => mine(viewer.id))
   const [open, setOpen] = useState<Open>(closed)
   const close = () => setOpen(closed)
@@ -280,11 +281,10 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <div className="flex items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
-        {org ? <Button className="ml-auto" onClick={() => setOpen({ kind: "new" })}><Icon name="plus" />New project</Button> : null}
+        <Button className="ml-auto" onClick={() => setOpen({ kind: "new" })}><Icon name="plus" />New project</Button>
       </div>
       <Notice />
-      {org === undefined ? <Alert variant="warn">Your account has no workspace yet, so there is nowhere to make a project.</Alert> : null}
-      {org !== undefined && kept !== "" ? <KeptStart runtime={runtime} org={org} kept={kept} /> : null}
+      {kept !== "" ? <KeptStart runtime={runtime} org={org} kept={kept} /> : null}
       <nav aria-label="Shelves" className="flex gap-1 overflow-x-auto border-b border-border whitespace-nowrap">
         {shelves.map(([id, label, path]) => (
           <Link key={id} to={path} aria-current={shelf === id ? "page" : undefined} className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground no-underline hover:text-foreground aria-[current=page]:border-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground">
@@ -300,14 +300,14 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
         </ul>
       ) : cards.length === 0 ? (
         <EmptyState title={shelf === "DeletedProjects" ? "Nothing deleted" : "No projects yet"}>
-          {shelf === "MyProjects" && org ? <p className="text-sm text-muted-foreground">Choose New project and describe the first thing someone should be able to do.</p> : null}
+          {shelf === "MyProjects" ? <p className="text-sm text-muted-foreground">Choose New project and describe the first thing someone should be able to do.</p> : null}
         </EmptyState>
       ) : (
         <ProjectGrid key={shelf} cards={cards} label={shelf === "DeletedProjects" ? "Deleted" : "My projects"}>
           {(card) => <Tile key={`${card.org}/${card.project}`} runtime={runtime} card={card} now={now} onOpen={setOpen} />}
         </ProjectGrid>
       )}
-      {org && open.kind === "new" ? <NewProject runtime={runtime} org={org} onClose={close} /> : null}
+      {open.kind === "new" ? <NewProject runtime={runtime} org={org} onClose={close} /> : null}
       {open.kind === "rename" ? <RenameProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
       {open.kind === "delete" ? <DeleteProject key={open.card.project} runtime={runtime} card={open.card} onClose={close} /> : null}
     </div>

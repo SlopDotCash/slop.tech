@@ -1,5 +1,10 @@
 # Model gateway: surplusintelligence.ai as slop.tech's model provider
 
+The model choices, discounts and pricing below are a historical snapshot.
+See the [current size table](../../models/sizes.md) for Normal and High,
+and the [launch checklist](../research.md#still-to-confirm-before-launch)
+for the remaining provider checks.
+
 Checked 2026-12-06. Facts come from the provider's own documentation, terms
 and public API routes, cited per row. No account was created and no
 authenticated call was made: everything about streaming, tool use and the

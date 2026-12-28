@@ -108,14 +108,14 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
   const pricing = useOnPricing()
   return (
     <div className={full ? "flex h-dvh flex-col bg-background pt-safe-top" : "flex min-h-dvh flex-col bg-background pt-safe-top"}>
-      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2 md:flex-nowrap md:gap-3 md:px-4">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2 md:flex-nowrap md:gap-3 md:px-4 [@media(max-height:30rem)]:gap-y-1 [@media(max-height:30rem)]:py-1">
         <Link to={to.projects} aria-label="slop.tech, your projects" className="flex items-center gap-1 rounded-md p-1.5 font-semibold tracking-tight text-foreground no-underline hover:bg-muted">
           {title === undefined ? null : <Icon name="back" />}
           <Icon name="brand" className="size-5.5" />
           {title === undefined ? <span className="pl-1">slop.tech</span> : null}
         </Link>
         {title === undefined ? null : <div className="flex min-w-28 flex-1 items-center gap-1 md:min-w-0 md:flex-none">{title}</div>}
-        {center === undefined ? null : <div className="order-last flex w-full justify-center md:order-none md:w-auto md:flex-1">{center}</div>}
+        {center === undefined ? null : <div className="order-last flex w-full flex-wrap items-center justify-center gap-2 min-[32rem]:justify-between md:order-none md:w-auto md:flex-1 md:justify-center">{center}</div>}
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {actions}
           <Connection />
@@ -124,7 +124,7 @@ export function Shell({ runtime, viewer, title, center, actions, full = false, c
         </div>
       </header>
       <Paused runtime={runtime} viewer={viewer} />
-      <main id="view" className={full ? "flex min-h-0 flex-1 flex-col" : "flex-1 px-4 pt-6 pb-16 md:pt-8"}>{children}</main>
+      <main id="view" className={full ? "flex min-h-56 flex-1 flex-col" : "flex-1 px-4 pt-6 pb-16 md:pt-8"}>{children}</main>
     </div>
   )
 }

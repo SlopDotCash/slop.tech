@@ -1,5 +1,6 @@
 export { writeClipboard } from "./lib/clipboard.ts";
 export * from "./lib/cn.ts";
+export { focusMenuItem } from "./lib/menu.ts";
 export * from "./lib/toast.ts";
 export * from "./components/Accordion.tsx";
 export * from "./components/Alert.tsx";

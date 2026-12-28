@@ -13,6 +13,8 @@ A project, from prompt to product:
 
 What runs it:
 
+- [System](./system/): how permissions, leases and charges work together
+- [Delivery](./delivery/): retries, ordering and duplicate messages across cells
 - [Containers](./containers/): the box work happens in
 - [Cache](./cache/): everything generated, stored once
 - [Checks](./checks/): every change simulated, proved and tested

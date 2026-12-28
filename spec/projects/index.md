@@ -123,8 +123,11 @@ the model choice. Returning through browser history cannot override a later
 choice, including a change made on the Start page. Older history entries without
 a prompt still require the same owner and ordered files. Missing or changed
 files never restore just the text of that message.
+A brief keeps its exact indentation and trailing line breaks through sign-in,
+the first message and retries. A whitespace-only prompt counts as empty.
 Submitting a brief clears only the submitted work, including its model
-choice. Switching between the first project form and agent setup keeps
+choice. Even a change to indentation alone keeps the edited draft.
+Switching between the first project form and agent setup keeps
 the current organization, agent, prompt, files and model together. I can open
 the form from either a saved brief or agent setup, even with no prompt.
 I can remove and reattach a missing file before sending. Choosing an
@@ -269,6 +272,8 @@ whether it was made from a prompt, and its PRD holds nothing yet.
 An import can include one optional request for Chat. Without it, open
 Build to follow the copy and its checks. Do not start a model turn.
 With a request, open Chat and show the first message while the copy runs.
+Trim surrounding spaces in a one-line import request. Preserve indentation
+and line breaks in a multiline request.
 Keep the request on that thread. Do not put it in the project metadata
 or replace the repository's requirements. Wait for setup before using the
 copied files to draft the plan. Use the verified default branch and commit

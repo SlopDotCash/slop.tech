@@ -488,8 +488,9 @@ pure val eval_witness_canPortalOpened = (
 Deleting a person's account
 ([Identity](../identity/index.md#story-delete-my-account)) closes their
 account here: the platform tells Stripe to cancel the subscription now and
-to expire a Checkout still open, and Stripe's event that it ended lapses the
-plan as any ending does. A closed account authorizes no new spending, opens no
+to expire every open Checkout, including a domain purchase or point top-up
+that finishes opening after deletion. Stripe's event that the subscription
+ended lapses the plan as any ending does. A closed account authorizes no new spending, opens no
 Checkout, begins no Free month and is sent no reminder about apps it no
 longer has; a subscription Stripe starts for it anyway is cancelled at once
 and what was paid for it refunded, since the person can never use it.
@@ -995,15 +996,17 @@ cannot charge ends too; Domains is told either way. A Checkout is paid by
 card only, so a completed Checkout is a cleared payment. A charge Stripe
 makes after its order ended, such as one whose answer was lost while the
 order gave up, goes back to the buyer without Domains being told.
-A top-up received after the account closes follows the same refund path
-and grants no credits.
+If Stripe confirms payment for a pending order after the account closes,
+Billing refunds it in full. A top-up grants no credits. For a domain,
+Billing tells Domains the order was unsuccessful so it releases the name
+or ends the renewal attempt without registering or renewing it.
 
 ```quint
 pure def waitsForPayment(a: Account, order: str): bool =
   orderAt(a, order).stage == Opening or orderAt(a, order).stage == Open
 
 pure def payable(a: Account, order: str): bool =
-  waitsForPayment(a, order) and not(a.closed and orderAt(a, order).about == "credits")
+  waitsForPayment(a, order) and not(a.closed)
 pure def creditsDue(a: Account, order: str, payment: str): bool =
   orderAt(a, order).about == "credits" and payable(a, order) and fresh(a, payment)
 pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, made: int, by: Party): bool =
@@ -1241,7 +1244,7 @@ pure val emitBillingPaidHosting: W::Wire = {
 }
 pure val emitBillingUnpaidHosting: W::Wire = {
   name: "billingUnpaidHosting", side: W::Emit, from: "billing",
-  after: Set("openOrder", "orderEnded", "orderFailed"), to: "hosting__domains",
+  after: Set("openOrder", "orderEnded", "orderFailed", "orderPaid"), to: "hosting__domains",
   does: "unpaid", as: "Billing", onRefused: W::Drop, machine: reflected
 }
 pure val acceptHostingRefundBilling: W::Wire = {

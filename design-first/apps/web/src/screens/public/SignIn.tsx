@@ -3,13 +3,12 @@ import { Alert, Button, Input, useToast } from "@repo/ui"
 import { useState } from "react"
 import type { PaidPlan } from "../../../gen/billing__prices.ts"
 import { linkLifeMinutes } from "../../../gen/identity.ts"
-import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import { rememberInvite, useHere } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
-import type { AppRuntime } from "../../runtime.vibe"
+import { type AppRuntime, keptPrompt } from "../../runtime.vibe"
 import { type Door, humanCheck, providers, signIn, type SignInReturn } from "../../session.vibe"
 import { offerText } from "../account/words.ts"
 import { Said } from "./Said.tsx"
@@ -24,7 +23,8 @@ type Step =
   | { readonly kind: "sent"; readonly email: string }
 
 export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly returnTo: SignInReturn; readonly onEntered: () => void }) {
-  const kept = useMachine(runtime).state?.kept ?? ""
+  const saved = useLive(runtime, "prompt/", () => keptPrompt)
+  const kept = saved.kind === "value" ? saved.value : ""
   const { signInFailure } = useHere()
   const { clear } = useToast()
   const [step, setStep] = useState<Step>(() => ({

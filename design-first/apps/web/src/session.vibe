@@ -1,20 +1,15 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
-import { ids, spaceOf, type OrgId, type PersonId, jsonText, repeatText } from "@vc/kit"
+import { ids, type PersonId, spaceOf, jsonText, repeatText } from "@vc/kit"
 import type { Door as IdentityDoor } from "../gen/identity.ts"
+import { withQuery } from "./routes.ts"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion, requestPasskeyCreation } from "./shell/browser.ts"
 import { invalidated, sessionRotated } from "./transport.vibe"
-
-export interface OrgLink {
-  readonly id: OrgId
-  readonly name: string
-}
 
 export interface Viewer {
   readonly id: PersonId
   readonly name: string
   readonly email: string
   readonly device: string
-  readonly orgs: ReadonlyArray<OrgLink>
 }
 
 export const providers = ["GitHub", "Google"] as const satisfies ReadonlyArray<Exclude<IdentityDoor, "Passkey">>
@@ -58,6 +53,7 @@ interface SessionState {
 
 export service Session {
   readonly state: Stream.Stream<SessionState, SessionUnreachable>
+  promptScope(): string!!
   recheck(): void!!
   humanCheck(): HumanCheck!SignInRefused
   signIn(door: Door, returnTo: SignInReturn): Entry!SignInRefused
@@ -131,25 +127,14 @@ const toBase64Url = (buffer: ArrayBuffer): string => {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-const decodeTeams = (raw: unknown): ReadonlyArray<OrgLink> => {
-  const list = isRecord(raw) && Array.isArray(raw.items) ? raw.items : []
-  const teams: Array<OrgLink> = []
-  for (const item of list) {
-    if (!isRecord(item) || item.watched === "Invited" || item.space !== "Team" || typeof item.name !== "string") continue
-    const id = ids.parse("OrgId", item.org)
-    if (id !== undefined) teams.push({ id, name: item.name })
-  }
-  return teams
-}
-
-const decodeViewer = (sessionPayload: unknown, orgsPayload: unknown): Viewer | undefined => {
+const decodeViewer = (sessionPayload: unknown): Viewer | undefined => {
   if (!isRecord(sessionPayload)) return undefined
   const user = isRecord(sessionPayload.user) ? sessionPayload.user : undefined
   const id = isRecord(user) ? ids.parse("PersonId", user.id) : undefined
   if (user === undefined || id === undefined || typeof user.email !== "string") return undefined
   const name = typeof user.name === "string" && user.name.length > 0 ? user.name : user.email
   const device = isRecord(sessionPayload.session) && typeof sessionPayload.session.token === "string" ? sessionPayload.session.token : ""
-  return { id, name, email: user.email, device, orgs: [{ id: spaceOf(id), name }, ...decodeTeams(orgsPayload)] }
+  return { id, name, email: user.email, device }
 }
 
 const errorReason = (raw: unknown, fallback: string): string => {
@@ -238,8 +223,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     const sess = jsonReq("/auth/get-session") catch () => ({ ok: false, status: 0, body: undefined })
     if (sess.status === 0 || sess.status >= 500) throw new SessionUnreachable({ status: sess.status })
     if (!sess.ok || sess.body === null) return undefined
-    const orgs = jsonReq("/api/v1/lists/spaces") catch () => ({ ok: false, status: 0, body: {} })
-    return decodeViewer(sess.body, orgs.ok ? orgs.body : [])
+    return decodeViewer(sess.body)
   }
 
   const signedInViewer = Effect.mapError(fetchViewer, () => new SignInRefused({ reason: "Could not reach authentication server." }))
@@ -361,6 +345,10 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     return {
       state,
+      effect promptScope() {
+        const { viewer } = try SubscriptionRef.get(ref)
+        return viewer === undefined ? "" : spaceOf(viewer.id)
+      },
       effect recheck() {
         const before = try SubscriptionRef.get(ref)
         if (before.viewer === undefined) return
@@ -375,7 +363,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       },
       effect signIn(door: Door, { callbackURL, retry }: SignInReturn) {
         if (door.kind === "passkey") return try passkeySignIn
-        const errorCallbackURL = `${retry}${retry.includes("?") ? "&" : "?"}signInFailed=${door.kind}`
+        const errorCallbackURL = withQuery(retry, { signInFailed: door.kind })
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",

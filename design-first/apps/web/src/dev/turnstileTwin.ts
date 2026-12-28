@@ -3,7 +3,10 @@ import type { TurnstileWidgets } from "../shell/browser.ts"
 
 export const turnstileTestKeys = { pass: "1x00000000000000000000AA", passUnseen: "1x00000000000000000000BB", block: "2x00000000000000000000AB", blockUnseen: "2x00000000000000000000BB" } as const
 
-export const turnstileTestToken = "XXXX.DUMMY.TOKEN.XXXX"
+const proofs = new Map<string, string>()
+
+export const consumeTurnstileProof = (siteKey: string, proof: string | null) =>
+  proof !== null && proofs.get(proof) === siteKey && proofs.delete(proof)
 
 const passing: ReadonlySet<string> = new Set([turnstileTestKeys.pass, turnstileTestKeys.passUnseen])
 
@@ -17,10 +20,12 @@ const turnstileTwin: TurnstileWidgets = {
     said.textContent = "Success!"
     said.className = "text-sm text-muted-foreground"
     container.replaceChildren(said)
-    params.callback(turnstileTestToken)
-    return params.sitekey
+    const proof = crypto.randomUUID()
+    proofs.set(proof, params.sitekey)
+    params.callback(proof)
+    return proof
   },
-  remove: () => undefined,
+  remove: (widget) => { proofs.delete(widget) },
 }
 
 export const installTurnstileTwin = (into: object) => {

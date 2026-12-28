@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"
-import { cellName, ids, type ReportedPart } from "@vc/kit"
+import { cellName, ids, type ReportedPart, reviewerId } from "@vc/kit"
 import { isPaid } from "../../gen/billing__prices.ts"
 import { type Access, accessTo, admits, type Can, emitReviewAudienceHosting, enabled, type Event, initial, linkAccess, type Part, previewOpensToAnyone, type Sender, type Sharing, shareOf, step } from "../../gen/review.ts"
 import { type AccountKept, frameEvent, isRecord, json, pageOf, type Person, text } from "./accountTwin.ts"
@@ -31,6 +31,7 @@ interface Shared {
 }
 
 export interface Visitor {
+  readonly guest: string | undefined
   readonly link: string
   readonly name: string
   readonly project: Shared
@@ -38,7 +39,11 @@ export interface Visitor {
 
 export type Role = "Owner" | "Editor" | "Viewer"
 
-type Here = { readonly kind: "Person"; readonly person: string; readonly name: string } | { readonly kind: "Visitor"; readonly name: string }
+interface Watch {
+  readonly channel: string
+  readonly spot: number
+  readonly who: Person | Visitor
+}
 
 interface Kept extends AccountKept, ShareKept {
   projects: Array<Shared>
@@ -94,11 +99,13 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
     }
   }
 
-  const visitorOf = (headers: Headers): Visitor | undefined => {
+  const visitorOf = async (headers: Headers): Promise<Visitor | undefined> => {
     const link = headers.get("x-review-link") ?? ""
     if (link === "") return undefined
     const project = kept.projects.find((p) => live(p) && sharingOf(p.project).design.link === link && linkAccess(sharingOf(p.project), "Design", link) !== "Closed")
-    return project === undefined ? undefined : { link, name: nameIn(headers.get("x-reviewer-name") ?? "").trim().slice(0, 60), project }
+    const guest = await reviewerId(link, headers.get("x-reviewer-key") ?? undefined)
+    const name = nameIn(headers.get("x-reviewer-name") ?? "").trim()
+    return project === undefined ? undefined : { link, guest, name: name.length <= 60 && !/\p{Cc}/u.test(name) ? name : "", project }
   }
 
   const sharedRows = (who: Person) =>
@@ -165,24 +172,38 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
     return { value: state, seq }
   }
 
-  const present = new Map<string, Array<{ readonly key: symbol; readonly here: Here }>>()
+  const present = new Map<string, Array<Watch>>()
+  const identity = (who: Person | Visitor) => "id" in who ? who.id : who.guest
 
-  const presenceFrame = (sub: string) => frameEvent(next(), (present.get(sub) ?? []).map((each) => each.here))
-
-  const arrive = (sub: string, here: Here) => {
-    const key = Symbol(here.name)
-    present.set(sub, [...(present.get(sub) ?? []), { key, here }])
-    tell(sub, presenceFrame(sub))
+  const arrive = (sub: string, who: Person | Visitor) => {
+    const watching = present.get(sub) ?? []
+    const channel = `${sub}/${next()}`
+    const spot = watching.find((each) => identity(each.who) === identity(who))?.spot ?? next()
+    const frame = (viewer: Person | Visitor) => {
+      const here = new Map(watching.map((each) => [each.spot, each.who]))
+      return frameEvent(next(), [...here].flatMap(([spot, person]): ReadonlyArray<unknown> =>
+        "id" in person ? "id" in viewer ? [{ kind: "Person", person: person.id, name: person.name }]
+        : [{ kind: "Someone", name: person.name.includes("@") ? "" : person.name }]
+        : !person.guest || !person.name ? []
+        : [{ kind: "Visitor", name: person.name, spot, self: person.guest === identity(viewer) }]))
+    }
+    const notify = () => {
+      for (const each of watching) tell(each.channel, frame(each.who))
+    }
+    watching.push({ channel, spot, who })
+    present.set(sub, watching)
+    notify()
     return {
-      first: presenceFrame(sub),
+      channel, first: frame(who),
       leave: () => {
-        present.set(sub, (present.get(sub) ?? []).filter((each) => each.key !== key))
-        tell(sub, presenceFrame(sub))
+        const index = watching.findIndex((each) => each.channel === channel)
+        if (index < 0) return
+        watching.splice(index, 1)
+        if (watching.length === 0) present.delete(sub)
+        notify()
       },
     }
   }
-
-  const hereOf = (who: Person | Visitor): Here => ("id" in who ? { kind: "Person", person: who.id, name: who.name } : { kind: "Visitor", name: who.name })
 
   const lists = (url: URL, who: Person): Response | undefined => {
     if (url.pathname === "/api/v1/lists/shared") {
@@ -204,20 +225,16 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
     if (tool === "review_report") return input.part === "Design" ? reviewTool(tool, input, "Visitor", undefined, p) : undefined
     if (tool === "projects_readProject") return { value: { phase: p.phase }, seq: 0 }
     if (tool !== "design_readDocument" && tool !== "design_readScreen" && tool !== "design_comment") return undefined
-    const done = designed(tool, input)
-    if (done === undefined || !isRecord(done.value) || !Array.isArray(done.value.comments)) return done
-    const { version, versions, doc } = done.value
-    const comments: ReadonlyArray<unknown> = done.value.comments.filter((c) => isRecord(c) && c.visitor === true && c.author === visitor.name)
-    return { ...done, value: { version, versions, doc, comments } }
+    return designed(tool, input)
   }
 
   const visitorReply = (name: string, body: unknown, visitor: Visitor, designed: Designed, changed: () => void) => {
-    if (name === "design_comment" && visitor.name === "") return json({ kind: "refused", why: { kind: "Rejected", event: name } }, 409)
+    if (name === "design_comment" && (visitor.name === "" || !visitor.guest)) return json({ kind: "refused", why: { kind: "Rejected", event: name } }, 409)
     const done = visitorTool(name, isRecord(body) ? body : {}, visitor, designed)
     if (done === undefined) return json({ kind: "refused", why: { kind: "NotPermitted", needs: "permission" } }, 403)
     if (name !== "design_readDocument" && name !== "design_readScreen") changed()
     return json({ kind: "done", ...done })
   }
 
-  return { granted, roleOf, visitorOf, visitorReply, reviewTool, lists, arrive, hereOf, tellShared }
+  return { granted, roleOf, visitorOf, visitorReply, reviewTool, lists, arrive, tellShared }
 }

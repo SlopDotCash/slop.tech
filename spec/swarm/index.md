@@ -62,6 +62,11 @@ order and reach each affected thread, even when a stop affects several.
 Only the confirmed merge of the reviewed revision into main counts as
 merged. Final checks must identify that main commit.
 
+In a task thread, show the current goal's phase and its available counts.
+Show merged and dropped tasks separately. Count every task once, including
+blocked and stopped tasks. If any count is missing, omit the total.
+Finishing the last task does not confirm the goal's final checks.
+
 > As a builder, I want to state a goal once and have the chat split it into
 > tasks, run them, retry what fails and finish only when the result passes
 > its checks, so that I come back to finished work or a short list of

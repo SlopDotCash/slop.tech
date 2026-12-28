@@ -105,7 +105,7 @@ import {
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { paidPlanNotice, stripePlanMode, StripeBilling, stripeBillingLayer, stripeLivemode, paidWalletNotice, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
-import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutClosed, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { WorkspaceOffer } from "./offers.ts"
 import { ApprovePlanInput, BusinessReports, InvoiceInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, TopUpInput, UnpaidRenewal } from "./plan.ts"
 import { PointPack, packEvents, adjustmentEvents, builderPlan, invoiceEvents, planReceipt, planRows, releaseClock } from "./builder-plans.vibe"
@@ -721,7 +721,10 @@ const billingListens = [
     type: "stripe.pack_paid",
     decode: PointPack,
     event: packEvents,
-    sender: () => succeed(staffSender()),
+    sender: () => effect {
+      const db = try Effect.serviceOption(CellStore)
+      return Option.isSome(db) && checkoutClosed(db.value) ? ownerSender() : staffSender()
+    },
   },
   {
     type: "stripe.pack_adjustment",

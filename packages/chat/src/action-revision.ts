@@ -2,6 +2,7 @@
 import { ApiChecks } from "@vc/kit"
 import { parse } from "acorn"
 import { Option, Schema } from "effect"
+import { returnsFromCheck } from "./journey.ts"
 import { newRemoval, ownedRemoval } from "./member-actions.ts"
 import { removeRecord } from "./record-model.ts"
 import { matchesService, responseRevision } from "./workflow.ts"
@@ -13,6 +14,7 @@ export interface ActionRevision {
   readonly screen: string
   readonly journey: string
   readonly offset: number
+  readonly upgradeSession?: string
   readonly checks: typeof ApiChecks.Type
 }
 
@@ -53,12 +55,13 @@ export function actionRevision(approved: boolean, files: Source, paths: readonly
   const root = worker.slice(0, worker.lastIndexOf("server/"))
   const screen = root + "src/App.tsx"
   const journey = root + "server/check.mjs"
-  if (!files[screen] || !files[journey]) return
-  const offset = extensionPoint(files[worker], files[root + "server/session.mjs"], previous, (prefix, extra) =>
+  if (!files[screen] || !files[journey] || endpoint(files[journey]) === "early-return") return
+  const session = root + "server/session.mjs"
+  const point = extensionPoint(files[worker], files[session], previous, (prefix, extra) =>
     matchesService(prefix, prior.filter(item => !extra.has(route(item)))))
-  if (offset === undefined || !extendService(approved, stable, workers.length, offset > 0,
+  if (!point || !extendService(approved, stable, workers.length, point.offset > 0,
     distinct(names, previous), names.length, successful.size)) return
-  return { worker, screen, journey, offset, checks: added }
+  return { worker, screen, journey, offset: point.offset, upgradeSession: point.previousSession ? session : undefined, checks: added }
 }
 
 function ownedRow(action: string, params: readonly string[], outcomes: readonly Check[], migrations: readonly string[]) {
@@ -116,7 +119,7 @@ export function removalMigrationIssue(files: Source, checks: typeof ApiChecks.Ty
 /** @throws {never} */
 export function actionBatch(revision: ActionRevision, source: string, migrations: readonly string[] = [],
     existing?: { readonly files: Source; readonly prior: typeof ApiChecks.Type }): SessionBatch {
-  const { checks, worker, screen, journey, offset } = revision
+  const { checks, worker, screen, journey, offset, upgradeSession } = revision
   const routes = Array.from(Map.groupBy(checks, route), ([name, outcomes]) => {
     const has = (status: number) => outcomes.some(check => check.status === status)
     const params = name.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1))
@@ -128,7 +131,7 @@ export function actionBatch(revision: ActionRevision, source: string, migrations
   const connected = routes.length === 1 && owned && existing?.files[screen] && existing.files[journey]
     ? responseRevision(existing.prior, source, existing.files[screen], existing.files[journey], routes[0].name,
       owned.table, owned.fields, owned.owner) : undefined
-  return { index: 0, routes, modules: [], checks, append: { worker, screen, journey, offset, source, connected } }
+  return { index: 0, routes, modules: [], checks, append: { worker, screen, journey, offset, source, connected, upgradeSession } }
 }
 
 export type RevisionPart = "screen" | "journey" | "api" | "edit"
@@ -163,7 +166,9 @@ function endpoint(source: string) {
   try {
     const program = parse(source, { sourceType: "module", ecmaVersion: "latest" })
     const entry = program.body.find(item => item.type === "ExportDefaultDeclaration")?.declaration
-    if (entry?.type === "FunctionDeclaration" && entry.async && !entry.generator && !entry.body.body.some(item => item.type === "ReturnStatement")) return entry.body.end - 1
+    if (entry?.type === "FunctionDeclaration" && entry.async && !entry.generator) {
+      return returnsFromCheck(entry.body.body) ? "early-return" : entry.body.end - 1
+    }
   } catch {
     return
   }
@@ -180,7 +185,7 @@ function statements(body: string) {
     const program = parse("async function additional() {\n" + body + "\n}", { sourceType: "module", ecmaVersion: "latest" })
     const entry = program.body[0]
     return program.body.length === 1 && entry.type === "FunctionDeclaration" && entry.body.body.length > 0 &&
-      !entry.body.body.some(item => item.type === "ReturnStatement")
+      !returnsFromCheck(entry.body.body)
   } catch {
     return false
   }
@@ -196,7 +201,7 @@ export function revisionWrite(part: RevisionPart, path: string, source: string, 
   const offset = endpoint(source)
   const data = part === "api" ? Option.getOrUndefined(Schema.decodeUnknownOption(api)(input, strict))
     : Option.getOrUndefined(Schema.decodeUnknownOption(exercise)(input, strict))
-  if (!offset || !data || !statements(data.api)) return
+  if (typeof offset !== "number" || !data || !statements(data.api)) return
   const browser = "browser" in data && typeof data.browser === "string" ? data.browser : undefined
   if (part === "journey" && (!browser || !statements(browser))) return
   const code = [data.api, browser].filter(Boolean).join("\n").split("\n").map(line => "    " + line).join("\n")

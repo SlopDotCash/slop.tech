@@ -340,8 +340,8 @@
     if (orders.some((order) => ["reserved", "checking", "review"].includes(order.status))) return "held";
     return Studio.liveRegistrationUsed(orders) ? "used" : "ready";
   };
-  const refundable = (s) => {
-    if (domainStatus(s) === "held") return { legacy: 0, amount: 0 };
+  VC.refundable = (s) => {
+    if (domainStatus(s) === "held") return { legacy: 0, amount: 0, held: true };
     const wallet = VC.wallet(s);
     const legacy = Math.max(0, wallet.legacy ?? wallet.balance);
     let remaining = legacy;
@@ -354,10 +354,10 @@
         remaining -= unspent;
       }
     }
-    return { legacy, amount };
+    return { legacy, amount, held: false };
   };
   const domainCard = (s) => {
-    const { amount } = refundable(s);
+    const { amount } = VC.refundable(s);
     const status = domainStatus(s);
     const detail = {
       ready: `Pilot simulation · One domain per organization. Deposits of ${usd(Studio.minimumTopUp)} to ${usd(Studio.liveRegistrationLimitCents)} only pay for registration. No real charges.`,
@@ -392,7 +392,7 @@
     const bl = s.billing;
     return {
       "usage-cap": capBar(bl.spentCents, bl.capCents),
-      refundable: usd(refundable(s).amount),
+      refundable: usd(VC.refundable(s).amount),
       "usage-days": days(s),
       "usage-receipt": receipt(s, s.ui.usageMonth || bl.month),
       "usage-projects": projects(s),
@@ -816,7 +816,7 @@
   VC.dialog("refund", {
     title: "Refund wallet balance",
     render: (s) => {
-      const { legacy, amount } = refundable(s);
+      const { legacy, amount } = VC.refundable(s);
       return `<div class="stack loose"><p>${usd(amount)} returns to the original payment methods.${legacy ? ` This removes ${ui.credits(legacy)} from the legacy wallet.` : ""}</p>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.passkey("wallet-refund", { amount }, `Refund ${usd(amount)}`, "", { label: `Refund ${usd(amount)}` })}</div></div>`;
     },
@@ -824,7 +824,7 @@
   VC.on("wallet-refund", (el) => {
     const s = VC.state;
     const b = s.billing;
-    const { legacy, amount } = refundable(s);
+    const { legacy, amount } = VC.refundable(s);
     if (!amount || !canPay(s) || !el.dataset.confirmed || amount !== Number(el.dataset.amount)) return;
     for (const bucket of b.workspace?.buckets ?? []) if (bucket.refundable) bucket.left = 0;
     const domains = total(b.ledger.filter((r) => r.domain).map((r) => r.cashCents));

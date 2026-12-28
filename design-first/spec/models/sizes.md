@@ -23,6 +23,13 @@ Normal uses GPT-6.2 Sol and High uses GPT-6.3 Astra. The live
 settlement. Both tiers require trusted providers and at least 50 percent
 marketplace discount. Request 80 percent when available, otherwise the best whole trusted discount. An unavailable offer fails without lowering the floor.
 Deployment stops when the gateway cannot be reached or either selected model is missing from its catalog.
+The routine gateway probe checks the catalog and exercises Normal. It reports
+which tiers actually streamed a reply and called the requested ping tool.
+The explicit `pnpm cli gateway probe both` check requires credentials and
+exercises both tiers with separate requests. It succeeds only when both
+return their requested model and pass both checks. A missing catalog entry
+stops both commands before any completion. Worker verification remains a
+separate release check.
 
 ```quint
 pure def modelOf(s: Size): str = if (s == Normal) "gpt-6.2-sol" else "gpt-6.3-astra"

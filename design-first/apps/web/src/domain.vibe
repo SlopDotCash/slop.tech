@@ -31,7 +31,7 @@ const DomainShape = Schema.Struct({
   kept: Schema.Array(Schemas.Domain),
 })
 
-const OfferShape = Schema.Struct({ name: Schema.String, price: Schema.Number, available: Schema.Boolean })
+const OfferShape = Schema.Struct({ name: Schema.String, price: Schema.Number, renewalPrice: Schema.optionalKey(Schema.Int), available: Schema.Boolean })
 
 const OffersShape = Schema.Struct({ offers: Schema.Array(OfferShape), whatToDo: Schema.optionalKey(Schema.String) })
 

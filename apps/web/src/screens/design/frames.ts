@@ -18,7 +18,7 @@ const DesignFrameSchema = Schema.Struct({
     passwordProtected: Schema.optional(Schema.Boolean),
     opens: Schema.Number,
   }),
-  comments: Schema.Array(ReviewComment),
+  comments: Schema.Array(Schema.Struct({ ...ReviewComment.fields, thread: Schema.optional(Schema.String) })),
 })
 
 export type DesignFrame = Schema.Schema.Type<typeof DesignFrameSchema>
@@ -51,6 +51,3 @@ export function isPrototypeVersion(version: VersionRow): boolean {
 }
 
 export const commentVariant = { open: "warning", sent: "info", resolved: "success" } as const
-
-export const threadOf = (value: unknown): string | undefined =>
-  typeof value === "object" && value !== null && "thread" in value && typeof value.thread === "string" ? value.thread : undefined

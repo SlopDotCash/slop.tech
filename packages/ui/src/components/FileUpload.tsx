@@ -32,6 +32,13 @@ const formatSize = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+const matchesType = (file: File, type: string): boolean => {
+  if (type.startsWith(".")) return file.name.toLowerCase().endsWith(type);
+  if (type === "*/*") return true;
+  const mime = file.type.toLowerCase();
+  return type.endsWith("/*") ? mime.startsWith(type.slice(0, -1)) : mime === type;
+};
+
 /** A drag-and-drop zone paired with an accessible file input for signing keys, certificates, and assets. */
 export function FileUpload({
   accept,
@@ -66,6 +73,18 @@ export function FileUpload({
 
   const commitFiles = (incoming: readonly File[]) => {
     if (disabled) return;
+    if (!multiple && incoming.length > 1) {
+      setError("Choose one file at a time.");
+      return;
+    }
+    const types = accept?.toLowerCase().split(",").map((type) => type.trim()).filter(Boolean);
+    if (types?.length) {
+      const unsupported = incoming.find((file) => !types.some((type) => matchesType(file, type)));
+      if (unsupported) {
+        setError(`${unsupported.name} is not supported. Choose a file matching ${types.join(", ")}.`);
+        return;
+      }
+    }
     if (maxSizeBytes !== undefined) {
       const tooLarge = incoming.find((file) => file.size > maxSizeBytes);
       if (tooLarge) {
@@ -74,7 +93,7 @@ export function FileUpload({
       }
     }
     setError(null);
-    const next = multiple ? [...selected, ...incoming] : incoming.slice(0, 1);
+    const next = multiple ? [...selected, ...incoming] : incoming;
     if (files === undefined) setUncontrolled(next);
     onFilesChange?.(next);
   };
@@ -96,6 +115,7 @@ export function FileUpload({
 
   const removeAt = (index: number) => {
     if (disabled) return;
+    setError(null);
     const next = selected.filter((_, itemIndex) => itemIndex !== index);
     if (files === undefined) setUncontrolled(next);
     onFilesChange?.(next);
@@ -133,6 +153,7 @@ export function FileUpload({
           multiple={multiple}
           disabled={disabled}
           aria-invalid={hasError || undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
           onChange={handleChange}
           className="sr-only"
         />
@@ -161,7 +182,7 @@ export function FileUpload({
         </label>
       </div>
       {error ? (
-        <p role="alert" className="text-xs text-destructive">
+        <p id={`${id}-error`} role="alert" className="wrap-anywhere text-xs text-destructive">
           {error}
         </p>
       ) : null}

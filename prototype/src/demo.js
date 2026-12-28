@@ -43,6 +43,8 @@
     ["say-build", () => "Say what to build", (s, at) => at === "connect" && s.ui.connectStage === 2],
     ["finish-pairing", () => "Finish pairing", () => waitingOn() && waitingOn().dataset.connectWait === "add"],
     ["builder", () => "Open as builder", (s, at) => at === "review"],
+    ["review-expire", () => "Expire the session on next submission", (s, at) => at === "review" && !!document.querySelector("#review-new") && VC.review.protected(s.design.share)],
+    ["review-visitor", () => "Switch to another visitor", (s, at) => at === "review"],
     ["block-merge", () => "Block the next merge", (s, at) => at === "chat" && !s.repo.blockNext],
     ["mail-access", (s) => s.repo.pendingMail ? "Connect the mail sender" : "Simulate a merge without email access",
       (s, at) => at === "build" && VC.may("build") && !s.repo.mirror.on && !s.runs.some((r) => r.thread === "root" && r.state === "run")],
@@ -113,7 +115,9 @@
     if (el) VC.act(el.dataset.emailAct, { how: "the emailed link" });
   });
   VC.on("demo-finish-pairing", () => finish("add"));
-  VC.on("demo-builder", () => { VC.state.ui.previewing = false; VC.go("design"); });
+  VC.on("demo-builder", () => { VC.state.me.signedIn = true; VC.state.ui.previewing = false; VC.go("design"); });
+  VC.on("demo-review-expire", () => { VC.state.ui.reviewAccess.expireOnSubmit = true; });
+  VC.on("demo-review-visitor", () => VC.act("review-leave"));
   VC.on("demo-block-merge", () => { VC.state.repo.blockNext = true; VC.toast("The next merge will conflict with main"); });
   VC.on("demo-github-app", () => {
     const gh = VC.state.github;

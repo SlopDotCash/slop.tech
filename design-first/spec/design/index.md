@@ -667,7 +667,10 @@ pure def sometimesCopied(d: Design): bool = shown(d).why == Copied
 Reading the document shown and its screens needs only access to the
 project, and a comment needs Comment, which everyone who can see the
 project holds, a visitor with the link included; a visitor sees only the
-comments made under the name they gave, and no one's account.
+comments tied to their private browser key for this link, and no one's
+account. Their name is for display. A missing key grants no comment history
+and cannot authorize a comment. Older comments without a key remain available
+to the project owner but cannot be claimed by giving the same name.
 Version history, an earlier version's screens and a download of the design
 need Build, as every change to the document does. A download can name a
 specific revision. It includes that document and its rendered screens
@@ -678,6 +681,9 @@ change was refused, and the design tells the chat the version it landed as.
 ```quint
 import tool as T from "../kinds/tool"
 import wire as W from "../kinds/wire"
+
+pure def visitorComments(comments: List[Comment], owned: List[int]): List[Comment] =
+  comments.select(c => c.visitor and owned.includes(c.id))
 
 pure val acceptProjectsDuplicateDesign: W::Wire = {
   name: "projectsDuplicateDesign", side: W::Accept, from: "projects",

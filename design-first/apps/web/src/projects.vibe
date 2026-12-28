@@ -1,5 +1,6 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { type IdemKey, ids, type OrgId, type ProjectId } from "@vc/kit"
+import { Session } from "./session.vibe"
 import { asked } from "./transport.vibe"
 import { toolCreateProject, toolDuplicateProject, toolRemoveProject, toolRenameProject, toolRestoreProject } from "../gen/projects.ts"
 import { Machine, originOf } from "../gen/web.effect.vibe"
@@ -69,14 +70,17 @@ export effect function restoreProject(org: OrgId, project: ProjectId) {
 
 export effect function startKept(org: OrgId, opened: (project: ProjectId) => void) {
   const machine = try Machine
+  const session = try Session
   const now = try machine.get()
+  if (!now.kept || (try session.promptScope()) !== org) return
   const chosen = ids.parse("ProjectId", now.making)
   const project = chosen ?? ids.make("ProjectId")
   if (chosen === undefined) try Effect.orDie(machine.send({ type: "makeFromKept", project }))
   try createProject(org, project, now.kept)
   try Effect.uninterruptible(effect {
-    opened(project)
-    try Effect.orDie(machine.send({ type: "madeFromKept" }))
+    if ((try session.promptScope()) !== org) return
+    const cleared = try Effect.result(machine.send({ type: "madeFromKept" }, (current) => current.making === project))
+    if (Result.isSuccess(cleared)) opened(project)
   })
   return project
 }

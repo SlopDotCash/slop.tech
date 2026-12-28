@@ -704,6 +704,35 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       const partial = try Effect.result(generateSurplus({ ...generation, operation: ids.make("IdemKey") }, request))
       try Effect.try(() => assert.isTrue(Result.isFailure(partial) && !partial.failure.retryable))
       try deepStrictEqual((try charges())[0], [40_000, 10, true, 0])
+
+      const interrupted = { ...generation, operation: ids.make("IdemKey") }
+      try fault({ method: "POST", path: messages, status: 200, headers: { "x-request-id": "interrupted" },
+        body: { id: "message-interrupted", usage: { input_tokens: 15, output_tokens: 8 } } })
+      const stalled = try Effect.try(() => stalledBody(messages, 200))
+      provide FetchHttpClient.Fetch = stalled.request {
+        const active = fork Effect.result(generateSurplus(interrupted, request))
+        try promise(() => stalled.arrived)
+        try Effect.sync(() => stalled.release())
+        try promise(() => stalled.reading)
+        const pending = try promise(() => mem.db.prepare(`SELECT key FROM control_surplus_usage
+          WHERE requestId='interrupted' AND receipt IS NULL AND retryAt >= createdAt+180`).first<string>("key"))
+        if (!pending) return try Effect.die("Missing durable request ID while reading the provider body")
+        try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+        try lengthOf(try charges(), 5)
+        try Fiber.interrupt(active)
+        try isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.record({ ...entry, key: pending, requestId: "different", receipt: "different" }))))
+      }
+      try isTrue(Result.isFailure(try Effect.result(generateSurplus({ ...interrupted, usage: reopenUsage() }, request))))
+      try promise(() => mem.db.prepare("UPDATE control_surplus_usage SET retryAt=unixepoch() WHERE requestId='interrupted'").run())
+      try fault({ method: "GET", path: "/llm/v1/requests/interrupted", status: 200, body: { request_id: "interrupted", buyer_cost_micro: 400_000 } })
+      for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+      const recovered = try charges()
+      try lengthOf(recovered, 6)
+      try deepStrictEqual(recovered[0], [400_000, 100, true, 0])
+      try isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
+      const replay = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
+      const repeats = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(replay.json)
+      try lengthOf(repeats.requests, 5)
       provide makeSwarmProviders({ ...cells.secrets, HARNESS_TOKEN: "twin-harness-token" }, endpoints) {
         const path = "/harness/codex/v1/handoff"
         const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")
@@ -2231,6 +2260,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         CF_EMAIL_TOKEN: emailTwinToken,
         CF_ACCOUNT_ID: "00000000000000000000000000000001",
         EMAIL_FROM: "slop.tech <auth@slop.test>",
+        TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
         ...socialSecrets,
       },
@@ -2255,6 +2285,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       auth: { handle: (req) => handleBrowserAuth(req, auth.handler) },
     })
 
+    const publicCheck = try promise(() => httpCall(handler, `${base}/auth/human-check`))
     const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2318,7 +2349,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
     const cookie = cookiePair(verified.setCookies)
     const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
-    const account = (try Schema.decodeUnknownEffect(SessionIdentity)(sessionInfo.body)).user
+    const { user: account, session: current } = try Schema.decodeUnknownEffect(SessionIdentity)(sessionInfo.body)
     const userId = account.id as PersonId
     roster[userId] = "Owner"
     try promise(async () => {
@@ -2680,9 +2711,29 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       })
     }
 
+    // spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"
+    const retained = try listConnections()
+    try isTrue(retained.some((entry) => entry.clientId === client_id))
+    try promise(async () => {
+      const headers = { ...browser, "x-slop-session": current.id, origin: base, "content-type": "application/json" }
+      const active = async () => {
+        const reply = await httpCall(handler, `${base}/auth/list-sessions`, { headers: browser })
+        return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, userId: Schema.Literal(userId) })))(reply.body)
+      }
+      assert.isAbove((await active()).length, 1)
+      const revoked = await httpCall(handler, `${base}/auth/revoke-other-sessions`, { method: "POST", headers, body: "{}" })
+      assert.deepStrictEqual(revoked.body, { status: true })
+      assert.deepStrictEqual((await active()).map(({ id }) => id), [current.id])
+    })
+    try deepStrictEqual(try listConnections(), retained)
+    try strictEqual((try addNote(reconnected)).status, 200)
+
     try Effect.try(() => mem.close())
     try Effect.try(() => nativeDb.close())
     try Effect.try(() => {
+      assert.strictEqual(publicCheck.status, 200)
+      assert.deepStrictEqual(publicCheck.body, { siteKey: "1x00000000000000000000AA" })
+      assert.strictEqual(publicCheck.headers["cache-control"], "no-store")
       assert.strictEqual(noTurnstile.status, 403)
       assert.strictEqual(failTurnstile.status, 403)
       assert.strictEqual(sent.status, 200)
@@ -3363,6 +3414,14 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ ask_id: Schema.NonEmptyString })) }))(response.body)
       return items.map((item) => item.ask_id)
     }
+    const badges = async (actor: PersonId, credential = `session:${actor}`) => {
+      const response = await httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer ${credential}` } })
+      assert.strictEqual(response.status, 200)
+      const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+        project_id: Schema.NonEmptyString, data: Schema.Struct({ waiting: Schema.Int }),
+      })) }))(response.body)
+      return Object.fromEntries(items.map((item) => [item.project_id, item.data.waiting]))
+    }
     const command = async (actor: PersonId, action: string, request: object, idem = ids.make("IdemKey")) => {
       const response = await httpCall(handler, `${base}/api/v1/tools/approvals_${action}`, {
         method: "POST", headers: { authorization: `Bearer session:${actor}`, "content-type": "application/json", "idempotency-key": idem },
@@ -3427,9 +3486,18 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual(await waiting(owner, scoped, 200, `agent:codex:mcp:${owner}`), [])
       assert.deepStrictEqual(await waiting(developer), [])
       assert.deepStrictEqual(await waiting(payer), [cap.key])
+      assert.deepStrictEqual(await badges(owner), { [project]: 1, [target]: 1 })
+      assert.deepStrictEqual(await badges(admin), { [project]: 0, [target]: 1 })
+      assert.deepStrictEqual(await badges(developer), { [project]: 0, [target]: 0 })
+      assert.deepStrictEqual(await badges(owner, `agent:codex:mcp:${owner}`), { [project]: 1, [target]: 0 })
+      const cards = await openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, pinned)
       await lists.project({ ...slot, seq: 5 })
+      const invalidated = await cards.next()
+      await cards.close()
+      assert.include(invalidated?.[1], { kind: "projects", scope: org })
       await lists.project(request(4))
       assert.deepStrictEqual(await waiting(admin, scoped), [])
+      assert.deepStrictEqual(await badges(admin), { [project]: 0, [target]: 0 })
       await lists.project(request(6))
       await lists.project({ ...slot, seq: 5 })
       assert.deepStrictEqual(await waiting(admin, scoped), [review])
@@ -3438,6 +3506,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     try promise(async () => {
       assert.deepStrictEqual(await waiting(admin), [])
       assert.deepStrictEqual(await waiting(owner, scoped), [review])
+      assert.deepStrictEqual(await badges(admin), { [project]: 0, [target]: 0 })
       await lists.project({ kind: "projects", op: "delete", orgId: org, projectId: target, seq: 2, updatedAt: now + minute })
       assert.deepStrictEqual(await waiting(owner, scoped), [])
       await command(owner, "refuse", deploy)
@@ -3455,6 +3524,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       })
       assert.deepStrictEqual(await waiting(payer), [])
       assert.deepStrictEqual(await waiting(owner), [personal])
+      assert.deepStrictEqual(await badges(owner), { [project]: 1, [target]: 0 })
     })
 
     const first = ids.make("ThreadId")
@@ -3549,6 +3619,9 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual(await waiting(admin), [second, first])
       assert.deepStrictEqual(await waiting(admin, page), [second])
       assert.deepStrictEqual(await waiting(admin, `${page}&offset=1`), [first])
+      assert.deepStrictEqual(await badges(admin), { [project]: 2, [target]: 0 })
+      assert.deepStrictEqual(await badges(owner), { [project]: 1, [target]: 0 })
+      assert.deepStrictEqual(await badges(developer), { [project]: 0, [target]: 0 })
       await mem.db.prepare("UPDATE lists_waiting SET ask_id = ? WHERE org_id = ? AND project_id = ? AND json_extract(data_json, '$.thread') = ?")
         .bind(second, org, project, second).run()
       assert.deepStrictEqual(await waiting(admin), [second, first])
@@ -3970,7 +4043,24 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       const devices = await httpCall(handler, `${base}/auth/list-sessions`, { headers })
       const list = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.Literal(userId), updatedAt: Schema.String, token: Schema.String })))(devices.body)
       const other = list.find(({ id }) => id === sessionId) ?? assert.fail("Missing the other sign-in")
-      const revoke = await httpCall(handler, `${base}/auth/revoke-session`, { method: "POST", headers, body: JSON.stringify({ token: other.token }) })
+      // spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"
+      const bound = { ...headers, "x-slop-session": approvedSession.session.id }
+      const target = JSON.stringify({ token: other.token })
+      const unbound = { cookie: approvedCookie, origin: base, "content-type": "application/json" }
+      const stale: ReadonlyArray<Record<string, string>> = [
+        unbound, headers, { ...headers, "x-slop-session": sessionId }, { ...bound, "x-slop-person": "another-account" },
+      ]
+      for (const path of ["revoke-session", "revoke-other-sessions"]) {
+        const body = path === "revoke-session" ? target : "{}"
+        for (const actor of stale) {
+          const refused = await httpCall(handler, `${base}/auth/${path}`, { method: "POST", headers: actor, body })
+          assert.strictEqual(refused.status, 403)
+          assert.isTrue(Schema.is(Schema.Struct({ code: Schema.Literal("ACCOUNT_CHANGED") }))(refused.body))
+        }
+      }
+      const stillActive = await httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })
+      assert.strictEqual(Schema.decodeUnknownSync(SessionIdentity)(stillActive.body).session.id, sessionId)
+      const revoke = await httpCall(handler, `${base}/auth/revoke-session`, { method: "POST", headers: bound, body: target })
       assert.deepStrictEqual(revoke.body, { status: true })
       assert.isNull((await httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })).body)
       const current = await httpCall(handler, `${base}/auth/get-session`, { headers })

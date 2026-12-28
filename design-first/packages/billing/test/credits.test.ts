@@ -103,11 +103,23 @@ it('locks paid top-ups until resubscription and keeps their expiry after reopeni
   await driver.dispatch("wallet", { ...plan, eventId: "again", sub: "second", starts: next, ends: Date.UTC(2028, 3, 30), made: next }, "Stripe");
   const resumed = await read();
   expect([resumed.credits, resumed.account.lots[0]?.expires]).toEqual([25, Date.UTC(2029, 0, 31)]);
+  const pending = { type: "openOrder", about: "www.shop.example", name: "shop.example", back: "/p/shop/app/domain", amount: 1200 } as const;
+  expect(await driver.dispatch("wallet", { ...pending, order: "domain", renewal: false }, "Hosting")).toBe("accepted");
+  expect(await driver.dispatch("wallet", { ...pending, order: "renew", renewal: true }, "Hosting")).toBe("accepted");
   await driver.dispatch("wallet", { type: "topUp", order: "late" }, "Person");
   await driver.dispatch("wallet", { type: "closeAccount" }, "Platform");
   await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_late", order: "late", payment: "pi_late", made: next }, "Stripe");
   const closed = await driver.observe("wallet");
   expect([closed.granted, closed.orders.at(-1)?.stage]).toEqual([resumed.account.granted, "Refunding"]);
+  for (const order of ["domain", "renew"]) {
+    const payment = { type: "orderPaid", order, eventId: `evt_${order}`, payment: `pi_${order}`, made: next } as const;
+    expect(await driver.dispatch("wallet", payment, "Person")).toBe("refused");
+    expect(await driver.dispatch("wallet", payment, "Stripe")).toBe("accepted");
+    expect(await driver.dispatch("wallet", { ...payment, eventId: `retry_${order}` }, "Stripe")).toBe("refused");
+    const settled = await driver.observe("wallet");
+    expect(settled.orders.find((item) => item.id === order)).toMatchObject({ stage: "Refunding", payment: payment.payment });
+    expect(settled.granted).toBe(closed.granted);
+  }
 });
 
 it('releases monthly on a leap-day boundary and reconciles an expired reservation against its original payment (spec/billing/index.md, "Paid points roll over until their original expiry and lock when the plan lapses")', async () => {

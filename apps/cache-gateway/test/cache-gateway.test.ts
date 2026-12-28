@@ -753,12 +753,30 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       expect((await put(replacement)).status).toBe(200);
     });
     expect(await (await fx.call(target, { headers })).text()).toBe("new artifact");
-    for (const damage of ["missing", "short", "metadata", "oversized"]) {
+    const replaced = await cacheGatewayWorker.fetch(new Request("https://cache.example" + target, { method: "PUT", headers, body: replacement }), {
+      ...fx.env,
+      blobStore: {
+        ...fx.blobStore,
+        async get(key) {
+          const previous = await fx.blobStore.get(key);
+          await remove();
+          expect((await put(replacement)).status).toBe(200);
+          return previous;
+        },
+      },
+    });
+    expect(replaced.status).toBe(409);
+    expect(await replaced.json()).toMatchObject({ error: "entry_changed" });
+    for (const damage of ["missing", "short", "same-size", "metadata", "oversized"]) {
       const record = await fx.metadataIndex.get("org:acme", "turbo/hash-abc123");
       if (!record) throw new Error("Missing Turbo replay fixture");
       if (damage === "missing") fx.blobStore.rawMap.delete(record.r2Key);
       else if (damage === "short") fx.blobStore.rawMap.set(record.r2Key, { body: replacement.slice(1) });
-      else {
+      else if (damage === "same-size") {
+        const stored = fx.blobStore.rawMap.get(record.r2Key);
+        if (!stored) throw new Error("Missing Turbo bytes");
+        stored.body[0] ^= 1;
+      } else {
         const drift = { ...record, sizeBytes: damage === "metadata" ? replacement.length + 1 : PART_BYTES + 1 };
         for (const restricted of [{ ...drift, projectId: "another-project" }, { ...drift, trusted: true }]) {
           await fx.metadataIndex.put(restricted);
@@ -773,6 +791,8 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       expect(await damaged.json()).toMatchObject({ error: "integrity_check_failed" });
       expect((await probe("acme")).status).toBe(404);
       expect((await put(replacement)).status).toBe(200);
+      expect(await (await fx.call(target, { headers })).text()).toBe("new artifact");
+      expect(await (await fx.call("/v1/entries/turbo/hash-abc123", { headers })).text()).toBe("new artifact");
     }
   });
 

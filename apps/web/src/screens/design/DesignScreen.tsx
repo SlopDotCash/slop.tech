@@ -11,7 +11,7 @@ import {
   Switch,
   useToast,
 } from "@repo/ui"
-import type { ProjectId } from "@vc/kit"
+import { ids, type ProjectId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
 import { quoteExpiredAt } from "../../frames.vibe"
@@ -25,7 +25,8 @@ import { studioFocus, studioSelection, studioThread, to, type Where } from "../.
 import { launchTool } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
-import { designOf, designPreviews, threadOf, type DesignFrame } from "./frames.ts"
+import { useDelegation } from "../useDelegation.ts"
+import { designOf, designPreviews, type DesignFrame } from "./frames.ts"
 import { CommentThreads, PrototypeViewer } from "./Prototype.tsx"
 
 const shareToken = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
@@ -126,16 +127,32 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const hosting = useFrame(where.runtime, canBuild && projectId ? hostingOf(where.org, projectId) : undefined, "missing")
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  const previews = designPreviews(valueOf(hosting))
+  const shareOn = frame?.share.on
+  const { selected: requestedThread, revision, invalid } = studioSelection(where)
+  const pinned = requestedThread !== undefined || revision !== undefined
+  const matches = pinned ? previews.filter((p) =>
+    (requestedThread === undefined || p.threadId === requestedThread) &&
+    (revision === undefined || p.sha === revision)) : previews
+  const preview = frame && shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha) : matches[0]
+  const expected = canBuild && frame && preview && preview.sha === frame.share.sha &&
+    preview.threadId === frame.share.threadId && frame.version === frame.share.version
+    ? { version: frame.version, sha: preview.sha, threadId: preview.threadId } : undefined
+  const pin = frame?.comments.find((comment) => comment.n === selected)
+  const delegation = useDelegation(where, setBusy, (request, thread) => {
+    if (request.tool !== "review_sendToAgent" || !expected || !pin || pin.n !== request.input.comment) return false
+    const source = request.input.expected
+    return pin.v === expected.version && source.version === expected.version &&
+      source.sha === expected.sha && source.threadId === expected.threadId &&
+      (pin.state === "open" || (pin.state === "sent" && thread !== undefined && pin.thread === thread))
+  })
 
   if (where.orgFrame && !canBuild) return <EmptyState title="This account cannot open project previews." />
   if (live.kind === "waiting" || hosting.kind === "waiting") return <EmptyState title="Loading the prototype" />
-  const active = valueOf(hosting)
   const focus = studioFocus(where)
   const thread = studioThread(where)
-  const previews = designPreviews(active)
   const views = where.route.query.getAll("view")
   const review = views[0] === "review"
-  const shareOn = frame?.share.on
   const available = !!frame && (shareOn || previews.length > 0)
   const recovery = () => (
     <EmptyState title="This review link no longer identifies an available preview.">
@@ -164,12 +181,6 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     </div>
   )
 
-  const { selected: requestedThread, revision, invalid } = studioSelection(where)
-  const pinned = requestedThread !== undefined || revision !== undefined
-  const matches = pinned ? previews.filter((p) =>
-    (requestedThread === undefined || p.threadId === requestedThread) &&
-    (revision === undefined || p.sha === revision)) : previews
-  const preview = shareOn ? previews.find((p) => p.threadId === frame.share.threadId && p.sha === frame.share.sha) : matches[0]
   if (invalid || (pinned && (matches.length !== 1 || preview !== matches[0] || (shareOn && frame.share.version !== frame.version)))) {
     return recovery()
   }
@@ -181,6 +192,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const version = preview && { n: newRevision ? frame.version + 1 : frame.version, url: preview.url }
   const currentShare = isShareLink(frame.share.link) && frame.share.version === frame.version ? version?.url : undefined
   const comments = frame.comments
+  const savedThread = canBuild && pin?.state === "sent" && ids.parse("ThreadId", pin.thread)
 
   const run = async (tool: string, input: Record<string, unknown>, message: string) => {
     setBusy(true)
@@ -196,12 +208,6 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     }
     toast({ title: message, variant: "success" })
     return outcome.value.value
-  }
-
-  const sendToAgent = async (n: number) => {
-    const value = await run("review_sendToAgent", { comment: n }, `Comment ${n} sent to an agent`)
-    const thread = threadOf(value)
-    if (thread) navigate(to.chat(where.org, projectId, thread))
   }
 
   return (
@@ -231,7 +237,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
         ) : <EmptyState title="The shared preview is unavailable. Turn off sharing to choose a new preview." />}
       </section>
 
-      <aside aria-label="Sharing and comments" className="flex min-w-0 flex-col gap-4">
+      <aside ref={canBuild ? delegation.container : undefined} aria-label="Sharing and comments" className="flex min-w-0 flex-col gap-4">
         <Card className="gap-3 p-4">
           <ShareAccess key={`${projectId}/${preview?.threadId}/${preview?.sha}/${frame.share.link}`}
             on={frame.share.on} busy={!canBuild || busy || (!shareOn && !preview)}
@@ -260,7 +266,8 @@ export function DesignScreen({ where }: { readonly where: Where }) {
           selected={selected}
           onSelect={setSelected}
           busy={busy}
-          onSend={canBuild && preview && preview.sha === frame.share.sha && preview.threadId === frame.share.threadId ? (n) => void sendToAgent(n) : undefined}
+          openThread={savedThread ? to.chat(where.org, projectId, savedThread) : undefined}
+          onSend={expected ? (comment) => void delegation.send({ tool: "review_sendToAgent", input: { comment, expected } }) : undefined}
           onResolve={canBuild ? (n) => void run("review_markNoChangeNeeded", { comment: n }, `Comment ${n} resolved`) : undefined}
         />
       </aside>

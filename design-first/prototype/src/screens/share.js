@@ -159,9 +159,9 @@
       <div class="row wrap">${s.signedIn ? `${ui.btn("Sign out", "shared-sign-out")}${ui.btn("Projects", null, { go: "projects", kind: "ghost" })}` : ui.btn("Sign in", null, { go: "signin", kind: "primary" })}</div>
     </div></main>`;
 
-  const myComments = (s, p) => { const name = who(s); return name ? p.comments.filter((c) => c.viewer && c.by === name) : []; };
+  const myComments = (p) => p.comments.filter((c) => m.theirComment(p, c));
   const commentList = (s, p) => {
-    const list = myComments(s, p);
+    const list = myComments(p);
     const owner = first(m.person(p.owner).name);
     if (!list.length) return "";
     return `<section class="stack tight"><h2>Your comments</h2><ul class="list shared-comments">${list.map((c) => {
@@ -173,7 +173,7 @@
   };
   const designView = (s, p) => {
     const v = view();
-    const n = myComments(s, p).length;
+    const n = myComments(p).length;
     const plan = s.signedIn && m.access(p) === "edit" && !m.paid() ? `<p class="banner small"><span class="grow">You can view and comment. With a paid plan you can edit this design too.</span><a href="#pricing" data-go="pricing">See plans</a></p>` : "";
     return `<div class="shared" data-side="${v.side}">${bar(s, p, "design")}${plan}
       <div class="shared-main">
@@ -275,10 +275,10 @@
   /* Demo tray: the other people in a share. */
   const at = (s, screen) => ((screen === "project" || screen === "shared") ? VC.project() : null);
   const linked = (p, which) => !!p && p.share[which].on && p.share[which].mode === "link" && (which === "design" || !!p.app);
-  const asStranger = (s, which) => { m.signOut(); s.ui.viewer.name = ""; VC.go(`shared/${which}`); };
+  const asStranger = (s, which) => { m.signOut(); s.ui.viewer = { name: "" }; VC.go(`shared/${which}`); };
   const invitee = (s, p) => (p ? [...p.share.design.people].reverse().map((x) => s.people.find((y) => y.email === x.email)).find((x) => x && x.id !== s.meId) : null);
   VC.demo("open-link", () => "Open the design link as a stakeholder", (s, screen) => s.signedIn && linked(at(s, screen), "design"), (s) => asStranger(s, "design"));
-  VC.demo("open-published", () => "Open the published app as a visitor", (s, screen) => s.signedIn && published(at(s, screen)), (s) => { m.signOut(); s.ui.viewer.name = ""; VC.go("shared/app?live=1"); });
+  VC.demo("open-published", () => "Open the published app as a visitor", (s, screen) => s.signedIn && published(at(s, screen)), (s) => asStranger(s, "app?live=1"));
   VC.demo("open-preview-link", () => "Open the app preview link as a stakeholder", (s, screen) => s.signedIn && linked(at(s, screen), "app"), (s) => asStranger(s, "app"));
   VC.demo("open-invited", (s) => { const x = invitee(s, VC.project()); return x ? `Open it as ${first(x.name)}, who was invited` : ""; }, (s, screen) => screen === "project" && s.signedIn && !!invitee(s, VC.project()) && VC.project().share.design.on, (s) => {
     const p = VC.project();

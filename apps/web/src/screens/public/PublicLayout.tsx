@@ -1,9 +1,9 @@
-// spec/handoff/index.md, "Story: Connect the agent I already use"
+// spec/handoff/index.md, "Story: Connect the agent I already use"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Start a project from a prompt"
 import { Button, EmptyState, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import type { Place } from "../../routes.ts"
+import { type Place, startHref, type StartReturn } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 import { to } from "../../shell/where.ts"
 
@@ -35,13 +35,13 @@ interface PublicLayoutProps {
   readonly place: Place
   readonly viewer: Viewer | Pick<Viewer, "id"> | undefined
   readonly joining?: boolean
-  readonly signInTo?: string
+  readonly start?: StartReturn
   readonly children: ReactNode
 }
 
-export function PublicLayout({ place, viewer, joining, signInTo, children }: PublicLayoutProps) {
+export function PublicLayout({ place, viewer, joining, start, children }: PublicLayoutProps) {
   const member = viewer && "orgs" in viewer ? viewer : undefined
-  const home = member ? to.home(member) : signInTo ?? "/signin?mode=in"
+  const home = member ? to.home(member) : start ? startHref({ ...start, mode: "in" }) : "/signin?mode=in"
   const onboarding = member?.orgs.length === 0
   const hideNavAction = (place === "signin" || place === "start") && !joining
   return (
@@ -54,9 +54,11 @@ export function PublicLayout({ place, viewer, joining, signInTo, children }: Pub
         {hideNavAction ? null : (
           <nav aria-label="Site" className="ml-auto flex items-center gap-3 text-sm whitespace-nowrap sm:gap-5 sm:text-base">
             <Button asChild className="h-11 bg-foreground px-5 font-bold text-background hover:bg-primary hover:text-primary-foreground">
-              <Link to={home} kept={viewer ? { person: viewer.id } : undefined}>
-                {!viewer ? "Sign in" : onboarding ? "Continue setup" : "Open workspace"}
-              </Link>
+              {viewer ? (
+                <Link to={home} kept={{ person: viewer.id }}>{onboarding ? "Continue setup" : "Open workspace"}</Link>
+              ) : (
+                <Link data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signIn" to={home}>Sign in</Link>
+              )}
             </Button>
           </nav>
         )}

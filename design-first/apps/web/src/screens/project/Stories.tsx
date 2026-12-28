@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Write the stories and link them to the design"; spec/web/index.md, "One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another"; spec/web/index.md, "A step lights the parts linked to it, and each part it lights names that step when picked"; spec/web/index.md, "Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design"; spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project"; spec/web/index.md, "A draft saves what the design still holds, and as new what went while it was open"; spec/design/index.md, "Story: Write a story by hand"; spec/web/index.md, "With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
-import { type FormEvent, useState } from "react"
+import { type FormEvent, type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { weightOf } from "../../../gen/billing__prices.ts"
 import type { Builds } from "../../../gen/builds.ts"
@@ -26,6 +26,7 @@ interface StoriesProps {
   readonly account: Account | undefined
   readonly canEdit: boolean
   readonly builds: Builds | undefined
+  readonly rulesFailed: ReactNode
 }
 
 interface Cost {
@@ -42,7 +43,7 @@ type Send = ReturnType<typeof useMachine>["send"]
 
 const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.steps).find((p) => litBy(shown.view.doc, p.id).length > 0)?.id ?? 0
 
-export function StoriesPane({ place, shown, talk, account, canEdit, builds }: StoriesProps) {
+export function StoriesPane({ place, shown, talk, account, canEdit, builds, rulesFailed }: StoriesProps) {
   const { state, send, can } = useMachine(place.runtime)
   const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Normal")
   const offer = account === undefined ? undefined : offerOf(account, size)
@@ -54,6 +55,7 @@ export function StoriesPane({ place, shown, talk, account, canEdit, builds }: St
   const draft = canEdit && state?.drafting ? state.draft : undefined
   const rules = storyRulesOn(state?.gate ?? "Unread", "StoriesPage")
   const loose = draft !== undefined && !doc.stories.some((s) => s.id === draft.story)
+  const cards = loose ? [...doc.stories, undefined] : doc.stories
   const open = (event: Event) => {
     if (can(event)) void send(event)
     else place.toast({ id: "design", title: state !== undefined && (state.draft.sending !== 0 || state.asking === "AskingStory") ? "The story you saved is still updating the design. Wait for it to land." : "Save or set aside the story you are writing first" })
@@ -65,7 +67,7 @@ export function StoriesPane({ place, shown, talk, account, canEdit, builds }: St
     navigate(to.tab(place.project, "design"))
   }
   const peek = pointed !== 0 && litBy(doc, pointed).length > 0 ? pointed : firstLinked(shown)
-  const editor = draft === undefined ? null : <Editor key={`draft-${draft.story}`} place={place} shown={shown} talk={talk} draft={draft} cost={cost} asking={state?.asking === "AskingStory"} send={send} />
+  const editor = state === undefined || draft === undefined ? null : <Editor key={`draft-${state.draftNumber}`} place={place} shown={shown} talk={talk} draft={draft} draftNumber={state.draftNumber} cost={cost} asking={state.asking === "AskingStory"} waiting={state.waiting} send={send} />
 
   if (doc.stories.length === 0 && draft === undefined) {
     return (
@@ -81,8 +83,9 @@ export function StoriesPane({ place, shown, talk, account, canEdit, builds }: St
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-6">
         <div className="mx-auto flex max-w-2xl flex-col gap-3">
-          {doc.stories.map((story, at) =>
-            draft !== undefined && draft.story === story.id ? editor : (
+          {rules ? rulesFailed : null}
+          {cards.map((story, at) =>
+            story === undefined || draft?.story === story.id ? editor : (
               <StoryCard
                 key={story.id}
                 place={place}
@@ -102,7 +105,6 @@ export function StoriesPane({ place, shown, talk, account, canEdit, builds }: St
               />
             ),
           )}
-          {loose ? editor : null}
           {canEdit && !loose ? (
             <Button variant="ghost" className="self-start" onClick={() => open({ type: "newStory" })}><Icon name="plus" />New story</Button>
           ) : null}
@@ -245,14 +247,27 @@ interface EditorProps {
   readonly shown: Shown
   readonly talk: Conversation | undefined
   readonly draft: Draft
+  readonly draftNumber: number
+  readonly waiting: boolean
   readonly cost: Cost
   readonly asking: boolean
   readonly send: Send
 }
 
-function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) {
+function useStepRows(steps: Draft["steps"]) {
+  const [rows, setRows] = useState(() => steps.map(({ id }) => ({ id, key: id })))
+  if (rows.length === steps.length && rows.every((row, at) => row.id === steps[at]?.id)) return rows
+  const keys = new Map(rows.map(({ id, key }) => [id, key]))
+  const next = steps.map(({ id }, at) => ({ id, key: keys.get(id) ?? (id > 0 ? rows[at]?.key : undefined) ?? id }))
+  setRows(next)
+  return next
+}
+
+function Editor({ place, shown, talk, draft, draftNumber, cost, asking, waiting, send }: EditorProps) {
   const [problem, setProblem] = useState<string | undefined>(undefined)
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const rows = useStepRows(draft.steps)
+  const busy = saving || waiting
   const { doc } = shown.view
   const ahead = savesAhead(doc, draft)
   const gone = draft.story > 0 && keptStory(doc, draft) === 0
@@ -261,9 +276,9 @@ function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) 
   const save = async () => {
     if (draft.title.trim() === "") return setProblem("Give the story a name first")
     if (!draft.dirty && !gone) return void send({ type: "discardDraft" })
-    setBusy(true)
-    await acted(place, saveDraft(place.org, place.project, doc, draft), (after) => capital(after.view.undo?.note ?? "Saved the story"))
-    setBusy(false)
+    setSaving(true)
+    await acted(place, saveDraft(place.org, place.project, doc, draft, draftNumber), (after) => capital(after.view.undo?.note ?? "Saved the story"))
+    setSaving(false)
   }
   const saveAndUpdate = async () => {
     if (draft.title.trim() === "") return setProblem("Give the story a name first")
@@ -273,9 +288,7 @@ function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) 
   const answer = answered === undefined ? undefined : answered.phase === "AskedBack" && answered.reply !== "" ? answered.reply : endedSaid(answered) ?? answered.reply
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (out || asking) return
-    if (!ahead) return void save()
-    if (cost.sendable) void saveAndUpdate()
+    if (!ahead && !out && !asking && !busy) void save()
   }
   const link = (step: number) => {
     void send({ type: "startLinking", stepId: step })
@@ -300,7 +313,7 @@ function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) 
         {draft.steps.map((p, n) => {
           const parts = keptLinks(doc, p).map((id) => partName(elementIn(shown.screens, id)))
           return (
-            <li key={p.id} className="flex flex-col gap-1">
+            <li key={rows[n]?.key ?? p.id} className="flex flex-col gap-1">
               <div className="flex items-center gap-1.5">
                 <span aria-hidden className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs tabular-nums">{n + 1}</span>
                 <Label htmlFor={`step-${p.id}`} className="sr-only">{`Step ${n + 1}`}</Label>
@@ -333,10 +346,10 @@ function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) 
           <Button type="button" variant="ghost" disabled={asking} onClick={() => void send({ type: "discardDraft" })}>Cancel</Button>
           {ahead ? (
             <>
-              <Button type="button" variant="outline" loading={busy} disabled={busy || asking} onClick={() => void save()}>Save only</Button>
-              <Button type="submit" loading={asking} disabled={busy || asking || !cost.sendable}>{`Save and update design · ${cost.said}`}</Button>
+              <Button type="button" data-story='spec/web/index.md, "Story: Write the stories and link them to the design"' data-quint="draftSaved" variant="outline" loading={saving} disabled={busy || asking} onClick={() => void save()}>Save only</Button>
+              <Button type="button" data-story='spec/web/index.md, "Story: Send from the workspace"' data-quint="startSend" loading={asking} disabled={busy || asking || !cost.sendable} onClick={() => void saveAndUpdate()}>{`Save and update design · ${cost.said}`}</Button>
             </>
-          ) : <Button type="submit" loading={busy} disabled={busy}>Save</Button>}
+          ) : <Button type="submit" data-story='spec/web/index.md, "Story: Write the stories and link them to the design"' data-quint="draftSaved" loading={saving} disabled={busy || asking}>Save</Button>}
         </div>
       )}
       {out || !ahead ? null : <CostWhy cost={cost} />}

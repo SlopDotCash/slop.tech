@@ -1210,15 +1210,30 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     buildState: { phase: "failed", error: problem, requirements: "Older plan", currentStep: "Build failed", steps: [] } }]))
   await page.shows(problem)
   assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
+  assert.notInclude(document.body.textContent ?? "", "Review full plan")
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "clarify", role: "assistant", kind: "question", mode: "Build", text: "Which tasks should sync?", createdAt: 2 }],
     buildState: { phase: "waiting", requirements: "Older plan", currentStep: "Waiting on your answer", steps: [] } }]))
   await page.shows("Which tasks should sync?")
   assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
+  assert.notInclude(document.body.textContent ?? "", "Review full plan")
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "a1", role: "assistant", kind: "question", mode: "Plan", text: "Should todos sync to cloud?", createdAt: 2 }],
     buildState: { phase: "waiting", requirements: "Should todos sync to cloud?", currentStep: "Waiting for plan confirmation", steps: [] } }]))
-  await page.shows("Approve plan & build")
+  const reviewPlan = async () => {
+    const trigger = await clickButton("Review full plan")
+    assert.strictEqual(trigger.dataset.story, 'spec/chat/index.md, "Story: Decide what waits on me"')
+    const review = await waitForUi(() => document.querySelector('[role="dialog"]') ?? assert.fail("Missing plan review"))
+    const confirm = review.querySelector<HTMLButtonElement>('button[data-quint="answer"]') ?? assert.fail("Missing plan approval")
+    assert.strictEqual(confirm.dataset.story, 'spec/chat/index.md, "Story: Decide what waits on me"')
+    assert.strictEqual(confirm.textContent, "Approve plan & build")
+    return { review, confirm }
+  }
+  await page.shows("Should todos sync to cloud?")
+  assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
+  const original = await reviewPlan()
+  assert.include(original.review.textContent ?? "", "Should todos sync to cloud?")
+  assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_answer"))
   await clickButton("Approve plan & build")
   await waitForUi(() => {
     const approved = srv.toolCalls.find((c) => c.tool === "chat_answer")
@@ -1265,7 +1280,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await clickButton("Edit")
   const editor = document.querySelector<HTMLTextAreaElement>("#prd-edit-plan-assignments") ?? assert.fail("No section editor")
   setInput(editor, "An owner can edit a shared task.")
-  const approve = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Approve plan & build")
+  const approve = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Review full plan")
   assert.isTrue(approve?.disabled)
   act(() => srv.publish(chatSub, saved, [meta]))
   await savedLink()
@@ -1282,9 +1297,9 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     { story: "Invite a member", method: "POST", path: "/api/invitations", status: 201 },
     { story: "Share a task", method: "GET", path: "/api/tasks/:id", status: 200 },
   ] as const
-  const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
-    turns: [{ id: "a4", role: "assistant", kind: "question", mode: "Plan", text: revised, createdAt: 6 }],
-    buildState: { phase: "waiting", requirements: revised, apiChecks, currentStep: "Waiting for plan confirmation", steps: [] } }]))
+  const publishRevised = (text = revised, outcomes: readonly (typeof apiChecks)[number][] = apiChecks) => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
+    turns: [{ id: "a4", role: "assistant", kind: "question", mode: "Plan", text, createdAt: 6 }],
+    buildState: { phase: "waiting", requirements: text, apiChecks: outcomes, currentStep: "Waiting for plan confirmation", steps: [] } }]))
   publishRevised()
   await page.shows("This section changed")
   assert.strictEqual(editor.value, "An owner can edit a shared task.")
@@ -1308,6 +1323,27 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   })
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2)
   publishRevised()
+  const share = await waitForUi(() => document.querySelector<HTMLAnchorElement>('#prd-plan-assignments h3 a') ?? assert.fail("Missing proposed story"))
+  act(() => share.click())
+  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "Owners invite members."))
+  assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
+  for (const change of [() => publishRevised(revised.replace("Owners", "Admins")), () => publishRevised(revised, apiChecks.slice(0, 4))]) {
+    const { review, confirm } = await reviewPlan()
+    assert.include(review.textContent ?? "", revised)
+    for (const { method, path, status } of apiChecks) assert.include(review.textContent ?? "", `${method} ${path} · ${status}`)
+    assert.include(review.textContent ?? "", "×2")
+    change()
+    await waitForUi(() => assert.isTrue(confirm.disabled))
+    assert.include(review.textContent ?? "", "The plan changed")
+    act(() => confirm.click())
+    assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2)
+    publishRevised()
+    await waitForUi(() => assert.isFalse(confirm.disabled))
+    await clickButton("Cancel")
+    await waitForUi(() => assert.isNull(document.querySelector('[role="dialog"]')))
+  }
+  const latestReview = await reviewPlan()
+  assert.include(latestReview.review.textContent ?? "", revised)
   await clickButton("Approve plan & build")
   await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
@@ -1479,7 +1515,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => srv.publish(chatSub, running, writing))
   visit("Chat")
   const unavailable = () => assert.isFalse([...document.querySelectorAll("button")].some((button) =>
-    /^(Resume saved build|Retry( build| checks)?|Approve plan & build)$/.test(button.textContent.trim())))
+    /^(Resume saved build|Retry( build| checks)?|Review full plan|Approve plan & build)$/.test(button.textContent.trim())))
   act(() => srv.publish(chatSub, saved, [{ ...meta, savedBuild: {} }]))
   await page.shows(summary)
   await page.shows("Only the original builder")
@@ -1725,6 +1761,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const backToChat = [...document.querySelectorAll<HTMLAnchorElement>("a")].find(a => a.textContent?.trim() === "Go to Chat") ?? assert.fail("Missing Chat link")
   assert.isNull(backToChat.closest("[inert]"))
   assert.strictEqual(backToChat.pathname, window.location.pathname.replace("/build", "/chat"))
+  // spec/swarm/index.md, "Story: Give a goal and let it run"
   const worker = { org: srv.orgId, project: projectId, thread: ids.make("ThreadId"), goal: "" }
   const taskSub = `thread:${worker.org}/${worker.project}/${worker.thread}/chat/${worker.thread}`
   const goalSub = `project:${worker.org}/${worker.project}/swarm/`
@@ -1740,6 +1777,13 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => navigate(`/${worker.org}/${worker.project}/chat/${worker.thread}`))
   await page.shows("Drop task")
   await page.shows("Goal running")
+  const status = () => document.querySelector('[role="status"][data-story^="spec/swarm/index.md"]')?.textContent
+  assert.strictEqual(status(), "Goal running · 0 merged · 0 dropped · 1 running")
+  act(() => srv.publish(goalSub, { phase: "Running", checked: false, waiting: 2 }))
+  await waitForUi(() => assert.strictEqual(status(), "Goal running · 2 waiting"))
+  const mixed = { ...goal, blocked: 1, ready: 1, retrying: 1, waiting: 1, review: 2, reviewPassed: 1, stopped: 0, merged: 2, dropped: 1 }
+  act(() => srv.publish(goalSub, mixed))
+  await waitForUi(() => assert.strictEqual(status(), "Goal running · 10 tasks · 2 merged · 1 dropped · 2 in review · 1 waiting · 1 running · 1 blocked · 1 ready · 1 retrying"))
   assert.include(srv.watchRequests, goalSub)
   const taskButtons = () => [...document.querySelectorAll("button")].map((el) => el.textContent.trim())
     .filter((label) => label === "Drop task" || label === "Stop goal")
@@ -1782,7 +1826,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await clickButton("Stop goal")
   act(() => srv.publish(goalSub, { ...goal, phase: "Stopped", running: 0, dropped: 1 }))
   await page.shows("Goal stopped")
+  assert.strictEqual(status(), "Goal stopped · 0 merged · 1 dropped")
   assert.notInclude(document.body.textContent, "Goal complete")
+  assert.deepStrictEqual(taskButtons(), [])
+  act(() => srv.publish(goalSub, { ...mixed, phase: "Stopped", merged: -1 }))
+  await waitForUi(() => assert.strictEqual(status(), "Goal stopped"))
   assert.deepStrictEqual(taskButtons(), [])
   const notice = "Closed without merging. The external worker may still be running."
   act(() => srv.publish(taskSub, { ...running, stage: "Done", agents: 0, stopped: true }, [{
@@ -1800,20 +1848,23 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     }])
     act(() => navigate(`/${worker.org}/${worker.project}/chat/${thread}`))
   }
-  const waitingForChecks = { ...goal, running: 0, merged: 1 }
+  const waitingForChecks = { ...goal, running: 0, merged: 1, dropped: 1, blocked: 0, ready: 0, retrying: 0, waiting: 0, review: 0, stopped: 0 }
   srv.publish(goalSub + "calendar", waitingForChecks)
   mergedTask("calendar")
   await page.shows("Merged to main")
   await page.shows("Goal running")
+  assert.strictEqual(status(), "Goal running · 2 tasks · 1 merged · 1 dropped")
   assert.notInclude(document.body.textContent, "Goal complete")
   act(() => srv.publish(goalSub + "calendar", { ...waitingForChecks, phase: "Done", checked: true }))
   await page.shows("Goal complete")
+  assert.strictEqual(status(), "Goal complete · 2 tasks · 1 merged · 1 dropped")
   assert.notInclude(document.body.textContent, "Goal stopped")
   assert.deepStrictEqual(taskButtons(), [])
   mergedTask("missing")
   await waitForUi(() => assert.include(srv.watchRequests, goalSub + "missing"))
   await page.shows("Merged to main")
   assert.notMatch(document.body.textContent ?? "", /Goal (running|complete|stopped)/)
+  assert.isUndefined(status())
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.slice(actions), [
     { tool: "swarm_retryTask", input: worker },
     { tool: "swarm_rebase", input: worker },
