@@ -7,6 +7,7 @@
   "counted": {
     "cash": "https://slop.cash/go/slop-tech",
     "operator": "https://slop.cash/go/slop-tech/sloperator",
-    "list": "https://slop.cash/go/slop-tech/projects/new"
+    "list": "https://slop.cash/go/slop-tech/projects/new",
+    "vibestack": "https://slop.cash/go/slop-tech/vibestack"
   }
 }
