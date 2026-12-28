@@ -128,7 +128,7 @@ export function AgentsScreen({ where }: { readonly where: Where }) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <section className="flex flex-col gap-2">
-        <CardTitle>Slop generation</CardTitle>
+        <CardTitle>Generation allowance</CardTitle>
         <GenerationStatus where={where} />
       </section>
       <section className="flex flex-col gap-3">

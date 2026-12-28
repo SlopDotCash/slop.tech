@@ -21,11 +21,11 @@ export function GenerationStatus({ where, compact, whenCovered }: { readonly whe
   const status = result.kind === "waiting" || access === null ? "checking" :
     expiry.kind !== "waiting" ? "unavailable" : access?.kind ?? "unavailable"
   const messages = {
-    checking: "Checking generation access…",
-    unavailable: "Could not verify generation access.",
+    checking: "Checking your generation allowance…",
+    unavailable: "Could not verify your generation allowance.",
     trial: `Free includes ${freePromptLimit} prompts and ${freeBuildSeconds / hourSeconds} hours of machine builds.`,
     promptLimit: `All ${freePromptLimit} free prompts used. Choose a paid plan for new prompts.`,
-    included: "Surplus generation uses your shared points.",
+    included: "Generation uses your workspace allowance. See model rates in Chat.",
     approvalRequired: owner ? "Review and approve your builder seat in Billing." : "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A paid subscription is required to generate apps.",
     paused: "Generation is paused for you in this workspace. Check your access or try again later.",
@@ -35,7 +35,7 @@ export function GenerationStatus({ where, compact, whenCovered }: { readonly whe
   if (compact && !review) return covered ? whenCovered ?? null : null
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" role="status">
-      <span>{messages[status]}{!compact && status === "included" ? " Choose Normal or High in Chat to see the current rates." : ""}</span>
+      <span>{messages[status]}</span>
       {covered || status === "promptLimit" ? whenCovered : null}
       {review && owner && status !== "unavailable" ? <Link to={to.orgPlace(org, "billing")}>Open billing</Link> : null}
       {review ? <Button size="sm" variant="outline" onClick={() => setRetry((n) => n + 1)}>Check again</Button> : null}

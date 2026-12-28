@@ -4,12 +4,18 @@ import {
   Button,
   Card,
   cn,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
   Disclosure,
   EmptyState,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Skeleton,
   Textarea,
@@ -90,35 +96,73 @@ const groups = [
   ["done", "Done"],
 ] as const
 
-function ThreadPicker({ threads, active, title, select }: {
-  readonly threads: ReadonlyArray<Thread>
-  readonly active: string
-  readonly title: string
-  readonly select: (id: string) => void
+const isDiscarded = Schema.is(Schema.Struct({
+  state: Schema.Struct({ stage: Schema.Literal("Done"), merged: Schema.Literal(false) }),
+}))
+
+function ThreadHeader({ where, workspace, draftFiles, runAction }: {
+  readonly where: Where
+  readonly workspace: ReturnType<typeof useThreadWorkspace>
+  readonly draftFiles: ReturnType<typeof useChatDraft>
+  readonly runAction: ReturnType<typeof createChatActions>["runAction"]
 }) {
-  if (threads.length <= 1) return <h2 className="truncate text-base font-semibold">{title}</h2>
-  return (
+  const { projectId, active, activeTitle: title, threads, canBuild, live, chatLive } = workspace
+  const [confirming, setConfirming] = useState(false)
+  const select = (id: string) => navigate(to.chat(where.org, projectId, id))
+  const multiple = threads.length > 1
+  const canClose = canBuild && live?.threads.includes(active) && active.workerGoal === undefined &&
+    active.state !== "unstarted" && active.state !== "done"
+  const blocked = draftFiles.busy || !!draftFiles.retry || !!active.applyingCheckpoint ||
+    !!active.buildState?.developing || chatLive.kind !== "value" || chatLive.refreshing
+  const discard = () => void runAction("chat_discard", { thread: active.id },
+    (receipt) => isDiscarded(receipt) ? "Closed without merging" : undefined, draftFiles.reset)
+  const picker = multiple || canClose ? (
     <DropdownMenu>
-      <DropdownMenuTrigger className="flex max-w-[50vw] items-center gap-1.5 rounded-md px-1 py-1 font-semibold hover:bg-muted" aria-label={`${title}, switch chat`}>
+      <DropdownMenuTrigger className="flex max-w-[50vw] items-center gap-1.5 rounded-md px-1 py-1 font-semibold hover:bg-muted" aria-label={`${title}, ${multiple ? "switch chat" : "chat options"}`}>
         <span className="truncate">{title}</span><Icon name="down" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-[50dvh] w-64 overflow-y-auto">
-        {groups.map(([state, label]) => {
+        {multiple && groups.map(([state, label]) => {
           const items = threads.filter((item) => item.state === state)
           return items.length ? (
             <div key={state}>
               <DropdownMenuLabel>{label}</DropdownMenuLabel>
               {items.map((item) => (
-                <DropdownMenuItem key={item.id} onSelect={() => select(item.id)} aria-current={item.id === active ? "page" : undefined}>
+                <DropdownMenuItem key={item.id} onSelect={() => select(item.id)} aria-current={item.id === active.id ? "page" : undefined}>
                   <span className="truncate">{item.title || "New thread"}</span>
-                  {item.id === active ? <Icon name="check" /> : null}
+                  {item.id === active.id ? <Icon name="check" /> : null}
                 </DropdownMenuItem>
               ))}
             </div>
           ) : null
         })}
+        {canClose ? <>
+          {multiple ? <DropdownMenuSeparator /> : null}
+          <DropdownMenuItem variant="destructive" disabled={blocked} onSelect={() => setConfirming(true)}>Close without merging</DropdownMenuItem>
+        </> : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  ) : <h2 className="truncate text-base font-semibold">{title}</h2>
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2">
+      {picker}
+      {canBuild ? <Button size="sm" variant="ghost" onClick={() => select(ids.make("ThreadId"))} className="gap-1.5 text-muted-foreground">
+        <Icon name="plus" />New thread
+      </Button> : null}
+      {canClose ? <Dialog open={confirming} onOpenChange={setConfirming}>
+        <DialogContent>
+          <DialogTitle>Close “{title}” without merging?</DialogTitle>
+          <DialogDescription>This stops work and clears unsent drafts in this thread. Its history stays in Done.</DialogDescription>
+          <div className="flex flex-wrap justify-end gap-2">
+            <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
+            <DialogClose asChild>
+              <Button variant="destructive" disabled={blocked} onClick={discard}
+                data-story='spec/chat/index.md, "Story: Talk to one chat per project"' data-quint="discard">Close thread</Button>
+            </DialogClose>
+          </div>
+        </DialogContent>
+      </Dialog> : null}
+    </div>
   )
 }
 
@@ -408,7 +452,7 @@ function ChatBanners({
         </Alert>
       ) : null}
 
-      {active.starterLeft ? (
+      {active.starterLeft && active.state !== "done" ? (
         <Alert variant="info">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>The original builder no longer has access to this thread.</span>
@@ -522,18 +566,20 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   const context = use(DraftContext)
   if (!context) throw new Error("A project must own chat drafts")
   const [drafts, setDrafts] = context
+  const closed = active.state === "done" && !active.merged
+  const draftKey = closed ? scope + "/next" : scope
   const currentDraft = (stored: ChatDraft | undefined): ChatDraft => {
     const pending = stored?.retry
     if (pending && messagesFromThread(active).some((message) => message.from === "user" && message.clientId === pending.clientId)) {
       return { text: "", dismissed: true }
     }
-    return stored ?? { text: kept.prompt ?? "", tier: kept.tier, attachments: kept.attachments }
+    return stored ?? (closed ? { text: "" } : { text: kept.prompt ?? "", tier: kept.tier, attachments: kept.attachments })
   }
-  const draft = currentDraft(drafts[scope])
+  const draft = currentDraft(drafts[draftKey])
   const update = (change: Partial<ChatDraft>) => setDrafts((all) => ({
-    ...all, [scope]: { ...currentDraft(all[scope]), ...change },
+    ...all, [draftKey]: { ...currentDraft(all[draftKey]), ...change },
   }))
-  const attachments = draft.attachments ?? active.draftAttachments ?? []
+  const attachments = draft.attachments ?? (closed ? [] : active.draftAttachments ?? [])
   const stagedIds = new Set(attachments.filter((file) =>
     draft.stagedIds?.includes(file.id) || active.draftAttachments?.some((staged) => staged.id === file.id),
   ).map((file) => file.id))
@@ -810,7 +856,7 @@ function useThreadWorkspace(where: Where) {
   const needHosting = canBuild && Boolean(projectId) && (branchChanged ? !!pushed : design || active.state === "review")
   const hostingFrame = useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing")
   const hostingLive = hostingFrame.kind === "value" && hostingFrame.refreshing ? undefined : valueOf(hostingFrame)
-  const needHandoff = !build && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
+  const needHandoff = !build && !active.starterLeft && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
   const threads = projectThreads(liveThreads, listedThreads, active)
   const revisionFrame = useFrame(where.runtime, canBuild ? revisionActivityOf(where.org, projectId, checksLive) : undefined, "missing")
@@ -823,7 +869,10 @@ function useThreadWorkspace(where: Where) {
   const failure = buildProblem(active) ?? active.buildState?.mergeError ?? active.buildState?.developError
     ?? (active.checksFailed || checks.result === "Failed" ? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "Checks failed.") : undefined)
     ?? (active.state === "waiting" && !active.savedBuild && active.buildState?.phase === "failed" ? "Build stopped." : undefined)
-  const pendingReview = canBuild && active.state === "review" && !active.conflict && !active.starterLeft && !failure &&
+  const reviewOpen = canBuild && active.state === "review" && !active.conflict && !active.starterLeft && !failure
+  const refreshThread = reviewOpen && !active.paused && !active.stopped && followsBranch(active) && !branchChanged &&
+    !active.checksPassed && checks.result === "Passed" && chatWatch ? () => refreshFrame(where.runtime, chatWatch) : undefined
+  const pendingReview = reviewOpen && !refreshThread &&
     checkFrame.kind !== "failed" && (checks.result === "Running" || (
       !hostingLive?.paused && !hostingLive?.stopped && hostingFrame.kind !== "failed" &&
       (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
@@ -873,7 +922,7 @@ function useThreadWorkspace(where: Where) {
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
     here, projectId, canBuild, design, build, active, threads, live, workerGoal, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
-    checks, chatWatch, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
+    checks, chatWatch, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle, refreshThread,
     refreshChecks: checksWatch && checkFrame.kind === "failed" && checkFrame.trouble === "broken"
       ? () => refreshFrame(where.runtime, checksWatch) : undefined,
     previewUnavailable: checks.result === "Passed" && hostingFrame.kind === "failed" && hostingFrame.trouble === "broken",
@@ -881,6 +930,15 @@ function useThreadWorkspace(where: Where) {
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
     working, progress, preparing, setupProblem, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   }
+}
+
+function UnconfirmedChecks({ refresh }: { readonly refresh: () => void }) {
+  return <Alert variant="info">
+    <div className="flex flex-wrap items-center gap-2">
+      <span>Chat hasn’t confirmed these checks yet. If they stay unconfirmed, send a new instruction in Chat.</span>
+      <Button size="sm" variant="outline" onClick={refresh}>Refresh thread</Button>
+    </div>
+  </Alert>
 }
 
 function ThreadRecovery({ where, project, active, head = active.buildState?.sha }: { where: Where; project: ProjectId; active: Thread; head?: string }) {
@@ -941,9 +999,11 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activity ?? "Waiting for branch checks"
     : active.merging ? "Merging for release"
     : active.buildState?.developing ? "Saving your changes"
+    : active.starterLeft && active.state !== "done" ? "Continue on your account in Chat"
     : active.conflict ? "Resolve the conflict in Chat"
     : active.paused ? "Build paused"
     : active.stopped ? "Build stopped"
+    : workspace.refreshThread ? "Waiting for thread confirmation"
     : outstanding && (release || canMerge) ? "Checks passed with work remaining"
     : release ? "Ready for release review"
     : source && checks.result === "Passed" ? "Import verified"
@@ -977,6 +1037,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {access ? <ConnectionRequest request={access} /> : problem ? <Alert variant="destructive">{problem}</Alert> : null}
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
+        {workspace.refreshThread ? <UnconfirmedChecks refresh={workspace.refreshThread} /> : null}
         {progress && !workspace.preparing && !branchChanged ? <StepList steps={buildSteps} /> : null}
         <CheckResults checks={checks} />
         {original ? (
@@ -1031,7 +1092,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const workspace = useThreadWorkspace(where)
   const {
-    here, projectId, canBuild, design, build, active, threads, live, workerGoal, projectActive,
+    here, projectId, canBuild, design, build, active, live, workerGoal, projectActive,
     checks, preview, handoffLive, buildSteps, activeTitle,
     working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   } = workspace
@@ -1046,7 +1107,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const tier = draftFiles.retry?.tier ?? draftFiles.tier ?? messages.findLast((message) => message.from === "user" && message.tier)?.tier ?? "Normal"
   const managed = active.workerGoal !== undefined
   const taskOnly = managed && active.state !== "done"
-  const asleepDevice = managed ? undefined : active.asleepDevice ?? handoffLive?.asleepDevice
+  const asleepDevice = managed || active.starterLeft ? undefined : active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, goalActive)
@@ -1064,7 +1125,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry ? sha : undefined
   const changedPreview = !!mark && (mark.sha !== target?.sha || mark.registration !== target.registration)
   const markInvalid = changedPreview && !draftFiles.retry
-  const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const task = workerGoal?.phase === "Stopped" || workerGoal?.phase === "Done" ? undefined : workerTask(active)
   const { steerable, runAction, sendMessage, retry, retryBuild, approvePlanAndBuild } = createChatActions({
     where, projectId, active, task, tier, canBuild, sendAction,
@@ -1072,7 +1132,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   })
 
   const taskFiles = taskOnly && draftFiles.attachments.length > 0
-  const showComposer = canBuild && !active.starterLeft && !showLoadingSkeleton && workspace.chatLive.kind !== "waiting" &&
+  const showComposer = canBuild && (!active.starterLeft || active.state === "done") && !showLoadingSkeleton && workspace.chatLive.kind !== "waiting" &&
     (!taskOnly || steerable || draftFiles.text || taskFiles) &&
     (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id))
   const taskActions = task && canBuild ? (
@@ -1133,14 +1193,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           registration={registration} />
       ) : null}
       <section aria-label={activeTitle} className="flex min-h-0 min-w-0 flex-col gap-4">
-        {!design ? (
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <ThreadPicker threads={threads} active={active.id} title={activeTitle} select={(id) => navigate(to.chat(where.org, projectId, id))} />
-            {canBuild ? <Button size="sm" variant="ghost" onClick={startNewThread} className="gap-1.5 text-muted-foreground">
-              <Icon name="plus" />New thread
-            </Button> : null}
-          </div>
-        ) : null}
+        {!design ? <ThreadHeader key={scope} where={where} workspace={workspace} draftFiles={draftFiles} runAction={runAction} /> : null}
         {context}
         <ChatBanners
           key={scope + "/" + (asleepDevice ?? "")}
@@ -1187,6 +1240,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               ) : null}
               {taskActions ? <div className="flex flex-wrap gap-2">{taskActions}{schedulingNotice}</div> : null}
               {workspace.setupProblem ? <Alert variant="warn">{workspace.setupProblem}</Alert> : null}
+              {workspace.refreshThread ? <UnconfirmedChecks refresh={workspace.refreshThread} /> : null}
               {progress ? (
                 <div className="flex items-start justify-between gap-2" aria-label="Build progress" role="status">
                   {workspace.preparing ? (

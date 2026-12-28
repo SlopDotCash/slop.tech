@@ -3355,6 +3355,12 @@ waits for. A thread that is a task of a goal is closed the same way, and
 counts it as dropped: it frees its place and releases the tasks that
 depended on it.
 
+In Chat a builder can choose "Close without merging" from the thread menu,
+even if this is the only thread. The confirmation names the thread and
+warns that closing it stops work and clears unsent drafts. Canceling or a
+refusal keeps the draft. A confirmed close keeps the conversation in Done.
+For a task managed by a goal, use Drop task instead.
+
 ```quint
 pure def canDiscard(t: Thread, by: Actor): bool = by == Person and not(t.merging) and t.stage != Unstarted and t.stage != Done
 pure def discard(t: Thread, by: Actor): Thread =
@@ -3757,6 +3763,12 @@ change, the project chat and the person cannot say they passed. Steering the
 thread discards the result. Checks are builds, so none reports while the
 project is paused, or while the thread's starter has left and no
 builder has continued it.
+
+If checks pass on the current revision while the thread still lacks the
+result, show that Chat has yet to confirm the checks. Refreshing the thread
+only reads its status. Keep the draft and withhold merge until the thread
+and revision agree. If confirmation never arrives, the builder can send a
+new instruction in Chat. The next revision needs its own checks.
 
 ```quint
 pure def canRecordChecks(t: Thread, by: Actor): bool =

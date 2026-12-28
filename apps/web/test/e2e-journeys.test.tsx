@@ -524,7 +524,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
       if (path === "/auth/organization/list") {
         if (!signedIn) return writeJson(req, res, 401, [])
-        const orgs = organization === undefined ? [] : [organization]
+        const orgs = organization === undefined ? [] : [{ ...organization, ...(role === "Owner" ? { soleOwner: false } : {}) }]
         if (replacement) orgs.push(replacement)
         if (options.billingOrgs) orgs.unshift(...options.billingOrgs)
         if (options.anotherWorkspace) orgs.unshift(joinedOrg)
@@ -860,6 +860,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!webRequest(req.method, tool, body)) return writeJson(req, res, 400, {})
         toolCalls.push({ tool, input: body, idem, ask })
 
+        if (tool === "chat_discard") {
+          if (toolCalls.filter((call) => call.tool === tool).length === 1) {
+            return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Changes are still saving. Try again when saving finishes." } })
+          }
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { state: { stage: "Done", merged: false } } })
+        }
         if (tool === "handoff_handOff") {
           const after = toolCalls.filter((call) => call.tool === tool).length === 1
             ? { driver: "Cloud", pending: "Nobody" }
@@ -2019,7 +2025,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     redirect.mockRestore()
     await page.close()
   }
-  const admin = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Admin" })
+  const admin = await mountLoopback(`/tidewater/billing?${requested}`, { checkoutOrg: org, role: "Admin" })
   try {
     await admin.shows("Plan charged")
     const workspace = { ...base, paidFor: 1, paidThroughMs: end, subscriptionIssued: 3000, included: 3000, planCharged: 2500 }
@@ -2030,8 +2036,15 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     assert.isNull(document.querySelector("#workspace-plan"))
     act(() => admin.srv.publish(channel, workspace, [{ ...plan, offer: monthly, paidThrough: end, renewing: 1 }]))
     await admin.shows("An Owner or Billing member can approve subscription changes")
-    assert.isEmpty([...document.querySelectorAll('[aria-label="Workspace subscription"] button')].filter((button) => !button.hasAttribute("disabled")))
-    assert.isTrue(document.querySelector<HTMLSelectElement>("#workspace-plan")?.disabled)
+    const summary = document.querySelector('[aria-label="Workspace subscription"]') ?? assert.fail("Missing subscription details")
+    const summaryText = summary.textContent ?? ""
+    assert.include(summaryText, "Current subscriptionPro · 100 points/month")
+    assert.include(summaryText, "Subscription price$25.00/month")
+    assert.include(summaryText, "Paid through")
+    assert.include(summaryText, "Unused monthly points roll over")
+    assert.notInclude(summaryText, "Business")
+    assert.notInclude(summaryText, "400 points")
+    assert.isNull(summary.querySelector("input, select, button, a, textarea"))
     act(() => admin.srv.publish(channel, base, [reports]))
     await clickButton("View report")
     await waitForUi(() => assert.exists(document.querySelector("a[download]")))
@@ -2800,7 +2813,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await authed.close()
 }, journeyTimeout)
 
-it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Running and Bell drawers, handoff to cloud box, and follow-up reply (spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
+it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Running and Bell drawers, handoff to cloud box, follow-up reply and close without merging (spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {
   const page = await mountLoopback("/tidewater/harbor/chat/t1")
   await page.shows("Deposit refund flow")
 
@@ -2820,6 +2833,8 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   const runningBtn = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="2 running"]') ?? assert.fail("no running button"))
   act(() => runningBtn.click())
   await waitForUi(() => assert.include(document.querySelector('[role="dialog"]')?.textContent ?? "", "Berth calendar"))
+  assert.isNotNull(document.querySelector('[role="dialog"] a[href="/tidewater/harbor/chat/t2"]'))
+  assert.isNull(document.querySelector('[role="dialog"] a[href$="/settings/machines"]'))
   const closeDialog = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]') ?? assert.fail("no drawer close button")
   act(() => closeDialog.click())
 
@@ -2898,15 +2913,54 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   bothRequests()
   act(() => page.srv.publish(channel, {
     ...currentChat,
-    threads: currentChat.threads.map((t) => t.id === "t1" ? { ...t, starterLeft: true, conflict: true } : t),
+    threads: currentChat.threads.map((t) => t.id === "t1" ? { ...t, starterLeft: true, conflict: true, asleepDevice: "MacBook Air" } : t),
   }))
   await page.shows("The original builder no longer has access to this thread.")
   await page.shows("Continue on my account")
+  assert.notInclude(page.text(), "Continue in the cloud")
   assert.notInclude(page.text(), "Rebase")
   assert.isNull(document.querySelector('textarea[aria-label="Message coordinator"]'))
   await clickButton("New thread")
   await waitForUi(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, ""))
   assert.strictEqual(page.srv.toolCalls.length, beforeRetry + 1)
+
+  const waiting = { ...currentChat.threads[0], state: "waiting", need: "Question", messages: [{ id: "q1", from: "agent", text: "Which berth?" }] }
+  act(() => page.srv.publish(channel, { threads: [waiting] }))
+  act(() => navigate("/tidewater/harbor/chat/t1"))
+  await page.shows("Which berth?")
+  const draft = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
+  const closeThread = async () => {
+    const menu = document.querySelector<HTMLButtonElement>('button[aria-label^="Deposit refund flow,"]') ?? assert.fail("no thread menu")
+    act(() => menu.click())
+    await clickButton("Close without merging")
+    await page.shows("Close “Deposit refund flow” without merging?")
+    assert.isNotNull(document.querySelector('[role="dialog"] button[data-quint="discard"]'))
+  }
+  setInput(draft(), "Use berth 6")
+  await closeThread()
+  await clickButton("Cancel")
+  assert.strictEqual(draft().value, "Use berth 6")
+  assert.strictEqual(page.srv.toolCalls.length, beforeRetry + 1)
+  await closeThread()
+  await clickButton("Close thread")
+  await page.shows("Changes are still saving.")
+  assert.strictEqual(draft().value, "Use berth 6")
+  await closeThread()
+  await clickButton("Close thread")
+  await page.shows("Closed without merging")
+  assert.strictEqual(draft().value, "")
+  const close = ["chat_discard", { org: "tidewater", project: "harbor", thread: "t1" }]
+  assert.deepStrictEqual(page.srv.toolCalls.slice(beforeRetry + 1).map(({ tool, input }) => [tool, input]), [close, close])
+  setInput(draft(), "Discard this old draft")
+  const done = { ...waiting, state: "done", need: undefined, merged: false, starterLeft: true }
+  act(() => page.srv.publish(channel, { threads: [done] }))
+  await page.shows("Start new thread")
+  assert.notInclude(page.text(), "Continue on my account")
+  assert.strictEqual(draft().value, "")
+  setInput(draft(), "Keep this new draft")
+  act(() => page.srv.publish(channel, { threads: [done] }))
+  assert.strictEqual(draft().value, "Keep this new draft")
+  assert.include(history(), "Which berth?")
   await page.close()
 }, journeyTimeout)
 
@@ -3234,6 +3288,8 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   const project = { org: "tidewater", project: "harbor" }
   const stops = () => page.srv.toolCalls.filter((c) => c.tool === "builds_endRun").map((c) => c.input)
   const launches = () => page.srv.toolCalls.filter((c) => c.tool === "builds_openDevice").map((c) => c.input)
+  const stop = [...document.querySelectorAll("button")].find((button) => button.textContent === "Stop") ?? assert.fail("Missing device stop")
+  assert.isNull(stop.closest("[inert]"))
   await clickButton("Stop")
   await waitForUi(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
   const ios = { platform: "Ios", added: true, paused: false, idle: 480, keptRecordings: 1 }
@@ -4422,6 +4478,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const leaveOrg = async (name: string) => {
     const button = await waitForUi(() => document.querySelector<HTMLButtonElement>(`button[aria-label="Leave ${name}"]`) ?? assert.fail("No leave button"))
     act(() => button.click())
+    await waitForUi(() => assert.include(document.querySelector('[role="dialog"]')?.textContent ?? "", "Your account stays active."))
     await clickButton("Leave organization")
   }
   await leaveOrg("Harbor Group")
@@ -4499,6 +4556,30 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const project = owner.srv.domainProject
   const settings = `/${org}/${project}/settings`
   await owner.shows("Domain project")
+  act(() => navigate(`${settings}/code`))
+  await owner.shows("Connect GitHub App")
+  assert.notInclude(document.querySelector('[aria-label="Project settings sections"]')?.textContent ?? assert.fail("Missing settings tabs"), "Machines")
+  act(() => navigate(`${settings}/machines`))
+  await owner.shows("Machine activity unavailable")
+  assert.notInclude(owner.text(), "No awake machines")
+  assert.notInclude(owner.text(), "Cache hit rate")
+  await owner.shows("Open project chat")
+  assert.isNotNull(document.querySelector(`[role="tabpanel"] a[href="/${org}/${project}/chat"]`))
+  const inventory = (containers: ReadonlyArray<unknown>) => act(() => owner.srv.publish(`project:${org}/${project}/projects/${project}`, {
+    phase: "Active", name: "Domain project", provisioned: 4, mirrored: false, containers, cacheHitPercent: 0,
+  }))
+  const workspace = { id: "work-1", role: "Agent workspace", size: "4 vCPU", state: "ready" }
+  inventory([workspace])
+  await owner.shows("Sleep now")
+  assert.notInclude(owner.text(), "Per hour")
+  await clickButton("Sleep now")
+  await owner.shows("Asleep, free (1)")
+  inventory([workspace])
+  await owner.shows("Sleep now")
+  inventory([])
+  await owner.shows("No awake machines")
+  await owner.shows("Cache hit rate")
+  assert.notInclude(owner.text(), "Machine activity unavailable")
   act(() => navigate(`${settings}/code`))
   await owner.shows("Connect GitHub App")
   const mirror = (githubCI: boolean) => owner.srv.publish(`project:${org}/${project}/projects/${project}`, {

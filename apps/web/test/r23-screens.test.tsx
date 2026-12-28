@@ -101,7 +101,7 @@ function makeServer(options: ServerOptions = {}) {
     ...(options.unsharedRevision ? { link: "", sha: "a".repeat(40) } : {}),
   }
   const role = options.role ?? "Owner"
-  const membership = { soleOwner: role === "Owner", soleMember: false }
+  const membership: { soleOwner?: boolean; soleMember: boolean } = { soleOwner: role === "Owner", soleMember: false }
   let reviewer: { name: string; subscribed: boolean; verdict?: "approved" } | undefined
   const privateAccess = { grant: reviewGrant, visitor: "visitor:" + "b".repeat(64) }
   const staff = {
@@ -1060,6 +1060,9 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Remove domain"))
   await web.shows("Before v12 migration")
   await web.shows("14,200")
+  const health = () => document.querySelector('[aria-label="Health"]')?.textContent ?? assert.fail("Missing health report")
+  assert.include(health(), "28.00 points")
+  assert.notInclude(health(), "Last 7 days")
   await web.shows("Production publishing is unavailable")
   assert.deepStrictEqual(web.server.toolCalls.find(({ tool }) => tool === "hosting_readHosting")?.input, { org: "tidewater", project: "harbor" })
   const fees = document.querySelector<HTMLElement>(`[data-story='spec/hosting/index.md, "Story: Run a long-lived backend"']`) ?? assert.fail("Missing service quotes")
@@ -1150,11 +1153,20 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   await web.shows("Release download")
   assert.isFalse(web.server.toolCalls.some(({ tool, input }) => tool !== "builds_readTarget" && input.key === "windows"))
   await web.close()
+
+  const developer = mountApp("/tidewater/harbor/ship/web", { role: "Developer" })
+  await developer.shows("14,200")
+  assert.include(health(), "Errors")
+  assert.notInclude(health(), "Cost")
+  assert.notInclude(health(), "28.00 points")
+  await developer.close()
 })
 
 it(`Agents screen verifies a disconnect, keeps other grants and offers setup without collecting credentials (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit")`, async () => {
   const page = mountApp("/tidewater/agents", { role: "Developer", canonicalOrg: true })
   await page.shows("studio-a")
+  await page.shows("Generation allowance")
+  const row = (clientId: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Disconnect Studio CLI (${clientId})"]`) ?? assert.fail("Missing client")
   const access = page.server.agents.generation
   await page.shows("Free includes 10 prompts and 2 hours of machine builds.")
   const refresh = () => act(() => { window.dispatchEvent(new Event("pageshow")) })
@@ -1176,33 +1188,36 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   const org = access.reply.org
   access.reply.org = ids.make("OrgId")
   clickByText("Check again")
-  await page.shows("Could not verify generation access.")
+  await page.shows("Could not verify your generation allowance.")
   access.reply.org = org
   clickByText("Check again")
-  await page.shows("Surplus generation uses your shared points.")
+  await page.shows("Generation uses your workspace allowance. See model rates in Chat.")
   access.reply.through = Date.now() - 1
   refresh()
-  await page.shows("Could not verify generation access.")
+  await page.shows("Could not verify your generation allowance.")
   access.reply.through = Date.now() + 60_000
   clickByText("Check again")
-  await page.shows("Surplus generation uses your shared points.")
+  await page.shows("Generation uses your workspace allowance. See model rates in Chat.")
   access.status = 503
   refresh()
-  await page.shows("Could not verify generation access.")
+  await page.shows("Could not verify your generation allowance.")
   assert.notInclude(page.text(), "Your paid seat includes")
-  assert.notInclude(page.text(), "Surplus generation uses your shared points.")
+  assert.notInclude(page.text(), "Generation uses your workspace allowance. See model rates in Chat.")
+  assert.isNull(document.querySelector('a[href$="/billing"]'))
+  await page.shows("studio-a")
+  assert.isFalse(row("studio-a").disabled)
+  assert.isFalse(row("studio-b").disabled)
   access.status = 200
   refresh()
-  await page.shows("Surplus generation uses your shared points.")
+  await page.shows("Generation uses your workspace allowance. See model rates in Chat.")
   access.status = 503
   refresh()
-  await page.shows("Could not verify generation access.")
+  await page.shows("Could not verify your generation allowance.")
   access.status = 200
   access.reply.kind = "subscriptionRequired"
   delete access.reply.through
   clickByText("Check again")
   await page.shows("A paid subscription is required")
-  const row = (clientId: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Disconnect Studio CLI (${clientId})"]`) ?? assert.fail("Missing client")
   assert.include(row("studio-a").closest("li")?.textContent ?? "", "openid, mcp")
   assert.include(row("studio-b").closest("li")?.textContent ?? "", "No workspace access")
   act(() => row("studio-b").click())
@@ -1304,6 +1319,17 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await waitForUi(() => assert.isNotNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]')))
     assert.notInclude(account.text(), "Make another member an Owner before you leave.")
     assert.notInclude(account.text(), "You’re the only verified Owner.")
+    delete account.server.membership.soleOwner
+    await clickAction("Leave Tidewater Studio")
+    await account.shows("Couldn’t verify another Owner. Try leaving again.")
+    assert.isNull(document.querySelector('[role="dialog"]'))
+    account.server.membership.soleOwner = true
+    await clickAction("Leave Tidewater Studio")
+    await account.shows("You’re the only verified Owner.")
+    assert.isNull(document.querySelector('[role="dialog"]'))
+    assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
+    await waitForUi(() => assert.strictEqual(document.querySelector('a[aria-label="Open Team for Tidewater Studio"]')?.getAttribute("href"), "/tidewater/team"))
+    assert.notInclude(account.text(), "Couldn’t verify another Owner.")
     clickByText("Verify with a passkey")
     await account.shows("Add a passkey")
     clickByText("Add a passkey")

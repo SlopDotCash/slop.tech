@@ -32,10 +32,9 @@ export function Drawer({ title, open, onOpenChange, children }: DrawerProps) {
 
 function RunningList({ where, project }: { readonly where: Where; readonly project: ProjectRow }) {
   const live = useFrame(where.runtime, runningOf(where.org, project.id as ProjectId))
-  const machines = <Link to={to.settings(where.org, project.id, "machines")} className="mt-auto self-end text-sm">Machines</Link>
   if (live.kind === "waiting") return <>{[0, 1].map((n) => <Skeleton key={n} className="h-16" />)}</>
-  if (live.kind === "failed") return <><Alert variant="destructive">{live.trouble === "broken" ? "What is running could not load. Reload to try again." : `What is running in ${project.name} is not shown to you.`}</Alert>{machines}</>
-  if (live.value.running.length === 0) return <><p className="text-muted-foreground">Nothing is running in {project.name}</p>{machines}</>
+  if (live.kind === "failed") return <Alert variant="destructive">{live.trouble === "broken" ? "What is running could not load. Reload to try again." : `What is running in ${project.name} is not shown to you.`}</Alert>
+  if (live.value.running.length === 0) return <p className="text-muted-foreground">Nothing is running in {project.name}</p>
   return (
     <>
       {live.value.running.map((r) => {
@@ -47,7 +46,6 @@ function RunningList({ where, project }: { readonly where: Where; readonly proje
           </section>
         )
       })}
-      {machines}
     </>
   )
 }

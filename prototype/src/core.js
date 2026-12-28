@@ -1247,10 +1247,10 @@ const VC = (() => {
   const eligible = (kind) => kind === "trial" || kind === "included";
   const canGenerate = (s) => eligible(generation(s));
   const generationCopy = {
-    offline: "Reconnect to check generation access.",
+    offline: "Reconnect to check your generation allowance.",
     trial: free.terms,
     promptLimit: `All ${Studio.freePromptLimit} free prompts used. Choose a paid plan for new prompts.`,
-    included: "Surplus generation uses your shared points.",
+    included: "Generation uses your workspace allowance.",
     approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A paid workspace subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",

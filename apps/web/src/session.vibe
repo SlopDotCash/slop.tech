@@ -133,7 +133,7 @@ const Coverage = Schema.Union([
 ])
 type GenerationAccess = typeof Coverage.Type
 const isCoverage = Schema.is(Coverage)
-const generationUnavailable = new SignInRefused({ reason: "Could not verify generation access." })
+const generationUnavailable = new SignInRefused({ reason: "Could not verify your generation allowance." })
 
 export function generationAccess(person: PersonId, org: OrgId) {
   return Stream.switchMap(accessChecks, (available) => {

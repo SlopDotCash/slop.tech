@@ -137,8 +137,8 @@
       const list = ordered(s);
       const wait = soonest(s);
       return `<div class="page narrow">
-        <section class="stack" aria-label="Slop generation">
-          <strong>Slop generation</strong>
+        <section class="stack" aria-label="Generation allowance">
+          <strong>Generation allowance</strong>
           ${ui.generation(s)}
           <p class="quiet small">There’s no charge per model call.</p>
           <div class="row wrap"><strong class="grow">Authorized agents</strong>${ui.btn("Connect agent", null, { go: "connect", size: "sm" })}</div>

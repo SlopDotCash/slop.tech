@@ -239,15 +239,17 @@ function RestorePoints({ web, act, canApprove }: { readonly web: WebFrame; reado
   )
 }
 
-function Health({ web }: { readonly web: WebFrame }) {
+function Health({ web, canSeeUsage }: { readonly web: WebFrame; readonly canSeeUsage: boolean }) {
   const h = web.health
   return (
     <section aria-label="Health" className="flex flex-col gap-3 only:col-span-full">
-      <CardTitle>Last 7 days</CardTitle>
-      <div className="grid grid-cols-3 gap-3">
+      <CardTitle>Health</CardTitle>
+      <div className="grid auto-cols-fr grid-flow-col gap-3">
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Requests</span><strong className="text-xl tabular-nums">{h.requests.toLocaleString("en-US")}</strong></Card>
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Errors</span><strong className={h.errors ? "text-xl text-destructive tabular-nums" : "text-xl tabular-nums"}>{h.errors}</strong></Card>
-        <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Cost</span><strong className="text-xl tabular-nums">{points(h.costCents)}</strong></Card>
+        {canSeeUsage && h.costCents !== undefined ? (
+          <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Cost</span><strong className="text-xl tabular-nums">{points(h.costCents)}</strong></Card>
+        ) : null}
       </div>
       {h.logs.length > 0 ? (
         <Disclosure summary="Logs">
@@ -335,7 +337,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       ) : null}
       {web ? (
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
-          <Health web={web} />
+          <Health web={web} canSeeUsage={may(where.orgFrame?.role, "billing")} />
           {web.restorePoints.length ? <RestorePoints web={web} act={act} canApprove={canApprove} /> : null}
         </div>
       ) : null}

@@ -310,6 +310,69 @@ export function appJourney(webRequest?: typeof validateRequest) {
   return { orgId, mountApp }
 }
 
+export async function attachmentContract() {
+  assert.strictEqual(MAX_ATTACHMENTS_PER_MESSAGE, 10)
+  assert.strictEqual(MAX_ATTACHMENT_BYTES, 10_485_760)
+  assert.strictEqual(MAX_TOTAL_ATTACHMENT_BYTES, 26_214_400)
+  assert.strictEqual(
+    ALLOWED_ATTACHMENT_ACCEPT,
+    "image/*,.png,.jpg,.jpeg,.webp,.gif,.svg,.html,.htm,text/html,.pdf,application/pdf,.md,.markdown,text/markdown,.txt,text/plain",
+  )
+
+  assert.strictEqual(classifyAttachment("shot.png", "image/png"), "Image")
+  assert.strictEqual(classifyAttachment("photo.jpg", "image/jpeg"), "Image")
+  assert.strictEqual(classifyAttachment("icon.svg", "image/svg+xml"), "Image")
+  assert.strictEqual(classifyAttachment("page.html", "text/html"), "Html")
+  assert.strictEqual(classifyAttachment("brief.pdf", "application/pdf"), "Pdf")
+  assert.strictEqual(classifyAttachment("notes.md", "text/markdown"), "Markdown")
+  assert.strictEqual(classifyAttachment("notes.md", "text/plain"), "Markdown")
+  assert.strictEqual(classifyAttachment("readme.txt", "text/plain"), "Text")
+  assert.isUndefined(classifyAttachment("payload.exe", "application/x-msdownload"))
+  assert.isUndefined(classifyAttachment("archive.zip", "application/zip"))
+  assert.isUndefined(classifyAttachment("fake.png", "application/zip"))
+
+  const { image, html, pdf, markdown, text } = makeSampleFiles()
+  const loaded = await readBrowserFiles([image, html, pdf, markdown, text])
+  assert.isTrue(loaded.ok)
+  if (loaded.ok) {
+    assert.deepStrictEqual(loaded.attachments.map((a) => a.kind), ["Image", "Html", "Pdf", "Markdown", "Text"])
+    assert.strictEqual(loaded.attachments[0]?.encoding, "base64")
+    assert.strictEqual(loaded.attachments[1]?.encoding, "utf8")
+    assert.include(loaded.attachments[1]?.content ?? "", "Yoga Studio")
+    assert.strictEqual(loaded.attachments[2]?.encoding, "base64")
+    assert.strictEqual(loaded.attachments[3]?.encoding, "utf8")
+    assert.include(loaded.attachments[3]?.content ?? "", "Class Passes")
+    assert.strictEqual(loaded.attachments[4]?.encoding, "utf8")
+    assert.include(loaded.attachments[4]?.content ?? "", "7am to 8pm")
+
+    saveHomeDraft({ prompt: "Yoga studio", attachments: loaded.attachments })
+    const restored = loadHomeDraft()
+    assert.strictEqual(restored.prompt, "Yoga studio")
+    assert.strictEqual(restored.attachments.length, 5)
+  }
+
+  const badType = validateAttachmentBatch([{ name: "bundle.zip", mimeType: "application/zip", bytes: 2048 }])
+  assert.isFalse(badType.ok)
+  if (!badType.ok) assert.strictEqual(badType.reason, "unsupported-type")
+
+  const tooBig = validateAttachmentBatch([{ name: "huge.png", mimeType: "image/png", bytes: MAX_ATTACHMENT_BYTES + 1 }])
+  assert.isFalse(tooBig.ok)
+  if (!tooBig.ok) assert.strictEqual(tooBig.reason, "file-too-large")
+
+  const eleven = Array.from({ length: 11 }, (_, i) => ({ name: `f${i}.txt`, mimeType: "text/plain", bytes: 64 }))
+  const tooMany = validateAttachmentBatch(eleven)
+  assert.isFalse(tooMany.ok)
+  if (!tooMany.ok) assert.strictEqual(tooMany.reason, "too-many-files")
+
+  const totalTooBig = validateAttachmentBatch([
+    { name: "a.pdf", mimeType: "application/pdf", bytes: 9 * 1024 * 1024 },
+    { name: "b.pdf", mimeType: "application/pdf", bytes: 9 * 1024 * 1024 },
+    { name: "c.pdf", mimeType: "application/pdf", bytes: 8 * 1024 * 1024 },
+  ])
+  assert.isFalse(totalTooBig.ok)
+  if (!totalTooBig.ok) assert.strictEqual(totalTooBig.reason, "total-size-exceeded")
+}
+
 export function attachmentJourneys(webRequest?: typeof validateRequest) {
   const { mountApp } = appJourney(webRequest)
   const setTextarea = (el: HTMLTextAreaElement, value: string) => {
@@ -356,69 +419,6 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
   }
 
   const timeout = 30_000
-
-  it(`Attachment helper matches @vc/chat contract limits, classifies all 5 kinds, rejects unsupported/oversized batches, and persists draft safely (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
-    assert.strictEqual(MAX_ATTACHMENTS_PER_MESSAGE, 10)
-    assert.strictEqual(MAX_ATTACHMENT_BYTES, 10_485_760)
-    assert.strictEqual(MAX_TOTAL_ATTACHMENT_BYTES, 26_214_400)
-    assert.strictEqual(
-      ALLOWED_ATTACHMENT_ACCEPT,
-      "image/*,.png,.jpg,.jpeg,.webp,.gif,.svg,.html,.htm,text/html,.pdf,application/pdf,.md,.markdown,text/markdown,.txt,text/plain",
-    )
-
-    assert.strictEqual(classifyAttachment("shot.png", "image/png"), "Image")
-    assert.strictEqual(classifyAttachment("photo.jpg", "image/jpeg"), "Image")
-    assert.strictEqual(classifyAttachment("icon.svg", "image/svg+xml"), "Image")
-    assert.strictEqual(classifyAttachment("page.html", "text/html"), "Html")
-    assert.strictEqual(classifyAttachment("brief.pdf", "application/pdf"), "Pdf")
-    assert.strictEqual(classifyAttachment("notes.md", "text/markdown"), "Markdown")
-    assert.strictEqual(classifyAttachment("notes.md", "text/plain"), "Markdown")
-    assert.strictEqual(classifyAttachment("readme.txt", "text/plain"), "Text")
-    assert.isUndefined(classifyAttachment("payload.exe", "application/x-msdownload"))
-    assert.isUndefined(classifyAttachment("archive.zip", "application/zip"))
-    assert.isUndefined(classifyAttachment("fake.png", "application/zip"))
-
-    const { image, html, pdf, markdown, text } = makeSampleFiles()
-    const loaded = await readBrowserFiles([image, html, pdf, markdown, text])
-    assert.isTrue(loaded.ok)
-    if (loaded.ok) {
-      assert.deepStrictEqual(loaded.attachments.map((a) => a.kind), ["Image", "Html", "Pdf", "Markdown", "Text"])
-      assert.strictEqual(loaded.attachments[0]?.encoding, "base64")
-      assert.strictEqual(loaded.attachments[1]?.encoding, "utf8")
-      assert.include(loaded.attachments[1]?.content ?? "", "Yoga Studio")
-      assert.strictEqual(loaded.attachments[2]?.encoding, "base64")
-      assert.strictEqual(loaded.attachments[3]?.encoding, "utf8")
-      assert.include(loaded.attachments[3]?.content ?? "", "Class Passes")
-      assert.strictEqual(loaded.attachments[4]?.encoding, "utf8")
-      assert.include(loaded.attachments[4]?.content ?? "", "7am to 8pm")
-
-      saveHomeDraft({ prompt: "Yoga studio", attachments: loaded.attachments })
-      const restored = loadHomeDraft()
-      assert.strictEqual(restored.prompt, "Yoga studio")
-      assert.strictEqual(restored.attachments.length, 5)
-    }
-
-    const badType = validateAttachmentBatch([{ name: "bundle.zip", mimeType: "application/zip", bytes: 2048 }])
-    assert.isFalse(badType.ok)
-    if (!badType.ok) assert.strictEqual(badType.reason, "unsupported-type")
-
-    const tooBig = validateAttachmentBatch([{ name: "huge.png", mimeType: "image/png", bytes: MAX_ATTACHMENT_BYTES + 1 }])
-    assert.isFalse(tooBig.ok)
-    if (!tooBig.ok) assert.strictEqual(tooBig.reason, "file-too-large")
-
-    const eleven = Array.from({ length: 11 }, (_, i) => ({ name: `f${i}.txt`, mimeType: "text/plain", bytes: 64 }))
-    const tooMany = validateAttachmentBatch(eleven)
-    assert.isFalse(tooMany.ok)
-    if (!tooMany.ok) assert.strictEqual(tooMany.reason, "too-many-files")
-
-    const totalTooBig = validateAttachmentBatch([
-      { name: "a.pdf", mimeType: "application/pdf", bytes: 9 * 1024 * 1024 },
-      { name: "b.pdf", mimeType: "application/pdf", bytes: 9 * 1024 * 1024 },
-      { name: "c.pdf", mimeType: "application/pdf", bytes: 8 * 1024 * 1024 },
-    ])
-    assert.isFalse(totalTooBig.ok)
-    if (!totalTooBig.ok) assert.strictEqual(totalTooBig.reason, "total-size-exceeded")
-  }, timeout)
 
   it(`Keep the Home draft through picker dismissal, invalid files and sign-up (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {
     const page = mountApp("/", { signedIn: false })

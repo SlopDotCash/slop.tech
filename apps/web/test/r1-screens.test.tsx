@@ -326,7 +326,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (tool === "projects_create" && typeof parsed === "object" && parsed !== null && "project" in parsed && "name" in parsed && "origin" in parsed) {
         const record = parsed as Record<string, unknown>
         const created = { id: String(record.project), name: String(record.name), running: 1, waiting: 0 }
-        projects = [created, ...projects]
+        if (!projects.some((item) => item.id === created.id)) projects = [created, ...projects]
       }
       return jsonResponse({ kind: "done", value: { ok: true }, seq: toolCalls.length })
     }
@@ -877,6 +877,13 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
     await waitForUi(() => {
       assert.equal(window.location.pathname, "/tidewater/harbor/" + path)
       assert.equal(document.getElementById("view")?.inert, path !== "chat")
+      if (path === "ship") {
+        assert.include(document.body.textContent, "Publish opens when checks pass on main.")
+        assert.isNull(document.querySelector("#ship-target"))
+        const next = [...document.querySelectorAll("a")].find((a) => a.textContent === "Go to Chat")
+        assert.strictEqual(next?.pathname, "/tidewater/harbor/chat")
+        assert.isNull(next?.closest("[inert]"))
+      }
     })
   }
   act(() => navigate("/tidewater"))
@@ -932,6 +939,10 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat")
   act(() => navigate("/tidewater"))
   await returning.shows("Open draft in Chat")
+  const creates = returning.server.toolCalls.filter(({ tool }) => tool === "projects_create")
+  assert.isString(creates[1]?.idem)
+  assert.deepStrictEqual(creates[2], creates[1])
+  assert.lengthOf(document.querySelectorAll('[aria-label="Project list"] a[aria-label="Settings for Storm Watch"]'), 1)
   clickByText("Open draft in Chat")
   const project = window.location.pathname.split("/")[2]
   assert.deepInclude(starts()[0]?.input, { project })
@@ -1318,6 +1329,9 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   clickByText("Machines")
   await page.shows("harbor-1")
   await page.shows("1 warm spare ready")
+  await page.shows("Per hour")
+  await page.shows("Cleaned-up savings")
+  await page.shows("14.00 points")
   clickByText("Sleep now")
   await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "containers_hibernate")))
   await page.shows("harbor-1 put to sleep")
@@ -1441,7 +1455,23 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   await devPage.shows("Only Owners and Admins manage project secrets.")
   assert.isNull(document.querySelector("#secret-name"))
   assert.notInclude(devPage.text(), "STRIPE_SECRET_KEY")
+  await devPage.shows("Machines")
+  clickByText("Machines")
+  await devPage.shows("harbor-1")
+  await devPage.shows("Sleep now")
+  clickByText("Cleaned up (1)")
+  await devPage.shows("Slept idle container harbor-0")
+  for (const amount of ["Per hour", "0.17 points", "Cleaned-up savings", "14.00 points"]) assert.notInclude(devPage.text(), amount)
   await devPage.close()
+
+  const reader = mountApp("/tidewater/harbor/settings/machines", { role: "Billing" })
+  await reader.shows("0.17 points")
+  await reader.shows("14.00 points")
+  assert.notInclude(reader.text(), "Sleep now")
+  clickByText("Asleep, free (1)")
+  await reader.shows("harbor-3")
+  assert.notInclude(reader.text(), "Wake")
+  await reader.close()
 })
 
 it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice, and blocks Developer role (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A top-up is at least $10"; spec/keys/index.md, "Story: Redeem a key")`, async () => {

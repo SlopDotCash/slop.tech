@@ -808,6 +808,26 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.strictEqual(publishTab().getAttribute("aria-description"), publishTab().title)
   assert.strictEqual(document.querySelector('nav[aria-label="Project tabs"] a[href*="/ship"]')?.getAttribute("aria-description"), publishTab().title)
   const beforeStatusRefresh = srv.toolCalls.length
+  const confirmed = srv.cells.get(chatSub)
+  if (!confirmed?.state || typeof confirmed.state !== "object") assert.fail("Missing checked thread")
+  const unconfirmed = { ...confirmed.state, checksPassed: false }
+  act(() => srv.publish(chatSub, { ...unconfirmed, starterLeft: true }, confirmed.rows))
+  await page.shows("Continue on your account in Chat")
+  assert.notInclude(document.body.textContent ?? "", "Refresh thread")
+  act(() => srv.publish(chatSub, unconfirmed, confirmed.rows))
+  await page.shows("Waiting for thread confirmation")
+  await page.shows("All 10 stages passed")
+  assert.notInclude(document.body.textContent ?? "", "Preparing preview")
+  assert.notInclude(document.body.textContent ?? "", "Merge for release")
+  assert.isNull(document.querySelector('main a[href*="/design?"]'))
+  const chatReads = () => srv.watchRequests.filter((sub) => sub === chatSub).length
+  const previousReads = chatReads()
+  srv.cells.set(chatSub, confirmed)
+  await clickButton("Refresh thread")
+  await waitForUi(() => assert.isAbove(chatReads(), previousReads))
+  await page.shows("Build complete")
+  assert.notInclude(document.body.textContent ?? "", "Refresh thread")
+  assert.strictEqual(srv.toolCalls.length, beforeStatusRefresh)
   const canRefreshStatus = (reason: string) => {
     assert.strictEqual(publishTab().title, reason)
     assert.isNull(document.querySelector("main[inert]"))

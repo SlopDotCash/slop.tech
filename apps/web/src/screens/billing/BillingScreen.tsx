@@ -851,6 +851,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
   const terms = !waiting && !editing && quote?.offer && sameOffer(quote.offer, selected) ? quote : undefined
   const mutable = !waiting && !submitting && (phase === "ready" || phase === "failed" || phase === "quoted" || phase === "ending")
   const scheduled = !!plan.nextOffer || !!plan.endingAt
+  const details = canPay ? selected : offer
   const renewalOffer = plan.nextOffer ?? offer
   const checkout = phase === "checkout" && quote?.offer ? stripeCheckoutUrl(plan) : undefined
   const payment = phase === "pending" ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
@@ -911,10 +912,10 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
       {canPay && offer && (paidThrough || plan.endingAt) ? <WorkspaceTopUp key={JSON.stringify([offer, paidThrough, plan.endingAt])}
         where={where} offer={offer} through={paidThrough ?? plan.endingAt ?? 0} /> : null}
       {plan.frozen ? <p role="status" className="text-sm">Resubscribe to a paid plan before expiry to reactivate these suspended points. Their expiry dates do not change.</p> : null}
-      <div className="flex flex-wrap gap-4">
+      {canPay ? <div className="flex flex-wrap gap-4">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="workspace-plan">Plan</Label>
-          <Select id="workspace-plan" value={selected.plan} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
+          <Select id="workspace-plan" value={selected.plan} disabled={!mutable || scheduled} onChange={(event) => {
             const value = event.target.value
             if (value !== "Pro" && value !== "Business") return
             const standard = firstTerm && selected.points === standardPoints[selected.plan]
@@ -923,24 +924,25 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="workspace-points">Monthly points</Label>
-          <Select id="workspace-points" value={String(selected.points)} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
+          <Select id="workspace-points" value={String(selected.points)} disabled={!mutable || scheduled} onChange={(event) => {
             const points = Number(event.target.value)
             if (workspaceTiers.includes(points)) setSelected({ ...selected, points })
           }}>{workspaceTiers.map((points) => <SelectOption key={points} value={String(points)}>{points.toLocaleString()} points</SelectOption>)}</Select>
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="workspace-cadence">Billing period</Label>
-          <Select id="workspace-cadence" value={selected.cadence} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
+          <Select id="workspace-cadence" value={selected.cadence} disabled={!mutable || scheduled} onChange={(event) => {
             const cadence = event.target.value
             if (cadence === "month" || cadence === "year") setSelected({ ...selected, cadence })
           }}><SelectOption value="month">Monthly</SelectOption><SelectOption value="year">Annual · 2 months free</SelectOption></Select>
         </div>
-      </div>
-      <p className="text-sm"><strong>{usd(offerPrice(selected))}/{selected.cadence === "year" ? "year" : "month"}</strong>{" "}for {selected.points.toLocaleString()} points each month.
-        {selected.plan === "Business" ? " Business includes monthly team spending reports and invoice exports." : null}
-        {selected.cadence === "year" ? " Pay annually and receive points in 12 monthly installments. Points expire one month after the annual term ends." : " Unused monthly points roll over for one cycle and expire after two billing cycles."}
+      </div> : null}
+      {details ? <p className="text-sm">
+        {canPay ? <><strong>{usd(offerPrice(selected))}/{selected.cadence === "year" ? "year" : "month"}</strong>{" "}for {selected.points.toLocaleString()} points each month.</> : null}
+        {details.plan === "Business" ? " Business includes monthly team spending reports and invoice exports." : null}
+        {details.cadence === "year" ? " Pay annually and receive points in 12 monthly installments. Points expire one month after the annual term ends." : " Unused monthly points roll over for one cycle and expire after two billing cycles."}
         {" "}Unexpired subscription and pack points are suspended after the subscription ends and reactivate if you resubscribe before expiry. Legacy wallet points remain available.
-      </p>
+      </p> : null}
       {terms ? <div aria-label="Workspace quote" className="flex flex-col gap-2 border-t border-border pt-3">
         <strong>{offerLabel(terms.offer ?? selected)}</strong>
         <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">

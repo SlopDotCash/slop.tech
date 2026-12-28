@@ -347,7 +347,7 @@ const JOURNEYS = [
     at("keep the model, text and files during a connection outage");
     await demo("offline");
     await press("Send");
-    await toast("Reconnect to check generation access.");
+    await toast("Reconnect to check your generation allowance.");
     if (!await page.evaluate(() => {
       const { draft } = VC.chatDraft(VC.state);
       return draft.tier === "Normal" && draft.attachments.length === 2 && draft.text === "Use the updated pricing copy and diagram";
@@ -494,6 +494,24 @@ const JOURNEYS = [
       await expect("#ship-target");
       deepStrictEqual(await page.locator("#ship-target").inputValue(), target);
     }
+    at("cancel closing a waiting thread and keep its draft");
+    await open("chat/t9");
+    await fill("#chat-input", "Use the morning tide");
+    const closeThread = async () => {
+      await tap('[data-act="menu"][data-id="thread-t9"]');
+      await tap('[data-act="open-dialog"][data-name="close-thread"]');
+      await see("Close “Tide alerts by text”?", "clears unsent drafts");
+    };
+    await closeThread();
+    await press("Cancel", dialog());
+    deepStrictEqual(await page.locator("#chat-input").inputValue(), "Use the morning tide");
+    at("close without merging and clear only this thread’s draft");
+    await closeThread();
+    await press("Close thread", dialog());
+    await see("Closed without merging. Its work is kept.");
+    deepStrictEqual(await page.evaluate(() => [
+      VC.state.threads.find((t) => t.id === "t9").state, VC.chatDraft(VC.state, "t9").draft.text,
+    ]), ["done", ""]);
     await open("chat");
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="thread-computer"]');
     await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894");
@@ -955,14 +973,15 @@ const JOURNEYS = [
     if (before.balance >= resumed.balance || before.entries !== resumed.entries) throw new Error("resumed usage was not metered against the wallet");
     if (before.ana || !before.owner || before.included !== 11250 || before.amount !== 7500) throw new Error("the roster changed paid access");
     const asAna = async (paid) => {
-      at(paid ? "the paid builder has generation access" : "the new builder waits for payment");
+      at(paid ? "the paid builder shares the workspace allowance" : "the new builder waits for payment");
       await nav("team");
       await demo("view-as");
       await demo("view-as");
       await toast("Viewing as Ana Souza, Developer");
-      const message = paid ? "Surplus generation uses your shared points." : "Ask an Owner or Billing member to approve your builder seat.";
+      const message = paid ? "Generation uses your workspace allowance." : "Ask an Owner or Billing member to approve your builder seat.";
       await see(message);
       await nav("agents");
+      await see("Generation allowance");
       await see(message);
       await project("harbor");
       await thread("root");

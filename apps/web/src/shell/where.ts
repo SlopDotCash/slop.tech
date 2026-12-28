@@ -70,8 +70,9 @@ export const to = {
   org: (org: OrgId) => href("/:org", { org }),
   home: (viewer: Viewer) => viewer.orgs.length ? "/signin?mode=in" : href("/start"),
   chat: (org: OrgId, project: string, thread?: string, query: Record<string, string | undefined> = {}) => href("/:org/:project/chat/:thread?", { org, project, thread }, query),
+  web: (org: OrgId, project: string, query?: Parameters<typeof href>[2]) => href("/:org/:project/ship/:target?", { org, project, target: "web" }, query),
   waiting: (org: OrgId, row: WaitRow): string | undefined => {
-    if (row.release) return href("/:org/:project/ship/:target?", { org, project: row.release.project, target: "web" }, releaseQuery(row.release))
+    if (row.release) return to.web(org, row.release.project, releaseQuery(row.release))
     const ask = ids.parse("AskId", row.id)
     if (ask && ids.parse("OrgId", org)) return href("/approve/:ask", { ask }, { org })
     return row.project ? to.chat(org, row.project, ids.parse("ThreadId", row.id)) : undefined

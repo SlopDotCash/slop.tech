@@ -745,7 +745,7 @@
     ].filter(Boolean);
     if ((open(t) || t.state === "review") && VC.may("build")) {
       if (items.length) items.push("sep");
-      items.push({ label: "Close without merging", act: "close-thread", data: { id: t.id }, danger: true });
+      items.push({ label: planned(chat(s), t) ? "Drop task" : "Close without merging", act: "open-dialog", data: { name: "close-thread", arg: t.id }, danger: true });
     }
     return `<div class="row">${backTo("All threads")}<h2 class="clip grow" title="${esc(t.title)}">${esc(t.title)}</h2>
         ${busy ? `<button type="button" class="btn ghost sm chat-run-wide" data-act="running-open" data-id="${t.id}" aria-label="Running, open details">${ui.dot("run", "running")}<span>Running</span></button>` : ""}
@@ -1314,10 +1314,26 @@
     if (!t || !VC.may("build") || !open(t) || t.left || t.stopped || t.retry) return;
     stopAgent(s, chat(s), VC.project(), t);
   });
+  VC.dialog("close-thread", {
+    title: "Confirm",
+    render: (s) => {
+      const t = thread(s, s.ui.dialogArg);
+      if (!t || !VC.may("build") || (!open(t) && t.state !== "review")) return "This thread can no longer be closed.";
+      const warning = activeWorker(chat(s), t) ? ` ${externalWorkers}` : "";
+      const task = planned(chat(s), t);
+      return ui.consequence({
+        text: `${task ? "Drop task" : "Close"} “${t.title}”? This stops work and clears unsent drafts in this thread. Its history stays in Done.${warning}`,
+        button: task ? "Drop task" : "Close thread", act: "close-thread", data: { id: t.id, story: 'spec/chat/index.md, "Story: Talk to one chat per project"', quint: "discard" },
+      });
+    },
+  });
   VC.on("close-thread", (el) => {
     if (!VC.may("build")) return;
     const s = VC.state;
     const t = thread(s, el.dataset.id);
+    if (!t || t.id !== s.ui.dialogArg || (!open(t) && t.state !== "review")) return;
+    s.ui.dialog = null;
+    delete s.ui.chatDrafts[draftKey(s, VC.project().id, t.id)];
     const message = activeWorker(chat(s), t) ? `Task dropped. ${externalWorkers}` : `Closed ${t.title}`;
     if (planned(chat(s), t)) t.dropped = true;
     stopThread(s, chat(s), VC.project(), t, "Closed without merging");

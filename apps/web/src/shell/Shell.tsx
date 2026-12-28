@@ -114,7 +114,9 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
   const broken = orgLive.kind === "failed" || (needsProjects && projectsLive.kind === "failed")
   const pending = !orgFrame || (canBuild && route.place === "projects" && !projects)
   const missing = projectsLive.kind === "value" && route.params.project !== undefined && where.project === undefined
-  const blocked = studio && canBuild && !broken && !missing ? progress.blocked[route.place] : undefined
+  const destination = route.place === "ship" && (route.params.target !== undefined || route.query.has("revision"))
+  const blocked = studio && canBuild && !broken && !missing && !destination ? progress.blocked[route.place] : undefined
+  const waitingToPublish = blocked && route.place === "ship"
   const viewBuild = (route.place === "design" || route.place === "ship") && !progress.blocked.build
   const refreshStatus = route.place === "design" || route.place === "ship" ? progress.retryHosting : undefined
   const missingNotice = missingNoticeOf(route.query.get("missing"))
@@ -138,10 +140,14 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
           <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
           <Banner meter={meter} project={route.params.project} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
           {blocked && where.project ? (
-            <div className="flex flex-wrap items-center justify-center gap-3 px-4 pt-5">
+            <div className={cn("flex flex-wrap items-center justify-center gap-3 px-4 pt-5", waitingToPublish && "flex-col pt-16")}>
+              {waitingToPublish ? <h1 className="text-lg font-semibold">Publish</h1> : null}
               <p role="status" className="text-center text-sm text-muted-foreground">{blocked}</p>
               {refreshStatus ? (
-                <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
+                <>
+                  <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
+                  {waitingToPublish ? <Link to={to.web(org, where.project.id, route.query)}>Manage Web</Link> : null}
+                </>
               ) : (
                 <Button asChild size="sm">
                   <Link to={to.spine(org, where.project.id, viewBuild ? "build" : "chat", studioThread(where), studioFocus(where))}>
@@ -168,7 +174,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
                 <EmptyState title={`Could not load ${route.title}`}>
                   <Button onClick={retry}>Try again</Button>
                 </EmptyState>
-              ) : pending ? <PageLoading>{route.title}</PageLoading> : children(where)}
+              ) : pending ? <PageLoading>{route.title}</PageLoading> : waitingToPublish ? null : children(where)}
             </main>
           </ProjectDrafts>
           <ProjectTabs where={where} progress={progress} mobile />

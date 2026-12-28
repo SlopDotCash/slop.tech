@@ -17,17 +17,19 @@ export interface CronScheduleSpec {
   readonly bucketMs: number
 }
 
+const cacheCron = "30 * * * *"
+
 export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
   { cron: "0 3 * * *", sweep: "daily_orphan_sweep", eventType: "cron.orphan_sweep", bucketMs: 24 * 60 * 60 * 1000 },
   { cron: "15 3 * * *", sweep: "thirty_day_purge", eventType: "cron.purge_30d", bucketMs: 24 * 60 * 60 * 1000 },
   { cron: "0 * * * *", sweep: "preview_expiry_7d", eventType: "cron.preview_expiry_7d", bucketMs: 60 * 60 * 1000 },
-  { cron: "30 * * * *", sweep: "cache_ttl_lru_sweep", eventType: "cron.cache_sweep", bucketMs: 60 * 60 * 1000 },
+  { cron: cacheCron, sweep: "cache_ttl_lru_sweep", eventType: "cron.cache_sweep", bucketMs: 60 * 60 * 1000 },
   { cron: "0 0 1 * *", sweep: "monthly_billing_cycle", eventType: "cron.billing_cycle", bucketMs: 28 * 24 * 60 * 60 * 1000 },
   { cron: "*/15 * * * *", sweep: "prod_stop_grace_72h", eventType: "cron.prod_stop_grace_72h", bucketMs: 15 * 60 * 1000 },
 ]
 
 export const usageCron = "* * * * *"
-export const controlCrons: ReadonlyArray<string> = [...controlSchedules.map((spec) => spec.cron), usageCron]
+export const controlCrons: ReadonlyArray<string> = [usageCron, cacheCron]
 
 const Org = Schema.declare((value): value is OrgId => ids.parse("OrgId", value) !== undefined)
 const Project = Schema.declare((value): value is ProjectId => ids.parse("ProjectId", value) !== undefined)

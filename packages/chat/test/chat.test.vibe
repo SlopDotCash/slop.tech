@@ -404,6 +404,27 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same(try head(empty, `thread/${build.thread}`), undefined)
     const submitted = (try orders()).slice(consumed)
     try same(submitted.map((order) => jsonText(order).includes(ingredients.name)), [true, false, false])
+
+    const delayed = { org, project, thread: ids.make("ThreadId") }
+    const prompt = "Plan a picnic menu"
+    const charges = () => cells.usageReadings().filter((reading) => reading.kind === "surplus").length
+    const before = [(try orders()).length, charges()] as const
+    access = "unavailable"
+    try done(try current.tool("chat_startThread", { ...delayed, mode: "Plan", prompt }, ids.make("IdemKey")), "send during an outage")
+    try cells.deliverAll()
+    try cells.crash({ kind: "thread", ...delayed })
+    access = "ready"
+    const waiting = try done<ThreadSnapshot>(try current.tool("chat_readThread", delayed, ids.make("IdemKey")), "read saved prompt after recovery")
+    try same([waiting.state.stage, waiting.messages[0]?.text], ["Waiting", prompt])
+    try same(waiting.buildState.error, "The build service is unavailable. Your message is saved. Try again later.")
+    try same([(try orders()).length, charges()], before)
+    try scriptReplies(endpoints.llm, localPlan("Picnic menu"))
+    try done(try current.tool("chat_answer", { ...delayed, answer: "Retry" }, ids.make("IdemKey")), "retry the saved prompt")
+    try cells.deliverAll()
+    const retried = try done<ThreadSnapshot>(try current.tool("chat_readThread", delayed, ids.make("IdemKey")), "read the retried plan")
+    try same(retried.buildState.requirements, "Picnic menu")
+    const attempts = (try orders()).slice(before[0])
+    try same([attempts.length, charges(), jsonText(attempts).includes(prompt)], [1, before[1] + 1, true])
   }
 })
 

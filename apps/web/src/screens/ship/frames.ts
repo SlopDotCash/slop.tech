@@ -45,7 +45,7 @@ const WebSchema = Schema.Struct({
   previews: Schema.Array(PreviewSchema),
   deploys: Schema.Array(DeploySchema),
   restorePoints: Schema.Array(RestorePointSchema),
-  health: Schema.Struct({ requests: Schema.Number, errors: Schema.Number, costCents: Schema.Number, logs: Schema.Array(LogSchema) }),
+  health: Schema.Struct({ requests: Schema.Number, errors: Schema.Number, costCents: Schema.optional(Schema.Number), logs: Schema.Array(LogSchema) }),
 })
 
 export const ShipFrameSchema = Schema.Struct({

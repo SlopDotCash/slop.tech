@@ -381,7 +381,7 @@
         "a9469d9e65b0"
       ],
       "Story: Remove someone completely / Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave": [
-        "8ec8fb3dd028",
+        "c8a80065d301",
         "49c581802779",
         "73fbf5fc72f7"
       ],
@@ -1364,7 +1364,7 @@
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
-        "83a0a938f43a",
+        "162a88acdd12",
         "107116451dd8",
         "39d527e405bc"
       ],
@@ -1470,7 +1470,7 @@
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / Checks pass only on work that was handed in": [
-        "14889f7963b2",
+        "f07d40493f52",
         "a479995d1876",
         "08a75e89b8d0"
       ],

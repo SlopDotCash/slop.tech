@@ -153,7 +153,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
       {unavailable && !resolving && !loading ? (
         <p role="status" className="text-sm text-muted-foreground">
           {unmerged ? <>This thread hasn’t reached main. <Link to={to.spine(project.org, project.project, "build", selected)}>Review build</Link></>
-            : <>{staleRequest ? "This link doesn’t match a current release request." : "This link doesn’t match a checked release."} <Link to={to.spine(project.org, project.project, "ship")}>Review current release</Link></>}
+            : <>{staleRequest ? "This link doesn’t match a current release request." : "This link doesn’t match a checked release."} <Link to={to.web(project.org, project.project)}>Review current release</Link></>}
         </p>
       ) : null}
       {candidate ? (

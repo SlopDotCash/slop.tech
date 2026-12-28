@@ -10,13 +10,14 @@ import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { makeSwarmProviders, SwarmProviders } from "@vc/swarm"
-import { StaffLogPage, artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, threadNumberOf, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver, decoded, jsonText, repeatText, uriPart } from "@vc/kit"
+import { StaffLogPage, artifactsRepoName, cellName, cellsOf, generateSurplus, ids, recoverSurplus, threadNumberOf, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver, decoded, jsonText, repeatText, uriPart } from "@vc/kit"
 import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
 import {
   areas,
+  controlCrons,
   controlSchedules,
   d1ListsStore,
   d1PasskeyStepUps,
@@ -4082,6 +4083,14 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
   const now = 1_765_000_000_000
   const results: Array<DispatchedSweep | undefined> = []
   provide Cells = fakeCells, ListsService = { store: lists } {
+    for (const cron of controlCrons) try dispatchScheduled(cron, now)
+    try Effect.try(() => {
+      const definitions = cellsOf(areas)
+      assert.deepStrictEqual(controlSchedules.filter((spec) => definitions.platform.listens.some((listener) => listener.type === spec.eventType)), [])
+      assert.ok(definitions.cache.listens.some((listener) => listener.type === "cron.cache_sweep"))
+      assert.deepStrictEqual(controlCrons, [usageCron, "30 * * * *"])
+      assert.deepStrictEqual(sent.map(({ cell, type }) => [cell, type]), [["cache:public", "cron.cache_sweep"]])
+    })
     for (const spec of controlSchedules) {
       results.push(try dispatchScheduled(spec.cron, now, { orgs: [org], projects: [{ org, project }] }))
     }

@@ -25,7 +25,7 @@ const LANDMARKS = {
   review: "#review-new",
   ship: 'nav[aria-label="Destinations"]',
   settings: "#settings-general",
-  agents: 'section[aria-label="Slop generation"]',
+  agents: 'section[aria-label="Generation allowance"]',
   usage: 'section[aria-label="Builder plan"]',
   team: '[role="group"][aria-label="Team"]',
   prefs: "#prefs-notifications",

@@ -265,8 +265,13 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Before the first chat, Plan is dimmed. Design waits for a preview.
   Build also opens while checks run or a retry is being prepared, even
   before the first preview. Publish waits for a checked build.
-  A dimmed tab still opens its section at half opacity with a hint.
-  Its actions are unavailable until it is ready.
+  A dimmed tab explains what is missing and offers the next step.
+  Plan, Design and Build can still show earlier work at half opacity.
+  When the Publish tab is waiting, show the reason and a way back to
+  Chat or Build. If status fails, offer a retry and a way to manage Web.
+  Direct links to a destination still open for managing domains, answering
+  approval requests and stopping paid sessions. Each destination checks
+  its own release, permissions and revision before publishing.
   When the current preview is rebuilding or fails, a valid previous
   preview keeps Design usable. If a checked preview fails or expires,
   Design still lets the builder remove a mark and keep the draft. Build
@@ -470,6 +475,11 @@ Spec: [containers](../containers/). Prototype: `#settings` (Machines).
   are not charged.
 - A warm spare means the next thread starts at once.
 - Cleanup never interrupts a run.
+- Project settings shows Machines when the project reports inventory, cache
+  hit rate or cleanup activity. An empty inventory means no machines. Without
+  a report, a saved link says activity is unavailable and lets builders open
+  project chat. Running links straight to each thread so builders can stop work.
+  Only roles with SeeUsage see hourly rates, cleanup savings and Ship costs.
 
 | Default | Value |
 |---|---|
@@ -926,7 +936,10 @@ Stories: [Build for every screen](../builds/index.md#story-build-for-every-scree
 
 Spec: [agents](../agents/). Prototype: `#agents`, `#start`, `#settings`.
 
-Studio checks generation access for the signed-in builder in this workspace.
+The Agents page shows the builder’s generation allowance for this workspace.
+The coordinator checks service availability when work starts. If the
+service is unavailable before a model request, keep the prompt for an
+explicit retry without placing an order or using the allowance.
 If Surplus reports a service outage with a request ID, check that order
 before showing a billing warning. A verified zero price means the model
 was unavailable and there was no provider charge. A verified nonzero
@@ -1427,6 +1440,12 @@ Stories: [Redeem a key](../keys/index.md#story-redeem-a-key),
 
 ### Cleanup
 
+The worker registers only the minute usage check and hourly public cache
+sweep. Project and organization clocks handle expiry and grace periods.
+Targeted cleanup jobs can still be dispatched explicitly. Provider-wide
+orphan detection needs a working inventory and reconciliation before the
+daily sweep below can be counted as delivered.
+
 | Thing | Sleeps | Deleted | Rule |
 |---|---|---|---|
 | Container | 10 idle minutes | 7 days asleep | [containers](../containers/) |
@@ -1565,7 +1584,10 @@ selected workspace. Offer only active, unsuspended workspaces where the
 person is an Owner or Billing member. Open a single eligible workspace,
 let the person choose among several, or offer to create one when none
 qualify. Checking a price never starts a subscription. Only an Owner or
-Billing member may approve a quote. Show variable model estimates separately
+Billing member may approve a quote. In Billing, show Admins the current
+subscription, payment status, scheduled changes and who can manage the plan.
+Omit plan selectors and draft prices in this read-only view, even when a
+link carries a different offer. Show variable model estimates separately
 from the infrastructure calculator. All charges follow [billing](../billing/prices.md).
 
 | What | Unit | Provider USD | Internal credits (divide by 0.30 for points) | Average app |

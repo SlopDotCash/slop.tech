@@ -879,8 +879,10 @@ dismissed, but a member may still leave. On screen, leaving takes them to
 Projects in their next open organization, or signs them out when they have
 none. Show the sole owner why they cannot leave and link to Team to
 appoint another owner. If they are also the only member, explain that they
-can close the organization there. Leaving, signing out and disconnecting
-agents do not delete the account.
+can close the organization there. When an Owner chooses Leave, refresh
+ownership before asking for confirmation. If the check is unavailable,
+offer a retry and keep the membership. The server checks again on leave.
+Leaving, signing out and disconnecting agents do not delete the account.
 
 ```quint
 pure def cleared(role: Role, o: Org): Org =

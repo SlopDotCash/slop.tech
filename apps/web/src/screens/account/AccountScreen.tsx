@@ -297,13 +297,18 @@ function Organizations({ self }: { readonly self: Self }) {
   const canLeave = current?.kind === "value" && current.value.phase === "Active" && !viewer.orgs[targetIndex]?.soleOwner
   if (!ids.length && !target) return null
 
-  const refresh = async () => {
+  const refresh = async (leaving?: OrgId) => {
     setBusy(true)
     setError(undefined)
-    const result = await attempt(self.runtime, refreshViewer())
+    const result = await readWorkspace(runtime, refreshViewer(), viewer.id)
     setBusy(false)
-    if (result.kind === "failed") setError("Couldn’t refresh your organizations. Try again.")
-    else refreshLive(runtime, key)
+    if (result.kind === "left") return
+    if (result.kind === "failed") return setError("Couldn’t refresh your organizations. Try again.")
+    if (result.value?.id !== viewer.id) return
+    const updated = leaving && result.value.orgs.find((org) => org.id === leaving)
+    if (updated && updated.soleOwner === false) return setTarget(updated)
+    if (updated && updated.soleOwner === undefined) setError("Couldn’t verify another Owner. Try leaving again.")
+    refreshLive(runtime, key)
   }
 
   const leave = async () => {
@@ -363,14 +368,18 @@ function Organizations({ self }: { readonly self: Self }) {
               : status.phase !== "Active" ? <Link className="shrink-0 underline" to={href("/account/closed", {}, { org: org.id })}>Closed · Review</Link>
               : org.soleOwner && status.suspended ? <span className="text-muted-foreground">Suspended</span>
               : org.soleOwner ? <Link className="shrink-0 underline" aria-label={`Open Team for ${label}`} to={to.orgPlace(org.id, "team")}>Open Team</Link>
-              : <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${label}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>}
+              : <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${label}`} onClick={() => {
+                if (status.role === "Owner") return void refresh(org.id)
+                setError(undefined)
+                setTarget(org)
+              }}>Leave</Button>}
           </div>
         })}
       </Card>
       <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) { setTarget(undefined); setError(undefined) } }}>
         <DialogContent>
           <DialogTitle>{left ? `You left ${targetName}` : `Leave ${targetName}?`}</DialogTitle>
-          {left ? null : <p className="text-sm text-muted-foreground">You’ll lose access to its projects and need a new invitation to rejoin. If this is your last open organization, you’ll be signed out.</p>}
+          {left ? null : <p className="text-sm text-muted-foreground">You’ll lose access to its projects and need a new invitation to rejoin. If this is your last open organization, you’ll be signed out. Your account stays active.</p>}
           {error ? <Alert variant="destructive">{error}</Alert>
             : !left && !canLeave && !busy ? <Alert variant="warn">Check the organization’s status before leaving.</Alert> : null}
           <CardFooter>
@@ -406,10 +415,7 @@ export function AccountScreen({ self }: { readonly self: Self }) {
             <AuthorizedAgents self={self} />
           </Disclosure>
           <Organizations key={self.viewer.id} self={self} />
-          <section className="flex flex-col gap-2 border-t border-border pt-4">
-            <CardTitle>Delete my account</CardTitle>
-            <p className="text-sm text-muted-foreground">Account deletion isn’t available yet. Signing out devices, disconnecting agents or leaving organizations keeps your account active.</p>
-          </section>
+          <p className="text-sm text-muted-foreground">Account deletion isn’t available yet. Signing out devices, disconnecting agents or leaving organizations keeps your account active.</p>
         </TabsContent>
         {preferences ? (
           <TabsContent value={section} className="flex flex-col gap-4 pt-4">

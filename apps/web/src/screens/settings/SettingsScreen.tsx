@@ -35,7 +35,8 @@ import { type AskId, cellName, type IdemKey, ids, type InstanceKey, type OrgId, 
 import { Schema } from "effect"
 import { useState } from "react"
 import { type Watch, watched } from "../../frames.vibe"
-import { useLive } from "../../live.ts"
+import { Link } from "../../Link.tsx"
+import { refreshLive, useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { points } from "../../money.ts"
 import { attempt } from "../../run.ts"
@@ -72,14 +73,14 @@ const ContainerSchema = Schema.Struct({
   role: Schema.String,
   size: Schema.String,
   state: Schema.Literals(["busy", "ready", "hibernated"]),
-  rateCentsPerHour: Schema.Number,
+  rateCentsPerHour: Schema.optional(Schema.Number),
   idleMinutes: Schema.optional(Schema.Number),
 })
 
 const SweepSchema = Schema.Struct({
   id: Schema.String,
   what: Schema.String,
-  savedCents: Schema.Number,
+  savedCents: Schema.optional(Schema.Number),
   minutesAgo: Schema.Number,
 })
 
@@ -274,6 +275,7 @@ function MachinesSection({
   sweeps,
   cacheHitPercent,
   canBuild,
+  canSeeUsage,
   onSleep,
   onDelete,
   onWake,
@@ -282,6 +284,7 @@ function MachinesSection({
   readonly sweeps: ReadonlyArray<SweepRow> | undefined
   readonly cacheHitPercent: number | undefined
   readonly canBuild: boolean
+  readonly canSeeUsage: boolean
   readonly onSleep: (id: string) => void
   readonly onDelete: (id: string) => void
   readonly onWake: (id: string) => void
@@ -289,36 +292,39 @@ function MachinesSection({
   const awake = containers?.filter((c) => c.state !== "hibernated") ?? []
   const asleep = containers?.filter((c) => c.state === "hibernated") ?? []
   const warmSpares = awake.filter((c) => c.role === "Warm spare").length
-  const totalSaved = sweeps?.reduce((sum, entry) => sum + entry.savedCents, 0)
+  const showRates = canSeeUsage && awake.some((box) => box.rateCentsPerHour !== undefined)
+  const totalSaved = canSeeUsage && sweeps?.length
+    ? sweeps.reduce<number | undefined>((sum, entry) => sum === undefined || entry.savedCents === undefined ? undefined : sum + entry.savedCents, 0)
+    : undefined
 
   return (
     <div className="flex flex-col gap-4 pt-2">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <Card className="gap-1 p-4">
-          <span className="text-xs text-muted-foreground">Awake machines</span>
-          <strong className="text-2xl tabular-nums">{containers ? awake.length : "—"}</strong>
-          {warmSpares > 0 ? <span className="text-xs text-muted-foreground">{warmSpares} warm {warmSpares === 1 ? "spare" : "spares"} ready</span> : null}
-        </Card>
-        <Card className="gap-1 p-4">
-          <span className="text-xs text-muted-foreground">Cache hit rate</span>
-          <strong className="text-2xl tabular-nums">{cacheHitPercent === undefined ? "—" : `${cacheHitPercent}%`}</strong>
-        </Card>
-        <Card className="gap-1 p-4">
-          <span className="text-xs text-muted-foreground">Cleaned-up savings</span>
-          <strong className="text-2xl tabular-nums">{totalSaved === undefined ? "—" : points(totalSaved)}</strong>
-        </Card>
-      </div>
+      <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm tabular-nums empty:hidden">
+        {containers ? (
+          <div className="flex items-baseline gap-2">
+            <dt>Awake machines</dt>
+            <dd className="font-medium">{awake.length}</dd>
+            {warmSpares > 0 ? <dd className="text-muted-foreground">{warmSpares} warm {warmSpares === 1 ? "spare" : "spares"} ready</dd> : null}
+          </div>
+        ) : null}
+        {cacheHitPercent !== undefined ? (
+          <div className="flex gap-2"><dt>Cache hit rate</dt><dd className="font-medium">{cacheHitPercent}%</dd></div>
+        ) : null}
+        {totalSaved !== undefined ? (
+          <div className="flex gap-2"><dt>Cleaned-up savings</dt><dd className="font-medium">{points(totalSaved)}</dd></div>
+        ) : null}
+      </dl>
       <Card className="p-0">
         {awake.length === 0 ? (
-          <EmptyState title={containers ? "No awake machines" : "Machine activity unavailable"} />
+          <EmptyState title={containers ? "No awake machines" : "Machine inventory unavailable"} />
         ) : (
           <Table aria-label="Awake machines">
             <TableHeader>
               <TableRow>
                 <TableHead>Machine</TableHead>
                 <TableHead>State</TableHead>
-                <TableHead className="text-right">Per hour</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                {showRates ? <TableHead className="text-right">Per hour</TableHead> : null}
+                {canBuild ? <TableHead className="text-right">Actions</TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -331,15 +337,17 @@ function MachinesSection({
                     </div>
                   </TableCell>
                   <TableCell><Badge variant={box.state === "busy" ? "info" : "success"} dot>{box.state}</Badge></TableCell>
-                  <TableCell className="text-right tabular-nums">{points(box.rateCentsPerHour)}</TableCell>
-                  <TableCell className="text-right">
-                    {canBuild && box.role !== "Warm spare" && box.state === "ready" ? (
-                      <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => onSleep(box.id)}>Sleep now</Button>
-                        <Button size="sm" variant="ghost" onClick={() => onDelete(box.id)}>Delete</Button>
-                      </div>
-                    ) : null}
-                  </TableCell>
+                  {showRates ? <TableCell className="text-right tabular-nums">{box.rateCentsPerHour === undefined ? "Unavailable" : points(box.rateCentsPerHour)}</TableCell> : null}
+                  {canBuild ? (
+                    <TableCell className="text-right">
+                      {box.role !== "Warm spare" && box.state === "ready" ? (
+                        <div className="flex justify-end gap-1">
+                          <Button size="sm" variant="ghost" onClick={() => onSleep(box.id)}>Sleep now</Button>
+                          <Button size="sm" variant="ghost" onClick={() => onDelete(box.id)}>Delete</Button>
+                        </div>
+                      ) : null}
+                    </TableCell>
+                  ) : null}
                 </TableRow>
               ))}
             </TableBody>
@@ -367,7 +375,7 @@ function MachinesSection({
             {sweeps.map((entry) => (
               <div key={entry.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                 <span>{entry.what}</span>
-                <span className="text-ok tabular-nums">{points(entry.savedCents)}</span>
+                {canSeeUsage && entry.savedCents !== undefined ? <span className="text-ok tabular-nums">{points(entry.savedCents)}</span> : null}
               </div>
             ))}
           </Card>
@@ -401,7 +409,8 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const canManage = may(role, "manage")
   const project = where.project
   const projectId = (project?.id ?? where.route.params.project ?? "") as ProjectId
-  const frame = useLive(where.runtime, `settings/${where.org}/${projectId}`, () => watched(settingsOf(where.org, projectId)))
+  const settingsKey = `settings/${where.org}/${projectId}`
+  const frame = useLive(where.runtime, settingsKey, () => watched(settingsOf(where.org, projectId)))
   const live = frame.kind === "value" ? frame.value : undefined
   const active = live?.phase === "Active"
   const projectName = live?.name || project?.name || projectId
@@ -409,7 +418,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const activeSection = validSections.has(rawSection) && (rawSection !== "delete" || canManage) ? rawSection : "general"
 
   const [nameDraft, setNameDraft] = useState<string>()
-  const [localContainers, setLocalContainers] = useState<ReadonlyArray<ContainerRow> | undefined>(undefined)
+  const [localContainers, setLocalContainers] = useState<{ readonly source: SettingsFrame; readonly rows: ReadonlyArray<ContainerRow> }>()
   const [releaseEnvironment, setReleaseEnvironment] = useState<string>()
   const [publisherKey, setPublisherKey] = useState<string>()
   const environment = (releaseEnvironment ?? live?.environment ?? "").trim()
@@ -417,7 +426,11 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const [githubRepo, setGithubRepo] = useState(live?.githubRepo ?? "")
   const [busy, setBusy] = useState(false)
 
-  const containers = localContainers ?? live?.containers
+  const containers = live && localContainers?.source === live ? localContainers.rows : live?.containers
+  const updateContainers = (rows: ReadonlyArray<ContainerRow> | undefined) => {
+    if (live && rows) setLocalContainers({ source: live, rows })
+  }
+  const hasMachines = containers !== undefined || live?.cacheHitPercent !== undefined || !!live?.sweeps?.length
   const cloneUrl = live?.cloneUrl && /^https:\/\/[a-zA-Z0-9.-]+(:\d+)?\/[a-zA-Z0-9_/-]+\.git$/.test(live.cloneUrl)
     ? live.cloneUrl
     : live !== undefined && live.provisioned > 0
@@ -463,14 +476,14 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      {frame.kind === "failed" ? <Alert variant="warn">Could not load this project. Reload to try again.</Alert> : null}
+      {frame.kind === "failed" ? <Alert variant="warn">Could not load this project. <Button size="sm" variant="outline" onClick={() => refreshLive(where.runtime, settingsKey)}>Retry</Button></Alert> : null}
       {live?.phase === "Deleted" ? <Alert variant="warn">This project is in Deleted. Open Projects to restore it.</Alert> : null}
 
       <Tabs value={activeSection} onValueChange={(next) => navigate(to.settings(where.org, projectId, next))}>
         <TabsList aria-label="Project settings sections">
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="secrets">Secrets</TabsTrigger>
-          <TabsTrigger value="machines">Machines</TabsTrigger>
+          {hasMachines || activeSection === "machines" ? <TabsTrigger value="machines">Machines</TabsTrigger> : null}
           <TabsTrigger value="code">Code</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
           {canManage ? <TabsTrigger value="delete">Delete</TabsTrigger> : null}
@@ -502,15 +515,22 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
         </TabsContent>
 
         <TabsContent value="machines">
-          <MachinesSection
-            containers={containers}
-            sweeps={live?.sweeps}
-            cacheHitPercent={live?.cacheHitPercent}
-            canBuild={canBuild && active && !busy}
-            onSleep={(id) => void runTool("containers_hibernate", { container: id }, `${id} put to sleep`, () => setLocalContainers(containers?.map((c) => (c.id === id ? { ...c, state: "hibernated" } : c))))}
-            onDelete={(id) => void runTool("containers_destroy", { container: id }, `Deleted ${id}`, () => setLocalContainers(containers?.filter((c) => c.id !== id)))}
-            onWake={(id) => void runTool("containers_wake", { container: id }, `Woke ${id}`, () => setLocalContainers(containers?.map((c) => (c.id === id ? { ...c, state: "ready" } : c))))}
-          />
+          {frame.kind === "waiting" ? <p role="status">Loading machines…</p> : !live ? null : !hasMachines ? (
+            <EmptyState title="Machine activity unavailable">
+              {canBuild ? <Link to={to.chat(where.org, projectId)}>Open project chat</Link> : null}
+            </EmptyState>
+          ) : (
+            <MachinesSection
+              containers={containers}
+              sweeps={live.sweeps}
+              cacheHitPercent={live.cacheHitPercent}
+              canBuild={canBuild && active && !busy}
+              canSeeUsage={may(role, "billing")}
+              onSleep={(id) => void runTool("containers_hibernate", { container: id }, `${id} put to sleep`, () => updateContainers(containers?.map((c) => (c.id === id ? { ...c, state: "hibernated" } : c))))}
+              onDelete={(id) => void runTool("containers_destroy", { container: id }, `Deleted ${id}`, () => updateContainers(containers?.filter((c) => c.id !== id)))}
+              onWake={(id) => void runTool("containers_wake", { container: id }, `Woke ${id}`, () => updateContainers(containers?.map((c) => (c.id === id ? { ...c, state: "ready" } : c))))}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="code" className="flex flex-col gap-4 pt-2">
