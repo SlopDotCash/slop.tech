@@ -322,7 +322,7 @@ effect function ask(handler: Handler, path: string, init: { readonly method?: st
   return { status: received.status, body, headers: received.headers }
 }
 
-it.live(`Work runs only while the organization may pay for it: all 16 real domain areas compose cleanly with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and all 7 cell kinds live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
+it.live(`Work runs only while the organization may pay for it: all 16 real domain areas compose cleanly with zero duplicate tools, zero duplicate webhook vendors, zero duplicate outside listeners, matched emit/accept wire pairs, valid provider layers, and all 7 cell kinds live in Control API and MCP (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/approvals/index.md, "Story: Wire and tool bindings for messaging and approvals"; spec/billing/index.md, "Story: Wire and tool bindings for billing"; spec/builds/index.md, "Story: Wire and tool bindings for app builds and stores"; spec/handoff/index.md, "Story: Wire and tool bindings for handoff"; spec/identity/index.md, "Story: Wire and tool bindings for identity"; spec/keys/index.md, "Story: Wire and tool bindings for deal keys")`, () => effect {
   provide startTwins(["clock", "stripe", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const defs = try Effect.try(() => cellsOf(areas))
@@ -475,6 +475,32 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
     const localWatch = try watchOwnAgents(handler, personAgents)
     const managedWatch = try watchOwnAgents(managedHandler, personAgents)
 
+    const managedIssueKey = try ask(managedHandler, "/api/v1/tools/keys_issuePercent", { as: `staff:${owner}`, body: { org } })
+    const webActions = [
+      ["approvals_presentPasskey", ["Person"], "Nothing", "Passkey"],
+      ["billing_approveProjectCapRaise", ["Billing", "Owner"], "SetCaps", "Passkey"],
+      ["builds_submitForReview", ["Person"], "Build", "Passkey"],
+      ["handoff_confirmCode", ["Person"], "Build", "NoStepUp"],
+      ["identity_closeOrganization", ["Owner"], "DeleteOrganization", "Passkey"],
+      ["keys_redeem", ["Billing", "Owner"], "ManageCards", "NoStepUp"],
+    ] as const
+    for (const [index, [name, roles, needs, stepUp]] of webActions.entries()) {
+      const invoked = try ask(handler, "/mcp", {
+        as: claude,
+        headers: mcpSession,
+        body: { jsonrpc: "2.0", id: index + 3, method: "tools/call", params: { name, arguments: { org, project } } },
+      })
+      const result = (invoked.body as { readonly result?: { readonly isError?: boolean; readonly structuredContent?: unknown } }).result
+      try Effect.try(() => {
+        const tool = areas.flatMap((area) => area.tools).find((item) => item.instance.fullName === name)?.instance
+        assert.deepStrictEqual([tool?.surfaces, tool?.as.slice().sort(), tool?.needs, tool?.stepUp], [["Web"], roles, needs, stepUp], name)
+        assert.isTrue(manifestTools.some((item) => item.name === name), name)
+        assert.isFalse(mcpTools.some((item) => item.name === name), name)
+        assert.deepStrictEqual([invoked.status, result?.isError, result?.structuredContent],
+          [200, true, { kind: "refused", why: { kind: "NotAnInput", issues: `no tool named ${name}` } }], name)
+      })
+    }
+
     try Effect.try(() => {
       assert.ok(edgeApp !== undefined)
       assert.deepStrictEqual(areas.map((a) => a.name).sort(), [...expectedAreas].sort())
@@ -507,6 +533,25 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
       assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
       assert.strictEqual(emitMap.size, 88, `expected 88 matched wire pairs, got ${emitMap.size}`)
+      for (const [name, from, trigger, to, action, role, refusal] of [
+        ["approvalsApproveHosting", "approvals", "approve", "hosting", "approve", "Owner", "Alert"],
+        ["billingPauseBuilds", "billing", "changeProjectCap", "builds", "setPaused", "Staff", "Drop"],
+        ["buildsChargeBilling", "builds", "deviceClosed", "billing", "chargeDevice", "Staff", "Absorb"],
+        ["handoffPairIdentity", "handoff", "confirmCode", "identity", "pairComputer", "Owner", "Drop"],
+        ["handoffForgetIdentity", "handoff", "forgetComputer", "identity", "forgetComputer", "Owner", "Drop"],
+        ["identityStopBuilds", "identity", "suspend", "builds", "stopBuild", "Staff", "Drop"],
+        ["identitySuspendKeys", "identity", "suspend", "keys", "suspend", "Staff", "Drop"],
+        ["identityReinstateKeys", "identity", "reinstate", "keys", "reinstate", "Staff", "Drop"],
+        ["billingChargeKeys", "billing", "charge", "keys", "charge", "Staff", "Drop"],
+        ["billingNewMonthKeys", "billing", "newMonth", "keys", "newMonth", "Staff", "Drop"],
+      ] as const) {
+        const emit = areas.find((area) => area.name === from)?.emits.find((rule) => rule.wire.name === name)?.wire
+        const accept = areas.find((area) => area.name === to)?.accepts.find((rule) => rule.wire.name === name)?.wire
+        for (const wire of [emit, accept]) {
+          assert.deepStrictEqual([wire?.from, wire?.after.includes(trigger), wire?.to, wire?.does, wire?.as, wire?.onRefused],
+            [from, true, to, action, role, refusal], name)
+        }
+      }
       assert.deepStrictEqual(emitMap.get("identityOrgPurgedProjects"), { from: "identity", to: "projects", area: "identity" })
       for (const wire of ["checksPassSwarm", "checksFailSwarm", "checksReopenSwarm", "checksFinalSwarm"]) {
         assert.deepStrictEqual(emitMap.get(wire), { from: "checks", to: "swarm", area: "checks" })
@@ -540,12 +585,18 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(init.status, 200)
       assert.strictEqual(mcpList.status, 200)
       assert.ok(mcpTools.length > 0, "expected Agent-surface tools on MCP")
+      for (const name of ["approvals_requestApproval", "handoff_requestCode", "handoff_offerCheckpoint"]) {
+        assert.isTrue(mcpTools.some((tool) => tool.name === name), name)
+      }
+      assert.isFalse(mcpTools.some((tool) => tool.name === "approvals_approve"))
+      assert.isFalse(manifestTools.some((tool) => tool.name === "approvals_startThreadFromChannel"))
       assert.deepStrictEqual(bootedCells, allCellKinds)
       assert.strictEqual(keyIssued.kind, "done")
       assert.strictEqual(signedIn.kind, "done")
       assert.strictEqual(suspended.kind, "done")
       assert.strictEqual(reinstated.kind, "done")
       assert.strictEqual(staffIssueKeyHttp.status, 200)
+      assert.strictEqual(managedIssueKey.status, 404)
       assert.strictEqual(staffSuspendHttp.status, 200)
       assert.strictEqual(staffNonStaffWriteHttp.status, 403)
       assert.strictEqual(personOwnAgentReadHttp.status, 200)

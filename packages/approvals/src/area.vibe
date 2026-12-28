@@ -548,6 +548,7 @@ export const approvals = defineArea({
       jobs: notifyJobs,
     }),
   ],
+  // spec/approvals/index.md, "Story: Wire and tool bindings for messaging and approvals"
   tools: approvalTools,
   emits: [
     emit(

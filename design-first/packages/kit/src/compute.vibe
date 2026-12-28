@@ -6,6 +6,7 @@ import { BoatRefused, boatCostMicro, dropOneOff, makeOneOff, type BoatAt, type B
 type StartFailure = { readonly retryable: boolean; readonly refusalId?: string }
 type MeterLabels = { readonly billingOperation: string; readonly billingPerson: string }
 
+// spec/delivery/index.md, "Story: Budget paid compute before opening a machine"
 export effect function startPaidMachine<A>(work: string | { readonly allocation: string }, seconds: number, start: (labels: MeterLabels) => A!StartFailure) {
   const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
   if (wallet === undefined || wallet.owner === "") throw { retryable: false }

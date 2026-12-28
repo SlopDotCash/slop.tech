@@ -1297,7 +1297,8 @@ export function buildsWithSource(config?: NativeBuildConfig): AreaModule<"builds
         jobs: [...runnerJobs(config), ...releaseJobs(config), ...deviceJobs(config)],
       }),
     ],
-    tools: buildTools(config),
+    // spec/builds/index.md, "Story: Wire and tool bindings for app builds and stores"
+  tools: buildTools(config),
     emits: [
       emit(
         emitBuildsChargeBilling,

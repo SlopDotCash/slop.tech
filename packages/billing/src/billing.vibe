@@ -984,6 +984,7 @@ const stripeWebhook = {
 export const billingWithRegistrar = (registrar?: Registrar) => defineArea({
   name: "billing",
   hosts: [registrar ? walletHost(registrar) : billingHost],
+  // spec/billing/index.md, "Story: Wire and tool bindings for billing"
   tools: billingTools,
   emits: billingEmits,
   accepts: billingAccepts,

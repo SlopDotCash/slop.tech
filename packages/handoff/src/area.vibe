@@ -391,6 +391,7 @@ export const handoff = defineArea({
       jobs: handoffJobs,
     }),
   ],
+  // spec/handoff/index.md, "Story: Wire and tool bindings for handoff"
   tools: handoffTools,
   emits: [
     emit(

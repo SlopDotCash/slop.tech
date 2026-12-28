@@ -367,6 +367,7 @@ const keysListens: ReadonlyArray<Listener<Event, Sender<Role>, undefined, CronEl
 export const keys = defineArea({
   name: "keys",
   hosts: [keysHost],
+  // spec/keys/index.md, "Story: Wire and tool bindings for deal keys"
   tools: keysTools,
   emits: [],
   accepts: keysAccepts,

@@ -586,6 +586,7 @@ const appleS2sWebhook = {
 export const identity = defineArea({
   name: "identity",
   hosts: [identityHost],
+  // spec/identity/index.md, "Story: Wire and tool bindings for identity"
   tools: identityTools,
   emits: identityEmits,
   accepts: identityAccepts,
