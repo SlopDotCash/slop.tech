@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs"
+import { mkdtempDisposableSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -9,9 +9,17 @@ export interface OpenedSqlite extends SqlDriver {
   /** @throws {never} */ readonly close: () => void
 }
 
+const scratch = mkdtempDisposableSync(join(tmpdir(), "vc-kit-"))
+if (process.env.VITEST_POOL_ID !== undefined && process.send) {
+  const { afterAll } = await import("vitest")
+  afterAll(() => scratch.remove())
+} else {
+  process.once("exit", () => scratch.remove())
+}
+
 /** @throws {never} */
 export function scratchDir(): string {
-  return mkdtempSync(join(tmpdir(), "vc-kit-"))
+  return mkdtempSync(join(scratch.path, "d-"))
 }
 
 /** @throws {never} */

@@ -6,6 +6,37 @@ import { startTwins } from "@vc/twins"
 import { type Database, inCells } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
+module disk {
+  import { execFile } from "node:child_process"
+  import { existsSync } from "node:fs"
+  import { promisify } from "node:util"
+
+  export async function scratchRemoved(url: string) {
+    const source = new URL("../src/sqlite.ts", url).href
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict"
+      import { dirname } from "node:path"
+      import { openDatabase, scratchDir } from ${JSON.stringify(source)}
+      const listeners = process.listenerCount("exit")
+      const first = scratchDir()
+      const second = (await import(${JSON.stringify(source + "?reload")})).scratchDir()
+      assert.equal(process.listenerCount("exit"), listeners + 1)
+      assert.notEqual(first, second)
+      assert.equal(dirname(first), dirname(second))
+      const path = first + "/cell.db"
+      const db = openDatabase(path)
+      db.run("create table cell as select 1 as count")
+      db.close()
+      const reopened = openDatabase(path)
+      assert.equal(reopened.rows("select count from cell")[0].count, 1)
+      reopened.close()
+      process.stdout.write(dirname(first))
+    `])
+    return stdout.length > 0 && !existsSync(stdout)
+  }
+}
+import { scratchRemoved } from disk
+
 const story = `spec/delivery/index.md, "Story: A message between cells is applied once"`
 const kept = `spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"`
 const committed = `spec/delivery/index.md, "A step commits with its outbox row"`
@@ -179,6 +210,7 @@ it.live(`Nothing is lost and nothing is taken twice: a manual network holds mess
     databases.get(cellName(toSecond))?.run("update cell set name = ?", cellName(toFirst))
     const reopened = try Effect.exit(cells.crash(toSecond))
     try check(Exit.isFailure(reopened), "a different project's database was accepted on restart")
+    try check(try Effect.tryPromise(() => scratchRemoved(import.meta.url)), "the test worker left its cell databases behind")
   }
 })
 

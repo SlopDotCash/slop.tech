@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs"
+import { mkdtempDisposableSync, mkdtempSync, type DisposableTempDir } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -9,9 +9,26 @@ export interface Database extends SqlDriver {
   /** @throws {never} */ readonly close: () => void
 }
 
+const scratchRoot = Symbol.for("@vc/harness/scratchRoot")
+const worker: NodeJS.Process & { [scratchRoot]?: DisposableTempDir } = process
+const vitestFork = worker.env.VITEST_POOL_ID !== undefined && typeof worker.send === "function"
+
+if (vitestFork) {
+  const { afterAll } = await import("vitest")
+  afterAll(() => {
+    worker[scratchRoot]?.remove()
+    delete worker[scratchRoot]
+  })
+}
+
 /** @throws {never} */
 export function scratchDir(): string {
-  return mkdtempSync(join(tmpdir(), "vc-cells-"))
+  if (!worker[scratchRoot]) {
+    const root = mkdtempDisposableSync(join(tmpdir(), "vc-cells-"))
+    if (!vitestFork) worker.once("exit", () => root.remove())
+    worker[scratchRoot] = root
+  }
+  return mkdtempSync(join(worker[scratchRoot].path, "d-"))
 }
 
 /** @throws {never} */
