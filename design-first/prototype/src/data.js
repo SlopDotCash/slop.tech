@@ -223,7 +223,8 @@ VC.model = (() => {
   const passkeys = () => S().people.filter((x) => x.passkey);
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
   const freePlan = () => ({ id: "free", units: PLANS[0].credits * 2000000, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
-  const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
+  const newPersonId = () => `u-${crypto.randomUUID()}`;
+  const newPerson = (name, email, id = newPersonId()) => ({ id, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
   const swapCard = () => {
     const plan = me().plan;
     plan.card = CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length];
@@ -255,8 +256,8 @@ VC.model = (() => {
   const deleteAccount = () => {
     const s = S();
     const who = me();
-    s.teams.filter((t) => t.owner === who.id).forEach((t) => deleteTeam(t.id));
-    s.teams.forEach((t) => { t.members = t.members.filter((x) => x.email !== who.email); });
+    s.teams.filter((t) => t.owner === who.id).forEach((t) => purgeTeam(s, t.id));
+    s.teams.filter((t) => t.members.some((x) => x.email === who.email)).forEach((t) => dropMember(t, who.email, "Account deleted"));
     s.projects = s.projects.filter((p) => p.owner !== who.id);
     s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].people = p.share[k].people.filter((x) => x.email !== who.email); }));
     Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
@@ -266,30 +267,75 @@ VC.model = (() => {
 
   /* Teams: a named list of people, with no seats and no bill. */
   const mine = (t) => t.owner === S().meId || t.members.some((m) => m.email === me().email && !m.pending);
-  const teams = () => S().teams.filter(mine);
-  const team = (id) => S().teams.find((t) => t.id === id);
+  const dayMs = 86400000;
+  const daysLeft = (t) => Math.ceil((t.purgeAt - Date.now()) / dayMs);
+  const teams = () => S().teams.filter((t) => !t.purgeAt && mine(t));
+  const deletedTeams = () => S().teams.filter((t) => t.owner === S().meId && daysLeft(t) > 0);
+  const team = (id) => S().teams.find((t) => t.id === id && !t.purgeAt);
+  const record = (t, what, about) => (t.record ??= []).unshift({ at: Date.now(), who: me().name, what, about });
   const teamPeople = (t) => [{ ...person(t.owner), owner: true }, ...t.members.map((m) => ({ ...(byEmail(m.email) || { name: m.email.split("@")[0], email: m.email }), pending: !!m.pending }))];
   const createTeam = (name) => {
     let id = `t-${slug(name) || "team"}`;
-    for (let n = 2; team(id); n += 1) id = `t-${slug(name) || "team"}-${n}`;
+    for (let n = 2; S().teams.some((t) => t.id === id); n += 1) id = `t-${slug(name) || "team"}-${n}`;
     const t = { id, name, owner: S().meId, members: [] };
     S().teams.push(t);
     return t;
   };
-  const renameTeam = (id, name) => { team(id).name = name; };
-  const deleteTeam = (id) => {
-    const s = S();
+  const renameTeam = (id, name) => {
+    const t = team(id);
+    if (!t || t.owner !== S().meId || t.name === name) return;
+    record(t, "Renamed", name);
+    t.name = name;
+  };
+  const deleteTeam = (id, name) => {
+    const t = team(id);
+    if (!t || t.owner !== S().meId || me().suspended || name !== t.name) return false;
+    t.members = t.members.filter((m) => !m.pending);
+    t.purgeAt = Date.now() + 30 * dayMs;
+    if (S().ui.team === id) S().ui.team = null;
+    return true;
+  };
+  const restoreTeam = (id) => {
+    const t = deletedTeams().find((entry) => entry.id === id);
+    if (!t || me().suspended) return null;
+    delete t.purgeAt;
+    return t;
+  };
+  const purgeTeam = (s, id) => {
     s.teams = s.teams.filter((t) => t.id !== id);
     s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].teams = p.share[k].teams.filter((x) => x.team !== id); }));
     if (s.ui.team === id) s.ui.team = null;
   };
-  const addMember = (id, email) => { const t = team(id); if (!t.members.some((m) => m.email === email) && person(t.owner).email !== email) t.members.push({ email, pending: !byEmail(email) }); return t; };
-  const removeMember = (id, email) => { const t = team(id); t.members = t.members.filter((m) => m.email !== email); return t; };
+  const expireTeams = (s) => {
+    const expired = s.teams.filter((t) => daysLeft(t) <= 0);
+    expired.forEach((t) => purgeTeam(s, t.id));
+    return expired.length > 0;
+  };
+  const addMember = (id, email) => {
+    const t = team(id);
+    if (!t || t.owner !== S().meId || t.members.some((m) => m.email === email) || person(t.owner).email === email) return t;
+    const pending = !byEmail(email);
+    t.members.push({ email, pending });
+    record(t, pending ? "Invited" : "Added", email);
+    return t;
+  };
+  const dropMember = (t, email, what) => {
+    t.members = t.members.filter((m) => m.email !== email);
+    record(t, what, email);
+    return t;
+  };
+  const removeMember = (id, email) => {
+    const t = team(id);
+    const member = t?.members.find((m) => m.email === email);
+    if (!member || (t.owner !== S().meId && email !== me().email)) return t;
+    return dropMember(t, email, member.pending ? "Cancelled invitation" : email === me().email ? "Left" : "Removed");
+  };
   const leaveTeam = (id) => removeMember(id, me().email);
   const transferTeam = (id, email) => {
     const t = team(id);
     const to = byEmail(email);
-    if (!t || !to) return null;
+    if (!t || t.owner !== S().meId || !to || !t.members.some((m) => m.email === email && !m.pending)) return null;
+    record(t, "Made owner", email);
     t.members = [...t.members.filter((x) => x.email !== email), { email: person(t.owner).email }];
     t.owner = to.id;
     return to;
@@ -474,7 +520,7 @@ VC.model = (() => {
     const list = scope === "deleted" ? s.projects.filter((p) => p.deletedDays != null && p.owner === s.meId)
       : scope === "mine" ? live.filter((p) => p.owner === s.meId)
       : scope === "shared" ? live.filter((p) => p.owner !== s.meId && access(p))
-      : live.filter((p) => p.share.design.on && p.share.design.teams.some((x) => x.team === scope));
+      : teams().some((t) => t.id === scope) ? live.filter((p) => p.share.design.on && p.share.design.teams.some((x) => x.team === scope)) : [];
     return [...list].sort((a, b) => a.changedMin - b.changedMin);
   };
   const openProject = (id) => {
@@ -976,7 +1022,7 @@ VC.model = (() => {
   const setRole = (pid, which, key, role) => { const part = project(pid).share[which]; const row = part.people.find((x) => x.email === key) || part.teams.find((x) => x.team === key); if (row) row.role = role; };
   const unshare = (pid, which, key) => { const part = project(pid).share[which]; part.people = part.people.filter((x) => x.email !== key); part.teams = part.teams.filter((x) => x.team !== key); };
   const sharedWith = (p, which) => [
-    ...p.share[which].teams.map((x) => ({ key: x.team, kind: "team", name: (team(x.team) || { name: "A team" }).name, role: x.role, count: team(x.team) ? teamPeople(team(x.team)).length : 0 })),
+    ...p.share[which].teams.filter((x) => team(x.team)).map((x) => ({ key: x.team, kind: "team", name: team(x.team).name, role: x.role, count: teamPeople(team(x.team)).length })),
     ...p.share[which].people.map((x) => { const who = byEmail(x.email); return { key: x.email, kind: "person", name: who ? who.name : x.email, email: x.email, role: x.role, pending: !who, needsPlan: x.role === "edit" && !!who && !paid(who) }; }),
   ];
   const invitation = (id) => { const inv = S().invites.find((x) => x.id === id); return inv ? { ...inv, from: person(inv.from), project: project(inv.project) } : null; };
@@ -1169,13 +1215,18 @@ VC.model = (() => {
     return base ? ENDINGS.map(([end, cents, renewalPrice], i) => ({ name: `${base}${end}`, cents, renewalPrice, free: !(i === 0 && base.length < 9) && !held.has(`${base}${end}`) })) : [];
   };
   const nextYear = () => { const d = new Date(); return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); };
-  const canPayDomain = (p) => S().signedIn && p?.app && p.owner === S().meId && paid() && !me().suspended;
-  const domainCheckout = (p) => canPayDomain(p) && p.domain?.state === "paying" && p.domain.owner === p.owner && p.domain.project === p.id ? p.domain : null;
+  const expireDomainOrder = (p) => {
+    if (p.domain?.state !== "paying" || p.domain.expiresAt > Date.now()) return false;
+    p.domain = null;
+    return true;
+  };
+  const canPayDomain = (p) => S().signedIn && p?.app && p.deletedDays == null && p.owner === S().meId && paid() && !me().suspended;
+  const domainCheckout = (p) => canPayDomain(p) && p.domain?.state === "paying" && p.domain.expiresAt > Date.now() && p.domain.owner === p.owner && p.domain.project === p.id ? p.domain : null;
   const startDomainCheckout = (p, name) => {
     if (!canPayDomain(p) || p.domain) return null;
     const hit = searchDomains(name).find((x) => x.name === name && x.free);
     if (!hit) return null;
-    p.domain = { state: "paying", name, owner: p.owner, project: p.id, cents: hit.cents, renewalPrice: hit.renewalPrice, checkout: `checkout?for=domain&name=${encodeURIComponent(name)}` };
+    p.domain = { state: "paying", name, owner: p.owner, project: p.id, expiresAt: Date.now() + 30 * 60000, cents: hit.cents, renewalPrice: hit.renewalPrice, checkout: `checkout?for=domain&name=${encodeURIComponent(name)}` };
     return p.domain;
   };
   const buyDomain = (pid, name) => {
@@ -1208,6 +1259,7 @@ VC.model = (() => {
   const domainOf = (pid, name) => { const p = project(pid); return p.domain && p.domain.name === name ? p.domain : person(p.owner).domains.find((x) => x.name === name) || null; };
   const setAutoRenew = (pid, name, on) => { const d = domainOf(pid, name); if (d) d.autoRenew = !!on; return d; };
   const settleDomain = (p) => {
+    if (expireDomainOrder(p)) return true;
     const d = p.domain;
     if (!d || d.left == null) return false;
     d.left -= 1;
@@ -1222,7 +1274,7 @@ VC.model = (() => {
 
   /* One second: sends stream and land, builds move, domains settle. True when the page should be drawn again. */
   const tick = (s) => {
-    let changed = false;
+    let changed = expireTeams(s);
     if (s.ui.flash && (s.ui.flash.secs -= 1) <= 0) { s.ui.flash = null; changed = true; }
     s.projects.forEach((p) => {
       if (settingUp(p)) {
@@ -1252,7 +1304,18 @@ VC.model = (() => {
     try { s = JSON.parse(sessionStorage.getItem(KEPT) || "null"); } catch (e) { s = null; }
     if (!s) return null;
     const legacySize = (id) => id === "large" || id === "high" ? "high" : "normal";
+    s.projects.forEach(expireDomainOrder);
+    expireTeams(s);
+    const knownIds = new Set();
     for (const who of s.people) {
+      if (knownIds.has(who.id)) {
+        if (s.signedIn && s.meId === who.id) {
+          s.signedIn = false;
+          s.ui = freshUI(null, s.ui.theme);
+        }
+        who.id = newPersonId();
+      }
+      knownIds.add(who.id);
       const oldId = who.plan.id;
       if (oldId === "p20") who.plan.id = "builder";
       if (who.plan.next === "p20") who.plan.next = "builder";
@@ -1298,10 +1361,10 @@ VC.model = (() => {
   const seed = () => {
     const paidPlan = (id, units, day) => ({ ...freePlan(), id, units, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
     const people = [
-      { ...newPerson("Mara Lind", "mara@harbourtable.example"), id: "u-mara", plan: paidPlan("builder", 75000000, 18) },
-      { ...newPerson("Jonas Weber", "jonas@studiofriday.example"), id: "u-jonas", plan: paidPlan("p100", 300000000, 3) },
-      { ...newPerson("Priya Raman", "priya@studiofriday.example"), id: "u-priya" },
-      { ...newPerson("Tom Okafor", "tom@harbourtable.example"), id: "u-tom" },
+      { ...newPerson("Mara Lind", "mara@harbourtable.example", "u-mara"), plan: paidPlan("builder", 75000000, 18) },
+      { ...newPerson("Jonas Weber", "jonas@studiofriday.example", "u-jonas"), plan: paidPlan("p100", 300000000, 3) },
+      newPerson("Priya Raman", "priya@studiofriday.example", "u-priya"),
+      newPerson("Tom Okafor", "tom@harbourtable.example", "u-tom"),
     ];
     const mail = (id) => people.find((x) => x.id === id).email;
 
@@ -1416,7 +1479,7 @@ VC.model = (() => {
     PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, freshUI, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
-    teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
+    teams, deletedTeams, daysLeft, team, teamPeople, createTeam, renameTeam, deleteTeam, restoreTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, setupText, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,

@@ -243,7 +243,7 @@
     if (!owns(p)) return wrap(`${head}${ui.empty(`Only ${m.person(p.owner).name}, who owns this project, can change its domain.`)}`);
     if (p.domain?.state === "paying") {
       const pending = m.domainCheckout(p);
-      return wrap(`${head}<section class="card stack"><h3 class="ap-wrap">${esc(p.domain.name)}</h3><p>Waiting for payment. Registration starts once Stripe confirms it.</p>
+      return wrap(`${head}<section class="card stack"><h3 class="ap-wrap">${esc(p.domain.name)}</h3><p>Waiting for payment. Checkout stays open for 30 minutes. Registration starts once Stripe confirms payment.</p>
         ${pending ? ui.btn(`Continue checkout · ${ui.usd(pending.cents)}`, null, { kind: "primary", go: pending.checkout }) : ""}</section>`);
     }
     return wrap(`${head}${p.domain ? domainState(s, p) : finder(s, p)}`);

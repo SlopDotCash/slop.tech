@@ -226,7 +226,7 @@
     const shared = model.projects(t.id).length;
     const menu = own ? ui.menu(`team-${t.id}`, { kind: "btn ghost icon", button: ui.icon("more"), label: `${t.name}, team menu`, items: [
       { label: "Rename", icon: "pencil", act: "team-rename-open", data: { id: t.id } },
-      { label: "Delete team", icon: "trash", act: "open-dialog", data: { name: "delete-team", arg: t.id }, danger: true },
+      { label: "Delete team", icon: "trash", act: "team-delete-start", data: { id: t.id }, danger: true, disabled: !!s.me.suspended },
     ] }) : ui.btn("Leave", "open-dialog", { size: "sm", label: `Leave ${t.name}`, data: { name: "leave-team", arg: t.id } });
     return `<section class="card team" aria-label="${esc(t.name)}">
       <div class="row between team-head"><div class="stack tight"><h2 class="clip">${esc(t.name)}</h2>
@@ -240,10 +240,14 @@
     render: (s) => {
       view();
       const teams = [...model.teams()].sort((x, y) => (y.owner === s.meId) - (x.owner === s.meId));
+      const deleted = model.deletedTeams();
       const add = ui.btn("New team", "team-new", { kind: "primary", icon: "plus" });
       return `<div class="page narrow"><div class="stack"><div class="row between"><h1>People</h1>${teams.length ? add : ""}</div>
           <p class="quiet">A team is a group of people you share a project with all at once. Adding people is always free.</p></div>
-        ${teams.length ? teams.map((t) => teamCard(s, t)).join("") : ui.empty("No teams yet.", add)}
+        ${teams.length ? teams.map((t) => teamCard(s, t)).join("") : deleted.length ? add : ui.empty("No teams yet.", add)}
+        ${deleted.length ? `<section class="stack" aria-label="Deleted teams"><h2>Deleted teams</h2><ul class="card flush list">${deleted.map((t) =>
+          setting(t.name, `Deleted · ${ui.plural(model.daysLeft(t), "day")} left`, ui.btn("Restore", "team-restore", { size: "sm", data: { id: t.id }, label: `Restore ${t.name}`, disabled: !!s.me.suspended }))
+        ).join("")}</ul></section>` : ""}
       </div>`;
     },
   });
@@ -255,7 +259,7 @@
   const teamName = (but) => {
     const a = view();
     const name = a.teamName.trim();
-    a.teamError = !name ? "Give the team a name." : model.teams().some((t) => t.id !== but && t.name.toLowerCase() === name.toLowerCase()) ? `You already have a team called ${name}.` : "";
+    a.teamError = !name ? "Give the team a name." : [...model.teams(), ...model.deletedTeams()].some((t) => t.id !== but && t.name.toLowerCase() === name.toLowerCase()) ? `You already have a team called ${name}.` : "";
     if (a.teamError) VC.state.ui.focus = "team-name";
     return a.teamError ? null : name;
   };
@@ -298,22 +302,37 @@
     VC.toast(`Removed ${who && !who.pending ? who.name : el.dataset.email} from ${t.name}`, { act: "team-add-back", data: { team: t.id, email: el.dataset.email } });
   });
   VC.on("team-add-back", (el) => { if (model.team(el.dataset.team)) model.addMember(el.dataset.team, el.dataset.email); });
+  VC.on("team-delete-start", (el) => {
+    Object.assign(view(), { confirmTeam: "", confirmError: "" });
+    VC.openDialog("delete-team", el.dataset.id);
+  });
   VC.dialog("delete-team", {
-    title: (s, id) => `Delete ${(model.team(id) || { name: "this team" }).name}?`,
+    title: (s, id) => `Delete ${model.team(id)?.name || "this team"}?`,
     render: (s, id) => {
       const t = model.team(id);
-      if (!t) return ui.empty("This team is gone.");
-      const others = model.teamPeople(t).length - 1;
-      const shared = model.projects(t.id).length;
-      return ui.confirm({ text: `${others ? `${folk(others)} ${others === 1 ? "loses" : "lose"}` : "Nobody loses"} the access they had through this team${shared ? ` to ${ui.plural(shared, "project")}` : ""}. Your projects, and anyone you invited by email, stay as they are.`, button: "Delete team", act: "team-delete", data: { id } });
+      if (!t || t.owner !== s.meId || s.me.suspended) return ui.empty("This team can't be deleted.");
+      const error = view().confirmError;
+      return `<form class="stack loose" data-submit="team-delete" data-id="${esc(id)}">
+        <p>Members lose access through this team. Your projects stay as they are. You can restore the team for 30 days. Pending invitations end immediately.</p>
+        ${ui.field(`Type ${t.name} to confirm`, ui.input({ id: "confirm-team", model: "ui.account.confirmTeam", invalid: !!error, autocomplete: "off" }))}
+        ${error ? problem(error) : ""}
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.btn("Delete team", null, { kind: "destructive", submit: true })}</div></form>`;
     },
   });
-  VC.on("team-delete", (el) => {
-    const t = model.team(el.dataset.id);
+  VC.on("team-delete", (form) => {
+    const t = model.team(form.dataset.id);
     if (!t) return;
-    model.deleteTeam(t.id);
+    if (!model.deleteTeam(t.id, view().confirmTeam.trim())) {
+      view().confirmError = "Enter the team name exactly as shown.";
+      VC.state.ui.focus = "confirm-team";
+      return;
+    }
     VC.closeDialog();
     VC.toast(`Deleted ${t.name}`);
+  });
+  VC.on("team-restore", (el) => {
+    const t = model.restoreTeam(el.dataset.id);
+    VC.toast(t ? `Restored ${t.name}` : "This team can no longer be restored.");
   });
   VC.dialog("leave-team", {
     title: (s, id) => `Leave ${(model.team(id) || { name: "this team" }).name}?`,
@@ -356,6 +375,28 @@
 
   /* Settings. */
   const setting = (label, note, control) => `<li class="setting"><span class="stack tight grow"><span>${esc(label)}</span>${note ? `<span class="small quiet">${esc(note)}</span>` : ""}</span>${control}</li>`;
+  const recordTeams = (s) => [...model.teams().filter((t) => t.owner === s.meId), ...model.deletedTeams()];
+  const activityDownload = (s) => {
+    const owned = recordTeams(s);
+    if (!owned.length) return ui.btn("Download activity", "activity-download", { size: "sm", icon: "download" });
+    return ui.menu("activity", { kind: "btn sm", button: `${ui.icon("download")}Download activity`, items: [
+      { label: "Personal account", act: "activity-download" },
+      ...owned.map((t) => ({ label: t.name + (t.purgeAt ? " (deleted)" : ""), act: "activity-download", data: { id: t.id } })),
+    ] });
+  };
+  VC.on("activity-download", (el) => {
+    const s = VC.state;
+    if (!s.signedIn) return;
+    const id = el.dataset.id;
+    const t = id && recordTeams(s).find((entry) => entry.id === id);
+    if (id && !t) return;
+    const entries = t ? t.record || [] : s.ui.staff.log
+      .filter((e) => e.person === s.meId && ["read", "suspend", "reinstate"].includes(e.kind))
+      .map((e) => ({ at: e.at ?? Date.now() - e.minutesAgo * 60000, who: e.by, what: e.kind, about: e.view || "account", why: e.why }));
+    const record = { demo: true, space: t ? t.name : "Personal account", entries: entries.filter((e) => Date.now() - e.at < 365 * 86400000) };
+    save("slop-tech-demo-activity.json", JSON.stringify(record, null, 2), "application/json");
+    VC.toast(`Downloaded activity for ${record.space}`);
+  });
   VC.screen("settings", {
     shell: "app", title: "Settings",
     render: (s) => {
@@ -379,6 +420,7 @@
         <section class="stack" aria-label="Your work"><h2>Your work</h2>
           <ul class="card flush list">
             ${setting("Download a copy", "The design and stories of every project you own.", ui.btn("Download", "copy-download", { size: "sm", icon: "download", label: "Download a copy" }))}
+            ${setting("Activity record", "Staff access or team changes from this demo, as JSON.", activityDownload(s))}
             ${setting("Who has opened your records", reads ? "Each time, with who, when and why." : "Nobody at slop.tech has.", `<a class="normal" href="#privacy" data-go="privacy">What we keep</a>`)}
           </ul>${reads}</section>
         <div class="row wrap">${ui.btn("Sign out", "sign-out", { icon: "signout" })}${ui.btn("Delete account", "account-delete-start", { kind: "ghost danger" })}</div>
@@ -409,7 +451,7 @@
   VC.dialog("delete-account", {
     title: "Delete your account?",
     render: (s) => {
-      const stuck = s.teams.filter((t) => t.owner === s.meId && t.members.some((m) => !m.pending));
+      const stuck = model.teams().filter((t) => t.owner === s.meId && t.members.some((m) => !m.pending));
       if (stuck.length) {
         return `<div class="stack loose"><p>${esc(ui.list(stuck.map((t) => t.name)))} ${stuck.length === 1 ? "needs" : "need"} a new owner first, because other people are in ${stuck.length === 1 ? "it" : "them"}. In People, open a member's menu and choose Make owner, or delete the team.</p>
           <div class="row end">${ui.btn("Not now", "close-dialog", { kind: "ghost" })}${ui.btn("Open People", null, { go: "people", kind: "primary" })}</div></div>`;
@@ -456,7 +498,7 @@
     ["see", "Who can see my project?", () => "Only you, until you press Share. People you invite can look and comment for free, for as long as you like. To change the design themselves they need their own paid plan."],
     ["app", "How does my design become a real app?", () => "On a paid plan, open App and press Create app. Building takes a while, so you can close the tab: we email you when the preview is ready. Publish puts it at its own address."],
     ["domain", "Can my app have its own domain?", () => "Yes, on a paid plan. On App, open Domain and connect one you own or buy one there. A domain you buy is yours, and you can move it to another company once the registrar’s transfer lock expires."],
-    ["cancel", "How do I cancel?", () => "In Plan and billing, press Cancel plan and confirm. Your plan runs to the end of the month you paid for, and nothing you made is deleted."],
+    ["cancel", "How do I cancel?", () => "In Plan and billing, press Cancel plan and confirm. Your plan stays active until the end of your paid period. Your projects stay available."],
   ];
   VC.screen("help", {
     shell: "app", title: "Help",
@@ -516,7 +558,7 @@
       const a = view();
       const o = order(s, r);
       if (!s.signedIn) return payPage("home", "Back to slop.tech", nothing("Sign in first", "Sign in, then choose your plan.", ui.btn("Sign in", null, { go: "signin", kind: "primary" })));
-      if (!o) return payPage(r.params.for === "domain" ? "project/app/domain" : "billing", "Back", nothing("Nothing to pay for", r.params.for === "domain" ? "That domain can't be bought. Search for another." : "Choose a plan first.", ui.btn(r.params.for === "domain" ? "Back to Domain" : "See plans", null, { go: r.params.for === "domain" ? "project/app/domain" : "billing", kind: "primary" })));
+      if (!o) return payPage(r.params.for === "domain" ? "project/app/domain" : "billing", "Back", nothing("Nothing to pay for", r.params.for === "domain" ? "This checkout is closed or unavailable. Return to Domain to check the name." : "Choose a plan first.", ui.btn(r.params.for === "domain" ? "Back to Domain" : "See plans", null, { go: r.params.for === "domain" ? "project/app/domain" : "billing", kind: "primary" })));
       if (o.kind === "plan" && model.paid()) return payPage("billing", "Back", nothing("You already have a plan", `You're on ${called(model.planOf())}. A move to another plan happens on the billing page.`, ui.btn("Open the billing page", null, { go: `portal?plan=${o.plan.id}`, kind: "primary" })));
       return payPage(o.back, "Back", `<div class="card stack loose">
           <div class="stack tight"><span class="row tight small quiet">${ui.icon("cloud", 16)}<span>Pay slop.tech</span></span>
@@ -541,7 +583,7 @@
       model.topUp();
       VC.toast("Added 50 points");
     } else if (o.kind === "domain") {
-      model.buyDomain(VC.project().id, o.name);
+      if (!model.buyDomain(VC.project().id, o.name)) return;
       VC.toast(`${o.name} is yours. Setting it up now`);
     } else {
       model.choosePlan(o.plan.id, o.quote);

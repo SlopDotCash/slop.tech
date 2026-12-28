@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
@@ -653,6 +654,31 @@ const JOURNEYS = [
     await w.reload();
     await w.see("33.33 points left");
     await w.gone("Yoga Studio");
+    w.at("keep punctuation variants in separate accounts, including a saved session with a duplicate id");
+    const signInAs = async (email) => {
+      await w.account("Sign out");
+      await w.tap('.public-nav [data-go="signin"]');
+      await w.fill("#signin-email", email);
+      await w.press("Email me a link");
+      await w.see("Check your email");
+      await w.demo("email");
+      await w.route("projects");
+    };
+    await signInAs("ali.lee@example.com");
+    await w.demo("last-call");
+    await w.see("0.33 points left");
+    const first = await w.page.evaluate(() => VC.state.meId);
+    await signInAs("ali+lee@example.com");
+    await w.see("33.33 points left");
+    if (await w.page.evaluate(() => VC.state.meId) === first) throw new Error("Punctuation variants shared a wallet");
+    await w.reload();
+    await signInAs("ali.lee@example.com");
+    await w.see("0.33 points left");
+    await w.page.evaluate(() => { VC.state.people.find((p) => p.email === "ali+lee@example.com").id = VC.state.meId; });
+    await w.reload();
+    await w.expect("#signin-email");
+    const repaired = await w.page.evaluate(() => VC.state.people.filter((p) => p.email.startsWith("ali")).map((p) => ({ id: p.id, units: p.plan.units })));
+    if (repaired.length !== 2 || repaired[0].id !== first || repaired[1].id === first || repaired[0].units !== 200000 || repaired[1].units !== 20000000) throw new Error("Repairing duplicate ids changed an existing wallet");
   }],
 
   ["Create the app and watch it build", "project/app", async (w) => {
@@ -896,6 +922,29 @@ const JOURNEYS = [
     await w.fill("#app-domain-q", "lindenhair");
     await w.see("lindenhair.com", "$12 for the first year", "Estimated renewal $14.50 a year", "lindenhair.app", "$16 for the first year", "Renewal price not quoted", "It is registered in your name, and you can move it elsewhere once the registrar’s transfer lock expires.");
     await w.gone("renews at the same price");
+    w.at("an unpaid order is unavailable during deletion and closes after 30 minutes");
+    await w.press("Buy lindenhair.app for $16 the first year");
+    await w.see("Pay $16");
+    const recovered = await w.page.evaluate(() => {
+      const p = VC.project();
+      const checkout = VC.model.domainCheckout(p);
+      VC.model.deleteProject(p.id);
+      const blocked = !VC.model.domainCheckout(p) && !VC.model.buyDomain(p.id, checkout.name);
+      VC.model.restoreProject(p.id);
+      return blocked && VC.model.domainCheckout(p) === checkout;
+    });
+    if (!recovered) throw new Error("The order was payable while deleted or lost when restored");
+    await w.page.clock.fastForward(30 * 60000);
+    await w.settle();
+    await w.see("Nothing to pay for");
+    await w.gone("Pay $16");
+    await w.reload();
+    await w.see("Nothing to pay for");
+    await w.press("Back to Domain");
+    await w.route("project/app/domain");
+    await w.expect('[data-act="app-domain-buy"][data-name="lindenhair.app"]');
+    if (await w.page.evaluate(() => VC.state.me.plan.receipts.some((x) => x.what === "lindenhair.app"))) throw new Error("An expired order produced a receipt");
+    w.at("resume the same checkout after returning from payment");
     await w.press("Buy lindenhair.com for $12 the first year");
     await w.route("checkout?for=domain&name=lindenhair.com");
     await w.see("lindenhair.com", "$12", "for the first year", "Estimated renewal $14.50 a year", "Renewal prices can change.");
@@ -989,6 +1038,60 @@ const JOURNEYS = [
     await w.toast("Invited Priya Raman");
     await w.see("Views and comments until they choose a paid plan");
     await w.press("Done");
+    w.at("only the owner can restore the team and ended invitations stay cancelled");
+    await w.account("People");
+    await w.press("Regulars, team menu");
+    await w.tap('[data-act="team-delete-start"]');
+    await w.fill("#confirm-team", "Other");
+    await w.press("Delete team");
+    await w.see("Enter the team name exactly as shown.");
+    await w.fill("#confirm-team", "Regulars");
+    await w.press("Delete team");
+    await w.toast("Deleted Regulars");
+    await w.reload();
+    await w.see("Deleted teams", "Deleted · 30 days left");
+    await w.gone("new@friend.example");
+    const held = await w.page.evaluate(() => {
+      VC.model.signIn("tom@harbourtable.example");
+      const hidden = !VC.model.deletedTeams().length && !VC.model.restoreTeam("t-regulars")
+        && !VC.model.projects("shared").some((p) => p.name === "Linden Hair");
+      VC.model.signIn("mara@harbourtable.example");
+      return hidden;
+    });
+    if (!held) throw new Error("A member could restore the deleted team or keep the grant");
+    w.at("owners can download only their own team and account records");
+    await w.account("Settings");
+    const activity = async (scope) => {
+      await w.press("Download activity");
+      await w.gone("Studio Friday");
+      const [file] = await Promise.all([w.page.waitForEvent("download"), w.tap(`.menu-pop button:has-text("${scope}")`)]);
+      return JSON.parse(await readFile(await file.path(), "utf8"));
+    };
+    const teamRecord = await activity("Regulars (deleted)");
+    if (!teamRecord.demo || teamRecord.space !== "Regulars" || teamRecord.entries.length !== 2
+      || teamRecord.entries[0].about !== "new@friend.example" || teamRecord.entries[1].about !== "tom@harbourtable.example") throw new Error("Team activity was incomplete or mixed with other records");
+    const personal = await activity("Personal account");
+    if (personal.entries.length !== 1 || personal.entries[0].what !== "read" || personal.entries[0].who !== "Ines Okoro"
+      || personal.entries[0].staff || personal.entries[0].go) throw new Error("Personal activity included another account or private staff data");
+    await w.account("People");
+    await w.press("Restore Regulars");
+    await w.toast("Restored Regulars");
+    await w.text('section[aria-label="Regulars"]', /2 people/);
+    await w.gone("new@friend.example", "Deleted teams");
+    w.at("expired teams cannot be restored");
+    await w.press("Harbour crew, team menu");
+    await w.tap('[data-act="team-delete-start"]');
+    await w.fill("#confirm-team", "Harbour crew");
+    await w.press("Delete team");
+    await w.page.clock.fastForward(15 * 86400000);
+    await w.page.clock.fastForward(14 * 86400000);
+    await w.reload();
+    await w.see("Deleted · 1 day left");
+    await w.page.clock.fastForward(86400000);
+    await w.settle();
+    await w.gone("Harbour crew", "Deleted teams");
+    if (await w.page.evaluate(() => VC.model.restoreTeam("t-harbour") || VC.state.teams.some((t) => t.id === "t-harbour"))) throw new Error("An expired team survived purge");
+    await openProject(w, "Linden Hair");
     w.at("she views and comments, and sees what a plan adds");
     await w.demo("open-invited");
     await w.route("shared/design");
@@ -1317,6 +1420,11 @@ const JOURNEYS = [
     await w.account("Plan and billing");
     const initial = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
     if (initial.id !== "business-100-year" || initial.receipts[0].cents !== 50000 || initial.lots.length !== 12 || initial.lots.some((lot) => lot.units !== 60000000) || new Set(initial.lots.map((lot) => lot.expiresAt)).size !== 1) throw new Error("Annual plan did not buy twelve monthly allocations");
+    await w.goto("#help");
+    await w.tap('[data-disclosure="help-cancel"] summary');
+    await w.see("until the end of your paid period");
+    await w.gone("end of the month you paid for");
+    await w.goto("#billing");
     const released = await w.page.evaluate(() => VC.model.creditsLeft());
     await w.demo("next-cycle");
     if (Math.abs(await w.page.evaluate(() => VC.model.creditsLeft()) - released - 100) > 0.01) throw new Error("Next monthly release is missing");
