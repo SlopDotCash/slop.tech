@@ -141,6 +141,17 @@
   };
 
   const LINKS = { "spec/": "prd", "prototype/": "design", "alchemy.run.ts": "ship" };
+  const exportKey = (s, scope) => `${s.me.email}/${scope}`;
+  const mayExport = (scope) => VC.may("build") && (scope === "source" || (scope === "complete" && VC.role() === "Owner"));
+  const exportRow = (s, scope) => {
+    if (!mayExport(scope)) return "";
+    const name = scope === "source" ? "Source" : "Complete project";
+    const copy = s.repo.exports?.[exportKey(s, scope)];
+    if (!copy) return row(name, ui.btn(`Export ${name.toLowerCase()}`, "settings-export", { size: "sm", icon: "download", data: { scope } }), { sub: scope === "source" ? "Every pushed branch and tag." : "Includes production data and secret names. Keep this private." });
+    if (copy.remaining > 600) return row(name, `<span class="row small">${ui.dot("run", "packing")}<span>Packing…</span></span>`);
+    return row(`${name} · ${ui.bytes(copy.mb)}`, ui.btn("Download", "settings-download", { size: "sm", icon: "download", data: { scope } }), { sub: `<code class="clip">${esc(copy.file)}</code>Download again within 10 minutes at no extra cost.` })
+      + (scope === "complete" ? `<div class="set-export">${ui.cmd("pnpm cli deploy")}</div>` : "");
+  };
   const code = (s) => {
     const r = s.repo;
     const files = r.files.map(([path, note]) => {
@@ -152,20 +163,15 @@
       const t = s.threads.find((x) => x.id === c.thread);
       return `<div class="set-commit"><span class="stack tight"><span class="clip">${esc(c.what)}</span>${t ? `<a class="small clip" href="#chat/${t.id}" data-go="chat/${t.id}">${esc(t.title)}</a>` : ""}</span><span class="small quiet num">${ui.ago(c.minutesAgo)}</span><span class="mono tiny quiet">${esc(c.id)}</span></div>`;
     }).join("");
-    const packing = typeof r.exported === "number";
     const sync = r.mirror.on
       ? `<input type="checkbox" class="switch" id="settings-sync" data-act="settings-sync" checked>`
       : s.github.installed ? `<input type="checkbox" class="switch" id="settings-sync" data-act="settings-sync">` : ui.btn("Connect GitHub", "settings-sync", { size: "sm" });
     const builds = VC.may("build");
-    const exported = r.exported === "ready" && r.export
-      ? `<div class="stack"><div class="row">${ui.icon("download")}<span class="stack tight grow"><code class="small clip">${esc(r.export.file)}</code><span class="small quiet num">${ui.bytes(r.export.mb)}</span></span>${ui.btn("Download", "settings-download", { size: "sm", icon: "download", data: { file: r.export.file } })}</div><span class="small quiet">In the unpacked folder, this deploys to your own Cloudflare account.</span>${ui.cmd("pnpm cli deploy")}</div>`
-      : "";
     return `<div class="row">${ui.cmd(`git clone ${r.clone}`).replace('class="cmd"', 'class="cmd grow"')}<span class="small quiet num nowrap">${ui.bytes(r.sizeMb)}</span></div>
       <div class="stack tight">${ui.disclosure(`settings-files-${s.here}`, "Files", `<div class="tree set-files">${files}</div>`)}${ui.disclosure(`settings-history-${s.here}`, "History", `<div class="card flush list">${commits}</div>`)}</div>
       <div class="card flush list set-rows">
         ${row(`<label${r.mirror.on || s.github.installed ? ' for="settings-sync"' : ""}>Sync to GitHub</label>`, builds ? sync : `<span class="small quiet">${r.mirror.on ? "On" : "Off"}</span>`, { sub: r.mirror.on ? `<span class="mono clip">${esc(r.mirror.target)}</span><br>Pull requests on GitHub are where changes are reviewed.` : "" })}
-        ${!builds ? "" : row("<span>Export a copy</span>", packing ? `<span class="row small">${ui.dot("run", "packing")}<span>Packing…</span></span>` : ui.btn("Export", "settings-export", { size: "sm", icon: "download" }))}
-        ${exported ? `<div class="set-export">${exported}</div>` : ""}
+        ${exportRow(s, "source")}${exportRow(s, "complete")}
       </div>`;
   };
 
@@ -342,11 +348,20 @@
     VC.state.ui.syncConfirmed = true;
     VC.act("settings-sync");
   });
-  VC.on("settings-export", () => {
-    VC.state.repo.exported = 5;
-    VC.state.repo.export = null;
+  VC.on("settings-export", (el) => {
+    const { scope } = el.dataset;
+    if (!mayExport(scope)) return;
+    const s = VC.state;
+    const db = scope === "complete" && s.resources.find((x) => x.kind === "Database");
+    s.repo.exports ??= {};
+    s.repo.exports[exportKey(s, scope)] ??= { remaining: 605, file: `${s.repo.clone.replace(/^.*\/|\.git$/g, "")}-${scope}.tar.gz`, mb: s.repo.sizeMb + (db && db.gb ? Math.round(db.gb * 1000) : 0) };
   });
-  VC.on("settings-download", (el) => VC.toast(`Downloading ${el.dataset.file}`));
+  VC.on("settings-download", (el) => {
+    const { scope } = el.dataset;
+    const s = VC.state;
+    const copy = s.repo.exports?.[exportKey(s, scope)];
+    if (mayExport(scope) && copy && copy.remaining <= 600) VC.toast(`Downloading ${copy.file}`);
+  });
 
   /* With Sync to GitHub on, pull requests on GitHub are where a change is reviewed and merged; slop.tech's checks report to them. */
   ui.mergeOrPull = (s, t, icon = "") => {
@@ -370,12 +385,11 @@
     });
     done.forEach((x) => s.sweeps.unshift({ minutesAgo: 0, ...x, savedCents: 0 }));
     let redraw = done.length > 0;
-    if (typeof s.repo.exported === "number" && (s.repo.exported -= 1) <= 0) {
-      const db = s.resources.find((x) => x.kind === "Database");
-      s.repo.export = { file: `${s.repo.clone.replace(/^.*\/|\.git$/g, "")}-export.tar.gz`, mb: s.repo.sizeMb + (db && db.gb ? Math.round(db.gb * 1000) : 0) };
-      s.repo.exported = "ready";
-      VC.toast("Export ready");
-      redraw = true;
+    for (const [key, copy] of Object.entries(s.repo.exports || {})) {
+      copy.remaining -= 1;
+      if (copy.remaining === 600 && key.startsWith(s.me.email + "/")) VC.toast("Export ready");
+      if (copy.remaining <= 0) delete s.repo.exports[key];
+      if (copy.remaining === 600 || copy.remaining <= 0) redraw = true;
     }
     if (redraw && VC.current() === "settings") VC.render();
   }, { each: true });

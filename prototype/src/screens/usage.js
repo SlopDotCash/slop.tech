@@ -334,10 +334,17 @@
     </section>`;
   };
 
+  const pendingDomain = (order) => ["reserved", "checking", "review"].includes(order.status);
+  const heldOrder = (s) => {
+    if (!VC.may("topUp")) return;
+    const pending = s.org.domainPilotOrders?.filter(pendingDomain);
+    const order = pending?.length === 1 ? pending[0] : undefined;
+    if (order?.org === s.org.slug && order?.orderId && order.project && order.hostname) return order;
+  };
   const domainStatus = (s) => {
     const orders = s.org.domainPilotOrders;
     if (!orders) return "unavailable";
-    if (orders.some((order) => ["reserved", "checking", "review"].includes(order.status))) return "held";
+    if (orders.some(pendingDomain)) return "held";
     return Studio.liveRegistrationUsed(orders) ? "used" : "ready";
   };
   VC.refundable = (s) => {
@@ -356,7 +363,23 @@
     }
     return { legacy, amount, held: false };
   };
+  VC.dialog("domain-order", {
+    title: "Pending domain order",
+    render: (s) => {
+      const order = heldOrder(s);
+      if (!order || order.orderId !== s.ui.dialogArg) return "<p>This order is no longer available.</p>";
+      const project = VC.may("build") && s.projects.find((p) => p.id === order.project);
+      const state = { reserved: "Wallet hold placed", checking: "Awaiting registrar confirmation. Funds remain reserved.", review: "Support review needed. Funds remain reserved." };
+      return `<div class="stack">
+        <p>Project ${esc(project?.name || order.project)}</p>
+        <div class="row wrap"><strong class="grow">${esc(order.hostname)}</strong>Simulation ${order.registrationCents ? usd(order.registrationCents) : ""}</div>
+        <p role="status">${state[order.status]}</p>
+        <div class="row wrap"><span class="small quiet">Order ${esc(order.orderId)}</span>${ui.btn("Copy domain order ID", "copy", { size: "sm", kind: "ghost", data: { text: order.orderId } })}</div>
+      </div>`;
+    },
+  });
   const domainCard = (s) => {
+    const order = heldOrder(s);
     const { amount } = VC.refundable(s);
     const status = domainStatus(s);
     const detail = {
@@ -368,6 +391,7 @@
     return `<section class="card stack" aria-label="Domain funds">
       <div class="row between wrap"><strong>Refundable cash</strong><span class="big" data-tick="refundable">${usd(amount)}</span></div>
       <p class="small quiet">${detail[status]}</p>
+      ${order ? ui.btn("View domain order", "open-dialog", { size: "sm", data: { name: "domain-order", arg: order.orderId } }) : ""}
       ${canPay(s) && (status === "ready" || amount) ? `<div class="row wrap">${status === "ready" ? ui.btn("Add domain funds", "open-top-up") : ""}${amount ? ui.btn("Request refund", "open-dialog", { kind: "ghost", data: { name: "refund" } }) : ""}</div>` : ""}
     </section>`;
   };

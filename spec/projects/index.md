@@ -779,8 +779,16 @@ size and SHA-256 digest. Expire the link after ten minutes.
 Reserve each export before starting a sandbox. The request belongs to one
 project and browser account or CLI grant, and fixes the selected revision
 and source or complete scope. Remember that choice for 24 hours. A retry
-after a lost response uses the same request key. While preparation is
-running, a duplicate waits or reports that work is in progress. Replay the
+after a lost response uses the same request key. When the builder returns
+to History or reloads in the same tab, offer to resume each unfinished
+export or recover its download until expiration. Keep an explicitly
+selected revision in the History URL until the builder chooses the default. Keep the request key,
+revision and expiry in tab storage for this person, organization, project,
+revision choice and scope. Never store a signed link there. A newer release
+does not change the original choice. Show the saved revision when it differs
+from the current choice. Reopening History never starts compute. Resume
+uses the same authorization and key as the original request. While
+preparation is running, a duplicate waits or reports that work is in progress. Replay the
 same verified receipt without another sandbox or a later expiration.
 Reject a changed selection under the same key. After expiration or an
 interrupted preparation with an unknown outcome, ask for a new export.

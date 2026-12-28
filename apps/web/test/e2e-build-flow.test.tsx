@@ -1090,7 +1090,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await reviewUndo("thread/" + restored, next, true)
   const exportLink = document.querySelector<HTMLAnchorElement>(`a[href$="/settings/history?revision=${next}"]`) ?? assert.fail("Missing export link")
   act(() => exportLink.click())
-  await clickButton("Export source")
+  await clickButton("Resume source export")
   await page.shows("Download todo.tar.gz")
   assert.strictEqual(srv.toolCalls.filter((call) => call.tool === "projects_exportProject").at(-1)?.input.selected, next)
 })

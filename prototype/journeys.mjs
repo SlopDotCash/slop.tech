@@ -829,9 +829,15 @@ const JOURNEYS = [
     await press("Add domain funds");
     await fill("#usage-top-up", "25");
     await press("Simulate payment of $25.00");
-    await page.evaluate(() => VC.state.org.domainPilotOrders.push({ status: "checking", sandbox: false }));
+    await page.evaluate(() => VC.state.org.domainPilotOrders.push({
+      org: VC.state.org.slug, project: "harbor", orderId: "order-harbor", hostname: "harbor.example", status: "checking", sandbox: false, registrationCents: 1143,
+    }));
     await passkey();
     if (await deposits() !== beforeHold || await has('[data-act="open-top-up"],[data-name="refund"]')) throw new Error("a pending domain order allowed a wallet change");
+    await press("View domain order");
+    await see("Pending domain order", "Project Harbor Booking", "harbor.example", "$11.43", "Awaiting registrar confirmation", "Order order-harbor");
+    await expect('.dialog [data-act="copy"][data-text="order-harbor"]', "the receipt cannot copy its order ID");
+    await press("Close", dialog());
     await nav("team"); await press("Close organization");
     await see("Refundable cash now", "$0.00", "Refunds are on hold until the domain order is settled.");
     deepStrictEqual(await dialog().locator('[data-tick="refundable"]').innerText(), "$0.00");
@@ -1002,7 +1008,7 @@ const JOURNEYS = [
     await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-0050"); await press("Apply");
     await see("VC-LAUNCH-0050 has no uses left");
   }],
-  ["Leaving", "chat", async ({ at, press, toast, see, route, wait, tap, nav, passkey, reach, avatar, has, dialog, demo, fill, page }) => {
+  ["Leaving", "chat", async ({ at, press, toast, see, route, wait, tap, nav, open, passkey, reach, avatar, has, dialog, demo, fill, page }) => {
     at("reopen version history through the project menu");
     if (await has(".project-switch")) {
       await tap(".project-switch");
@@ -1013,7 +1019,9 @@ const JOURNEYS = [
     await reach('[data-act="open-project"][data-id="harbor"]');
     at("open Project settings"); if (await has(".project-switch")) { await tap(".project-switch"); await tap('.menu-pop [role="menuitem"]:has-text("Project settings")'); } else await nav("settings"); await route("settings"); await see("Project settings", "General", "Code");
     at("sync to GitHub"); await tap('[data-act="settings-sync"]'); await see("Merge in slop.tech turns off"); await press("Connect GitHub", dialog()); await see("Waiting for GitHub"); await demo("github-app"); await see("Repository"); await press("Turn on sync", dialog()); await toast("github.com/tidewater/harbor-booking");
-    at("export a copy"); await tap('[data-act="settings-export"]'); await wait(6); await tap('[data-act="settings-download"]'); await toast("harbor-booking"); await see("pnpm cli deploy");
+    at("export a copy"); await press("Export complete project"); await wait(6); await tap('[data-act="settings-download"]'); await toast("harbor-booking"); await see("pnpm cli deploy");
+    at("return to the same source archive"); await press("Export source"); await open("projects"); await wait(6); await open("settings/code"); await see("Download again within 10 minutes");
+    await tap('[data-act="settings-download"][data-scope="source"]'); await toast("harbor-booking-source.tar.gz");
     at("delete the project"); await tap('[data-name="delete-project"]'); await passkey(); await toast("Harbor Booking deleted"); await route("projects"); await see("Deleted (1)");
     at("find projects without hiding approvals or deleted projects");
     const cards = page.locator(".projects-card .name");

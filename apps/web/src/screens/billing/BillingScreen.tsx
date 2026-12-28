@@ -29,6 +29,7 @@ import {
   useToast,
 } from "@repo/ui"
 import { BusinessReport, cacheGbBytes, canQuoteDomain, capRaiseNeedsApproval, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { DomainHold } from "./DomainReceipt.tsx"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { hostedGeneration, standardPoints } from "../public/catalog.ts"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
@@ -1184,9 +1185,12 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             : domain === "live" ? "New deposits only pay for domain registration. Unused cash from earlier purchases is included here."
             : "Unused cash from earlier purchases is included here."}</p>
           {meter?.domainHoldCents ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              Refunds resume when the domain order settles or the hold is released.
-            </p>
+            <>
+              <p role="status" className="text-sm text-muted-foreground">
+                Refunds resume when the domain order settles or the hold is released.
+              </p>
+              <DomainHold where={where} meter={meter} />
+            </>
           ) : canTopUp && backing !== undefined && backing > 0 ? (
             <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
               {meter.refunds === undefined ? (

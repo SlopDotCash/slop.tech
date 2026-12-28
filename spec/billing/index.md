@@ -723,6 +723,13 @@ in points and its cash value in dollars only when the payment ledger
 confirms the bonus portion. Never infer cash from a fixed conversion or
 assign a registration to a month based on its approval date.
 
+An Owner or Billing member can open the pending order from Billing without
+leaving the wallet or starting a new purchase. Show the same receipt as
+in Publish, with its current status and a copyable order ID for support.
+Show the project name only with build access. Otherwise use its ID. Hide
+the receipt if access ends, the hold clears or the current organization’s
+orders and project holds cannot identify a single matching reservation.
+
 When builds pause, each waiting thread shows how to resume them. An Owner
 or Billing member can raise the cap, buy points or, after a declined plan
 charge, use another card. Other members can send a cap increase request

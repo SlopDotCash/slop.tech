@@ -1,12 +1,13 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { Alert, Badge, Button, Card, CardTitle, Select, SelectOption } from "@repo/ui"
 import { ExportReceipt, ids, SourceRevisionSchema, SourceSelection, type IdemKey, type ProjectId, type SourceComparison, type SourceHistory, type SourceRecovery, type SourceRequest, type ThreadId } from "@vc/kit"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { useState } from "react"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
+import { draftStorage } from "../../shell/browser.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { launchTool, readSource } from "../../transport.vibe"
 import { watchHosting } from "../ship/release.vibe"
@@ -33,6 +34,36 @@ interface ExportRequest {
   readonly scope: ExportScope
   readonly revision: string | undefined
   readonly idem: IdemKey
+  readonly expires: number
+}
+
+const exportRecord = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  revision: Schema.optional(SourceRevisionSchema.fields.sha), idem: Schema.String, expires: Schema.Int,
+})))
+const requestLifetime = 24 * 60 * 60 * 1000
+
+function previousExport(key: string, scope: ExportScope, selected?: string): ExportRequest | undefined {
+  try {
+    const saved = Option.getOrUndefined(exportRecord(draftStorage().getItem(key + scope)))
+    const idem = ids.parse("IdemKey", saved?.idem)
+    if (!saved || !idem || saved.expires <= Date.now() || saved.expires > Date.now() + requestLifetime) return
+    if (selected && saved.revision !== selected) return
+    return { scope, revision: saved.revision, idem, expires: saved.expires }
+  } catch {
+    return undefined
+  }
+}
+
+function rememberExport(key: string, request: ExportRequest, expires?: number) {
+  try {
+    const store = draftStorage()
+    const name = key + request.scope
+    if (expires !== undefined && Option.getOrUndefined(exportRecord(store.getItem(name)))?.idem !== request.idem) return
+    if (expires === 0) store.removeItem(name)
+    else store.setItem(name, JSON.stringify({ revision: request.revision, idem: request.idem, expires: expires ?? request.expires }))
+  } catch {
+    return
+  }
 }
 
 type ExportState =
@@ -46,37 +77,62 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
   const live = useLive(where.runtime, `hosting/${where.viewer.id}/${org}/${project}`, () => watchHosting(where.viewer.id, { org, project }))
   const production = live.kind === "value" ? live.value?.release?.production : undefined
   const current = selected ?? production?.sha
+  const key = `slop.export/${where.viewer.id}/${org}/${project}/${selected ?? "default"}/`
+  const [pending, setPending] = useState(() => ({
+    source: previousExport(key, "source", selected),
+    complete: where.orgFrame?.role === "Owner" ? previousExport(key, "complete", selected) : undefined,
+  }))
   const [state, setState] = useState<ExportState>()
   const busy = state?.kind === "preparing"
   const receipt = state?.kind === "ready" ? state.receipt : undefined
   const revision = state && "request" in state ? state.request.revision : receipt?.sha ?? current
   const expired = "The download expired. Prepare a new copy."
   const prepare = async (scope: ExportScope) => {
-    const request = state?.kind === "retry" && state.request.scope === scope
-      ? state.request
-      : { scope, revision: current, idem: ids.make("IdemKey") }
+    const request = pending[scope] ?? { scope, revision: current, idem: ids.make("IdemKey"), expires: Date.now() + requestLifetime }
+    const finish = (expires = 0) => {
+      rememberExport(key, request, expires)
+      setPending((prior) => ({ ...prior, [scope]: undefined }))
+    }
+    if (request.expires <= Date.now()) {
+      finish()
+      setState({ kind: "failed", error: expired })
+      return
+    }
+    rememberExport(key, request)
+    setPending((prior) => ({ ...prior, [scope]: request }))
     setState({ kind: "preparing", request })
     const response = await attempt(where.runtime, launchTool(where.viewer.id, "projects_exportProject", { org, project, selected: request.revision, scope }, request.idem))
     const reply = response.kind === "ok" ? response.value : undefined
     if (reply?.kind === "done" && Schema.is(ExportReceipt)(reply.value) && (!request.revision || request.revision === reply.value.sha)) {
+      finish(Math.min(request.expires, reply.value.expires))
       setState(Date.now() >= reply.value.expires ? { kind: "failed", error: expired } : { kind: "ready", receipt: reply.value })
       return
     }
     const issue = reply?.kind === "refused" && reply.why.kind === "NotAnInput" ? reply.why : undefined
     const error = issue?.issues ?? "Could not verify the export. Retry when Git is available."
-    setState(reply?.kind !== "refused" || issue?.retryable === true
-      ? { kind: "retry", request, error }
-      : { kind: "failed", error })
+    const retry = reply?.kind !== "refused" || issue?.retryable === true
+    if (!retry) finish()
+    setState(retry ? { kind: "retry", request, error } : { kind: "failed", error })
+  }
+  const action = (scope: ExportScope) => {
+    const name = scope === "source" ? "source" : "complete project"
+    const previous = pending[scope]
+    return (
+      <span className="flex flex-col items-start gap-1">
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void prepare(scope)}>
+          {previous ? `Resume ${name} export` : `Export ${name}`}
+        </Button>
+        {previous?.revision && previous.revision !== current ? <span className="text-xs text-muted-foreground">Revision {previous.revision.slice(0, 12)}</span> : null}
+      </span>
+    )
   }
   return (
     <Card className="gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <CardTitle>Export a copy</CardTitle>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void prepare("source")}>Export source</Button>
-          {where.orgFrame?.role === "Owner" ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void prepare("complete")}>Export complete project</Button>
-          ) : null}
+          {action("source")}
+          {where.orgFrame?.role === "Owner" ? action("complete") : null}
         </div>
       </div>
       <div className="flex flex-wrap gap-2 text-xs">
@@ -116,11 +172,15 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
 export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceProps) {
   const [history, setHistory] = useState<typeof SourceHistory.Type>()
   const [comparison, setComparison] = useState<Comparison>()
-  const [selected, setSelected] = useState(() => {
-    if (!canBuild || thread || where.route.place !== "settings" || where.route.params.section !== "history") return
-    const revision = where.route.query.get("revision")
-    return Schema.is(SourceRevisionSchema.fields.sha)(revision) && !/^0+$/.test(revision) ? revision : undefined
-  })
+  const revision = canBuild && !thread && where.route.place === "settings" && where.route.params.section === "history"
+    ? where.route.query.get("revision") : undefined
+  const selected = Schema.is(SourceRevisionSchema.fields.sha)(revision) && !/^0+$/.test(revision) ? revision : undefined
+  const setSelected = (sha?: string) => {
+    const url = new URL(window.location.href)
+    if (sha) url.searchParams.set("revision", sha)
+    else url.searchParams.delete("revision")
+    navigate(url.href, { replace: true })
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const load = async (request: SourceRequest) => {

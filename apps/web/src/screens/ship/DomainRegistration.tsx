@@ -1,6 +1,6 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Alert, Badge, Button, Card, CardTitle, Checkbox, Input, Label } from "@repo/ui"
-import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, paidBalance, projectWallet, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
+import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, paidBalance, projectWallet, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { type ReactNode, useState } from "react"
@@ -14,9 +14,9 @@ import { may } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
+import { DomainReceipt } from "../billing/DomainReceipt.tsx"
 import { releaseAsk, type ReleaseProject } from "./release.vibe"
 
-type Order = typeof DomainOrderSchema.Type
 type Purchase = typeof BuyDomainInput.Type
 type Approval =
   | { readonly kind: "terms" | "submitted" | "uncertain" | "refused" }
@@ -36,27 +36,6 @@ const unavailableReason = {
   requires_contact_details: "The registry requires additional details that Slop cannot submit.",
   privacy_unavailable: "This extension cannot provide the required registration privacy.",
 } satisfies Record<QuoteUnavailableReason, string>
-const status = {
-  requested: "Checking availability",
-  unavailable: "Unavailable or no standard price",
-  quoted: "Quote ready",
-  reserved: "Wallet hold placed",
-  checking: "Awaiting registrar confirmation. Funds remain reserved.",
-  review: "Support review needed. Funds remain reserved.",
-  released: "Registration failed. The wallet hold was released.",
-  registered: "Domain registered. Set up DNS separately.",
-} satisfies Record<Order["status"], string>
-
-function receiptStatus(order: Order, hold: number) {
-  if (order.status === "registered") {
-    return order.expiresOn && order.registrationCents && order.approvedAt
-      ? `${order.sandbox ? "Sandbox registration confirmed." : status.registered} Expires ${order.expiresOn}`
-      : "Waiting for a complete registration receipt."
-  }
-  if (order.status !== "released" && hold !== (order.holdCredits ?? order.registrationCents)) return "Checking the wallet hold for this order."
-  return status[order.status]
-}
-
 function Quote({ where, offer, blocked, onCancel, onRecheck }: {
   readonly where: Where
   readonly offer: Purchase
@@ -228,20 +207,14 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
           {alreadyRegistered ? <p role="status">This organization already registered that name in the sandbox.</p> : null}
           {error ? <Alert variant="destructive">{error}</Alert> : null}
           {searchOrder && !current ? <p role="status">Waiting for the registrar.</p> : null}
-          {current?.status === "requested" ? <p role="status">{status.requested}</p> : null}
+          {current?.status === "requested" ? <p role="status">Checking availability</p> : null}
           {current?.status === "unavailable" ? <p role="status">{current.sandbox && current.reason === "extension_not_supported_via_api"
             ? "This extension is unavailable in the sandbox. Check live availability separately."
-            : current.reason ? unavailableReason[current.reason] : status.unavailable}</p> : null}
+            : current.reason ? unavailableReason[current.reason] : "Unavailable or no standard price"}</p> : null}
           {current?.status === "quoted" && !offer && !alreadyRegistered ? <p role="status">Incomplete quote. Check the price again.</p> : null}
         </form>}
-    {ongoing.map((order) => <div key={order.orderId} className="grid gap-1 border-t border-border pt-3 text-sm">
-      <div className="flex flex-wrap justify-between gap-2">
-        <strong className="break-all font-mono">{order.hostname}</strong>
-        <Badge variant="warning">{order.sandbox ? "Sandbox" : "Live purchase"}</Badge>
-        {order.registrationCents ? <span>{usd(order.registrationCents)}</span> : null}
-      </div>
-      <p role="status">{receiptStatus(order, wallet.domainHold)}</p>
-      <span className="break-all text-xs text-muted-foreground">Order {order.orderId}</span>
+    {ongoing.map((order) => <div key={order.orderId} className="border-t border-border pt-3">
+      <DomainReceipt order={order} hold={wallet.domainHold} />
     </div>)}
   </Card>
 }
