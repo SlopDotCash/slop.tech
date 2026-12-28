@@ -146,7 +146,7 @@
     const rows = [
       p.app ? ["Version", `${p.app.n}${from ? `, built from "${esc(m.revText(from))}"` : ""}`] : null,
       b ? ["Trace", `<code>${esc(b.trace)}</code>`] : null,
-      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}${rules.some((r) => r.state !== "unchecked") ? '<p class="small quiet">Status inferred from build scripts</p>' : ""}`] : null,
+      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}${rules.some((r) => r.state !== "unchecked") ? '<p class="small quiet">Results from build scripts</p>' : ""}`] : null,
       ["Models", "Chosen by each stage, through the slop.tech gateway. Every call is recorded under the trace."],
     ].filter(Boolean);
     const stage = (name, i) => {
@@ -176,8 +176,15 @@
   const record = (d) => `<div class="ap-record"><dl><div><dt class="small quiet">Type</dt><dd>${esc(d.record.type)}</dd></div><div><dt class="small quiet">Name, or Host</dt><dd>${esc(d.record.name)}</dd></div><div><dt class="small quiet">Value, or Points to</dt><dd class="ap-wrap">${esc(d.record.value)}</dd></div></dl><div class="row wrap"><button type="button" class="btn sm" data-act="copy" data-text="${esc(d.record.value)}">${ui.icon("copy", 14)}<span>Copy value</span></button><button type="button" class="btn ghost sm" data-act="copy" data-text="${esc(steps(d))}">${ui.icon("mail", 14)}<span>Copy the steps to send someone</span></button></div></div>
     ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
   /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
+  let renewalQuote = null;
+  VC.on("app-domain-quote", (el) => {
+    const name = el.dataset.name;
+    renewalQuote = { name, cents: m.searchDomains(name).find((x) => x.name === name)?.renewalPrice };
+  });
   const yearly = (d) => `<div class="stack ap-yearly">
       ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: "Renew every year", note: d.autoRenew ? `Expires ${d.renews}. The registrar sets the price at renewal. We charge your card five days before expiry. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
+      <div class="row wrap">${ui.btn(renewalQuote?.name === d.name ? "Recheck price" : "Check renewal price", "app-domain-quote", { size: "sm", data: { name: d.name } })}
+        <span role="status" class="small">${renewalQuote?.name !== d.name ? "" : renewalQuote.cents > 0 ? `Estimated renewal ${ui.usd(renewalQuote.cents)} for one year` : "Renewal price unavailable."}</span></div>
       ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name. You can transfer your domain with or without a plan once the registrar’s transfer lock expires. Requesting a code unlocks the domain. Only give this code to the company you’re moving to.</p>
         ${transferFor === d.name ? ui.copy(transferCode(d), "Copy code") : ""}
         ${ui.btn(transferFor === d.name ? "Hide code" : "Get the transfer code", "app-domain-code", { size: "sm", data: { name: d.name } })}`)}
@@ -232,7 +239,7 @@
     return wrap(`${head}${p.domain ? domainState(s, p) : finder(s, p)}`);
   };
 
-  VC.pane("app", { title: "App", enter: () => { transferFor = null; }, render: (s, p, r) => (r.segs[1] === "domain" ? domainPage(s, p) : appPage(s, p)) });
+  VC.pane("app", { title: "App", enter: () => { transferFor = null; renewalQuote = null; }, render: (s, p, r) => (r.segs[1] === "domain" ? domainPage(s, p) : appPage(s, p)) });
 
   VC.part("buildNotice", (s, p) => {
     if (!p || VC.tab() === "app") return "";

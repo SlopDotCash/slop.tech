@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Only an Owner closes or restores the organization"
+import { revokeMemberPreviews } from "@vc/dispatch"
 import { ids, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { builds, parseState } from "../gen/identity.effect.vibe"
 import { memberRoles } from "./auth.vibe"
@@ -72,6 +73,23 @@ export async function builderRoster(db: D1DatabaseLike, org: OrgId) {
   return { revision, members }
 }
 
+// spec/identity/index.md, "An open organization always has an owner: its last one cannot leave or be demoted"
+function anotherOwner(seat: "OLD" | "mine") {
+  return `SELECT 1 FROM member AS other JOIN user AS holder ON holder.id = other.userId
+    WHERE other.organizationId = ${seat}.organizationId AND other.userId <> ${seat}.userId
+      AND other.role = 'owner' AND holder.emailVerified = 1`
+}
+
+function keepOwnerTrigger(event: "UPDATE" | "DELETE") {
+  return `CREATE TRIGGER IF NOT EXISTS control_verified_owner_${event} BEFORE ${event} ON member
+    WHEN OLD.organizationId GLOB 'org_*' AND OLD.role = 'owner'
+      ${event === "UPDATE" ? "AND NEW.role <> 'owner'" : ""}
+      AND NOT EXISTS (${anotherOwner("OLD")})
+    BEGIN
+      SELECT RAISE(ABORT, 'An organization requires a verified owner');
+    END`
+}
+
 function membershipTrigger(event: "INSERT" | "UPDATE" | "DELETE") {
   const row = event === "DELETE" ? "OLD" : "NEW"
   const tenure = event === "DELETE" ? "NULL" : `CASE WHEN NEW.role = 'billing' THEN NULL ELSE NEW.id END`
@@ -88,9 +106,26 @@ function membershipTrigger(event: "INSERT" | "UPDATE" | "DELETE") {
     END`
 }
 
+async function revokePreviews(db: D1DatabaseLike, routes: D1DatabaseLike, org: string, revision: number) {
+  await revokeMemberPreviews(routes, org, revision)
+  await db.prepare("DELETE FROM control_preview_revocation WHERE org_id = ? AND revision = ?").bind(org, revision).run()
+}
+
+export effect function drainPreviewRevocations(db: D1DatabaseLike, routes: D1DatabaseLike) {
+  const ready = try Effect.tryPromise(() => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_preview_revocation'").first())
+  if (!ready) return
+  const pending = try Effect.tryPromise(() => db.prepare(`INSERT OR REPLACE INTO control_preview_revocation (org_id, revision)
+    SELECT org_id, revision FROM control_preview_revocation ORDER BY rowid LIMIT 20
+    RETURNING org_id, revision`)
+    .all<{ readonly org_id: string; readonly revision: number }>())
+  const results = try Effect.forEach(pending.results, (row) =>
+    Effect.result(Effect.tryPromise(() => revokePreviews(db, routes, row.org_id, row.revision))), { concurrency: 4 })
+  if (results.some(Result.isFailure)) throw { retryable: true }
+}
+
 export function organizationBootstrap(
   db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">,
-  drainBuilds?: (org: string) => Promise<void>, revokePreviews?: (org: string, revision: number) => Promise<void>,
+  drainBuilds?: (org: string) => Promise<void>, routes?: D1DatabaseLike,
 ): OrganizationBootstrap {
   let ready: Promise<void> | undefined
   const ensureTables = () => (ready ??= db.batch([
@@ -126,6 +161,8 @@ export function organizationBootstrap(
     db.prepare(membershipTrigger("INSERT")),
     db.prepare(membershipTrigger("UPDATE")),
     db.prepare(membershipTrigger("DELETE")),
+    db.prepare(keepOwnerTrigger("UPDATE")),
+    db.prepare(keepOwnerTrigger("DELETE")),
     db.prepare(`INSERT INTO control_membership (org_id, person, tenure)
       SELECT organizationId, userId, CASE WHEN role = 'billing' THEN NULL ELSE id END FROM member
       WHERE organizationId GLOB 'org_*' AND NOT EXISTS (SELECT 1 FROM control_membership)`),
@@ -159,13 +196,10 @@ export function organizationBootstrap(
     if (state?.phase !== "Active") return
     const { revision, members, pending } = await rosterSnapshot(db, org)
     if (!pending.size) return
-    if (revokePreviews) {
+    if (routes) {
       const loss = await db.prepare("SELECT revision FROM control_preview_revocation WHERE org_id = ? AND revision <= ?")
         .bind(org, revision).first<{ readonly revision: number }>()
-      if (loss) {
-        await revokePreviews(org, loss.revision)
-        await db.prepare("DELETE FROM control_preview_revocation WHERE org_id = ? AND revision = ?").bind(org, loss.revision).run()
-      }
+      if (loss) await revokePreviews(db, routes, org, loss.revision)
     }
     if (state.suspended) return
     const counts = { Owner: 0, Admin: 0, Developer: 0, Billing: 0 }
@@ -198,7 +232,8 @@ export function organizationBootstrap(
         SELECT mine.organizationId, COUNT(*) = 1 AS soleMember
         FROM member AS mine JOIN member AS team ON team.organizationId = mine.organizationId
         WHERE mine.userId = ? AND mine.role = 'owner'
-        GROUP BY mine.organizationId HAVING SUM(team.role = 'owner') = 1
+          AND NOT EXISTS (${anotherOwner("mine")})
+        GROUP BY mine.organizationId
       `).bind(person).all<{ readonly organizationId: string; readonly soleMember: number }>()
       return new Map(rows.results.map((row) => [row.organizationId, { soleMember: row.soleMember === 1 }] as const))
     },

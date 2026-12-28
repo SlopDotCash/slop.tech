@@ -20,7 +20,10 @@ An editor, a source operation (including an export), a standalone check, a
 personal cloud box and a spare each have a Boat sandbox ID. Before starting
 one, Slop verifies that the workspace and project may pay for it. Slop keeps
 the sandbox ID, paying project and lifetime across restarts. Each minute the
-scheduler checks pending meters. Closing the sandbox stops it, saves Boat's
+scheduler takes a bounded batch of overdue meters and a separate batch of
+routine readings at the same cutoff. Overdue work goes first. In each batch
+the least recently checked meters go first, so one failed stop or receipt
+does not keep other machines waiting. Closing the sandbox stops it, saves Boat's
 cumulative usage before deletion and retries any missing acknowledgement.
 The [wallet](../billing/index.md#internal-usage-receipts-debit-only-the-new-work-once)
 takes only the increase since the last reading. A leased revision uses its
@@ -709,7 +712,11 @@ containers start in seconds. Only a provider confirmation that the named
 snapshot is ready and came from the requested machine makes it live. A missing
 machine or failed save leaves the request open to a new attempt. Provisioning
 or restoring resets the unused timer. Once a live snapshot sits unused for 14
-days (`snapshotRetention`), the sweeper deletes it.
+days (`snapshotRetention`), the sweeper deletes it. Check the snapshot name
+and source machine against the reservation before deleting. A different
+source owns its snapshot even if it reused the name. Confirm the provider
+reports the snapshot missing after deletion. An ambiguous response retries
+the check without assuming the name is free.
 
 ```quint
 pure def canSaveSnapshot(c: Container): bool =

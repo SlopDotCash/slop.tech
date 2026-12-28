@@ -3,7 +3,7 @@ import type { Endpoints } from "@vc/kit"
 import type { Registrant } from "../gen/hosting__domains.effect.vibe"
 import { jsonText, uriPart } from "@vc/kit"
 
-export error RegistrarError { retryable: boolean; reached: boolean; message: string }
+export error RegistrarError { retryable: boolean; reached: boolean; message: string; transfer?: string }
 
 export interface Offer {
   readonly name: string
@@ -33,7 +33,7 @@ interface NameComOffer {
   readonly renewalPrice?: number
 }
 
-interface NameComDomain { readonly domain?: { readonly expireDate?: string; readonly renewalPrice?: number } }
+interface NameComDomain { readonly domain?: { readonly expireDate?: string; readonly renewalPrice?: number; readonly locked?: boolean } }
 
 interface NameComRecord { readonly host?: string; readonly type?: string; readonly answer?: string }
 
@@ -116,6 +116,16 @@ export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoi
         return { domain: said.json as NameComDomain["domain"] }
       }
 
+      effect function lockOf(name: string) {
+        const current = held(name) catch () => undefined
+        return current?.domain?.locked
+      }
+
+      function interrupted(locked: boolean | undefined) {
+        const state = locked === true ? "The domain is still locked." : locked === false ? "The domain is unlocked." : "We couldn't confirm the transfer lock."
+        return new RegistrarError({ retryable: true, reached: false, message: "transfer interrupted", transfer: `${state} Try getting the transfer code again.` })
+      }
+
       effect function expiryOf(answered: NameComDomain) {
         const at = Date.parse(answered.domain?.expireDate ?? "")
         if (Number.isNaN(at)) throw new RegistrarError({ retryable: false, reached: true, message: "the registrar did not say when the domain ends" })
@@ -176,10 +186,19 @@ export function registrarLayer(secrets: Readonly<Record<string, string>>, endpoi
           return try expiryOf(renewed)
         },
         effect transferCode(name) {
-          try call<unknown>("POST", `/v4/domains/${uriPart(name)}:unlock`, {})
-          const code = try call<{ readonly authCode?: string }>("GET", `/v4/domains/${uriPart(name)}:getAuthCode`)
-          if (code.authCode === undefined || code.authCode === "") throw new RegistrarError({ retryable: true, reached: true, message: "the registrar gave no transfer code" })
-          return code.authCode
+          const path = `/v4/domains/${uriPart(name)}`
+          const code = call<{ readonly authCode?: string }>("GET", `${path}:getAuthCode`) catch effect (error) => {
+            if (!error.retryable && error.reached) throw error
+            throw interrupted(try lockOf(name))
+          }
+          const locked = try lockOf(name)
+          if (typeof code?.authCode !== "string" || code.authCode.trim() === "" || typeof locked !== "boolean") throw interrupted(locked)
+          if (locked === false) return code.authCode
+          const failure = (call<unknown>("POST", `${path}:unlock`, {}) |> Effect.map(%, () => undefined)) catch (error) => ({ error })
+          const after = try lockOf(name)
+          if (after === false) return code.authCode
+          if (after === true && failure !== undefined && !failure.error.retryable && failure.error.reached) throw failure.error
+          throw interrupted(after)
         },
       }
     },

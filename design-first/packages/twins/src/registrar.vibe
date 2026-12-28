@@ -57,6 +57,7 @@ interface World {
   readonly held: Map<string, Held>
   readonly taken: Set<string>
   readonly refused: Set<string>
+  readonly interrupt: Map<string, string>
   readonly prices: Map<string, number>
   readonly renewalPrices: Map<string, number>
   readonly orders: Array<Order>
@@ -220,15 +221,29 @@ effect function domains(w: World, request: HttpServerRequest.HttpServerRequest, 
   if (action === "unlock" && request.method === "POST") {
     if ((try w.controls.now) < held.createDate + transferLockMs) return try failure("Transfer Locked", `${held.domainName} cannot be transferred within 60 days of its registration`, 400)
     held.locked = false
+    if (w.interrupt.get(name) === "unlock") {
+      w.interrupt.delete(name)
+      return try failure("Unavailable", "unlock reply lost", 503)
+    }
     return try reply({ domain: domainView(w, held) })
   }
-  if (action === "getauthcode" && request.method === "GET") return try reply({ authCode: held.authCode })
+  if (action === "getauthcode" && request.method === "GET") {
+    if (w.interrupt.get(name) === "code") {
+      w.interrupt.delete(name)
+      return try failure("Unavailable", "transfer code unavailable", 503)
+    }
+    return try reply({ authCode: held.authCode })
+  }
   return try failure("Not Found", "no such method", 404)
 }
 
 effect function control(w: World, request: HttpServerRequest.HttpServerRequest, action: string) {
   const input = request.method === "POST" ? try bodyJson(request) : {}
   const domainName = text(input.domainName).toLowerCase()
+  if (action === "interruptTransfer" && request.method === "POST" && w.held.has(domainName) && (input.step === "code" || input.step === "unlock")) {
+    w.interrupt.set(domainName, input.step)
+    return try reply({ ok: true })
+  }
   if (action === "taken" && request.method === "POST" && domainName !== "") {
     w.taken.add(domainName)
     return try reply({ ok: true, taken: [...w.taken] })
@@ -252,7 +267,7 @@ effect function control(w: World, request: HttpServerRequest.HttpServerRequest, 
 export const registrar: Twin = {
   name: "registrar",
   start: (controls: Controls) => effect {
-    const w: World = { controls, held: new Map(), taken: new Set(), refused: new Set(), prices: new Map(), renewalPrices: new Map(), orders: [], sequence: { next: 1 } }
+    const w: World = { controls, held: new Map(), taken: new Set(), refused: new Set(), interrupt: new Map(), prices: new Map(), renewalPrices: new Map(), orders: [], sequence: { next: 1 } }
 
     effect function answer(request: HttpServerRequest.HttpServerRequest, path: string) {
       const parts = segments(path)

@@ -20,7 +20,8 @@ checks; which threads were merged to main; whether the project is mirrored
 to GitHub, which threads are marked Can't merge and which threads Chat
 reports ready for review; the open requests for production, each for one
 thread's or main's checked version, whether it was given and which role
-gave it; how many requests were declined and how many deploys failed;
+gave it, and the approved main release awaiting confirmation;
+how many requests were declined and how many deploys failed;
 today; which threads have a preview, whether each is live and on which day
 it was last deployed, and how many times a preview was opened; which
 database it has, how many changes that has taken, the restore points taken
@@ -47,7 +48,7 @@ type App = {
   pushed: int, started: List[int], newest: int -> int, checked: int -> int, passed: List[int],
   production: int, shipped: List[int],
   merged: List[int], mirrored: bool, cantMerge: List[int], ready: int -> bool,
-  requests: List[Request], refusals: int, failedDeploys: int,
+  requests: List[Request], publishing: List[Request], refusals: int, failedDeploys: int,
   day: int, threads: List[int], previews: int -> ThreadPreview, previewOpens: int,
   engine: Engine, database: int, points: List[RestorePoint], copy: int, rollbacks: int,
   fees: Set[FixedFee], service: Service,
@@ -60,7 +61,7 @@ pure val initial: App = {
   pushed: 0, started: List(), newest: Map(), checked: Map(), passed: List(),
   production: 0, shipped: List(),
   merged: List(), mirrored: false, cantMerge: List(), ready: Map(),
-  requests: List(), refusals: 0, failedDeploys: 0,
+  requests: List(), publishing: List(), refusals: 0, failedDeploys: 0,
   day: 0, threads: List(), previews: Map(), previewOpens: 0,
   engine: Sqlite, database: 0, points: List(), copy: -1, rollbacks: 0,
   fees: Set(), service: NoService,
@@ -589,7 +590,7 @@ pure def mayApprove(who: Role): bool = who == Owner or who == Admin
 
 pure def canRequestApproval(a: App, branch: int, by: Role): bool =
   mayBuild(by) and not(hasRequest(a, branch)) and checkedOf(branch, a) > a.production and offered(a, branch) and
-  not(a.stopped)
+  (branch != 0 or a.publishing.length() == 0) and not(a.stopped)
 pure def requestApproval(a: App, branch: int, by: Role): App =
   { ...a, requests: a.requests.append({ branch: branch, version: checkedOf(branch, a), given: false, approver: by }) }
 ```
@@ -652,10 +653,11 @@ pure def released(branch: int, a: App): App =
     merged: if (a.merged.includes(branch)) a.merged else a.merged.append(branch)
   }
 
-pure def canPromote(a: App, branch: int): bool = isGiven(a, branch) and not(a.stopped)
+pure def canPromote(a: App, branch: int): bool =
+  isGiven(a, branch) and not(a.stopped) and (branch == 0 or a.publishing.length() == 0)
 pure def promote(a: App, branch: int): App =
   val out = released(branch, a)
-  { ...out, requests: openRequests(out) }
+  { ...out, requests: openRequests(out), publishing: List() }
 
 pure val weight_requestApproval = 4
 pure val weight_approve = 4
@@ -666,16 +668,54 @@ pure val weight_promote = 4
 
 The approved main revision is queued with its exact commit and artifact.
 Production changes after the runtime confirms that artifact is active.
-While it is queued, the version production already runs stays in place.
+The runtime verifies the checked Worker and its etag for static and server
+releases alike. It reads the installed route back under the latest release
+generation and checks the project, hostname, commit and exact Worker.
+If the reply is lost, the same installed route confirms the release without
+repeating its migration or installation. A different route cannot confirm
+the request. While it is queued, the version production already runs stays
+in place.
 If a newer main revision passes checks during publication, Hosting holds its
 result until the approved version finishes. A result still matching the
 newest main revision then becomes a candidate with no approval of its own.
 Finishing the first publication cannot promote or spend approval for the next one.
 
+Keep the approved main request with the in-flight release until it settles.
+If billing stops production or the request expires during publication, no
+new work may start on that approval. Once production is running, read the
+exact generation back without reserving a route, running a migration or
+installing a Worker. Only the already installed release can be recorded,
+once. If it is absent, discard the receipt and require a new request.
+When a provider reply is inconclusive, keep the release pending and retry
+the read.
+
 ```quint
 pure def canQueuePromotion(a: App, branch: int, by: Role): bool =
-  branch == 0 and mayApprove(by) and canPromote(a, branch)
-pure def queuePromotion(a: App, branch: int, by: Role): App = a
+  branch == 0 and mayApprove(by) and canPromote(a, branch) and a.publishing.length() == 0
+pure def queuePromotion(a: App, branch: int, by: Role): App =
+  { ...a, publishing: a.requests.select(r => r.branch == branch and r.given) }
+
+pure def canConfirmPromotion(a: App, version: int): bool =
+  not(a.stopped) and not(hasRequest(a, 0)) and version == checkedOf(0, a) and
+  a.publishing.some(r => r.version == version and r.branch == 0 and r.given and mayApprove(r.approver))
+pure def confirmPromotion(a: App, version: int): App =
+  val out = released(0, a)
+  { ...out, requests: openRequests(out), publishing: List() }
+
+pure def canDiscardPromotion(a: App, version: int): bool = canConfirmPromotion(a, version)
+pure def discardPromotion(a: App, version: int): App = { ...a, publishing: List() }
+
+pure def alwaysPublicationHasApproval(a: App): bool =
+  a.publishing.length() <= 1 and a.publishing.every(r =>
+    r.branch == 0 and r.given and mayApprove(r.approver) and stillAsked(a, r) and a.passed.includes(r.version))
+
+pure def stepPublicationUsesOneApproval(before: App, via: str, after: App): bool =
+  (after.publishing != before.publishing and after.publishing.length() > 0 implies
+    (via == "queuePromotion" and not(before.stopped) and before.publishing.length() == 0 and
+     after.publishing.every(r => before.requests.includes(r)))) and
+  (via == "confirmPromotion" implies
+    (canConfirmPromotion(before, after.production) and after.publishing.length() == 0 and
+     after.requests.every(r => before.requests.includes(r))))
 ```
 
 ### A deploy to production that fails leaves production on the version it ran and its database as it was, and spends its approval
@@ -697,6 +737,7 @@ main fails the same way
 pure def canFailPromote(a: App, branch: int): bool = isGiven(a, branch) and not(a.stopped)
 pure def failPromote(a: App, branch: int): App = {
   ...a, requests: a.requests.select(r => r.branch != branch),
+  publishing: if (branch == 0) List() else a.publishing,
   failedDeploys: a.failedDeploys + 1, recorded: a.recorded + 1
 }
 
@@ -813,7 +854,7 @@ pure def receiveMainPush(a: App): App =
   val received = { ...a, pushed: a.pushed + 1, newest: a.newest.put(0, a.pushed + 1) }
   { ...received, requests: openRequests(received) }
 
-pure def canPassMainChecks(a: App): bool = checkedOf(0, a) < newestOf(0, a)
+pure def canPassMainChecks(a: App): bool = checkedOf(0, a) < newestOf(0, a) and a.publishing.length() == 0
 pure def passMainChecks(a: App): App = {
   ...a, checked: a.checked.put(0, newestOf(0, a)), passed: a.passed.append(newestOf(0, a)),
   requests: a.requests.select(r => r.branch != 0)
@@ -848,11 +889,13 @@ pure def stepDeployMergesItsThread(before: App, via: str, after: App): bool =
 
 Production moves only to a version under an approval an Owner or Admin
 gave for it, or to a version it has already run; and a version joins the
-ones production has run only by such a release.
+ones production has run only by such a release. The approval for an
+in-flight main release remains evidence for that release alone, even if
+the open request closed before the provider replied.
 
 ```quint
 pure def givenFor(a: App, version: int): bool =
-  a.requests.some(r => r.given and r.version == version and mayApprove(r.approver))
+  a.requests.concat(a.publishing).some(r => r.given and r.version == version and mayApprove(r.approver))
 
 pure def stepProductionNeedsApproval(before: App, after: App): bool =
   after.production != before.production implies
@@ -920,7 +963,7 @@ written by Approvals.
 
 ```quint
 pure def deployOrSecretChange(via: str): bool =
-  via == "promote" or failedDeploy(via) or via == "rollBack" or via == "setPreviewSecret" or
+  via == "promote" or via == "confirmPromotion" or failedDeploy(via) or via == "rollBack" or via == "setPreviewSecret" or
   via == "setProductionSecret" or via == "removeSecret"
 
 pure def stepDeploysRollbacksAndSecretsAreRecorded(before: App, via: str, after: App): bool =
@@ -991,7 +1034,8 @@ with funds in the wallet can restart production
 and builds resume only once production is back. Stopped production is
 always paused. Stopping closes an open request or approval for production:
 a deploy is refused while production is stopped, never queued, and after the
-restart it needs a new request.
+restart it needs a new request. Recording a route already installed before
+the stop does not approve or start a deployment.
 
 ```quint
 pure def canPauseBuilds(a: App): bool = not(a.paused)
@@ -1078,13 +1122,15 @@ for a version no newer than the one restored closes, because production
 would not move forward by it. For a managed release the request queues
 the switch without changing production. Retain the checked artifact for
 each published version. Only a confirmed switch to that exact artifact
-applies the rollback. A missing release leaves the current site live.
+applies the rollback. If production stops during the switch, recheck the
+same artifact and route generation on restart before recording the rollback.
+A missing release leaves the current site live.
 
 ```quint
 pure val versionValues = Set(1, 2, 3)
 
 pure def canRollBack(a: App, version: int, by: Role): bool =
-  mayApprove(by) and a.shipped.includes(version) and version != a.production and not(a.stopped)
+  mayApprove(by) and a.shipped.includes(version) and version != a.production and not(a.stopped) and a.publishing.length() == 0
 pure def canQueueRollBack(a: App, version: int, by: Role): bool =
   canRollBack(a, version, by)
 pure def queueRollBack(a: App, version: int, by: Role): App = a
@@ -1662,7 +1708,7 @@ pure val emitHostingChargeBilling: W::Wire = {
 }
 pure val emitHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Emit, from: "hosting",
-  after: Set("promote"), to: "projects",
+  after: Set("promote", "confirmPromotion"), to: "projects",
   does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitHostingRequestApprovals: W::Wire = {

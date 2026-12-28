@@ -44,6 +44,11 @@ The handoff stays within the same organization and project. The editor must
 match the original machine's name and allocation marker. Claiming the machine
 and removing its offer are one transaction. Retries use the same reservation,
 and the machine keeps one cumulative usage receipt from warming until deletion.
+If the machine was created before its local receipt was recorded, look up the
+reserved name and match its project, spare role, allocation marker and creation
+operation. A local pool also checks its organization. Read the matching
+machine by ID before adopting it. If several machines match or the readback
+conflicts with the listing, retry without creating or stopping a machine.
 An unclaimed offer expires at the original idle limit. A delayed stop or
 replacement may release only its own spare, never the editor or a later spare.
 A local pool without a metering handoff deletes only its own empty spare.

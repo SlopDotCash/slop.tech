@@ -4,7 +4,7 @@ import type { Effect } from "effect"
 import { createContext, type ReactNode, use, useRef, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
 import { addressBytesOf, costOf, type Work } from "../../../gen/billing__prices.ts"
-import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
+import { type Activity, type Build, type Builds, canStop, codeOffered, keptRules, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import { anyVersionExportable, behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
 import { answersAt, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, fullAt, type Gate, heldFor, largerPlanOffered, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, protectionAt, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf, updateIsPaidFor } from "../../../gen/web.effect.vibe"
@@ -407,7 +407,7 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
 
 const checkSaid: Readonly<Record<Rule["state"], string>> = { NotChecked: "not checked yet", Proved: "proved", Tested: "tested", Failing: "failing" }
 
-const ruleSource = "Status inferred from build scripts"
+const ruleSource = import.meta.env.DEV ? "Results from build scripts (simulated)" : "Results from build scripts"
 
 const countedSaid = (states: ReadonlyArray<Rule["state"]>) => {
   const counted = (["Proved", "Tested", "Failing", "NotChecked"] as const).flatMap((state) => {
@@ -435,12 +435,13 @@ const activityWords: Readonly<Record<Activity, string>> = { Idle: "", Starting: 
 
 function Technical({ builds, stories, canEdit, exportable, onExport }: { readonly builds: Builds; readonly stories: ReadonlyArray<Story>; readonly canEdit: boolean; readonly exportable: boolean; readonly onExport: () => void }) {
   const build = builds.current
+  const checked = build.stage === "PreviewReady" ? builds.rules : keptRules(build, builds)
   const asked = build.asked.map((id) => stories.find((story) => story.id === id)?.title ?? "a story since deleted")
   const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${Number(task) + 1}`, `${step.title === "" ? "the app as a whole" : step.title}: ${[stepWords[step.state], activityWords[step.activity]].filter((word) => word !== "").join(", ")}`] as const)
   const stages: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [
     ["Planning", [["Planner's call", build.call === "" ? "None yet" : `${build.call}, ${build.recorded ? "recorded" : "not recorded yet"}`], ["Stories asked", asked.length === 0 ? "None" : asked.join(", ")], ["Rules written", String(build.rules.length)]]],
     ["Building", [["Steps", `${steps.length} planned, ${Object.values(build.steps).filter((s) => s.state === "Done").length} done`], ...steps, ["Repaired", build.repaired ? "Yes" : "No"]]],
-    ["Checking", [["Merged into the app's code", build.merged ? "Yes" : "No"], ["Rules", countedSaid(build.rules.map((r) => r.state))]]],
+    ["Checking", [["Merged into the app's code", build.merged ? "Yes" : "No"], ["Rules", countedSaid(checked.map((r) => r.state))]]],
     ["Preview ready", [["Preview live", build.previewed ? "Yes" : "No"], ["Built from", builds.built < 0 ? "Not built yet" : `Version ${builds.built} of the design`]]],
   ]
   return (
@@ -452,7 +453,7 @@ function Technical({ builds, stories, canEdit, exportable, onExport }: { readonl
             <section key={name} aria-label={`${name} detail`} className="flex flex-col gap-1">
               <h3 className="text-xs font-medium text-muted-foreground">{`${name} · ${build.number === 0 ? "Not started" : seenSaid[stageSeen(build, at)]}`}</h3>
               <Facts facts={facts} />
-              {name === "Checking" && build.rules.some((r) => r.state !== "NotChecked") ? <p className="text-xs text-muted-foreground">{ruleSource}</p> : null}
+              {name === "Checking" && checked.some((r) => r.state !== "NotChecked") ? <p className="text-xs text-muted-foreground">{ruleSource}</p> : null}
             </section>
           ))}
           {canEdit && exportable && codeOffered(builds) ? <div className="flex"><Button size="sm" variant="outline" onClick={onExport}><Icon name="download" />Download app code</Button></div> : null}

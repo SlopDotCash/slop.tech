@@ -1,5 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/keys/index.md, "Story: Redeem a key"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/approvals/index.md, "A person's own risky action on the approval list goes ahead only after their passkey, in a session"
 import {
   Alert,
   Badge,
@@ -27,7 +28,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, cacheGbBytes, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, cacheGbBytes, canQuoteDomain, capRaiseNeedsApproval, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { hostedGeneration, standardPoints } from "../public/catalog.ts"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
@@ -94,20 +95,41 @@ const capAlertOf = (spent: number, cap: number): { readonly variant: "danger" | 
   return { variant: "neutral", label: `${Math.round(ratio * 100)}% used` }
 }
 
-const capOf = Schema.decodeUnknownOption(Schema.Struct({ cap: Schema.Int }))
+const capOf = Schema.decodeUnknownOption(Schema.Struct({ cap: Schema.Int, projectCap: Schema.optional(Schema.Int) }))
+type Cap = Pick<MeterFrame, "capCents" | "spentCents" | "domainHoldCents">
+type ProjectCap = Cap & { readonly id: string; readonly name: string }
+type CapAction =
+  | { readonly tool: "billing_changeCap"; readonly cap: number }
+  | { readonly tool: "billing_changeProjectCap"; readonly project?: string; readonly cap: number }
+  | { readonly tool: "billing_approveCapRaise"; readonly previousCap: number; readonly cap: number }
+  | { readonly tool: "billing_approveProjectCapRaise"; readonly project?: string; readonly previousCap: number; readonly cap: number }
 
-function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: MeterFrame }) {
+function ChangeCap({ where, meter, ceiling }: { readonly where: Where; readonly meter: Cap | ProjectCap; readonly ceiling?: number | undefined }) {
+  const project = "id" in meter ? meter : undefined
+  const shared = project?.id === ""
+  const scope = project?.id ? { project: project.id } : {}
   const { capCents } = meter
   const { toast } = useToast()
   const [draft, setDraft] = useState("")
   const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
+  const entered = amountCents(draft)
+  const cap = entered === Math.round(capCents / pointUnits * 100) ? capCents : Math.floor(entered * pointUnits / 100)
+  const needsApproval = Number.isSafeInteger(cap) && capRaiseNeedsApproval(capCents, cap)
+  const action: CapAction = needsApproval
+    ? project ? { tool: "billing_approveProjectCapRaise", ...scope, previousCap: capCents, cap } : { tool: "billing_approveCapRaise", previousCap: capCents, cap }
+    : project ? { tool: "billing_changeProjectCap", ...scope, cap } : { tool: "billing_changeCap", cap }
+  const { busy, payment, reset, submit } = usePaymentApproval(where, action, (value, approved) => {
+    const saved = capOf(value)
+    if (saved._tag !== "Some" || (project ? saved.value.projectCap : saved.value.cap) !== approved.cap) return false
+    setOpen(false)
+    toast({ title: `${project?.name ?? "Organization"} cap set to ${points(approved.cap)}`, variant: "success" })
+    return true
+  })
+  const approving = payment.kind === "passkey" || payment.kind === "enroll"
 
-  const saveCap = async () => {
+  const saveCap = (form: HTMLFormElement) => {
     if (busy) return
-    const entered = amountCents(draft)
-    const cap = entered === Math.round(capCents / pointUnits * 100) ? capCents : Math.floor(entered * pointUnits / 100)
     if (!Number.isSafeInteger(cap) || cap <= 0) {
       setError("Enter a positive amount with up to two decimal places.")
       return
@@ -116,52 +138,57 @@ function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: Me
       setError("The cap must cover current usage and the pending domain order.")
       return
     }
+    if (ceiling !== undefined && cap > ceiling) {
+      setError(`Enter at most ${points(ceiling)} while usage is shared.`)
+      return
+    }
     if (cap === capCents) {
       setOpen(false)
       return
     }
     setError(undefined)
-    setBusy(true)
-    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "billing_changeCap", { org: where.org, cap }))
-    setBusy(false)
-    const saved = outcome.kind === "ok" && outcome.value.kind === "done" ? capOf(outcome.value.value) : undefined
-    if (saved?._tag !== "Some" || saved.value.cap !== cap) {
-      const fallback = "Could not confirm the new organization cap."
-      setError(replyFailureMessage(outcome, fallback) ?? fallback)
-      return
-    }
-    setOpen(false)
-    toast({ title: `Organization cap set to ${points(cap)}`, variant: "success" })
+    void submit(form)
   }
 
   return (
     <Dialog open={open} onOpenChange={(next) => {
       if (busy) return
       setError(undefined)
+      reset()
       if (next) setDraft((capCents / pointUnits).toFixed(2))
       setOpen(next)
     }}>
-      <DialogTrigger asChild><Button size="sm" variant="outline">Cap {points(capCents)}</Button></DialogTrigger>
+      <DialogTrigger asChild>
+        {shared ? <Button size="sm" variant="outline">Edit shared limit</Button> : project ? (
+          <Button size="sm" variant="outline" data-story='spec/billing/index.md, "Story: Never be surprised by a bill"' data-quint="changeProjectCap" aria-label={`Edit ${project.name} cap`}>Edit cap</Button>
+        ) : <Button size="sm" variant="outline">Cap {points(capCents)}</Button>}
+      </DialogTrigger>
       <DialogContent>
-        <DialogTitle>{workspaceName(where)} spend cap</DialogTitle>
-        <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void saveCap() }}>
+        <DialogTitle>{project?.name ?? workspaceName(where)} spend cap</DialogTitle>
+        {shared ? <p className="text-sm text-muted-foreground">This sets the default for projects without their own limit. Lower project caps still apply.</p>
+          : project ? <p className="text-sm text-muted-foreground">Only this project’s builds and previews pause at this cap. The organization cap still applies.</p> : null}
+        <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); saveCap(event.currentTarget) }}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="cap-amount">Monthly cap (points)</Label>
             <Input
               id="cap-amount"
               inputMode="decimal"
               required
-              value={draft}
+              value={approving ? (payment.request.action.cap / pointUnits).toFixed(2) : draft}
               disabled={busy}
+              readOnly={approving}
               aria-invalid={Boolean(error)}
               aria-describedby={error ? "cap-error" : undefined}
-              onChange={(event) => { setError(undefined); setDraft(event.target.value) }}
+              onChange={(event) => { if (!approving && !busy) { setError(undefined); setDraft(event.target.value) } }}
             />
             {error ? <p id="cap-error" role="alert" className="text-sm text-destructive">{error}</p> : null}
+            {needsApproval && !error ? <p className="text-sm" role="status">Raising the cap from {points(capCents)} to {points(cap)} requires a passkey.</p> : null}
           </div>
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-            <Button type="submit" disabled={busy} loading={busy}>Save cap</Button>
+            <Button type="submit" disabled={busy} loading={busy}>
+              {payment.kind === "enroll" ? "Add a passkey to approve this" : payment.kind === "passkey" ? "Approve with passkey" : needsApproval ? "Continue to approval" : "Save cap"}
+            </Button>
           </CardFooter>
         </form>
       </DialogContent>
@@ -446,31 +473,41 @@ function ReportForm({ where, currentMonth }: { readonly where: Where; readonly c
   )
 }
 
-function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterFrame, "projectCaps" | "invoices">) {
+function ProjectCaps({ where, meter, canEdit }: { readonly where: Where; readonly meter: MeterFrame; readonly canEdit: boolean }) {
+  const budgets = new Map(meter.projectBudgets?.map((row) => [row.project, row]))
+  const fallback = budgets.get("")
+  const ceiling = fallback && (fallback.spent > 0 || fallback.held > 0) ? fallback.cap : undefined
+  const listed = where.projects ?? (where.orgFrame?.role === "Billing" ? [...budgets.keys()].filter(Boolean).map((id) => ({ id, name: id })) : [])
+  const caps: ReadonlyArray<ProjectCap> = budgets.size ? listed.flatMap(({ id, name }) => {
+    const row = budgets.get(id) ?? fallback
+    return row ? [{ id, name, spentCents: row.spent, capCents: row.cap, domainHoldCents: row.held }] : []
+  }) : meter.projectCaps ?? []
+  if (!caps.length && ceiling === undefined) return null
   return (
-    <>
-      {projectCaps.length > 0 ? (
-        <Card className="gap-3">
-          <CardTitle>Project spend caps</CardTitle>
-          {projectCaps.map((project) => (
-            <div key={project.id} className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="truncate font-medium">{project.name}</span>
-                <span className="text-xs text-muted-foreground tabular-nums">{points(project.spentCents)} / {points(project.capCents)}</span>
-              </div>
-              <Progress value={project.spentCents} max={Math.max(1, project.capCents)} aria-label={`${project.name} spend cap`} />
+    <Card className="gap-3">
+      <CardTitle>Project spend caps</CardTitle>
+      {fallback && ceiling !== undefined ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <p className="grow basis-64 text-muted-foreground">Earlier usage could not be assigned to a project. It counts once toward the organization total. Projects share a limit of {points(ceiling)} until this usage resets.</p>
+          {canEdit ? <ChangeCap key={ceiling} where={where} meter={{ id: "", name: "Shared project", spentCents: fallback.spent, capCents: ceiling, domainHoldCents: fallback.held }} /> : null}
+        </div>
+      ) : null}
+      {caps.map((project) => {
+        const committed = committedCents(project)
+        return (
+          <div key={project.id} className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="grow truncate font-medium">{project.name}</span>
+              {committed >= project.capCents ? <Badge variant="danger">Cap reached</Badge> : null}
+              <span className="text-xs text-muted-foreground tabular-nums">{points(committed)} / {points(project.capCents)}</span>
+              {canEdit && budgets.size > 0 && ids.parse("ProjectId", project.id) ? <ChangeCap key={JSON.stringify([project.capCents, ceiling])} where={where} meter={project} ceiling={ceiling} /> : null}
             </div>
-          ))}
-        </Card>
-      ) : null}
-      {invoices.length > 0 ? (
-        <Card className="gap-3 p-0">
-          <CardTitle className="px-4 pt-4">Subscription invoices</CardTitle>
-          <p className="px-4 text-sm text-muted-foreground">Point grants include adjustments for refunds and disputes. Spending and expiration affect the balance separately.</p>
-          <InvoiceTable label="Subscription invoices" invoices={invoices} />
-        </Card>
-      ) : null}
-    </>
+            <Progress value={committed} max={Math.max(1, project.capCents)} aria-label={`${project.name} spend cap`} />
+            {project.domainHoldCents ? <span className="text-xs text-muted-foreground">Includes {points(project.domainHoldCents)} reserved for a domain.</span> : null}
+          </div>
+        )
+      })}
+    </Card>
   )
 }
 
@@ -479,6 +516,7 @@ const refundOf = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal
 type PlanQuote = typeof PlanQuoteSchema.Type
 type Renewal = Pick<StopRenewalInput, "revision" | "periodEnd" | "renewing">
 type PaymentAction =
+  | CapAction
   | { readonly tool: "billing_managePlan" }
   | { readonly tool: "billing_refund"; readonly amount: number }
   | ({ readonly tool: "billing_topUp" } & WalletPurchase)
@@ -524,6 +562,8 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
       : action.tool === "billing_topUp" ? "Could not open Stripe Checkout. Try again."
       : action.tool === "billing_managePlan" ? "Could not open payment settings. Try again."
       : action.tool === "billing_stopRenewal" ? "Could not confirm the renewal change. Check your plan."
+      : action.tool === "billing_changeCap" || action.tool === "billing_approveCapRaise" ? "Could not confirm the new organization cap."
+      : action.tool === "billing_changeProjectCap" || action.tool === "billing_approveProjectCapRaise" ? "Could not confirm the new project cap."
       : "Could not confirm plan approval. Check the latest quote."
     toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
   }
@@ -1080,10 +1120,10 @@ export function BillingScreen({ where }: { readonly where: Where }) {
     !pilotUsed && canQuoteDomain(registration.wallet, role) ? registration.mode : undefined
   const legacySeats = meter.subscriptionIssued === -1 && !meter.builderPlan?.offer && meter.paidFor !== undefined && meter.paidFor > 0 ? meter.paidFor : undefined
   const legacy = meter.builderPlan && !meter.builderPlan.offer && (meter.builderPlan.renewing > 0 || meter.builderPlan.paidThrough !== undefined || legacySeats !== undefined || (meter.builderPlan.quote !== undefined && !meter.builderPlan.quote.offer))
-  const canCaps = active && !where.orgFrame?.suspended && may(role, "caps")
+  const canCaps = active && where.orgFrame?.phase === "Active" && !where.orgFrame.suspended && may(role, "caps")
 
   return (
-    <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+    <div key={JSON.stringify([where.org, where.viewer.id])} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       {canCaps ? <DealKeyNotice where={where} /> : null}
       <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. {hostedGeneration} Metered Surplus generation uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
       {active ? <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1099,7 +1139,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             </div>
             <div className="flex items-center gap-2">
               <Badge variant={capBadge.variant} dot>{capBadge.label}</Badge>
-              {canCaps ? <ChangeCap where={where} meter={meter} /> : null}
+              {canCaps ? <ChangeCap key={meter.capCents} where={where} meter={meter} /> : null}
             </div>
           </div>
           <Progress value={committed} max={Math.max(1, capCents)} aria-label="Organization spend cap progress" />
@@ -1216,7 +1256,14 @@ export function BillingScreen({ where }: { readonly where: Where }) {
       ) : null}
       <UsageCard meter={meter} />
       {meter.receipts?.length ? <RecentUsage key={where.org} receipts={meter.receipts} projects={where.projects} /> : null}
-      <ProjectCapsAndInvoices projectCaps={meter.projectCaps} invoices={meter.invoices} />
+      <ProjectCaps where={where} meter={meter} canEdit={canCaps} />
+      {meter.invoices?.length ? (
+        <Card className="gap-3 p-0">
+          <CardTitle className="px-4 pt-4">Subscription invoices</CardTitle>
+          <p className="px-4 text-sm text-muted-foreground">Point grants include adjustments for refunds and disputes. Spending and expiration affect the balance separately.</p>
+          <InvoiceTable label="Subscription invoices" invoices={meter.invoices} />
+        </Card>
+      ) : null}
     </div>
   )
 }

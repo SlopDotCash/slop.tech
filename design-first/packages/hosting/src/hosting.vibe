@@ -967,7 +967,8 @@ const BuyInput = Schema.Struct({ org: Schema.String, project: Schema.String, nam
 const RenewalInput = Schema.Struct({ ...HostInput.fields, on: Schema.Boolean })
 schema SearchInput { org: string; project: string; query: string }
 schema FindDomainInput { host: string }
-schema MovingOut { host: string; name: string }
+schema ReadDomainInput { org: string; project: string; renewalFor?: string }
+schema OwnedName { host: string; name: string }
 
 function projectAt(input: { readonly org: string; readonly project: string }) {
   return { cell: { kind: "project" as const, org: input.org as OrgId, project: input.project as ProjectId }, key: "" as InstanceKey }
@@ -1074,10 +1075,10 @@ effect function notBoughtFor(app: string): ReadonlyArray<{ readonly name: string
 
 type Asked<A> = { readonly kind: "answered"; readonly value: A } | { readonly kind: "refused"; readonly whatToDo: string }
 
-effect function askRegistrar<A>(refused: string, work: (registrar: Registrar.Shape) => A!{ readonly reached: boolean; readonly message: string }): Asked<A>!!(ProviderInputs) {
+effect function askRegistrar<A>(refused: string, work: (registrar: Registrar.Shape) => A!{ readonly reached: boolean; readonly message: string; readonly transfer?: string }): Asked<A>!!(ProviderInputs) {
   const { secrets, endpoints } = try ProviderInputs
   const asked = effect { return { kind: "answered" as const, value: try work(try Registrar) } } |> Effect.provide(%, registrarLayer(secrets, endpoints))
-  return try (asked |> Effect.catch(%, (e) => Effect.succeed({ kind: "refused" as const, whatToDo: e.reached ? refused : Domains.registrarAway })))
+  return try (asked |> Effect.catch(%, (e) => Effect.succeed({ kind: "refused" as const, whatToDo: e.transfer ?? (e.reached ? refused : Domains.registrarAway) })))
 }
 
 effect function heldBy(app: string, host: string): string!! {
@@ -1137,7 +1138,7 @@ const hostingTools = bindTools(
     renameApp: ClaimInput,
     reserveName: ReservedInput,
     unreserveName: ReservedInput,
-    readDomain: ProjectInput,
+    readDomain: ReadDomainInput,
     connectDomain: HostInput,
     disconnectDomain: HostInput,
     searchDomains: SearchInput,
@@ -1270,6 +1271,11 @@ const hostingTools = bindTools(
           const record = domain.purchase === "NotBought" && domain.token !== "" ? recordFor(domain.host, domain.token) : undefined
           const person = acting.principal.kind === "person" ? acting.principal.person : ""
           const kept = person === "" ? [] : (try keptFor(person)).map(withoutRegistrant)
+          if (input.renewalFor !== undefined) {
+            const target = [domain, ...kept].find((item) => item.host === input.renewalFor)
+            if (!target || !Domains.canSetRenews(target, !target.renews, person, domainSenderOf(acting))) throw { kind: "NotPermitted" as const, needs: "ManageDomains" }
+            return { host: target.host, name: target.bare }
+          }
           const notBought = try notBoughtFor(app)
           return {
             domain,
@@ -1281,6 +1287,12 @@ const hostingTools = bindTools(
             kept,
           }
         },
+      outside: (decided, input) => effect {
+        if (input.renewalFor === undefined) return decided
+        const target = Schema.decodeUnknownEffect(OwnedName)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
+        const quote = try askRegistrar(Domains.registrarAway, (registrar) => registrar.renewalPriceOf(target.name))
+        return { host: target.host, renewalPrice: quote.kind === "answered" ? quote.value : undefined }
+      },
     },
     connectDomain: {
       at: domainKeyAt,
@@ -1396,7 +1408,7 @@ const hostingTools = bindTools(
         },
       outside: (decided) =>
         effect {
-          const moving = Schema.decodeUnknownEffect(MovingOut)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
+          const moving = Schema.decodeUnknownEffect(OwnedName)(decided) catch effect (error) => { throw { kind: "NotAnInput" as const, issues: String(error) } }
           const code = try askRegistrar(Domains.notMovableYet, (registrar) => registrar.transferCode(moving.name))
           return code.kind === "refused" ? { ...moving, code: "", whatToDo: code.whatToDo } : { ...moving, code: code.value, whatToDo: "" }
         },

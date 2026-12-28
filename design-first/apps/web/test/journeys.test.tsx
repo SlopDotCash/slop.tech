@@ -590,7 +590,14 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await switching()
 
   twin.failNextRead()
-  const checkout = open(twin, chosen ?? "", (url) => left.push(url))
+  const blockedPages: Array<string> = []
+  const checkout = open(twin, chosen ?? "", (url) => {
+    if (blockedPages.length === left.length && left.length < 2) {
+      blockedPages.push(url)
+      throw new Error("Browser blocked navigation")
+    }
+    left.push(url)
+  })
   await shows("Your plan did not load. Check your connection and retry.")
   await click("button", "Retry")
   await shows("Your plan")
@@ -598,7 +605,17 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   compare("Monthly")
   assert.strictEqual(pick("header a", "Plan and billing").getAttribute("href"), "/billing")
   await click(`button${bound}`, "Continue to Stripe")
+  await shows("Stripe's page did not open. Try again.")
+  assert.lengthOf(left, 0)
+  assert.notInclude(text(), "__stripe/")
+  twin.failNextRead()
+  await click("button", "Retry Stripe")
+  await shows("Could not check this payment. Try again.")
+  assert.lengthOf(left, 0)
+  await click("button", "Retry Stripe")
   await vi.waitFor(() => assert.lengthOf(left, 1), wait)
+  assert.strictEqual(left[0], blockedPages[0])
+  assert.deepStrictEqual(twin.tools(), ["billing_startCheckout"])
   assert.match(left[0] ?? "", /^http:\/\/slop\.localhost\/__stripe\/checkout\/cs_/)
   const back = twin.stripe(left[0] ?? "")
   assert.strictEqual(back, "/plan?checkout=done")
@@ -607,8 +624,12 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("133.33 points left")
   await shows("133.33points available")
   await shows("Next renewal adds 100 points on")
+  await shows("Renewal price $25 a month")
   await click("button", "Card and receipts")
+  await shows("Stripe's page did not open. Try again.")
+  await click("button", "Retry Stripe")
   await vi.waitFor(() => assert.lengthOf(left, 2), wait)
+  assert.strictEqual(left[1], blockedPages[1])
   await click("a", "Change plan")
   await vi.waitFor(() => assert.strictEqual(address(), "/billing?change=1"), wait)
   await shows("Move to Business")
@@ -619,6 +640,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("$50a month")
   await shows("Unused points carry over one month")
   await shows("50 extra points for $30")
+  await shows("Stripe shows the amount due today before you confirm.")
   await choose("#plan-points", "10000")
   await click("button", "Yearly")
   await shows("10,000 points a month")
@@ -640,6 +662,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("Asked Stripe to end Pro 100 at the end of the period you paid for. This page shows the day once Stripe confirms.")
   await shows("Your plan ends on")
   await hides("Next renewal adds 100 points on")
+  assert.notInclude(text(), "Renewal price $25 a month")
   await hides("Cancel your plan?")
   assert.isUndefined([...document.querySelectorAll("main button")].find((button) => button.textContent?.trim() === "Cancel plan"))
   await click("button", "Keep my plan")
@@ -647,6 +670,7 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   assert.deepStrictEqual(left.slice(1).map((url) => [url.startsWith("http://slop.localhost/__stripe/portal/"), twin.stripe(url)]), [[true, "/plan"], [true, "/plan"]])
   act(() => navigate(twin.stripe(left[2] ?? "", "Pro400")))
   await shows("Next renewal adds 400 points on")
+  await shows("Renewal price $100 a month")
   await hides("Your plan ends on")
   await click("button", "Card and receipts")
   await vi.waitFor(() => assert.lengthOf(left, 4), wait)
@@ -654,6 +678,8 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await shows("You move to Pro 100 on")
   await shows("Next renewal adds 100 points on")
   await hides("Next renewal adds 400 points on")
+  await shows("Renewal price $25 a month")
+  assert.notInclude(text(), "Renewal price $100 a month")
   assert.deepStrictEqual(twin.tools(), ["billing_startCheckout", "billing_openPortal", "billing_cancelPlan", "billing_openPortal", "billing_openPortal"])
   await checkout()
   const saved = storage.getItem("slop.control-twin") ?? assert.fail("no saved billing account")
@@ -715,6 +741,23 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   assert.include(storage.getItem("slop.control-twin") ?? "", '"portalPlan":"Business200Annual"')
   await reloaded()
 
+  const switched = makeControlTwin()
+  await enter(switched, "before@example.com")
+  const attempted: Array<string> = []
+  const acrossAccounts = open(switched, "/pricing?plan=Pro100", (url) => {
+    attempted.push(url)
+    throw new Error("Browser blocked navigation")
+  })
+  await click(`button${bound}`, "Continue to Stripe")
+  await shows("Stripe's page did not open. Try again.")
+  await enter(switched, "after@example.com")
+  await click("button", "Retry Stripe")
+  await find(`a${bound}`, "Choose Pro")
+  await hides("Retry Stripe")
+  assert.lengthOf(attempted, 1)
+  assert.deepStrictEqual(switched.tools(), ["billing_startCheckout"])
+  await acrossAccounts()
+
   for (const [label, interval, plan, charge] of [
     ["Business", "Monthly", "Business200", "$100 a month"],
     ["Business", "Yearly", "Business200Annual", "$1,000 a year"],
@@ -729,7 +772,10 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
     const callback = await signInByLink(fresh, "visitor@example.com")
     assert.strictEqual(callback, `/pricing?plan=${plan}`)
     await visitor()
-    const buying = open(fresh, callback ?? "", (url) => redirects.push(url))
+    const buying = open(fresh, callback ?? "", (url) => {
+      redirects.push(url)
+      if (url.includes("/__stripe/credits/")) throw new Error("Browser blocked navigation")
+    })
     await find(`button${bound}`, "Continue to Stripe")
     compare(interval)
     await click(`button${bound}`, "Continue to Stripe")
@@ -739,6 +785,20 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
     await lands("/billing")
     await shows(`${label} ${label === "Business" ? "200" : "100"} · ${charge}`)
     assert.deepStrictEqual(fresh.tools(), ["billing_startCheckout"])
+    if (plan === "Pro100Annual") {
+      await click("button", "Add 50 points · $15")
+      await shows("Stripe's page did not open. Try again.")
+      await click("button", "Add 50 points · $15")
+      await vi.waitFor(() => assert.lengthOf(redirects, 3), wait)
+      assert.strictEqual(redirects[1], redirects[2])
+      act(() => { fresh.stripe(redirects[1] ?? "") })
+      await shows("183.33points available")
+      await click("button", "Retry Stripe")
+      await shows("This Stripe page is no longer available. Start again.")
+      await hides("Retry Stripe")
+      assert.lengthOf(redirects, 3)
+      assert.deepStrictEqual(fresh.tools(), ["billing_startCheckout", "billing_topUp"])
+    }
     await buying()
   }
 }, 30_000)
@@ -2150,14 +2210,14 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   const rules = await find("section", "Rules of Join")
   assert.include(rules.textContent ?? "", "Each step of \"Join\" works as it is written")
   assert.include(rules.textContent ?? "", "proved")
-  assert.include(rules.textContent ?? "", "Status inferred from build scripts")
+  assert.include(rules.textContent ?? "", "Results from build scripts (simulated)")
   await click("button", "Formal model")
   await shows("pure def lawStory")
   act(() => navigate(app))
   await click("button", "Technical detail")
   await shows("call-2, recorded")
   await shows("Stories askedJoin")
-  assert.include(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "Status inferred from build scripts")
+  assert.include(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "Results from build scripts (simulated)")
   await shows("2, a first build, preview ready")
   await shows("Step 1Join: done")
   assert.notInclude(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "PreviewReady")
@@ -2209,6 +2269,11 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   for (const beat of [1, 2, 3, 4, 5, 6]) assert.isTrue(twin.advanceBuild(project), `update beat ${beat}`)
   await shows("Version 2")
   await shows("The preview is newer.")
+  await click("button", "Technical detail")
+  await shows("3, an update, preview ready")
+  const checked = await find("section", "Checking detail")
+  assert.include(checked.textContent ?? "", "1 proved")
+  assert.include(checked.textContent ?? "", "Results from build scripts (simulated)")
   await click('ol[aria-label="Your app"] button', "Publish")
   await shows("Published version 2 at my-shop.slop.tech")
   await shows("Going back changes the app, not what its users have saved.")
@@ -2563,7 +2628,14 @@ const standsAt = (words: string) => vi.waitFor(async () => assert.include(await 
 
 it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; spec/web/index.md, "Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/billing/index.md, "Story: Pay for a domain")`, async () => {
   const left: Array<string> = []
-  const { twin, close, at } = await startShop("dana@example.com", undefined, (url) => left.push(url))
+  let blockedDomain = ""
+  const { twin, close, at } = await startShop("dana@example.com", undefined, (url) => {
+    if (left.length === 1 && !blockedDomain) {
+      blockedDomain = url
+      throw new Error("Browser blocked navigation")
+    }
+    left.push(url)
+  })
   const project = at.split("/")[2] ?? ""
   const app = at.replace(/design$/, "app")
   const domain = `${app}/domain`
@@ -2641,7 +2713,11 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   assert.include(unquoted?.textContent ?? "", "Renewal price not quoted")
   assert.notInclude(unquoted?.textContent ?? "", "$24 a year")
   await click("button", "Buy danaplants.com for $12 the first year")
+  await shows("Stripe's page did not open. Try again.")
+  await click("button", "Retry Stripe")
   await vi.waitFor(() => assert.lengthOf(left, 2), wait)
+  assert.strictEqual(left[1], blockedDomain)
+  assert.lengthOf(twin.tools().filter((tool) => tool === "hosting_buyDomain"), 1)
   act(() => navigate(twin.stripe(left[1] ?? "")))
   await lands(domain)
   await standsAt("Setting up")
@@ -2653,6 +2729,12 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   await shows("The registrar sets the price at renewal.")
   assert.notInclude(text(), "$12 a year")
   await shows("A reminder comes 30 days and 7 days before.")
+  assert.notInclude(text(), "Estimated renewal $14.50 for one year")
+  await click("button", "Check renewal price")
+  await shows("Estimated renewal $14.50 for one year")
+  await click("button", "Recheck price")
+  await shows("Estimated renewal $14.50 for one year")
+  assert.lengthOf(left, 2)
   const renews = await find<HTMLButtonElement>('button[role="switch"]', "")
   assert.strictEqual(renews.getAttribute("aria-checked"), "true")
   act(() => renews.click())

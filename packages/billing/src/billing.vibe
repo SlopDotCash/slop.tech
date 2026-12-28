@@ -10,10 +10,11 @@ import {
   host,
   ids,
   shown,
-  wholeState,
   type Acting,
   type CellRef,
   type ContainerId,
+  type Frame,
+  type SendIn,
   type GenMachine,
   type Instant, type TimerTicks, type SqlDriver,
   type InstanceKey,
@@ -66,7 +67,10 @@ import {
   pauseGraceSeconds,
   providerCostOf,
   startingCap,
+  capRaiseNeedsApproval,
   toolAcceptFee,
+  toolApproveCapRaise,
+  toolApproveProjectCapRaise,
   toolChangeCap,
   toolChangeProjectCap,
   toolChooseAutoTopUp,
@@ -113,6 +117,7 @@ import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 import { Prompt, monthlyReport, promptEvents, supportUsageKey, UsageReading, usageEvents, usageRows } from "./usage.vibe"
+import { ProjectBudgetRow, projectBudgetRows, walletForProject, walletState } from "./project-budget.vibe"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 
 const hourMs = 60 * 60 * 1000
@@ -195,7 +200,6 @@ function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTi
   return { events, next: Math.min(Date.UTC(year, month + 1, 1), renewal ?? Infinity, schedule?.next ?? Infinity) as Instant }
 }
 
-const walletState = wholeState<Wallet, Wallet>(decodeWallet, initial)
 const walletHost = (registrar?: Registrar) => host(billingMachine, {
   cell: "org",
   self: succeed(staffSender()),
@@ -208,7 +212,7 @@ const walletHost = (registrar?: Registrar) => host(billingMachine, {
     const active = key === "" && refunds[0]?.organizationActive === true && !refunds[0]?.organizationSuspended
     const available = registrar && active
       ? [{ kind: "domainRegistrar" as const, sandbox: registrar.sandbox }] : []
-    return [...refunds, ...available, ...orders, ...(try planRows(key, active)), ...(try usageRows(key))]
+    return [...refunds, ...available, ...orders, ...(try planRows(key, active)), ...(try usageRows(key)), ...(try projectBudgetRows(key))]
   } },
   jobs: [registrationJob(registrar), walletRefund, builderPlan],
 })
@@ -237,10 +241,45 @@ schema ReplaceCardInput {
   readonly card: number
 }
 
-schema CapInput {
-  readonly org: string
-  readonly key?: string
-  readonly cap: number
+const positiveCap = Schema.Int.check(Schema.isGreaterThan(0))
+const CapInput = Schema.Struct({
+  org: Schema.String, key: Schema.optional(Schema.Literal("")), project: Schema.optionalKey(Schema.Never), cap: positiveCap,
+})
+const ProjectCapInput = Schema.Struct({
+  org: Schema.String, project: Schema.optional(QuoteDomainInput.fields.project), key: Schema.optional(Schema.String), cap: positiveCap,
+})
+const approvedCap = {
+  org: shown(Schema.String), key: Schema.optionalKey(Schema.Never),
+  previousCap: shown(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), cap: shown(positiveCap),
+}
+const ApproveCapRaiseInput = Schema.Struct({ ...approvedCap, project: Schema.optionalKey(Schema.Never) })
+const ApproveProjectCapRaiseInput = Schema.Struct({ ...approvedCap, project: Schema.optionalKey(shown(QuoteDomainInput.fields.project)) })
+
+effect function setCap(type: "changeCap" | "changeProjectCap", acting: Acting, input: {
+  readonly org: string; readonly cap: number; readonly key?: string; readonly project?: string
+}, send: SendIn, frame: Frame, previousCap?: number) {
+  if (previousCap !== undefined && (acting.principal.kind !== "person" || !acting.principal.passkey)) {
+    throw { kind: "NotPermitted" as const, needs: "Passkey" }
+  }
+  const project = input.project ?? (input.key || undefined)
+  if (project && (!ids.parse("ProjectId", project) || (input.key && input.key !== project))) {
+    throw { kind: "NotAnInput" as const, issues: "Choose one project for this spending limit." }
+  }
+  const wallet = try orDie(decodeWallet(frame.state))
+  const rows = frame.rows?.filter(Schema.is(ProjectBudgetRow)) ?? []
+  const shared = rows.find((row) => !row.project)
+  const limit = type === "changeCap" ? wallet.cap : rows.find((row) => row.project === project)?.cap ?? shared?.cap ?? wallet.projectCap
+  if (previousCap !== undefined && (previousCap !== limit || !capRaiseNeedsApproval(limit, input.cap))) {
+    throw { kind: "Rejected" as const, event: type }
+  }
+  if (previousCap === undefined && capRaiseNeedsApproval(limit, input.cap)) {
+    throw { kind: "NotPermitted" as const, needs: "Passkey" }
+  }
+  if (project && shared && (shared.spent > 0 || shared.held > 0) && input.cap > shared.cap) {
+    throw { kind: "NotAnInput" as const, issues: "Earlier charges still count against the shared project limit." }
+  }
+  const changed = try send(defaultKey, { type, cap: input.cap }, roleOfActing(acting), project ? { project } : undefined)
+  return changed.after
 }
 
 export class ManagePlanInput extends Schema.Class<ManagePlanInput>("ManagePlanInput")({
@@ -270,6 +309,8 @@ const billingTools = bindTools(
     refund: toolRefund.instance,
     quoteDomain: toolQuoteDomain.instance,
     reserveDomain: toolReserveDomain.instance,
+    approveCapRaise: toolApproveCapRaise.instance,
+    approveProjectCapRaise: toolApproveProjectCapRaise.instance,
     changeCap: toolChangeCap.instance,
     changeProjectCap: toolChangeProjectCap.instance,
     quoteFee: toolQuoteFee.instance,
@@ -291,8 +332,10 @@ const billingTools = bindTools(
     refund: RefundInput,
     quoteDomain: QuoteDomainInput,
     reserveDomain: ReserveDomainInput,
+    approveCapRaise: ApproveCapRaiseInput,
+    approveProjectCapRaise: ApproveProjectCapRaiseInput,
     changeCap: CapInput,
-    changeProjectCap: CapInput,
+    changeProjectCap: ProjectCapInput,
     quoteFee: AmountInput,
     acceptFee: OrgKeyInput,
     dropFee: OrgKeyInput,
@@ -408,16 +451,20 @@ const billingTools = bindTools(
       },
     },
     changeCap: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "changeCap" as const, cap: i.cap }, roleOfActing(acting)).pipe(Effect.map((r) => r.after)),
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send, read) => effect { return try setCap("changeCap", acting, i, send, try read) },
     },
     changeProjectCap: {
-      at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "changeProjectCap" as const, cap: i.cap }, roleOfActing(acting)).pipe(
-          Effect.map((r) => r.after),
-        ),
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send, read) => effect { return try setCap("changeProjectCap", acting, i, send, try read) },
+    },
+    approveCapRaise: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send, read) => effect { return try setCap("changeCap", acting, i, send, try read, i.previousCap) },
+    },
+    approveProjectCapRaise: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i, send, read) => effect { return try setCap("changeProjectCap", acting, i, send, try read, i.previousCap) },
     },
     quoteFee: {
       at: (i) => orgCell(i.org, i.key),
@@ -563,7 +610,7 @@ const billingEmits = [
   ),
   emit(
     emitBillingPauseSwarm.instance,
-    walletStatus((w) => w.projectPaused, (paused) => ({ paused })),
+    pauseBuilding,
     (_msg, from) => projectTargetForOrg(from),
   ),
   emit(
@@ -686,7 +733,10 @@ const billingListens = [
   {
     type: "billing.internal_usage",
     decode: UsageReading,
-    event: (detail: typeof UsageReading.Type, key: InstanceKey) => effect { return try usageEvents(detail, try walletState.load(key)) },
+    event: (detail: typeof UsageReading.Type, key: InstanceKey) => effect {
+      const wallet = try walletForProject(try walletState.load(key), detail.project)
+      return try usageEvents(detail, wallet)
+    },
     sender: () => succeed(staffSender()),
   },
   rosterConfirmed,

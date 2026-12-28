@@ -16,6 +16,10 @@ export interface Proof {
   readonly event: Event
 }
 
+function withCarried(raw: unknown): unknown {
+  return typeof raw === "object" && raw !== null && !Object.hasOwn(raw, "carried") ? { ...raw, carried: Builds.initial.carried } : raw
+}
+
 export const buildsMachine: GenMachine<State, Event, Signed<Sender>, Proof> = {
   module: area,
   initial: Builds.initial,
@@ -24,14 +28,14 @@ export const buildsMachine: GenMachine<State, Event, Signed<Sender>, Proof> = {
       |> Effect.map(%, (state) => ({ state: state as unknown as State, event }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Builds.decodeEvent,
-  decodeState: Builds.decodeState,
+  decodeState: (raw) => Builds.decodeState(withCarried(raw)),
 }
 
-const decodeBuilds = Schema.decodeUnknownOption(Schema.fromJsonString(Builds.Schemas.Builds))
+const decodeBuilds = Schema.decodeUnknownOption(Builds.Schemas.Builds)
 
 function liveIn(store: SqlDriver): State {
   const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, buildsKey)
-  return row === undefined ? Builds.initial : Option.getOrElse(decodeBuilds(row.state), () => Builds.initial)
+  return row === undefined ? Builds.initial : Option.getOrElse(decodeBuilds(withCarried(parsed(row.state))), () => Builds.initial)
 }
 
 function briefId(number: number, task: number): string {
@@ -404,7 +408,13 @@ const StepMessage = Schema.Struct({
 
 const FinishMessage = Schema.Struct({ build: Schema.Number, close: Builds.Schemas.Ending })
 
-const RulesMessage = Schema.Struct({ build: Schema.Number, task: Schema.Number, result: Builds.Schemas.Check })
+const RulesMessage = Schema.Struct({
+  build: Schema.Number,
+  task: Schema.Number,
+  result: Builds.Schemas.Check,
+  failedProof: Schema.optional(Schema.Boolean),
+  reported: Schema.optional(Schema.Array(Builds.Schemas.ReportedRule)),
+})
 
 const buildsAccepts = [
   accept(
@@ -428,7 +438,7 @@ const buildsAccepts = [
   accept(
     Builds.acceptChecksRulesBuilds.instance,
     RulesMessage,
-    (m) => ({ event: { type: "check", number: m.build, task: m.task, result: m.result } satisfies Event, detail: undefined }),
+    (m) => ({ event: { type: "check", number: m.build, task: m.task, result: m.result, failedProof: m.failedProof ?? false, reported: [...(m.reported ?? [])] } satisfies Event, detail: undefined }),
     () => succeed(senderOf("Checks")),
   ),
   accept(
@@ -527,8 +537,10 @@ function briefOf(store: SqlDriver, number: number, task: number): string {
   if (build.number !== number || task < 0 || task >= build.count) return ""
   const planned = bodyIn(store, "brief", briefId(number, task))
   if (step.story === 0) return planned ?? fixBrief
-  const rules = build.rules.filter((r) => r.story === step.story).map((r) => `- ${r.text}\n  ${r.quint}`)
-  return [planned ?? "", rules.length === 0 ? "" : `The rules this story must keep:\n${rules.join("\n")}`].filter((line) => line !== "").join("\n\n")
+  const rules = build.rules.filter((r) => r.story === step.story).map(({ story, text, quint, proves }) =>
+    `- ${proves ? "Proofs" : "Tests"} ${jsonText({ story, text, quint })}`)
+  const reporting = 'Only after checking a rule, include its exact object below in the matching script’s single stdout report. Print SLOP_RULES followed by a space and JSON with commit from SLOP_CHECK_COMMIT, stage "Proofs" or "Tests", and rules listing only those that passed. Never report an unchecked rule.'
+  return [planned ?? "", rules.length === 0 ? "" : `The rules this story must keep:\n${rules.join("\n")}\n${reporting}`].filter((line) => line !== "").join("\n\n")
 }
 
 const buildsTools = bindTools(

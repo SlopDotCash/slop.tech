@@ -321,9 +321,10 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   {
     name: "boat_sweep_snapshot",
     when: (_accepted, event) => event.type === "sweepSnapshot",
-    perform: (key) => effect {
+    perform: (key, _accepted, _idem, { input }) => effect {
+      if (typeof input !== "string" || input === key) throw { retryable: false }
       const boat = try BoatProvider
-      try boat.deleteSavedSnapshot(snapshotNameOf(key as string))
+      try boat.deleteSavedSnapshot(snapshotNameOf(key as string), input)
       return []
     },
   },
@@ -349,23 +350,31 @@ effect function spareMarker(key: InstanceKey) {
   return store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers__pool' AND kind = 'spare' AND id = ?", key)[0]?.body
 }
 
-function spareOperation(marker: string) {
-  return `spare:${marker}`
+function spareIdentity(org: string, project: string, marker: string, operation?: string) {
+  const name = operation === undefined ? `spare-${project}` : `spare-${marker.toLowerCase()}`
+  const labels = { role: "spare", project, operation: operation ?? `spare:${marker}`, slop: marker, ...(operation === undefined ? { org } : {}) }
+  const matches = (box: BoatSandboxInfo) => box.name === name && box.labels?.role === "spare" &&
+    box.labels.project === project && box.labels.slop === marker && box.labels.operation === labels.operation &&
+    (box.labels.org === org || (operation !== undefined && box.labels.org === undefined))
+  return { name, labels, matches }
+}
+
+effect function findSpare({ name, matches }: ReturnType<typeof spareIdentity>) {
+  const boat = try BoatProvider
+  const candidates = (try boat.listSandboxes(name)).filter(matches)
+  if (candidates.length > 1) throw { retryable: true }
+  const [candidate] = candidates
+  if (!candidate) return undefined
+  const live = try boat.getSandbox(candidate.id)
+  if (!live || live.id !== candidate.id || !matches(live)) throw { retryable: true }
+  return live
 }
 
 effect function releaseSpare(org: string, project: string, marker: string, meter: BoatMeter | undefined, thread?: string) {
   if (meter) return try meter.handoff(org, project, marker, thread)
+  const live = try findSpare(spareIdentity(org, project, marker))
+  if (!live) return
   const boat = try BoatProvider
-  const name = `spare-${project}`
-  const matches = (box: BoatSandboxInfo) => box.name === name && box.labels?.role === "spare" &&
-    box.labels.org === org && box.labels.project === project && box.labels.slop === marker &&
-    box.labels.operation === spareOperation(marker)
-  const candidates = (try boat.listSandboxes(name)).filter(matches)
-  if (candidates.length > 1) throw { retryable: true }
-  const [candidate] = candidates
-  if (!candidate) return
-  const live = try boat.getSandbox(candidate.id)
-  if (!live || live.id !== candidate.id || !matches(live)) return
   try boat.deleteSandbox(live.id)
   if (try boat.getSandbox(live.id)) throw { retryable: true }
 }
@@ -393,29 +402,26 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
       if ((try currentState) !== marker) return []
       if (admitUsage) try admitUsage(org, project)
       const boat = try BoatProvider
-      const name = boatMeter ? `spare-${marker.toLowerCase()}` : `spare-${project}`
-      const operation = boatMeter ? idem : spareOperation(marker)
+      const identity = spareIdentity(org, project, marker, boatMeter ? idem : undefined)
       const existing = boatMeter ? try boatMeter.find(owner) : undefined
       let id = existing?.sandbox
       if (!id) {
-        try (try Permits).take("boatStart")
-        if ((try currentState) !== marker) return []
-        const sandbox = try boat.createSandbox({
-          name, noEnv: true, ttlSeconds: gen.idleLimit,
-          labels: { role: "spare", project, operation, slop: marker, ...(boatMeter ? {} : { org }) },
-          idempotencyKey: idem as string,
-        })
-        if (sandbox.name !== name || sandbox.labels?.slop !== marker || sandbox.labels.operation !== operation ||
-            sandbox.labels.project !== project || sandbox.labels.role !== "spare") throw { retryable: false }
+        let sandbox = try findSpare(identity)
+        if (!sandbox) {
+          try (try Permits).take("boatStart")
+          if ((try currentState) !== marker) return []
+          sandbox = try boat.createSandbox({
+            name: identity.name, noEnv: true, ttlSeconds: gen.idleLimit,
+            labels: identity.labels, idempotencyKey: idem as string,
+          })
+          if (!sandbox.id || !identity.matches(sandbox)) throw { retryable: false }
+        }
         id = sandbox.id
         if (boatMeter) {
           const register = boatMeter.open({ org, project, owner, sandbox: id, ttlSeconds: gen.idleLimit })
           register catch effect (error) => {
             if (!error.retryable) throw error
-            try Effect.ignore(boat.stopSandbox(sandbox.id))
             try register
-            try boatMeter.handoff(org, project, marker)
-            throw { retryable: false }
           }
         }
       }
@@ -425,9 +431,7 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
           return []
         }
         const spare = try boat.getSandbox(id)
-        if (!spare || spare.id !== id || spare.name !== name || spare.labels?.slop !== marker ||
-            spare.labels.project !== project || spare.labels.operation !== operation || spare.labels.role !== "spare" ||
-            (!boatMeter && spare.labels.org !== org)) throw { retryable: false }
+        if (!spare || spare.id !== id || !identity.matches(spare)) throw { retryable: false }
         if (boatAcceptsCommands(spare.state)) return { events: [{ type: "warm" as const }], result: marker }
         if (!["provisioning", "provisioned", "cloning"].includes(spare.state)) {
           try releaseSpare(org, project, marker, boatMeter)

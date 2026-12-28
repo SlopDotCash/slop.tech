@@ -1,6 +1,7 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
 // spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Only staff suspend or reinstate an organization"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/billing/index.md, "A project's builds and previews are paused exactly when its own spend has reached its own cap, or everyone's are"
 // spec/keys/index.md, "Story: Redeem a key"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused only a free GitHub build can start"
@@ -563,6 +564,17 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
         !isRecord(input.value) || input.value.approve !== true ||
         input.value.origin !== undefined || input.value.change !== ask.change || input.value.cents !== ask.cents)) {
       return { status: 409, reply: refused({ kind: "Rejected", event: "approval" }) }
+    }
+  }
+  if ((name === "billing_changeProjectCap" || name === "billing_approveProjectCapRaise") && at.cell.kind === "org" && isRecord(input.value)) {
+    const project = ids.parse("ProjectId", input.value.project ?? input.value.key)
+    if (project) {
+      const cell = { kind: "project" as const, org: at.cell.org, project }
+      const frame = try (try Cells).read(cell, "projects", project as unknown as InstanceKey, edgeViewer)
+      const phase = parseProject(frame?.state)?.phase
+      if (phase !== "Active" && phase !== "Provisioning") {
+        return { status: 409, reply: refused({ kind: "Rejected", event: "changeProjectCap" }) }
+      }
     }
   }
   if (name === "billing_quotePlan" || name === "billing_approvePlan" || name === "billing_stopRenewal") {

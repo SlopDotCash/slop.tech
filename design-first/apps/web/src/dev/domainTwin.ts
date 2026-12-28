@@ -46,6 +46,7 @@ export const freshDomainToken = () => ids.make("IdemKey").slice(-16).toLowerCase
 const forwarding = (d: Domains.Domain) => (d.purchase !== "NotBought" || d.bare === "" ? {} : { forward: { from: d.bare, to: d.host, how: Domains.forwardTheWholeName } })
 
 const priceOf = (name: string) => (name.endsWith(".com") ? 1200 : 2400)
+const renewalPriceOf = (name: string) => name.endsWith(".com") ? 1450 : 0
 
 export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: TwinClock, billing: Billing) {
   const appKey = (at: Where) => `${at.org}/${at.project}`
@@ -101,7 +102,7 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
     return names.flatMap((name) => {
       const whole = wholeDomainOf(name)
       const d = domainAt(`www.${name}`)
-      return whole === name && d.standing === "NoDomain" && d.purchase === "NotBought" ? [{ name, price: priceOf(name), renewalPrice: name.endsWith(".com") ? 1450 : 0, available: true }] : []
+      return whole === name && d.standing === "NoDomain" && d.purchase === "NotBought" ? [{ name, price: priceOf(name), renewalPrice: renewalPriceOf(name), available: true }] : []
     })
   }
 
@@ -111,6 +112,11 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
       const domain = shownOf(app)
       const record = domain.purchase === "NotBought" && domain.token !== "" ? recordFor(domain.host, domain.token) : undefined
       const mine = Object.values(kept.domains).filter((d) => d.owner === who.id && d.standing === "NoDomain" && Domains.owned(d))
+      if (input.renewalFor !== undefined) {
+        const target = [domain, ...mine].find((item) => item.host === input.renewalFor)
+        if (!target || !Domains.canSetRenews(target, !target.renews, who.id, by)) return undefined
+        return { host: target.host, renewalPrice: renewalPriceOf(target.bare) }
+      }
       return {
         domain,
         whatToDo: Domains.whatToDo(domain),

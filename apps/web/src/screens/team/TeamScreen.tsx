@@ -30,9 +30,9 @@ import {
   useToast,
 } from "@repo/ui"
 import { ActivityChannel, chatActivities, nativeChannels, NativeTrack, type OrgId, releaseActivities, suspensionActivity } from "@vc/kit"
-import { Schema, Stream } from "effect"
+import { Option, Schema, Stream } from "effect"
 import { useReducer, useState } from "react"
-import type { Watch } from "../../frames.vibe"
+import { watched, type Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { href } from "../../routes.ts"
@@ -84,7 +84,7 @@ const activityLabels = new Map([
   ["approvals_approve", "Approved a request"],
 ])
 const Activity = Schema.Union([Schema.Struct({ activity: Schema.Array(AuditEntrySchema) }), Schema.Struct({ unavailable: Schema.Literal(true) })])
-const activityOf = (org: OrgId): Watch<typeof Activity.Type> => ({ schema: Activity, list: { kind: "activity", org } })
+const activityOf = (org: OrgId, exportFor?: Where["viewer"]["id"]): Watch<typeof Activity.Type> => ({ schema: Activity, list: { kind: "activity", org, ...(exportFor ? { exportFor } : {}) } })
 const exported = Schema.is(Schema.Struct({ recordExports: Schema.Int.check(Schema.isGreaterThan(0)) }))
 const isStore = Schema.is(NativeTrack)
 const allRoles = Object.values(roleOf)
@@ -171,14 +171,13 @@ function MembersTable({
   )
 }
 
-function ActivityControls({ where, kinds, kind, setKind, filtered }: {
+function ActivityControls({ where, kinds, kind, setKind }: {
   readonly where: Where
   readonly kinds: ReadonlyArray<string>
   readonly kind: string
   readonly setKind: (kind: string) => void
-  readonly filtered: ReadonlyArray<AuditEntry>
 }) {
-  const [download, setDownload] = useState<"busy" | "failed" | { readonly url: string }>()
+  const [download, setDownload] = useState<"busy" | "failed" | "empty" | { readonly url: string; readonly count: number }>()
   const prepareExport = async () => {
     setDownload("busy")
     const result = await attempt(where.runtime, launchTool(where.viewer.id, "identity_exportRecord", { org: where.org }))
@@ -186,10 +185,21 @@ function ActivityControls({ where, kinds, kind, setKind, filtered }: {
       setDownload("failed")
       return
     }
-    const rows = filtered.map(({ event_id, event_kind, actor, channel, project_id, summary, occurred_at }) => ({
+    const resultRows = await attempt(where.runtime, Stream.runHead(watched(activityOf(where.org, where.viewer.id))))
+    const record = resultRows.kind === "ok" ? Option.getOrUndefined(resultRows.value) : undefined
+    if (!record || !("activity" in record)) {
+      setDownload("failed")
+      return
+    }
+    const entries = record.activity.filter((item) => kind === "all" || item.event_kind === kind).map(auditEntry)
+    if (entries.length === 0) {
+      setDownload("empty")
+      return
+    }
+    const rows = entries.map(({ event_id, event_kind, actor, channel, project_id, summary, occurred_at }) => ({
       event_id, event_kind, actor, channel, project_id, summary, occurred_at: new Date(occurred_at).toISOString(),
     }))
-    setDownload({ url: `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}` })
+    setDownload({ count: rows.length, url: `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}` })
   }
   return (
     <>
@@ -204,9 +214,11 @@ function ActivityControls({ where, kinds, kind, setKind, filtered }: {
         {typeof download === "object" ? (
           <Button asChild variant="outline" size="sm"><a download={`${where.org}-activity.json`} href={download.url}>Download activity</a></Button>
         ) : (
-          <Button variant="outline" size="sm" disabled={filtered.length === 0 || download === "busy"} onClick={() => void prepareExport()}>Export activity</Button>
+          <Button variant="outline" size="sm" disabled={download === "busy"} onClick={() => void prepareExport()}>{download === "busy" ? "Preparing export…" : "Export activity"}</Button>
         )}
       </div>
+      {typeof download === "object" ? <p role="status">{download.count} {download.count === 1 ? "event" : "events"} ready to download.</p> : null}
+      {download === "empty" ? <p role="status">No matching events in the past 12 months.</p> : null}
       {download === "failed" ? <Alert variant="destructive">Could not prepare this export. Try again.</Alert> : null}
     </>
   )
@@ -230,19 +242,19 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
     if (by === "store" && isStore(actor)) return nativeChannels[actor]
     return by === "member" || chatActivities.has(event_kind) || event_kind === "projects_create" ? names.get(actor) ?? actor : actor
   }
-  const kinds = new Set(entries.map((item) => item.event_kind))
+  const kinds = new Set([...entries.map((item) => item.event_kind), ...activityLabels.keys(), ...releaseActivities.keys()])
   if (kind !== "all") kinds.add(kind)
   const filtered = entries.filter((entry) => kind === "all" || entry.event_kind === kind)
-  const selection = JSON.stringify([kind, ...filtered.map((entry) => entry.event_id)])
+  const selection = JSON.stringify([kind, ...entries.map((entry) => entry.event_id)])
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">
-        Filter the 50 most recent events. Export saves the rows shown here.
+        Showing the 50 most recent events. Export includes all matching events from the past 12 months.
       </p>
-      <ActivityControls key={selection} where={where} kinds={[...kinds]} kind={kind} setKind={setKind} filtered={filtered} />
+      <ActivityControls key={selection} where={where} kinds={[...kinds]} kind={kind} setKind={setKind} />
       <Card className="@container min-w-0 p-0">
         {filtered.length === 0 ? (
-          <EmptyState title="No matching events" />
+          <EmptyState title="No matches in recent activity" />
         ) : (
           <Table aria-label="Recent activity" className="@max-3xl:block">
             <TableHeader className="@max-3xl:sr-only">

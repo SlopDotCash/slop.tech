@@ -100,7 +100,13 @@ function goalAt(input: { readonly org: string; readonly project: string; readonl
   }
 }
 
+const Dependencies = Schema.Struct({
+  order: Schema.Array(Schema.Natural),
+  waiting: Schema.Array(Schema.Struct({ number: Schema.Natural, needs: Schema.Array(Schema.Natural) })),
+})
+
 interface SwarmDetail {
+  readonly dependencies?: typeof Dependencies.Type
   readonly message?: string
   readonly source?: SourceRevision
   readonly reopen?: true
@@ -119,17 +125,32 @@ const PlanRequest = {
 }
 const GoalPlan = Schema.Union([
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString, initial: Schema.optional(Schema.Boolean) }),
-  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: GoalInstruction, assignments: Schema.optional(Schema.Array(GoalInstruction)) }),
+  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: GoalInstruction, assignments: Schema.optional(Schema.Array(GoalInstruction)), dependencies: Schema.optional(Dependencies) }),
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("failed") }),
 ])
 type SavedPlan = typeof GoalPlan.Type
+
+function dependenciesOf(requires: ReadonlyArray<ReadonlyArray<number>> | undefined) {
+  if (!requires?.some((needs) => needs.length)) return undefined
+  const order = requires.flatMap((needs, i) => needs.length ? [] : [i + 1])
+  const waiting = requires.flatMap((needs, i) => needs.length ? [{ number: i + 1, needs }] : [])
+  return { order, waiting }
+}
+
+function taskNumber(plan: Extract<SavedPlan, { phase: "ready" }>, number: number) {
+  const additions = plan.additions ?? []
+  if (additions.some((item) => item.number === number)) return undefined
+  const index = Swarm.assignmentIndex(number, additions.map((item) => item.number))
+  return plan.dependencies ? plan.dependencies.order[index] : index + 1
+}
 
 function workerInstruction(plan: Extract<SavedPlan, { phase: "ready" }>, number: number, tasks: number) {
   const additions = plan.additions ?? []
   const extra = additions.find((item) => item.number === number)
   if ((plan.assignments?.length ?? 1) !== tasks) return undefined
   if (!plan.assignments && !extra) return plan.text
-  const assignment = extra?.instruction ?? plan.assignments?.[Swarm.assignmentIndex(number, additions.map((item) => item.number))]
+  const task = taskNumber(plan, number)
+  const assignment = extra?.instruction ?? (task && plan.assignments?.[task - 1])
   const summary = plan.assignments ? plan.text : plan.instruction
   return assignment && summary ? `${summary}\n\nYour assignment:\n${assignment}` : undefined
 }
@@ -154,6 +175,21 @@ const Slot = Schema.Struct({
   unblocks: Schema.optional(Schema.Natural),
 })
 type Assignment = typeof Slot.Type
+function releaseFor(plan: SavedPlan | undefined, slots: ReadonlyArray<Assignment>, slot: Assignment, state: Goal, hint = 0) {
+  if (state.phase === "Stopped" || plan?.phase !== "ready" || !plan.dependencies) {
+    return { unblocks: Swarm.currentRelease(slot.unblocks ?? hint, state) }
+  }
+  const issued = Swarm.assignmentIndex(state.branches + 1, plan.additions?.map((item) => item.number) ?? [])
+  const open = new Set(slots.filter((item) => item.thread !== slot.thread).map((item) => taskNumber(plan, item.number)))
+  const settled = plan.dependencies.order.slice(0, issued).filter((id) => !open.has(id))
+  const pending = plan.dependencies.waiting.map(({ number, needs }) => ({
+    number, needs: settled.reduce((left, id) => Swarm.remainingPrerequisites(left, id), [...needs]),
+  }))
+  const ready = pending.filter((item) => !item.needs.length).map((item) => item.number)
+  const waiting = pending.filter((item) => item.needs.length > 0)
+  return { unblocks: ready.length, dependencies: { order: [...plan.dependencies.order, ...ready], waiting } }
+}
+
 const roster = Schema.Array(Slot)
 const storedRoster = Schema.fromJsonString(roster)
 const ScheduleRequest = Schema.Struct({
@@ -183,8 +219,12 @@ effect function slotsFor(key: InstanceKey) {
   return row ? decoded(storedRoster, row.body) : []
 }
 
-effect function saveSlots(key: InstanceKey, slots: ReadonlyArray<Assignment>) {
-  (try CellStore).run("insert or replace into row (area,kind,id,body) values ('swarm','assignments',?,?)", key, jsonText(slots))
+effect function saveSlots(key: InstanceKey, slots: ReadonlyArray<Assignment>, retired?: Assignment) {
+  const store = try CellStore
+  if (retired?.handoff) {
+    store.run("insert or ignore into row (area,kind,id,body) values ('swarm','retiredReceipt',?,'null')", jsonText([key, retired.handoff.id]))
+  }
+  store.run("insert or replace into row (area,kind,id,body) values ('swarm','assignments',?,?)", key, jsonText(slots))
 }
 
 function confirmed(source: SourceRevision, cell: CellRef, ref: string) {
@@ -270,7 +310,9 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       return { kind: "plan" as const, ...requester, tier, ticket }
     }
     if (event.type === "planGoal") return batch([try plan])
-    const selected = slots.find((s) => s.phase === from && (origin?.thread === undefined || s.thread === origin.thread))
+    const matches = slots.filter((s) => s.phase === from && (origin?.thread === undefined || s.thread === origin.thread))
+    if (matches.length > 1) throw { kind: "NotAnInput" as const, issues: "Choose the task thread before changing it." }
+    const selected = matches[0]
     if (!selected) {
       if (origin?.thread !== undefined || slots.length) throw { kind: "Rejected" as const, event: event.type }
       return skip
@@ -286,7 +328,8 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
         const store = try CellStore
         store.run("insert or replace into row (area,kind,id,body) values ('swarm','main',?,?)", key, jsonText(origin.source))
       }
-      try saveSlots(key, others)
+      if (origin?.dependencies && saved?.phase === "ready") try savePlan(key, { ...saved, dependencies: origin.dependencies })
+      try saveSlots(key, others, selected)
       const main = Swarm.canRecordChecks(accepted, "Checks") ? try mergedSource(key) : undefined
       return previous.phase === "Stopped" ? skip : batch([], reportFor(selected, merged ? "Merged" : "Dropped", tier, origin?.source), main)
     }
@@ -346,7 +389,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
         const generation = { org: context.cell.org, project: context.cell.project, operation: idem, tier, usage: context.usage }
         const tasks = fresh.tasks
         const paid = try providers.decompose(generation, { instruction, tasks, startable: tasks - accepted.blocked })
-        return { tier, instruction, phase: "ready" as const, text: paid.summary, assignments: paid.assignments }
+        return { tier, instruction, phase: "ready" as const, text: paid.summary, assignments: paid.assignments, dependencies: dependenciesOf(paid.requires) }
       }
       if (!fresh.slot || fresh.plan.phase !== "ready" || !fresh.plan.instruction) throw { retryable: false }
       const goal = key || context.cell.project
@@ -358,7 +401,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       const prompt = fresh.slot.instruction ? `${work}\n\nNew task instruction:\n${fresh.slot.instruction}` : work
       const keyForAttempt = fresh.slot.delivery === "launch" ? ids.parse("IdemKey", fresh.slot.ticket) : idem
       if (!keyForAttempt) throw { retryable: false }
-      const worker = try providers.dispatchWorker("codex", task, branch, keyForAttempt, prompt)
+      const worker = try providers.dispatchWorker("codex", task, branch, keyForAttempt, prompt, context.cell)
       return { ...worker, task, branch }
     })
     if (Result.isSuccess(launched)) return { events: [], result: launched.success }
@@ -372,7 +415,8 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     if (input.kind === "plan") {
       const current = try readPlan(key)
       if (current?.phase !== "planning" || current.ticket !== input.ticket) return stale
-      const plan = Schema.is(GoalPlan)(result) && result.phase === "ready" ? result : { phase: "failed" as const, tier: current.tier, instruction: current.instruction }
+      const ready = Schema.is(GoalPlan)(result) && result.phase === "ready" ? result : undefined
+      const plan = ready && (!ready.dependencies || ready.dependencies.waiting.length === goal.blocked) ? ready : { phase: "failed" as const, tier: current.tier, instruction: current.instruction }
       try savePlan(key, { ...plan, person: current.person, owner: current.owner, queuedAt: current.queuedAt, additions: current.additions })
       const detail = { person: input.person, owner: input.owner, tier: current.tier }
       const events: Event[] = [{ type: "settlePlan" }]
@@ -382,12 +426,15 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     const slots = try slotsFor(key)
     const slot = slots.find((item) => item.ticket === input.ticket && activePhase(item.phase))
     if (!slot || slot.accepted) return stale
-    if (!Schema.is(Handoff)(result)) {
+    const store = try CellStore
+    if (!Schema.is(Handoff)(result) || result.branch !== `thread/${slot.thread}` ||
+      slots.some((s) => s.handoff?.id === result.id) ||
+      store.rows<{ id: string }>("select id from row where area='swarm' and kind='retiredReceipt' and id=?", jsonText([key, result.id])).length > 0) {
       const detail = { thread: slot.thread }
       if (slot.phase === "Retrying") return { kind: "accepted" as const, detail, events: [{ type: "failTask" as const, attempt: "Second" as const }] }
       return { kind: "accepted" as const, detail, events: [{ type: "deferDispatch" as const, tasks: 1 }] }
     }
-    try saveSlots(key, slots.map((item) => item === slot ? { ...item, accepted: true, handoff: result } : item))
+    try saveSlots(key, slots.map((item) => item === slot ? { ...item, accepted: true, handoff: result } : item), slot)
     const detail = {
       thread: slot.thread, handoff: result, person: input.person, owner: input.owner, tier: input.tier,
       ...(slot.handoff && { state: "Working" as const }),
@@ -498,15 +545,17 @@ const swarmTools = bindTools(
       run: (_acting, input, send) => effect {
         const key = input.goal as InstanceKey
         const store = try Effect.serviceOption(CellStore)
-        const slot = input.thread === undefined || Option.isNone(store) ? undefined :
-          (try Effect.provideService(slotsFor(key), CellStore, store.value)).find((s) => s.thread === input.thread)
+        const slots = Option.isNone(store) ? [] : try Effect.provideService(slotsFor(key), CellStore, store.value)
+        const slot = slots.find((s) => input.thread === undefined ? s.phase === input.which : s.thread === input.thread)
         const which = slot && activePhase(slot.phase) && activePhase(input.which) ? slot.phase : input.which
-        const unblocks = slot ? Swarm.currentRelease(slot.unblocks ?? input.unblocks ?? 0, try readGoalState(key)) : input.unblocks ?? 0
+        const release = slot && Option.isSome(store)
+          ? releaseFor(try Effect.provideService(readPlan(key), CellStore, store.value), slots, slot, try readGoalState(key), input.unblocks)
+          : { unblocks: input.unblocks ?? 0 }
         const { after } = try send(
           key,
-          { type: "dropTask", which, unblocks },
+          { type: "dropTask", which, unblocks: release.unblocks },
           "Person" as Actor,
-          { thread: input.thread } satisfies SwarmDetail,
+          { thread: input.thread, ...release } satisfies SwarmDetail,
         )
         return goalSnapshotOf(after as Goal)
       },
@@ -655,8 +704,8 @@ const swarmAccepts = [
       const slot = try reportedTask(msg, cause, key, target)
       if (slot?.source?.sha !== msg.reviewedSha || !confirmed(msg.source, target, "refs/heads/main")) return []
       const state = try readGoalState(key)
-      const unblocks = Swarm.currentRelease(slot.unblocks ?? 0, state)
-      return [{ event: { type: "mergeTask" as const, which: slot.phase, unblocks }, detail: { thread: msg.thread, source: msg.source } }]
+      const release = releaseFor(try readPlan(key), try slotsFor(key), slot, state)
+      return [{ event: { type: "mergeTask" as const, which: slot.phase, unblocks: release.unblocks }, detail: { thread: msg.thread, source: msg.source, ...release } }]
     },
     () => Effect.succeed("Person" as Actor),
   ),

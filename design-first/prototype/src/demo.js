@@ -7,8 +7,10 @@
 
   VC.demo("new-person", () => "Start again as a new person on Free", () => true, (s) => {
     model.signOut();
-    s.ui.prompt = "";
-    model.signUp({ name: "Ada Brandt", email: "ada@example.com" });
+    s.ui = model.freshUI(null, s.ui.theme);
+    let email = "ada@example.com";
+    for (let n = 2; s.people.some((p) => p.email === email || p.id === `u-${model.slug(email)}`); n += 1) email = `ada${n}@example.com`;
+    model.signUp({ name: "Ada Brandt", email });
     VC.go("projects");
   });
   VC.demo("last-call", () => "Leave enough for one Normal message", (s) => s.signedIn && model.creditsLeft() > 0.1, (s) => { s.me.plan.units = 200000; (s.me.plan.lots || []).forEach((lot) => { lot.units = 0; }); });

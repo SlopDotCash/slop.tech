@@ -101,7 +101,7 @@ const publishing: Readonly<Record<string, Hosting.Event>> = {
 export const addressOf = (name: string) => ({ published: `${name}.${platformDomain}`, preview: `${name}--preview.${platformDomain}` })
 
 export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock, billing: Billing, shownIn: (at: Where) => Shown, projectAt: (at: { readonly project: string }) => Where | undefined, byHand: boolean, moved: (at: Where) => void) {
-  const buildsOf = (at: Where) => kept.builds[at.project] ?? Builds.initial
+  const buildsOf = (at: Where) => ({ ...Builds.initial, ...kept.builds[at.project] })
   const appOf = (at: Where) => kept.hosting[at.project] ?? Hosting.initial
   const holdOf = (at: Where, number: number) => `${at.org}/${at.project}/build-${number}`
 
@@ -159,7 +159,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   }
 
   const checked = (at: Where, b: Builds.Build) => {
-    built(at, { type: "check", number: b.number, task: -1, result: "Proved" }, "Checks")
+    built(at, { type: "check", number: b.number, task: -1, result: "Proved", failedProof: false, reported: b.rules.map(({ story, text, quint }) => ({ story, text, quint })) }, "Checks")
     hosted(at, { type: "passMainChecks", runKey: `build-${b.number}/main-1` }, "Owner")
     const { preview } = appOf(at)
     const encoded = (value: string) => btoa(Array.from(new TextEncoder().encode(value), (byte) => String.fromCharCode(byte)).join(""))

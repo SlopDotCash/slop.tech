@@ -240,7 +240,7 @@ effect function step(r: Run, host: AnyHost, requested: InstanceKey, event: { rea
   const key = host.lens.resolveKey ? try inArea(area, host.lens.resolveKey(requested)) : requested
   try elapse(r, host, key, r.now)
   const lens = lensFor(host, person)
-  const before = try inArea(area, lens.load(key))
+  const before = try inArea(area, lens.load(key, { event, cause, detail, at: r.now as Instant }))
   if (gated && host.lease !== undefined && host.lease.gated.includes(event.type) && (try liveLease(r)) === undefined) {
     try fail({ kind: "NoLease" })
   }
@@ -266,7 +266,7 @@ effect function recordStep(r: Run, host: AnyHost, key: InstanceKey, event: { rea
       }
     }
   }
-  try inArea(area, lens.write(key, after, detail))
+  try inArea(area, lens.write(key, after, detail, { event, cause, detail, at: r.now as Instant }))
   const seq = try logged(r, area, key, host.redact(event), by, cause)
   if (host.clock !== undefined) {
     try run("insert into clock (area, key, last) values (?, ?, ?) on conflict (area, key) do nothing", area, key, r.now)

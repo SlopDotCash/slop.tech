@@ -483,18 +483,18 @@ function browserConsent() {
   } satisfies BetterAuthPlugin
 }
 
-// spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"
-const revokesDevice = (path?: string) => path === "/revoke-session" || path === "/revoke-other-sessions"
+// spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"; spec/identity/index.md, "A signed-in person removes one of their passkeys, never the last"
+const requiresSessionId = (path?: string) => path === "/revoke-session" || path === "/revoke-other-sessions" || path === "/passkey/delete-passkey"
 
 const bindSession = {
   id: "slop-session-person",
   hooks: {
     before: [{
-      matcher: (context) => revokesDevice(context.path) || context.headers?.has("x-slop-person") === true,
+      matcher: (context) => requiresSessionId(context.path) || context.headers?.has("x-slop-person") === true,
       handler: createAuthMiddleware(async (context) => {
         const session = await getSessionFromCtx(context, { disableCookieCache: true })
         if (!session || session.user.id !== context.headers?.get("x-slop-person")
-          || (revokesDevice(context.path) && session.session.id !== context.headers?.get("x-slop-session"))) {
+          || (requiresSessionId(context.path) && session.session.id !== context.headers?.get("x-slop-session"))) {
           throw new APIError("FORBIDDEN", { code: "ACCOUNT_CHANGED", message: "Your account changed. Reload and try again." })
         }
       }),
@@ -634,17 +634,8 @@ export const signInLimits = {
   "/device/code": { window: 10 * minuteS, max: 10 },
 } as const
 
-function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombstones) {
-  const sendMagicLink = magicLinkSenderOf(setup)
-  const turnstileCfg = setup.turnstile ?? turnstileConfigFrom(setup.endpoints, setup.secrets)
-  const social = socialProviders(setup.secrets, setup.social)
-  const oauthEndpoint = setup.endpoints?.oauth ?? ""
-  const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
-  const extraPlugins: Array<BetterAuthPlugin> = [humanCheck(turnstileCfg)]
-  if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
-  extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
-  const bootstrap = setup.organizationBootstrap
-  const invitationMail = emailConfigFrom(setup.endpoints, setup.secrets)
+// spec/identity/index.md, "An open organization always has an owner: its last one cannot leave or be demoted"
+function organizationChecks(bootstrap: OrganizationBootstrap | undefined) {
   const requireOpen = async (organizationId: string, leaving = false) => {
     if (bootstrap && !await bootstrap.active(organizationId, leaving)) {
       throw new APIError("FORBIDDEN", { message: "This organization cannot change members right now" })
@@ -668,6 +659,29 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
       throw new APIError("CONFLICT", { code: "INVITATION_AUTHORITY_CHANGED", message: "This invitation is no longer valid. Ask an Owner for a new one." })
     }
   }
+  const requireAnotherOwner = async (organizationId: string, person: string) => {
+    if (bootstrap && (await bootstrap.soleOwnership(person)).has(organizationId)) {
+      throw new APIError("CONFLICT", {
+        code: "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER",
+        message: "The organization needs another Owner with a verified email address.",
+      })
+    }
+  }
+  return { requireOpen, requireAnotherOwner, invitationWindow, requireInviter }
+}
+
+function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombstones) {
+  const sendMagicLink = magicLinkSenderOf(setup)
+  const turnstileCfg = setup.turnstile ?? turnstileConfigFrom(setup.endpoints, setup.secrets)
+  const social = socialProviders(setup.secrets, setup.social)
+  const oauthEndpoint = setup.endpoints?.oauth ?? ""
+  const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
+  const extraPlugins: Array<BetterAuthPlugin> = [humanCheck(turnstileCfg)]
+  if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
+  extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
+  const bootstrap = setup.organizationBootstrap
+  const invitationMail = emailConfigFrom(setup.endpoints, setup.secrets)
+  const { requireOpen, requireAnotherOwner, invitationWindow, requireInviter } = organizationChecks(bootstrap)
   if (bootstrap !== undefined) extraPlugins.push({
     id: "control-organization-bootstrap",
     hooks: {
@@ -711,8 +725,10 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           const current = Schema.decodeUnknownOption(ActiveOrganization)(session.session)
           const id = Option.getOrUndefined(body)?.organizationId ?? Option.getOrUndefined(current)?.activeOrganizationId
           if (!id) throw new APIError("BAD_REQUEST", { message: "Organization is required" })
-          if (context.path === "/organization/leave") await requireOpen(id, true)
-          else await invitationWindow(id)
+          if (context.path === "/organization/leave") {
+            await requireOpen(id, true)
+            await requireAnotherOwner(id, session.user.id)
+          } else await invitationWindow(id)
         }),
       }],
       after: [{
@@ -845,9 +861,13 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           beforeUpdateMemberRole: async ({ newRole, member }) => {
             await oneRole(newRole)
             await requireOpen(member.organizationId)
+            if (member.role === "owner" && newRole !== "owner") await requireAnotherOwner(member.organizationId, member.userId)
           },
           afterUpdateMemberRole: async ({ member }) => { await bootstrap?.project(member.organizationId) },
-          beforeRemoveMember: ({ member }) => requireOpen(member.organizationId),
+          beforeRemoveMember: async ({ member }) => {
+            await requireOpen(member.organizationId)
+            if (member.role === "owner") await requireAnotherOwner(member.organizationId, member.userId)
+          },
           afterRemoveMember: async ({ member }) => { await bootstrap?.project(member.organizationId) },
           beforeCreateInvitation: async ({ invitation }) => {
             await oneRole(invitation.role)

@@ -1198,7 +1198,17 @@ starts at 50 credits. Raising it above the month's spend plus any hold resumes b
 the wallet holds anything and no plan charge is declined. Reaching it leaves
 production up.
 
+An owner or Billing member can lower a limit or raise it by up to $5
+without a passkey. Larger raises require a passkey in the browser.
+The $5 threshold is 500 hundredths of a credit at face value, as in
+[the approval rules](../approvals/index.md#only-an-approval-can-be-risky-by-its-change-or-by-what-it-spends).
+The approval names the organization, the organization limit or the
+project limit, the project if any, and the previous and proposed limits.
+A change to the current limit invalidates that approval. The project
+default follows the same rule.
+
 ```quint
+pure def capRaiseNeedsApproval(previousCap: int, cap: int): bool = cap - previousCap > 500
 pure val startingCap = 5000
 pure def canChangeCap(w: Wallet, cap: int, by: Role): bool =
   w.made and setsCaps(by) and cap > 0 and cap != w.cap and (w.domainHold == 0 or cap >= committed(w))
@@ -1216,7 +1226,47 @@ A project's cap is monthly too and starts at 50 credits. Its spend is part of th
 organization's. A pending domain hold reserves room under both caps.
 Its production stays up as the organization's does.
 
+The organization keeps one wallet. Each billed project has a row for its
+own monthly debit, its part of the domain hold and any cap set for that
+project. A cap change naming a project affects that project alone. A change
+without one sets the default for projects without an override. The wallet
+and the row change in one transaction. The full hold reduces organization
+room, but only the project that placed it loses project room. The projected
+cap offsets any other project's hold when the shared charge rules run.
+A project already over its cap still has no room. Editing a cap checks
+only its own hold. The project view never creates funds. During a hold
+the aggregate counter can exceed the default for a single project.
+Its accounting ceiling then equals that commitment, preserving the real
+default separately and leaving no extra room for unassigned charges.
+
+A receipt, machine reading, paid prompt or domain order identifies the
+project before checking the limit. A replay cannot reassign a charge.
+Until every debit can be attributed, keep the previous aggregate ceiling
+for all projects. Any earlier project wallet contributes at most its remaining
+room until an administrator sets that project's cap. A fresh month clears
+the debit amounts, keeps custom caps
+and carries forward any unexpired domain hold.
+
 ```quint
+pure def projectBudgetView(spent: int, cap: int, held: int, editing: bool, w: Wallet): Wallet =
+  val other = w.domainHold - held
+  val local = if (editing) { ...w, cap: w.cap - other, domainHold: held,
+    domainCashHeld: if (held == 0) 0 else w.domainCashHeld } else w
+  val limit = if (local.domainHold > 0 and spent + held > cap) spent + held else cap
+  { ...local, projectSpent: spent, projectCap: if (editing) limit else limit + other,
+    projectPaused: w.buildsPaused or spent + held >= cap }
+
+pure def projectLedger(defaultCap: int, w: Wallet): Wallet =
+  val cap = if (w.domainHold > 0 and projectCommitted(w) > defaultCap) projectCommitted(w) else defaultCap
+  reckoned(w.emptyHours, { ...w, projectCap: cap })
+
+pure def collectProjectCharge(defaultCap: int, editing: bool, w: Wallet, after: Wallet): Wallet =
+  val collected = { ...after, cap: w.cap,
+    domainHold: if (editing) w.domainHold else after.domainHold,
+    domainCashHeld: if (editing) w.domainCashHeld else after.domainCashHeld,
+    projectSpent: w.projectSpent + (after.spent - w.spent) }
+  projectLedger(defaultCap, collected)
+
 pure def canChangeProjectCap(w: Wallet, cap: int, by: Role): bool =
   w.made and setsCaps(by) and cap > 0 and cap != w.projectCap and (w.domainHold == 0 or cap >= projectCommitted(w))
 pure def changeProjectCap(w: Wallet, cap: int, by: Role): Wallet =
@@ -1844,6 +1894,14 @@ pure val toolChangeCap: T::Tool = {
 pure val toolChangeProjectCap: T::Tool = {
   name: "changeProjectCap", fullName: "billing_changeProjectCap", does: T::Sends("changeProjectCap"),
   as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolApproveCapRaise: T::Tool = {
+  name: "approveCapRaise", fullName: "billing_approveCapRaise", does: T::Sends("changeCap"),
+  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
+}
+pure val toolApproveProjectCapRaise: T::Tool = {
+  name: "approveProjectCapRaise", fullName: "billing_approveProjectCapRaise", does: T::Sends("changeProjectCap"),
+  as: Set("Owner", "Billing"), needs: "SetCaps", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
 }
 pure val toolQuoteFee: T::Tool = {
   name: "quoteFee", fullName: "billing_quoteFee", does: T::Sends("quoteFee"),

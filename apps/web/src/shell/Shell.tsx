@@ -136,7 +136,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
-          <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
+          <Banner meter={meter} project={route.params.project} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
           {blocked && where.project ? (
             <div className="flex flex-wrap items-center justify-center gap-3 px-4 pt-5">
               <p role="status" className="text-center text-sm text-muted-foreground">{blocked}</p>

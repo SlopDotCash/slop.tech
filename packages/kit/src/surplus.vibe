@@ -38,6 +38,7 @@ export function surplusCredits(buyerCostMicro: number) {
 }
 
 const generationSeconds = 180
+const providerId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,254}$/))
 
 function readSurplus(request: ReturnType<typeof HttpClientRequest.get>, budgetSeconds: number, pending?: (requestId: string) => void!{ readonly retryable: boolean }) {
   return effect {
@@ -45,7 +46,7 @@ function readSurplus(request: ReturnType<typeof HttpClientRequest.get>, budgetSe
     const exchange = effect {
       const response = try HttpClient.execute(request)
       requestId = response.headers["x-request-id"]
-      if (requestId && pending) try Effect.retry(pending(requestId), { times: 2, while: (failure) => failure.retryable })
+      if (pending && Schema.is(providerId)(requestId)) try Effect.retry(pending(requestId), { times: 2, while: (failure) => failure.retryable })
       const body = response.json catch () => undefined
       return { status: response.status, headers: response.headers, body }
     }
@@ -85,34 +86,46 @@ const Receipt = Schema.Struct({
     buyer_cost_micro: Schema.optional(nonnegative),
   }),
 })
-const ChargeFields = {
-  request_id: Schema.optional(Schema.NonEmptyString),
-  buyer_cost_micro: Schema.optional(nonnegative),
+const RequestFields = {
+  request_id: Schema.optional(providerId),
   idempotency_key: Schema.optional(Schema.NonEmptyString),
 }
-const Charge = Schema.Struct({
-  ...ChargeFields,
-  request: Schema.optional(Schema.Struct({ ...ChargeFields, id: Schema.optional(Schema.NonEmptyString) })),
-  usage: Schema.optional(Schema.Struct({ buyer_cost_micro: Schema.optional(nonnegative) })),
+const Price = { buyer_cost_micro: Schema.optional(nonnegative) }
+const Reference = Schema.Struct({
+  ...RequestFields,
+  request: Schema.optional(Schema.Struct({ ...RequestFields, id: Schema.optional(providerId) })),
 })
-const RequestId = Schema.Struct({ request_id: Schema.NonEmptyString })
+const PartialMessage = Schema.Struct({ type: Schema.Literal("message"), id: providerId })
+const Charge = Schema.Struct({
+  ...Price,
+  request: Schema.optional(Schema.Struct(Price)),
+  usage: Schema.optional(Schema.Struct(Price)),
+})
+
+function orderOf(raw: unknown, key: string) {
+  if (!Schema.is(Reference)(raw)) return undefined
+  const ids = [raw.request_id, raw.request?.id, raw.request?.request_id].filter((id) => id !== undefined)
+  const keys = [raw.idempotency_key, raw.request?.idempotency_key].filter((id) => id !== undefined)
+  if (ids.some((id) => id !== ids[0]) || keys.some((id) => id !== key)) return undefined
+  return { requestId: ids[0], matchedKey: keys.length > 0 }
+}
 
 function settleSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKey: string) {
   return Effect.provide(effect {
     const { org, project, key, requestId, receipt, model, inputTokens, outputTokens } = entry
     let buyerCostMicro = entry.buyerCostMicro
     if (buyerCostMicro === undefined) {
+      if (!Schema.is(providerId)(requestId)) throw unresolvedCharge
       const lookup = HttpClientRequest.get(`${base}/v1/requests/${uriPart(requestId)}`)
       const { result } = try readSurplus(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`), 8)
       if (result?.status !== 200 || !Schema.is(Charge)(result.body)) throw unresolvedCharge
       const detail = result.body
-      const ids = [detail.request_id, detail.request?.id, detail.request?.request_id]
-      const keys = [detail.idempotency_key, detail.request?.idempotency_key]
+      const order = orderOf(detail, key)
+      if (!order || (order.requestId === undefined ? !order.matchedKey : order.requestId !== requestId)) throw unresolvedCharge
       const prices = [detail.buyer_cost_micro, detail.request?.buyer_cost_micro, detail.usage?.buyer_cost_micro].filter((p) => p !== undefined)
-      if (ids.some((id) => id !== undefined && id !== requestId) || keys.some((id) => id !== undefined && id !== key) ||
-        prices[0] === undefined || !prices.every((price) => price === prices[0])) throw unresolvedCharge
+      if (prices[0] === undefined || !prices.every((price) => price === prices[0])) throw unresolvedCharge
       buyerCostMicro = prices[0]
-      if (sink.surplus) try sink.surplus.record({ ...entry, buyerCostMicro })
+      if (sink.surplus) try sink.surplus.record({ ...entry, buyerCostMicro }, order.matchedKey ? key : undefined)
     }
     const postReceipt = sink({ org, project, kind: "surplus", receipt, model, buyerCostMicro, inputTokens, outputTokens, ...(sink.surplus ? { operation: key } : {}) })
     Effect.retry(postReceipt, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
@@ -201,10 +214,19 @@ export function generateSurplus(
       }
       return cost
     }
-    const requestId = headerId || (Schema.is(RequestId)(raw) ? raw.request_id : undefined)
+    const order = orderOf(raw, key)
+    if ((headerId && !Schema.is(providerId)(headerId)) || (raw && !order) ||
+        (headerId && order?.requestId && headerId !== order.requestId)) {
+      if (journal && Schema.is(providerId)(headerId)) {
+        Effect.retry(journal.dispute(attempt, headerId), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
+      }
+      throw unresolvedCharge
+    }
+    const requestId = headerId || order?.requestId || (Schema.is(PartialMessage)(raw) ? raw.id : undefined)
     if (!response || !usageReceived) {
       if (!response || !raw || response.status === 200 || response.status === 408 || response.status >= 500) {
-        if (requestId && settle.surplus) {
+        if (!requestId) throw { ...terminal, message: `The provider returned no request ID. We can’t confirm the charge. Contact support with reference ${key.slice(0, 12)} before sending again.` }
+        if (settle.surplus) {
           try finalize({ ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 })
         }
         throw unresolvedCharge

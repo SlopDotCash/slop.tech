@@ -241,8 +241,11 @@ On screen each passkey in Your account › Sign-in › Passkeys shows Remove
 while the person holds two or more, confirmed by "It can no longer sign in or
 approve." Removing one changes nothing else and adds no entry to the record.
 The sign-in service requires the same recent proof as adding another
-passkey. This check belongs to the signed-in account and creates no
-workspace approval. The remaining passkeys still sign in and approve.
+passkey. A removal applies only to the account and sign-in that opened
+the confirmation. When the five minutes run out, close any open
+confirmation and ask the person to verify again, even if they never left
+the page. This creates no workspace approval. The remaining passkeys
+still sign in and approve.
 Only deleting the account takes away the last passkey.
 
 ```quint
@@ -368,7 +371,11 @@ project), reads the organization's Activity and sees usage and invoices. A
 Billing member sees usage and
 invoices and moves money and limits (cards and caps), and opens no preview.
 Preview is the power to open a thread's preview, in the web app or from an
-agent, so only an Owner, an Admin or a Developer holds it. Comment is the share
+agent, so only an Owner, an Admin or a Developer holds it. When a member loses
+Preview, invalidate their open previews. Every minute, retry pending changes
+without waiting for anyone to sign in. Keep a failed change behind the others
+so it cannot block another organization. A successful retry clears only the
+membership change it covered. Comment is the share
 link's power: a Reviewer uses it, and no member's screen offers it. SeeUsage
 is the power to see what things cost: the Meter and every money figure need
 it, with two exceptions. A builder sees the monthly fee quoted before they
@@ -547,9 +554,11 @@ pure val eval_witness_sometimesInviteForAnotherAddress = ("invite", Developer, f
 
 After an acceptance, role change, removal or rejoin, the server checks the
 revision of the organization's D1 roster and delivers the person's role and
-all four active seat counts together as Staff. A repair uses the same path.
-Pending invites and builder upgrades awaiting approval or payment confer no
-seat. [Billing](../billing/) receives the totals directly from that roster.
+all four active seat counts together as Staff. A confirmation requires a
+valid person ID. It cannot replace the shared organization record. A repair
+uses the same path. Pending invites and builder upgrades awaiting approval
+or payment confer no seat. [Billing](../billing/) receives the totals directly
+from that roster.
 
 Only an open, unsuspended organization accepts a confirmation. A seated
 person already has an account and must appear in their role's count. A
@@ -696,7 +705,10 @@ Closing or purging the organization releases its last owner, who may then
 delete their account. If a person's local record still shows them as sole
 Owner after a handover, only a verified roster showing another remaining
 Owner can reconcile that record. No membership command may remove the last
-Owner.
+Owner. A remaining Owner must have verified their email to manage the
+organization. Check this both when reviewing ownership and when writing a
+departure, removal or demotion, so simultaneous changes cannot leave the
+organization without a verified Owner.
 
 ```quint
 pure def alwaysHasAnOwner(o: Org): bool = o.phase == Active implies o.owners >= 1
@@ -1054,7 +1066,11 @@ deleted: it holds no seat, invite, passkey, paired computer, signed-in
 device or cloud-box login again. I delete it while signed in. On screen
 this is Your account › Delete my account, confirmed by typing my email, and
 with my passkey while Deletions is on my approval list (the default,
-[Approvals](../approvals/)).
+[Approvals](../approvals/)). A provider deleting its own account cannot
+confirm deletion here. The hosted service accepts no Apple notifications
+or forwarded Apple events because it has no Apple sign-in. In the standalone
+identity service only a signed consent revocation can sign out, once per
+event. Email changes do neither.
 
 ```quint
 pure def deleteAccount(o: Org): Org =
@@ -1080,8 +1096,11 @@ pure def stepDeletingMyAccountEndsEverything(before: Org, via: str, after: Org):
 
 ### Deleting my account is refused while I am the last owner of an open organization
 
-Close the organization first, or appoint another owner. Where I am the last
-owner of organizations I alone am in, Delete my account offers to close them
+Your account lists the open organizations where I am the only verified
+Owner. I must first close each of these organizations or appoint another
+verified Owner. If an organization is suspended, it must be reinstated
+before I can transfer ownership or close it. Where I am the last owner of
+organizations I alone am in, Delete my account offers to close them
 and then delete my account as one confirmed step (Close the organization).
 Nobody can restore an organization whose last owner has deleted their
 account; it is purged after its 30 days. An account already deleted cannot be deleted again.
@@ -1313,8 +1332,11 @@ pure val eval_witness_sometimesStaffLooked = ("openSupportView", Staff)
 
 An Owner or Admin exports the organization's Activity record (including while
 the organization is suspended, since reading the record stays open) until the
-organization is purged. Exporting adds no entry to the record and changes
-nothing else.
+organization is purged. Team shows the newest 50 events. Export retrieves
+the entire retained record for the selected filter, using one server time
+cutoff across pages. Every page must belong to the same organization and
+viewer. An incomplete export offers a retry and never downloads a partial
+file. Exporting adds no entry to the record and changes nothing else.
 
 ```quint
 pure def canExportRecord(o: Org, by: Role): bool = runsTheTeam(by) and o.phase != Purged

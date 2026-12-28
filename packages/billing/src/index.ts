@@ -25,10 +25,11 @@ export {
   price,
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
+export { projectWallet, ProjectBudgetRow } from "./project-budget.vibe";
 export { cashBasisWallet, readWalletBonus } from "./refunds.vibe";
 export { readPackCorrection } from "./builder-plans.vibe";
 export { type UsageReceipt, UsageReceiptSchema, SupportUsage, supportUsageKey } from "./usage.vibe";
-export { budgetFor, canQuoteDomain, canReserveDomain, freeBuildSeconds, freePromptLimit, includedPerBuilder, initial, minimumTopUp, paidBalance, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
+export { budgetFor, capRaiseNeedsApproval, canQuoteDomain, canReserveDomain, freeBuildSeconds, freePromptLimit, includedPerBuilder, initial, minimumTopUp, paidBalance, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
 export {
   Schemas,
   StripeBilling,

@@ -149,6 +149,16 @@ with a `package.json` declares the scripts it has. The preview deploy is
 never skipped: it builds the app, or, with no `package.json`, takes its
 files as they are.
 
+Exiting successfully passes a script. To report coverage the app writes
+one line beginning with `SLOP_RULES ` followed by a JSON object with
+`commit` equal to the runner's `SLOP_CHECK_COMMIT`, `stage` equal to
+`Proofs` or `Tests`, and `rules` listing the story number, exact text
+and Quint definition of each rule that passed. The helper receives those
+identities in the brief. A missing, malformed, duplicate or truncated
+report, one for another commit or stage, or a report over 32,768
+characters or 128 rules gives no rule credit. A script can report only
+what it checked. An app's own report is not independent proof.
+
 ```quint
 pure def canSkipStage(r: CheckRun): bool = arrived(r) and r.result == Running and upNext(r) != Preview
 pure def skipStage(r: CheckRun): CheckRun =
@@ -375,6 +385,12 @@ that acceptance. Reuse checks the complete stored bytes against that
 digest and binds the result to the organization, project, commit, stage,
 command, task image and trust level. Metadata alone cannot satisfy a
 stage. A missing, unreadable or mismatched receipt requires fresh work.
+Proof and test receipts use a separate format version from those written
+before per-rule reports. The project keeps any accepted coverage beside
+the receipt digest, never in shared storage. Reusing the stage replays
+only that report, subject to the same matching checks as a fresh run.
+If a fresh stage fails or cannot save a new receipt, the project forgets
+the earlier receipt for those inputs even if shared storage recovers.
 The run and its task image must still be current when paid work
 begins and when the result is accepted. A receipt expires on the
 same schedule as its cache entry even if deleting the bytes failed.
@@ -560,7 +576,7 @@ pure val emitChecksFinalSwarm: W::Wire = {
 }
 pure val emitChecksRulesBuilds: W::Wire = {
   name: "checksRulesBuilds", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "openFailure"), to: "builds",
+  after: Set("runStage", "reuseStage", "skipStage", "openFailure"), to: "builds",
   does: "check", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksStoreCache: W::Wire = {

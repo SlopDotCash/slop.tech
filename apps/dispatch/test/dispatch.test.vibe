@@ -707,7 +707,14 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try promise(() => store.releases.reserve(intent))
     try same(try promise(() => store.releases.activate(intent, record)), undefined)
     try projectPolicy(2, true)
-    try promise(() => store.releases.activate(intent, record))
+    try same(try promise(() => store.releases.activate(intent, record)), record)
+    const writes = () => promise(() => store.db.prepare("SELECT total_changes() AS changes").bind().first())
+    const installed = try writes()
+    try same(try promise(() => store.releases.activate(intent, record, "inspect")), record)
+    try same(try promise(() => store.releases.activate(intent, { ...record, deployedAt: now })), record)
+    try same(try promise(() => store.releases.activate(intent, { ...record, scriptName: `tenant-${sha.slice(0, 12)}-${repeatText("e", 36)}` })), undefined)
+    try same(try promise(() => store.releases.activate(intent, { ...record, customHostname: domain })), undefined)
+    try same(try writes(), installed)
     try same(try promise(() => openTenant(browser, address, serveDomain)), isolated)
     const stage = `https://tenant-stage.slop.tech/_slop/app/${orgSlug}--${projectSlug}/`
     const staged = (req: Request) => dispatchWorker.fetch(req, { ...env, STATIC_PRODUCTION_DOMAIN: undefined, ROUTES_DB: store.db, CLOCK_NOW: () => now })
@@ -771,8 +778,26 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const next = { ...intent, id: "release-2", sha: nextSha, generation: 2 }
     try promise(() => store.releases.reserve(next))
     try same(readHeader(try promise(load), "x-slop-revision"), sha)
-    try promise(() => store.releases.activate(next, { ...record, revisionSha: nextSha, scriptName: nextScript }))
+    const nextRecord = { ...record, revisionSha: nextSha, scriptName: nextScript }
+    const sql = (statement: string) => promise(() => store.db.prepare(statement).bind().run())
+    try sql(`CREATE TRIGGER lost_reply AFTER UPDATE OF payload ON dispatch_routes
+      BEGIN SELECT RAISE(FAIL, 'Route reply lost after commit'); END`)
+    try same(try promise(() => store.releases.activate(next, nextRecord)), nextRecord)
+    try sql("DROP TRIGGER lost_reply")
     try same(readHeader(try promise(load), "x-slop-revision"), nextSha)
+    const rollback = { ...intent, id: "rollback", generation: 3 }
+    try promise(() => store.releases.reserve(rollback))
+    try sql(`CREATE TRIGGER prior_route AFTER UPDATE OF payload ON dispatch_routes
+      BEGIN UPDATE dispatch_routes SET payload = OLD.payload WHERE route_key = NEW.route_key; END`)
+    try same(try promise(() => store.releases.activate(rollback, record)), undefined)
+    try sql("DROP TRIGGER prior_route")
+    const previousWrites = try writes()
+    try same(try promise(() => store.releases.activate(rollback, record, "inspect")), undefined)
+    try same(try writes(), previousWrites)
+    try same(readHeader(try promise(load), "x-slop-revision"), nextSha)
+    try same(try promise(() => store.releases.activate(rollback, record)), record)
+    try same(try promise(() => store.releases.activate(next, nextRecord)), undefined)
+    try same(readHeader(try promise(load), "x-slop-revision"), sha)
     const served = calls.length
     try promise(() => store.alias(domain, record.orgId, record.projectId, "pending", now + 1))
     try same((try promise(load)).status, 404)

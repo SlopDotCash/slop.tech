@@ -32,6 +32,7 @@ schema Activation {
   status: "publishing" | "failed"
   rollback?: boolean
   confirmedUrl?: string
+  suspended?: boolean
   generation?: number
 }
 
@@ -71,7 +72,7 @@ export interface DomainService {
 
 export interface PublicationWork {
   readonly jobFailures?: (script: string) => number!{ readonly retryable: boolean }
-  readonly activate: (candidate: PublicationCandidate, generation: number, rollback: boolean) => string!{ readonly retryable: boolean }
+  readonly activate: (candidate: PublicationCandidate, generation: number, rollback: boolean, inspect?: boolean) => string!{ readonly retryable: boolean }
   readonly registerPreview?: (target: PreviewRouteTarget) => string!{ readonly retryable: boolean }
   readonly issuePreview?: (target: Pick<PreviewRouteTarget, "thread" | "threadId" | "sha" | "scriptName"> & { readonly registration: string }) => string!{ readonly retryable: boolean }
 }
@@ -170,12 +171,37 @@ export effect function currentCandidate(key: InstanceKey, app: App) {
   return Option.isSome(candidate) && candidate.value.version === app.checked[0] ? candidate.value : undefined
 }
 
+export function storedHostingState(raw: unknown) {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw) && !("publishing" in raw)
+    ? { ...raw, publishing: [] } : raw
+}
+
+export effect function recoverPublication(key: InstanceKey, app: App) {
+  const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
+  if (Option.isNone(pending) || pending.value.status !== "publishing" || pending.value.rollback) return app
+  const release = pending.value.release
+  const checked = try currentCandidate(key, app)
+  const passkey = Schema.decodeUnknownOption(StoredReleaseRef)(try stored(key, "passkeyApproval"))
+  if (!checked || !sameRelease(release, releaseRef(checked)) || Option.isNone(passkey) || !sameRelease(release, passkey.value)) return app
+  const current = app.requests.find(request => request.branch === 0)
+  if (current) return current.given && current.version === release.version ? { ...app, publishing: [current] } : app
+  const store = try CellStore
+  const [queued, approved, requested] = store.rows<{ readonly kind: string; readonly role: string }>(
+    `SELECT json_extract(event, '$.type') AS kind, json_extract("by", '$') AS role FROM log
+     WHERE area = 'hosting' AND key = ? AND json_extract(event, '$.branch') = 0
+     ORDER BY seq DESC LIMIT 3`, key,
+  )
+  if (queued?.kind !== "queuePromotion" || approved?.kind !== "approve" || requested?.kind !== "requestApproval" ||
+      (queued.role !== "Owner" && queued.role !== "Admin") || (approved.role !== "Owner" && approved.role !== "Admin")) return app
+  return parseState({ ...app, publishing: [{ branch: 0, version: release.version, given: true, approver: approved.role }] }) ?? app
+}
+
 export function hasPendingMainRequest(state: unknown): boolean {
-  const app = parseState(state)
+  const app = parseState(storedHostingState(state))
   return app !== undefined && isPending(app, 0)
 }
 
-effect function requestIdentity(key: InstanceKey) {
+export effect function requestIdentity(key: InstanceKey) {
   const store = try CellStore
   const [row] = store.rows<unknown>(
     `SELECT seq AS requestSeq, at AS requestedAt, json_extract(t.body, '$.hosting') AS tick
@@ -197,7 +223,7 @@ export effect function pendingMainRelease(cell: Extract<CellRef, { kind: "projec
   )
   const seq = row?.seq ?? 0
   if (!row) return { seq }
-  const app = Effect.try(() => parseState(JSON.parse(row.state))) catch () => undefined
+  const app = Effect.try(() => parseState(storedHostingState(JSON.parse(row.state)))) catch () => undefined
   if (!app || !isPending(app, 0)) return { seq }
   const candidate = try currentCandidate(key, app)
   if (!candidate || candidate.source.org !== cell.org || candidate.source.project !== cell.project ||
@@ -262,18 +288,19 @@ export effect function beginActivation(key: InstanceKey, candidate: PublicationC
   return generation
 }
 
-export effect function confirmStoppedRollback(key: InstanceKey, confirmedUrl: string) {
+export effect function suspendActivation(key: InstanceKey, url?: string) {
   const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
-  if (Option.isSome(pending) && pending.value.rollback) try keep(key, "activation", { ...pending.value, confirmedUrl })
+  if (Option.isSome(pending)) try keep(key, "activation", { ...pending.value, suspended: true, ...(url ? { confirmedUrl: url } : {}) })
 }
 
-export effect function resumedRollback(key: InstanceKey) {
+export effect function resumedActivation(key: InstanceKey, app: App) {
   const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
-  if (Option.isNone(pending) || !pending.value.rollback || !pending.value.confirmedUrl) return undefined
-  const { release, generation, confirmedUrl } = pending.value
-  const candidate = try retainedRelease(key, release.version)
+  if (Option.isNone(pending) || pending.value.status !== "publishing" || !(pending.value.suspended || pending.value.confirmedUrl)) return undefined
+  const { release, generation, rollback, confirmedUrl } = pending.value
+  const candidate = rollback ? try retainedRelease(key, release.version) : try currentCandidate(key, app)
   if (!candidate || !sameRelease(releaseRef(candidate), release)) return undefined
-  return { ...candidate, rollback: true, generation, confirmedUrl }
+  try keep(key, "activation", { release, generation, rollback, status: "publishing" })
+  return { ...candidate, rollback, generation, confirmedUrl, inspect: true }
 }
 
 export effect function finishActivation(key: InstanceKey, candidate: PublicationCandidate, url: string | undefined, rollback: boolean) {

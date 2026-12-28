@@ -2,7 +2,7 @@
 import { type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
 import { Schemas, toolBuyDomain, toolConnectDomain, toolDisconnectDomain, toolMoveOutDomain, toolReadDomain, toolRenewAgain, toolSearchDomains, toolSetRenewal, toolUseDomain } from "../gen/hosting__domains.effect.vibe"
 import { domainsOffered, orderCheckout } from "../gen/web.effect.vibe"
-import { leaveFor } from "./account.vibe"
+import { leaveFor, retryStripe } from "./account.vibe"
 import { invalidations, latest, watched } from "./building.vibe"
 import { read } from "./lists.vibe"
 import { asked, Refused } from "./transport.vibe"
@@ -33,6 +33,8 @@ const DomainShape = Schema.Struct({
 
 const OfferShape = Schema.Struct({ name: Schema.String, price: Schema.Number, renewalPrice: Schema.optionalKey(Schema.Int), available: Schema.Boolean })
 
+const RenewalQuote = Schema.Struct({ host: Schema.String, renewalPrice: Schema.optionalKey(Schema.Int) })
+
 const OffersShape = Schema.Struct({ offers: Schema.Array(OfferShape), whatToDo: Schema.optionalKey(Schema.String) })
 
 const AnsweredShape = Schema.Struct({ connected: Schema.optionalKey(Schema.Boolean), used: Schema.optionalKey(Schema.Boolean), whatToDo: Schema.optionalKey(Schema.String) })
@@ -53,6 +55,11 @@ const billingFrames = (person: PersonId) =>
   Stream.unwrap(Transport.use((transport) => succeed(transport.watch({ kind: "person", person }, "billing", "" as InstanceKey))))
 
 export const readDomain = (org: OrgId, project: ProjectId) => read(toolReadDomain.instance.fullName, { org, project }, DomainShape)
+
+export effect function renewalQuote(org: OrgId, project: ProjectId, host: string) {
+  const quote = try read(toolReadDomain.instance.fullName, { org, project, renewalFor: host }, RenewalQuote)
+  return quote.host === host && quote.renewalPrice !== undefined && quote.renewalPrice > 0 ? quote.renewalPrice : undefined
+}
 
 export const domainOf = (org: OrgId, project: ProjectId, person: PersonId) =>
   latest(Stream.mergeAll([
@@ -88,11 +95,13 @@ export effect function searchDomains(org: OrgId, project: ProjectId, query: stri
 }
 
 export effect function buyDomain(org: OrgId, project: ProjectId, person: PersonId, offer: DomainOffer) {
+  const key = `domain/${org}/${project}/${offer.name}/${offer.price}`
+  if (try retryStripe(person, key)) return
   const reply = try asked(toolBuyDomain.instance.fullName, { org, project, name: offer.name, price: offer.price })
   const bought = try Effect.mapError(Schema.decodeUnknownEffect(BoughtShape)(reply.value), () => unread)
   if (!bought.bought || bought.order === undefined) throw new Refused({ reason: bought.whatToDo === "" ? "That domain can't be bought right now." : bought.whatToDo })
   const order = bought.order
-  try leaveFor(person, (view) => orderCheckout(view.account, order))
+  try leaveFor(person, key, (view) => orderCheckout(view.account, order))
 }
 
 export effect function moveOut(org: OrgId, project: ProjectId, host: string) {

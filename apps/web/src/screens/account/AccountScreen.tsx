@@ -91,7 +91,7 @@ function SignInSection({ self }: { readonly self: Self }) {
   const person = self.viewer.id
   const [revision, refresh] = useReducer((prior: boolean) => !prior, false)
   const access = useLive(self.runtime, `account/${person}/${revision}`, () => accountAccess(person))
-  const [selection, setSelection] = useState<Pick<AccountAccess, "current"> & Pick<Key, "id">>()
+  const [selection, setSelection] = useState<Pick<AccountAccess, "current" | "freshUntil"> & Pick<Key, "id">>()
   const [checking, setChecking] = useState<DeviceChange>()
   const [changing, setChanging] = useState(false)
   const busy = changing || leaving
@@ -125,9 +125,9 @@ function SignInSection({ self }: { readonly self: Self }) {
   if (access.kind === "waiting" || access.value === undefined) return <Spinner aria-label="Loading sign-in details" />
   if (access.value === null) return <Alert>Reconnect to check your signed-in devices.</Alert>
   if (Result.isFailure(access.value)) return retry(access.value.failure.reason)
-  const { current, fresh, passkeys, sessions } = access.value.success
-  const verify = passkeys.length > 0 && !fresh
-  const removing = fresh && passkeys.length > 1 && selection?.current === current ? passkeys.find((p) => p.id === selection.id) : undefined
+  const { current, freshUntil, passkeys, sessions } = access.value.success
+  const verify = passkeys.length > 0 && !freshUntil
+  const removing = !verify && passkeys.length > 1 && selection?.current === current && selection.freshUntil === freshUntil ? passkeys.find((p) => p.id === selection.id) : undefined
   return (
     <div className="flex flex-col gap-6">
       <section aria-label="Passkeys" className="flex flex-col gap-2">
@@ -145,7 +145,7 @@ function SignInSection({ self }: { readonly self: Self }) {
             <div key={p.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
               <span className="min-w-0 break-words">{keyName(p)}</span>
               <span className="text-xs text-muted-foreground">Added {new Date(p.createdAt).toLocaleDateString()}</span>
-              {passkeys.length > 1 ? <Button size="sm" variant="ghost" aria-label={`Remove passkey ${keyName(p)}`} disabled={busy || verify} onClick={() => setSelection({ id: p.id, current })}>Remove</Button> : null}
+              {passkeys.length > 1 ? <Button size="sm" variant="ghost" aria-label={`Remove passkey ${keyName(p)}`} disabled={busy || verify} onClick={() => setSelection({ id: p.id, current, freshUntil })}>Remove</Button> : null}
             </div>
           ))}
         </Card>
@@ -155,7 +155,7 @@ function SignInSection({ self }: { readonly self: Self }) {
             <p className="text-sm text-muted-foreground">It can no longer sign in or approve.</p>
             <CardFooter>
               <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-              <Button variant="destructive" disabled={busy || !removing} loading={busy} onClick={() => removing && void change({ kind: "remove", id: removing.id })}>Remove passkey</Button>
+              <Button variant="destructive" disabled={busy || !removing} loading={busy} onClick={() => removing && void change({ kind: "remove", id: removing.id, current })}>Remove passkey</Button>
             </CardFooter>
           </DialogContent>
         </Dialog>
@@ -335,16 +335,17 @@ function Organizations({ self }: { readonly self: Self }) {
           return <div key={org.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
             <div className="min-w-0 break-words">
               {org.name}
-              {org.soleOwner && status?.phase === "Active" && !status.suspended ? <p className="text-muted-foreground">
-                You’re the only Owner. {org.soleMember
-                  ? "Invite someone to take ownership before leaving, or close this organization in Team."
+              {org.soleOwner && status?.phase === "Active" ? <p className="text-muted-foreground">
+                You’re the only verified Owner. {status.suspended
+                  ? "Ask support to reinstate the organization before transferring ownership or closing it."
+                  : org.soleMember ? "Invite someone to take ownership before leaving, or close this organization in Team."
                   : soleOwnerMessage}
               </p> : null}
             </div>
             {live.kind === "waiting" || (member?.kind === "waiting" && !states?.expired) ? <Spinner aria-label="Checking organization" />
               : !status ? <span className="text-muted-foreground">Status unavailable</span>
               : status.phase !== "Active" ? <Link className="shrink-0 underline" to={href("/account/closed", {}, { org: org.id })}>Closed · Review</Link>
-              : org.soleOwner && status.suspended ? <span className="text-muted-foreground">Suspended · Only Owner</span>
+              : org.soleOwner && status.suspended ? <span className="text-muted-foreground">Suspended</span>
               : org.soleOwner ? <Link className="shrink-0 underline" aria-label={`Open Team for ${org.name}`} to={to.orgPlace(org.id, "team")}>Open Team</Link>
               : <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${org.name}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>}
           </div>
@@ -358,7 +359,7 @@ function Organizations({ self }: { readonly self: Self }) {
             : !left && !canLeave && !busy ? <Alert variant="warn">Check the organization’s status before leaving.</Alert> : null}
           <CardFooter>
             <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-            {!left && target && error === soleOwnerMessage
+            {!left && target && error === soleOwnerMessage && current?.kind === "value" && current.value.phase === "Active" && !current.value.suspended
               ? <Link className="text-sm underline" to={to.orgPlace(target.id, "team")}>Open Team</Link>
               : <Button variant="destructive" disabled={busy || (!left && !canLeave)} loading={busy} onClick={() => void leave()}>{left ? "Sign out" : "Leave organization"}</Button>}
           </CardFooter>
@@ -392,7 +393,7 @@ export function AccountScreen({ self }: { readonly self: Self }) {
           <Organizations key={self.viewer.id} self={self} />
           <section className="flex flex-col gap-2 border-t border-border pt-4">
             <CardTitle>Delete my account</CardTitle>
-            <p className="text-sm text-muted-foreground">Account deletion isn’t available yet. You can sign out devices, disconnect authorized agents and leave organizations here. Your account will stay active.</p>
+            <p className="text-sm text-muted-foreground">Account deletion isn’t available yet. Signing out devices, disconnecting agents or leaving organizations keeps your account active.</p>
           </section>
         </TabsContent>
         {preferences ? (

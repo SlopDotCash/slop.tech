@@ -1,7 +1,7 @@
 // spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"; spec/billing/index.md, "Story: Know what everything costs"
 // spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
 // spec/billing/prices.md, "Cache keeps fractional byte-hour charges for each project"
-import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey, type SqlDriver, jsonText } from "@vc/kit"
+import { CellStore, ids, fingerprint as receiptKey, type CellRef, type InstanceKey, type SqlDriver, jsonText } from "@vc/kit"
 import { BusinessReport, type InvoiceSummary } from "./plan.ts"
 import { billableSeconds, freePlan, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { cacheCostScale, cacheCreditScale, cacheGbBytes, cacheLine, cacheProviderTicks, cacheQuotaBytes, cacheRetailTicks, providerTicks, retailTicks, ticksPerHundredth, ticksPerMillicent, usageLine, type UsageRate } from "../gen/billing__prices.effect.vibe"
@@ -10,7 +10,8 @@ const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const units = count.check(Schema.isLessThanOrEqualTo(10_000_000_000))
 const cacheBytes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: cacheQuotaBytes }))
 const cacheTicks = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))
-const resource = { org: Schema.NonEmptyString, project: Schema.NonEmptyString, receipt: Schema.NonEmptyString.check(Schema.isMaxLength(512)) }
+const projectId = Schema.String.check(Schema.makeFilter((id) => ids.parse("ProjectId", id) !== undefined))
+const resource = { org: Schema.NonEmptyString, project: projectId, receipt: Schema.NonEmptyString.check(Schema.isMaxLength(512)) }
 const platform = Schema.Literals(["Ios", "Android", "MacOs", "Windows", "Linux"])
 const inference = {
   model: Schema.Literals(["gpt-6.2-sol", "gpt-6.3-astra"]), buyerCostMicro: units, inputTokens: count, outputTokens: count,
@@ -52,7 +53,7 @@ export const UsageReading = Schema.Union([
 ])
 type Reading = typeof UsageReading.Type
 const receipt = {
-  kind: Schema.Literal("usageReceipt"), id: Schema.NonEmptyString, project: resource.project,
+  kind: Schema.Literal("usageReceipt"), id: Schema.NonEmptyString, project: Schema.NonEmptyString,
   at: count.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000)),
   quoted: count, charged: count, providerMilli: count, creditTicks: count, providerTicks: count,
   includedPrompt: Schema.optional(Schema.Literal(true)), includedSeconds: Schema.optional(count),
@@ -166,7 +167,7 @@ const receiptHistory = `(
   select body, rowid as position, json_extract(body,'$.at') as settled from row where area='billing' and kind='cacheReceipt'
 )`
 export const SupportUsage = Schema.Struct({
-  project: resource.project, calls: count, tokens: count, seconds: count, charged: count, prompts: count,
+  project: Schema.NonEmptyString, calls: count, tokens: count, seconds: count, charged: count, prompts: count,
 })
 
 export effect function usageRows(key: InstanceKey) {

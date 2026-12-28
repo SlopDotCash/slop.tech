@@ -837,7 +837,12 @@ expiry dates, locked points, the next monthly release on an annual plan
 and the price of a 50-point top-up. It shows any failed payment. Keep my
 plan appears beside a plan set to change or end. Change plan opens a
 private comparison with all eleven monthly allowances for Pro and Business,
-both billing intervals and the full charge for each choice.
+both billing intervals and the recurring price for each choice. Stripe
+shows any amount due now before confirmation. The renewal estimate uses
+the next plan's price and billing interval. The prototype simulates this
+approval for a workspace. Its preview and balance use the paid share of the
+invoice and the remaining release dates, including upgrades between plans
+with the same monthly allowance.
 Card and receipts and Keep my plan open Stripe's portal. Cancel plan opens
 a confirmation dialog that explains what stays. Confirming schedules
 cancellation at the end of the paid term without a visit to Stripe.
@@ -851,7 +856,12 @@ interval selected. Sign-in and Pricing show its name and full charge.
 Continuing opens Checkout for a new subscriber or Stripe's
 portal for a change. Selecting other terms clears the pending offer.
 If Stripe's page has not opened after half a minute, the person is
-told it did not open. If the account cannot be read, Pricing and Plan and
+told it did not open. If the browser blocks an available Stripe page,
+Retry Stripe opens that same page without requesting another checkout,
+top-up, domain order or portal. The page stays only in this tab's memory.
+Retry checks the signed-in person and reads the account again. A changed
+account, closed order or replaced link cannot open the old page.
+If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).
 
@@ -1551,8 +1561,9 @@ after it; a name that cannot be had is refused with the reason and a free
 name to use instead, and the build starts from the design and stories as
 they are. A build shows its four stages and, under the current one, a line
 for each story it works on, waiting, working, being tidied up ("Nothing for
-you to do") or done, with a rough time left; Stop ends it, using nothing,
-until its work is merged and checked: then it says "Almost done" and offers
+you to do") or done, with a rough time left. Stop ends further work.
+The app settles usage already incurred and releases the unused estimate.
+Once the work is merged and checked it says "Almost done" and offers
 no Stop. Only someone who may build sees Stop, Try again or Close.
 Leaving and coming back, on any device, shows it where it is. The email
 about a ready or failed build opens that project's App tab, asking the
@@ -1646,7 +1657,7 @@ pure def lawOpenAppOnlyWhileItAnswers(bs: Bu::Builds, outOfDate: bool, a: H::App
 pure def lawATakenDownPreviewIsNeverPublished(bs: Bu::Builds, outOfDate: bool, a: H::App): bool =
   H::isDown(a, H::ThePreview) implies (primaryOf(bs, outOfDate, a) != PublishIt and not(H::canPublish(a, H::Owner)) and not(H::canRepublish(a, H::Owner) and a.published == a.preview))
 
-pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", rules: Bu::noRules, app: "", next: 1, notice: false }
+pure val unbuilt = { current: { ...planned, stage: Bu::NotStarted, number: 0, count: 0, held: false }, built: -1, marks: planned.marks, whole: "", rules: Bu::noRules, carried: Bu::noRules, app: "", next: 1, notice: false }
 pure val bsValues = Set(
   unbuilt,
   { ...unbuilt, app: "yoga" },
@@ -2058,7 +2069,11 @@ name that was not bought says why. Disconnect asks first, and says the app stays
 address and a bought domain stays the person's. A domain the person bought
 is theirs: on the app, and taken off it under Domain on any of their apps,
 it shows its renewal switch, explains that the registrar sets the price at
-renewal, and says when the reminders come. It offers
+renewal, and says when the reminders come. Only the buyer with access to
+the renewal switch can request a fresh one-year estimate for that domain.
+It comes from the registrar's renewal quote for the owned name, never from
+the registration price. A missing quote says so and can be retried. Looking
+up a price never changes renewal or charges the card. It offers
 Renew again after a renewal failed, and "Move it to another company", which
 explains the registrar’s transfer lock, offers to request a code and lets
 the owner hide it again. Taken off an app it is offered again with Use on
@@ -2321,14 +2336,20 @@ pure def lawEachStoryShowsItsRulesWithTheSwitchOn(p: Page): bool =
 
 ### With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so
 
-The build infers proved, tested or failing from the result of a script.
-Both Stories and Technical detail label this inference because a successful
-script alone cannot establish which individual rules it covered. A rule
-with no result stays marked as not checked yet.
+Stories and Technical detail identify the build scripts as the source
+of rule status. A new successful check must report the individual rule
+for the checked commit and stage. The rule stays marked as not checked yet
+if its script supplies no matching result. A failed check marks the affected
+rules as failing. Earlier builds retain the results they recorded.
+After an update, Technical detail counts all rules on the new preview,
+including rules carried forward from earlier stories. Planning counts
+only the rules written for this build. The local development app labels
+simulated results in both places.
 Advanced mode shows them and changes none. While a build runs, a story it
 has written rules for shows those as they are checked; otherwise each story
-shows the rules the app was last built with, which an update of other
-stories, or a build that failed or was stopped, leaves as they were. Before
+shows the rules the app was last built with. An update keeps the definitions
+of unchanged stories and checks them afresh on main. A failed or stopped
+build leaves the last version's rules and results unchanged. Before
 the app was first built a story says its rules are written when the app is
 created; after, a story without rules says the last build wrote none for
 it, never that they wait for Create app. If the build data cannot be read,

@@ -140,8 +140,12 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
   yield* Effect.promise(async () => {
     const { call, jar, device, link } = await signUpWithPasskey(url, operator, "ada@example.com");
     const passkeysOf = async (held: Jar) => (await (await call("/auth/passkey/list-user-passkeys", { jar: held })).json()) as Array<{ id: string }>;
+    const removeKey = async (held: Jar, id: string) => {
+      const { session, user } = (await (await call("/auth/get-session", { jar: held })).json()) as { session: { id: string }; user: { id: string } };
+      return call("/auth/passkey/delete-passkey", { jar: held, headers: { "x-slop-person": user.id, "x-slop-session": session.id }, json: { id } });
+    };
     const [first] = await passkeysOf(jar);
-    expect([(await call("/auth/passkey/generate-register-options", { jar })).status, (await call("/auth/passkey/delete-passkey", { jar, json: { id: first.id } })).status]).toEqual([403, 403]);
+    expect([(await call("/auth/passkey/generate-register-options", { jar })).status, (await removeKey(jar, first.id)).status]).toEqual([403, 403]);
     const token = new URL(link).searchParams.get("token") ?? "";
     expect(storedWith(token)).toEqual({ files: true, withSecret: 0 });
     const created = await call("/auth/organization/create", { jar, json: { name: "Acme", slug: "acme" } });
@@ -177,7 +181,7 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     expect(held.length).toBe(2);
     const phoneKey = held.find((key) => key.id !== first.id);
     if (!phoneKey) throw new Error("Missing phone passkey");
-    const changes = async (session: Jar) => [(await call("/auth/passkey/generate-register-options", { jar: session })).status, (await call("/auth/passkey/delete-passkey", { jar: session, json: { id: phoneKey.id } })).status];
+    const changes = async (session: Jar) => [(await call("/auth/passkey/generate-register-options", { jar: session })).status, (await removeKey(session, phoneKey.id)).status];
     await advanceClock(4.5 * 60_000);
     expect((await call("/auth/passkey/generate-register-options", { jar: fresh })).status).toBe(200);
     await advanceClock(60_000);
@@ -185,8 +189,9 @@ test("Work as a team: a person signs up from a sign-in link that works once and 
     const again: Jar = new Map();
     const againOptions = (await (await call("/auth/passkey/generate-authenticate-options", { jar: again })).json()) as { challenge: string };
     expect((await call("/auth/passkey/verify-authentication", { jar: again, json: { response: device.assert(againOptions) } })).status).toBe(200);
-    expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: phoneKey.id } })).status).toBe(200);
-    expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: first.id } })).status).toBe(409);
+    expect((await call("/auth/passkey/delete-passkey", { jar: again, json: { id: phoneKey.id } })).status).toBe(403);
+    expect((await removeKey(again, phoneKey.id)).status).toBe(200);
+    expect((await removeKey(again, first.id)).status).toBe(409);
     expect((await passkeysOf(again)).map((key) => key.id)).toEqual([first.id]);
     const session = (await (await call("/auth/get-session", { jar: fresh })).json()) as { user: { email: string } };
     const orgs = (await (await call("/auth/organization/list", { jar: fresh })).json()) as Array<{ name: string; slug: string }>;

@@ -518,7 +518,7 @@ async function queryListRows(
   limit: number,
   offset: number,
   now: number,
-  activityThrough = now,
+  activityThrough: number | undefined = undefined,
   includeLeases = false,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "orphans") {
@@ -648,13 +648,14 @@ async function queryListRows(
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
   }[kind]
-  const bounds = kind === "activity" ? [activityStart(now), Math.min(now, activityThrough)] : []
+  const count = kind === "activity" && activityThrough !== undefined && offset === 0 ? ", COUNT(*) OVER () AS activity_count" : ""
+  const bounds = kind === "activity" ? [activityStart(now), Math.min(now, activityThrough ?? now)] : []
   const scope = kind === "activity"
     ? " AND w.occurred_at BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id AND p.status = 'Purged')"
     : ` AND ${visibleProject}`
   const stmt = projectId !== undefined
-    ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, ...bounds, limit, offset)
-    : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, ...bounds, limit, offset)
+    ? db.prepare(`SELECT *${count} FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, ...bounds, limit, offset)
+    : db.prepare(`SELECT *${count} FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, ...bounds, limit, offset)
   return (await stmt.all()).results.map(decodeRow)
 }
 
@@ -1431,14 +1432,21 @@ export effect function handleGetList(
   const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
   const now = try (try Clock).now
+  const rawThrough = rawKind === "activity" ? url.searchParams.get("activityThrough") : null
+  const activityThrough = rawThrough === null ? undefined : rawThrough === "latest" ? now : Number(rawThrough)
+  if (activityThrough !== undefined && (!Number.isSafeInteger(activityThrough) || activityThrough < 0 || activityThrough > now ||
+      rawThrough === "" || (offset > 0 && rawThrough === "latest"))) {
+    return jsonResponse({ error: "invalid activity cutoff" }, { status: 400 })
+  }
   const waiting = allowed === true ? undefined : allowed
   const items = waiting && org === undefined
     ? try personalQuestions(svc.value.store, evidence, waiting, project, limit, offset, now)
-    : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, search, limit, offset, now }))
+    : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, search, limit, offset, now, activityThrough }))
   return jsonResponse({
     kind: rawKind,
     ...(org !== undefined ? { org } : {}),
     ...(person !== undefined ? { person } : {}),
+    ...(activityThrough === undefined ? {} : { activityThrough, ...(offset === 0 ? { total: items[0]?.activity_count ?? 0 } : {}) }),
     items: rawKind === "orgs" ? try currentSuspensions(items) : items,
     limit,
     offset,

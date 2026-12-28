@@ -61,6 +61,14 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       id: `member/${revision}`, receipt: `member/${revision}`,
       body: { revision, role, owners: 1, admins: 0, developers: role === "Developer" ? 1 : 0, billers: 0 },
     })
+    for (const key of [undefined, "", "invalid/member", org]) {
+      const misplaced = try rt.command({
+        kind: "outside", type: "identity.membershipConfirmed", ...(key === undefined ? {} : { key: key as InstanceKey }),
+        id: "misplaced", receipt: "misplaced",
+        body: { revision: 1, role: "Developer", owners: 1, admins: 0, developers: 1, billers: 0 },
+      })
+      try Effect.try(() => assert.strictEqual(misplaced.kind, "refused"))
+    }
     const joined = try confirm(1, "Developer")
     const left = try confirm(3, "Removed")
     const delayed = try confirm(2, "Developer")
@@ -169,11 +177,28 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     const signedJwt = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, "consent-revoked"))
     const signatureStart = signedJwt.lastIndexOf(".") + 1
     const tamperedJwt = `${signedJwt.slice(0, signatureStart)}${signedJwt[signatureStart] === "A" ? "B" : "A"}${signedJwt.slice(signatureStart + 1)}`
-    const s2sOk = try (
-      env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), jsonText({ org, payload: signedJwt }))
-        |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
-        |> Effect.provideService(%, Clock, env.clock)
-    )
+    const shared = "" as InstanceKey
+    const account = () => effect {
+      const frame = Option.getOrUndefined(try Stream.runHead(rt.watch("identity", shared, owner)))
+      return { seq: frame?.seq, state: try identityMachine.decodeState(frame?.state) }
+    }
+    const notify = (body: string) => env.receiveWebhook("apple-s2s", makeHeaders({ "content-type": "application/json" }), body)
+      |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
+      |> Effect.provideService(%, Clock, env.clock)
+    const beforeNotification = try account()
+    for (const action of ["account-delete", "email-enabled", "email-disabled"]) {
+      const payload = try promise(() => fetchTwinAppleS2sJwt(twins.endpoints.oauth, action))
+      const ignored = try notify(jsonText({ org, payload }))
+      const unchanged = try account()
+      try Effect.try(() => {
+        assert.deepStrictEqual([ignored.status, ignored.accepted], [200, 0])
+        assert.deepStrictEqual(unchanged, beforeNotification)
+      })
+    }
+    const s2sOk = try notify(jsonText({ org, payload: signedJwt }))
+    const signedOut = try account()
+    const duplicate = try notify(jsonText({ payload: signedJwt, org }))
+    const afterDuplicate = try account()
     const s2sFakeHeader = try (
       env.receiveWebhook("apple-s2s", makeHeaders({ "x-apple-s2s-signature": "sig-valid", "content-type": "application/json" }), jsonText({ org, type: "sign-out" }))
         |> Effect.provideService(%, ProviderInputs, { secrets: {}, endpoints: twins.endpoints })
@@ -197,7 +222,6 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
     )
 
     const day = 86_400_000
-    const shared = "" as InstanceKey
     try env.advance(365 * day)
     try rt.command({ kind: "alarm", now: env.clockNow() as Instant })
     const beforeRestart = Option.getOrUndefined(try Stream.runHead(rt.watch("identity", shared, owner)))
@@ -262,6 +286,10 @@ it.live(`Sign in, work as a team, remove/close/suspend/support: magic link email
       assert.strictEqual(providerOut.tsPass.success, true)
       assert.ok(providerOut.authUrl.includes("/github/login/oauth/authorize"))
       assert.strictEqual(s2sOk.status, 200)
+      assert.strictEqual(s2sOk.accepted, 1)
+      assert.deepStrictEqual(signedOut.state, { ...beforeNotification.state, devices: beforeNotification.state.devices - 1 })
+      assert.strictEqual(duplicate.status, 200)
+      assert.deepStrictEqual(afterDuplicate, signedOut)
       assert.strictEqual(s2sFakeHeader.status, 401)
       assert.strictEqual(s2sTampered.status, 401)
       assert.strictEqual(s2sFailClosed.status, 401)

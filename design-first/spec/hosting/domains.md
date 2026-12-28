@@ -400,9 +400,13 @@ pure def stepAFailedRegistrationKeepsNothing(before: Domain, via: str, after: Do
 
 It stops being kept here only when it ends unrenewed, or when the registrar
 no longer holds it because its buyer moved it to another company. Moving it
-out unlocks it at the registrar and gives its buyer the transfer code; one
-the registrar will not let move yet, such as in the 60 days after it was
-registered, says so in plain words and nothing changes.
+out gets a valid transfer code before asking the registrar to unlock the
+name. Only the buyer receives the code, after the registrar confirms the
+name is unlocked. A lost unlock reply is checked against the domain itself.
+If a step fails, show the last confirmed lock state or say it is unknown,
+and let the buyer retry. A retry for an unlocked name needs only the code.
+A name the registrar will not let move yet, such as in the 60 days after
+registration, says so in plain words and nothing changes.
 
 ```quint
 pure def canUse(d: Domain, app: str, person: str, by: Sender): bool =

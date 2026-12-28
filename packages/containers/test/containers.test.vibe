@@ -171,7 +171,21 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
       const agedSnapshots = try (BoatProvider.use((boat) => boat.listSavedSnapshots(14)) |> Effect.provide(%, boatLayer))
       try Effect.try(() => assert.isTrue(agedSnapshots.some((s) => s.name === "snap-proj-1" && s.ageDays >= 14)))
 
-      try (BoatProvider.use((boat) => boat.deleteSavedSnapshot("snap-proj-1")) |> Effect.provide(%, boatLayer))
+      provide boatLayer {
+        const boat = try BoatProvider
+        const foreign = try Effect.flip(boat.deleteSavedSnapshot(saved.name, forked.id))
+        try Effect.try(() => assert.isFalse(foreign.retryable))
+        const staleReply = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+          body: { method: "DELETE", path: "/boat/saved-snapshots/snap-proj-1", status: 200, body: { deleted: true } },
+        }))
+        const unconfirmed = try Effect.flip(boat.deleteSavedSnapshot(saved.name, created.id))
+        try Effect.try(() => {
+          assert.strictEqual(staleReply.status, 200)
+          assert.isTrue(unconfirmed.retryable)
+        })
+        try boat.deleteSavedSnapshot(saved.name, created.id)
+        try boat.deleteSavedSnapshot(saved.name, created.id)
+      }
       const snapshotsAfter = try (BoatProvider.use((boat) => boat.listSavedSnapshots()) |> Effect.provide(%, boatLayer))
       try Effect.try(() => assert.isFalse(snapshotsAfter.some((s) => s.name === "snap-proj-1")))
 
@@ -250,7 +264,7 @@ effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCe
     JSON.stringify({ sandboxId: box.id, updatedAt: 1 }), container))
   const confirmed = try save()
   try Effect.try(() => assert.isTrue(confirmed))
-  try (BoatProvider.use((boat) => boat.deleteSavedSnapshot(snapshotNameOf(container))) |> Effect.provide(%, layer))
+  try (BoatProvider.use((boat) => boat.deleteSavedSnapshot(snapshotNameOf(container), box.id)) |> Effect.provide(%, layer))
   const blocked = { type: "sandbox.egress_blocked", data: { sandbox: { id: box.id, name: container } } }
   try deliver("blocked", blocked)
   try cells.crash(ref)
@@ -501,18 +515,22 @@ it.effect(`Clean up after me & Start the next thread on a warm spare: box defaul
 
 it.live(`Start working in seconds & Start the next thread on a warm spare: pool_warm_spare uses per-project sandbox name and containerLens.rows exposes container_detail (${startSeconds}; ${warmSpare})`, () =>
   effect {
+    const stores = new Map<string, SqlDriver>()
     const cells = try inCells([containers], {
       schedule: "eager",
       namespace: `cont-detail-${ids.make("IdemKey")}`,
       secrets: { BOAT_API_KEY: "boat_test_key" },
+      bindHosts: (ref, db, hosts) => {
+        if (ref.kind === "project") stores.set(cellName(ref), db)
+        return hosts
+      },
     })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
       const projectRef: CellRef = { kind: "project", org, project }
-      const pRuntime = try cells.at(projectRef)
       const signalPool = (wire: string, msg: unknown, seq: number) => effect {
-        const ack = try pRuntime.command({
+        const ack = try (try cells.at(projectRef)).command({
           kind: "signal",
           signal: {
             id: `pool:${wire}:${ids.make("IdemKey")}`,
@@ -526,8 +544,40 @@ it.live(`Start working in seconds & Start the next thread on a warm spare: pool_
         try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
         try cells.settle()
       }
+      const unavailable = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+        body: { method: "POST", path: "/boat/sandboxes", status: 503 },
+      }))
+      try Effect.try(() => assert.strictEqual(unavailable.status, 200))
       try signalPool("chatStartThreadPool", { threadId: "thr_1" }, 1)
       const boatLayer = makeBoatProviderLayer({ BOAT_API_KEY: "boat_test_key" }, cells.endpoints)
+      const marker = try Effect.try(() => stores.get(cellName(projectRef))!.rows<{ readonly body: string }>(
+        "SELECT body FROM row WHERE area = 'containers__pool' AND kind = 'spare' AND id = 'pool'",
+      )[0]!.body)
+      provide boatLayer {
+        const boat = try BoatProvider
+        const request = {
+          name: `spare-${project}`, noEnv: true, ttlSeconds: 600,
+          labels: { role: "spare", project, org, slop: marker, operation: `spare:${marker}` },
+        }
+        const interrupted = try boat.createSandbox(request)
+        const duplicate = try boat.createSandbox(request)
+        try cells.crash(projectRef)
+        try cells.advance(2_000)
+        const ambiguous = try readPool(cells, projectRef, "pool")
+        const pending = try boat.listSandboxes(request.name)
+        try Effect.try(() => {
+          assert.strictEqual(ambiguous.spares, 0)
+          assert.sameMembers(pending.map((s) => s.id), [interrupted.id, duplicate.id])
+        })
+        try boat.deleteSandbox(duplicate.id)
+        try cells.advance(4_000)
+        const recovered = try readPool(cells, projectRef, "pool")
+        const resumed = try boat.listSandboxes(request.name)
+        try Effect.try(() => {
+          assert.strictEqual(recovered.spares, 1)
+          assert.deepStrictEqual(resumed.map((s) => s.id), [interrupted.id])
+        })
+      }
       const sandboxes = try (BoatProvider.use((b) => b.listSandboxes()) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
         assert.isTrue(sandboxes.some((s) => s.name === `spare-${project}`), "spare sandbox must be scoped to project")

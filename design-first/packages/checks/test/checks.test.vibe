@@ -450,6 +450,10 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       try startRun(active, ref, legacy, "Push")
       try (try active.at(ref)).pump
       const saved = openDatabase(`${dir}/${cellName(ref).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+      const noOp = saved.rows<{ readonly count: number }>(
+        "select coalesce(json_array_length(body, '$.reported'), 0) as count from row where area = 'checks' and kind = 'receipt' and (id like '%/proofs-%' or id like '%/tests-%')",
+      )
+      try same(noOp.map((row) => row.count), [0, 0])
       saved.run("update machine set state = json_remove(state, '$.skipped') where area = 'checks' and key in (?, ?)", "build-1/task-0-0", legacy)
       saved.run("update row set kind = 'commit', body = json_extract(body, '$.sha') where area = 'checks' and kind = 'pin' and id = ?", legacy)
       saved.run("update outbox set body = json_remove(body, '$.skipped') where kind = 'job' and json_extract(target, '$.key') = ?", legacy)
@@ -481,6 +485,17 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       try same([repeated.run.result, repeated.run.reused, repeated.stages[9]?.status], ["Passed", 9, "passed"])
       const rebuilt = try Effect.tryPromise(() => getBundle(store.store, runBundle(ref, "build-1/main-1")))
       try same([rebuilt?.commit, rebuilt?.files.map((file) => [file.path, atob(file.base64)])], [sha, [["index.html", files["index.html"]]]])
+      const bucket = store.store
+      if (!("bucket" in bucket)) return try Effect.die("The checks test keeps receipts in the R2 twin")
+      const proof = try Effect.promise(() => stageReceipt(ref, sha, "Proofs", stageCommand("Proofs", app) ?? "", helperImage, "Merge"))
+      try Effect.tryPromise(() => sendHttp("POST", `${new URL(endpoints.r2).origin}/__control/fault`, {
+        namespace, body: { namespace, method: "GET", path: new URL(`${bucket.bucket}/${proof.entry}`).pathname, status: 403, remaining: 1 },
+      }))
+      for (const [key, reused] of [["build-1/main-101", 8], ["build-1/main-102", 8], ["build-1/main-103", 9]] as const) {
+        try handIn(active, ref, key, "Merge")
+        const afterOutage = (try callReadChecks(active, org, project, key)).run
+        try same([afterOutage.result, afterOutage.reused], ["Passed", reused])
+      }
       try startRun(active, ref, "build-1/main-2", "Merge")
       try (try active.at(ref)).pump
       try active.close()

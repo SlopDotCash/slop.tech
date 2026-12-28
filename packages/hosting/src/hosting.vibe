@@ -15,9 +15,13 @@ import {
   acceptChecksReceiveMainPush,
   acceptProjectsMirrorHosting,
   canBillDomain,
+  canConfirmPromotion,
+  canPromote,
+  canRollBack,
   canSeeRecord,
   domainMonthlyProviderCents,
   starterMonthlyProviderCents,
+  elapse,
   emitHostingChargeBilling,
   emitHostingPromoteProjects,
   emitHostingRequestApprovals,
@@ -50,7 +54,7 @@ import {
 } from "../gen/hosting.ts"
 import type { App, Event as HostingEvent, Observability, Place, Role } from "../gen/hosting.ts"
 import type { Role as IdentityRole } from "../gen/identity.ts"
-import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/hosting.effect.vibe"
+import { apply as applyGen, decodeEvent, decodeState as decodeApp, initial } from "../gen/hosting.effect.vibe"
 import {
   checkCustomHostname,
   createCustomHostname,
@@ -81,7 +85,7 @@ import {
 } from "./railway.ts"
 import {
   activationFor, approveCandidate, beginActivation, checkedCandidate, currentMainRevision, Candidate, decodeCandidate, deferMainChecks, retainedRelease,
-  confirmStoppedRollback, resumedRollback, finishActivation, hostingDayMs, readRelease, recordMainRevision, requestCandidate, requireCandidate, RequestSequence,
+  suspendActivation, resumedActivation, storedHostingState, recoverPublication, finishActivation, hostingDayMs, readRelease, recordMainRevision, requestCandidate, requestIdentity, requireCandidate, RequestSequence,
   DomainClaim, type DomainService, type PublicationCandidate, type PublicationWork,
 } from "./release.vibe"
 
@@ -232,9 +236,10 @@ effect function readAllStoredPreviews(key: InstanceKey): ReadonlyArray<StoredPre
   return out
 }
 
+const decodeState = (raw: unknown) => decodeApp(storedHostingState(raw))
 const baseHostingLens = wholeState<App, App>(decodeState, initial)
 const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => ({
-  load: (key: InstanceKey) => baseHostingLens.load(key),
+  load: (key: InstanceKey) => work ? loadHostingState(key) : baseHostingLens.load(key),
   write: (key: InstanceKey, accepted: App, detail: HostingDetail) => effect {
     try baseHostingLens.write(key, accepted, undefined)
     if (detail?.source !== undefined) {
@@ -272,7 +277,7 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
     }
   },
   rows: (key: InstanceKey) => effect {
-    const app = try baseHostingLens.load(key)
+    const app = work ? try loadHostingState(key) : try baseHostingLens.load(key)
     const stored = try readAllStoredPreviews(key)
     const byThread = new Map<number, PreviewRecord>()
     for (const row of stored) {
@@ -316,18 +321,21 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
   },
 })
 
-effect function readHostingState(key: InstanceKey): App!! {
-  const store = try Effect.serviceOption(CellStore)
-  if (Option.isNone(store)) return initial
-  const [row] = store.value.rows<{ readonly state: string }>(
-    "select state from machine where area = ? and key = ?",
-    "hosting",
-    key,
-  )
-  if (row === undefined) return initial
-  const decoded = Effect.try(() => JSON.parse(row.state) as unknown) catch () => undefined
-  if (decoded === undefined) return initial
-  return decodeState(decoded) catch () => initial
+effect function loadHostingState(key: InstanceKey, persistUpgrade = false) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly state: string }>("select state from machine where area = 'hosting' and key = ?", key)
+  if (!row) return initial
+  const raw = try orDie(Effect.try(() => JSON.parse(row.state) as unknown))
+  const snapshot = storedHostingState(raw)
+  const app = try orDie(decodeApp(snapshot))
+  if (snapshot === raw) return app
+  const upgraded = try recoverPublication(key, app)
+  if (persistUpgrade) store.run("update machine set state = ? where area = 'hosting' and key = ? and state = ?", jsonText(upgraded), key, row.state)
+  return upgraded
+}
+
+function readHostingState(key: InstanceKey) {
+  return withReleaseStore(loadHostingState(key), Effect.succeed(initial))
 }
 
 effect function hostedResources() {
@@ -1054,9 +1062,16 @@ const requireManagedApproval: Job<HostingEvent, App> = {
   perform: () => Effect.succeed([]),
 }
 
-const ActivationResult = Schema.Struct({ url: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\//))) })
+const ActivationResult = Schema.Struct({
+  url: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\//))),
+  pending: Schema.optional(Schema.Boolean),
+  inspected: Schema.optional(Schema.Boolean),
+})
 
-const PublicationJob = Schema.Struct({ ...Candidate.fields, generation: Schema.optional(Schema.Int), rollback: Schema.optional(Schema.Boolean), confirmedUrl: Schema.optional(Schema.String) })
+const PublicationJob = Schema.Struct({
+  ...Candidate.fields, generation: Schema.optional(Schema.Int), rollback: Schema.optional(Schema.Boolean),
+  confirmedUrl: Schema.optional(Schema.String), inspect: Schema.optional(Schema.Boolean), expiresAt: Schema.optional(Schema.Int),
+})
 const readPublicationJob = Schema.decodeUnknownEffect(PublicationJob)
 
 function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> {
@@ -1065,7 +1080,7 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
     when: (_accepted, event) => event.type === "queuePromotion" || event.type === "queueRollBack" || event.type === "restartProduction",
     prepare: ({ key, detail, accepted, event, cell }) => effect {
       if (event.type === "restartProduction") {
-        const confirmed = try resumedRollback(key)
+        const confirmed = try resumedActivation(key, accepted)
         return confirmed ? { kind: "run" as const, input: confirmed } : { kind: "skip" as const }
       }
       if (event.type === "queueRollBack") {
@@ -1081,37 +1096,56 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
       if (work === undefined || Option.isNone(decoded)) throw { kind: "NotAnInput" as const, issues: "Tenant publication is unavailable" }
       const candidate = try (decodeCandidate(decoded.value.authorizedRevision)
         |> Effect.mapError(%, () => ({ kind: "NotAnInput" as const, issues: "Invalid release candidate" })))
+      const request = try requestIdentity(key)
+      if (!request) throw { kind: "Rejected" as const, event: "approval" }
       const generation = try beginActivation(key, candidate, false, accepted.production)
-      return { kind: "run" as const, input: { ...candidate, generation } }
+      return { kind: "run" as const, input: { ...candidate, generation, expiresAt: request.expiresAt } }
     },
-    perform: (_key, _accepted, _idem, { input, lastAttempt }) => effect {
+    perform: (_key, _accepted, _idem, { input, lastAttempt, currentState, now }) => effect {
       if (work === undefined) throw { retryable: false }
       const candidate = try (readPublicationJob(input) |> Effect.mapError(%, () => ({ retryable: false })))
-      if (candidate.confirmedUrl) return { events: [], result: { url: candidate.confirmedUrl } }
-      const url = work.activate(candidate, candidate.generation ?? candidate.version, candidate.rollback === true) catch effect (failure) => {
-        if (failure.retryable && !lastAttempt) throw failure
-        return undefined
+      const app = decodeState(try currentState) catch () => undefined
+      if (!app || app.stopped) return { events: [], result: { pending: true } }
+      const rollback = candidate.rollback === true
+      const inspect = candidate.inspect === true || candidate.confirmedUrl !== undefined ||
+        (candidate.expiresAt !== undefined && candidate.expiresAt <= now) ||
+        (!rollback && (candidate.expiresAt === undefined || app.publishing.length === 0 || app.checked[0] !== candidate.version || !canPromote(app, 0)))
+      const attempt = try Effect.result(work.activate(candidate, candidate.generation ?? candidate.version, rollback, inspect))
+      if (Result.isFailure(attempt)) {
+        if (attempt.failure.retryable && !lastAttempt) throw attempt.failure
+        return { events: [], result: { pending: attempt.failure.retryable, inspected: inspect } }
       }
-      return { events: [], result: { url } }
+      return { events: [], result: { url: attempt.success, inspected: inspect } }
     },
-    complete: (key, input, raw) => effect {
+    complete: (key, input, raw, now) => effect {
       const candidate = readPublicationJob(input) catch () => undefined
       const result = Schema.decodeUnknownOption(ActivationResult)(raw)
       if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate, candidate.generation)) !== "publishing") {
         return { kind: "stale" as const }
       }
-      const app = try readHostingState(key)
-      const authorized = app.checked[0] === candidate.version && app.requests.some((entry) =>
-        entry.branch === 0 && entry.version === candidate.version && entry.given)
-      if (candidate.rollback && app.stopped && result.value.url) {
-        try confirmStoppedRollback(key, result.value.url)
+      const state = try loadHostingState(key, true)
+      const app = candidate.expiresAt !== undefined && candidate.expiresAt <= now ? elapse(state, 1) : state
+      const { url, pending, inspected } = result.value
+      if (app.stopped) {
+        try suspendActivation(key, url ?? candidate.confirmedUrl)
         return { kind: "accepted" as const, detail: undefined, events: [] }
       }
-      const checked = try finishActivation(key, candidate, result.value.url, candidate.rollback === true)
+      const version = candidate.version
+      const approved = app.checked[0] === version && canPromote(app, 0)
+      const recovering = !candidate.rollback && !approved
+      if (pending || (recovering && !inspected)) {
+        return { kind: "accepted" as const, detail: undefined, events: [],
+          next: { afterMs: pending ? 60_000 : 0, input: { ...candidate, inspect: true } } }
+      }
+      const confirmable = canConfirmPromotion(app, version)
+      const valid = candidate.rollback ? canRollBack(app, version, "Owner") : confirmable || (approved && app.publishing.length === 1)
+      const live = valid && (!candidate.confirmedUrl || candidate.confirmedUrl === url) ? url : undefined
+      const checked = try finishActivation(key, candidate, live, candidate.rollback === true)
       const events: HostingEvent[] = []
       if (candidate.rollback) {
-        if (result.value.url && !app.stopped) events.push({ type: "rollBack", version: candidate.version })
-      } else if (authorized && !app.stopped) events.push({ type: result.value.url === undefined ? "failPromote" : "promote", branch: 0 })
+        if (live) events.push({ type: "rollBack", version })
+      } else if (confirmable) events.push({ type: live ? "confirmPromotion" : "discardPromotion", version })
+      else if (approved) events.push({ type: live ? "promote" : "failPromote", branch: 0 })
       if (checked) events.push({ type: "passMainChecks" })
       return { kind: "accepted" as const, detail: { publishedRevision: true, checked }, events }
     },

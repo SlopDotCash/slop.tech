@@ -16,7 +16,7 @@ import type { AppRuntime } from "../../runtime.vibe"
 import { ids, type ProjectId } from "@vc/kit"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { CancelPlan } from "../account/Billing.tsx"
+import { CancelPlan, stripeProblem } from "../account/Billing.tsx"
 import { count, offerText, planLabel, priceText, periodText } from "../account/words.ts"
 import { roomSaid } from "../project/words.ts"
 
@@ -108,7 +108,7 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
     setBusy(plan)
     const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, returnTo) : openPortal(viewer.id, plan))
     setBusy(undefined)
-    if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
+    if (outcome.kind === "failed") toast(stripeProblem(runtime, outcome.error, "Stripe's page did not open. Try again."))
   }
   const changeInterval = (next: boolean) => {
     if (next === yearly) return
@@ -137,6 +137,7 @@ function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { r
         </div>
       </div>
       {notice}
+      {!pricing && account?.subscription ? <p className="text-sm text-muted-foreground">Stripe shows the amount due today before you confirm.</p> : null}
       {viewer && chosen && (pending === "Checkout" || pending === "Portal") ? (
         <Alert role="status">
           <div className="flex flex-wrap items-center gap-3">

@@ -1,5 +1,4 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
-import { revokeMemberPreviews } from "@vc/dispatch"
 import { leasedHosting } from "@vc/hosting"
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
@@ -28,10 +27,8 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
   const staffAudit = d1StaffAudit(deps.db)
   const passkeyStepUps = d1PasskeyStepUps(deps.db)
   const builds = deps.builds
-  const routes = deps.routes
   const bootstrap = deps.cells === undefined ? undefined : organizationBootstrap(deps.db, deps.cells,
-    builds ? (org) => Effect.runPromise(builds.drain(org)) : undefined,
-    routes ? (org, revision) => revokeMemberPreviews(routes, org, revision) : undefined)
+    builds ? (org) => Effect.runPromise(builds.drain(org)) : undefined, deps.routes)
   const authSecret = deps.secrets.AUTH_SECRET?.trim() ?? ""
   const staffSecret = deps.secrets.STAFF_SECRET?.trim() ?? ""
   const configuredOrigin = deps.secrets.VC_ORIGIN?.trim()
@@ -124,7 +121,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
 
 // spec/agents/index.md, "Story: Bring my own subscriptions"; spec/handoff/index.md, "Story: Connect the agent I already use"
 // spec/approvals/index.md, "Story: Answer from anywhere"
-// spec/hosting/index.md, "Story: Ship to production safely"
+// spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Delete my account"
 export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   const organizationTools = new Set(["readOrg", "closeOrganization", "restore", "suspend", "reinstate", "openSupportView", "exportRecord"])
   const computerTools = new Set(["readHandoff", "requestCode", "confirmCode", "forgetComputer", "releaseComputer", "offerCheckpoint", "handOff"])
@@ -137,6 +134,8 @@ export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
       return {
         ...area,
         tools: area.tools.filter(({ instance }) => allowed.has(instance.name)),
+        listens: area.listens.filter(({ type }) => type !== "apple.s2s"),
+        webhooks: area.webhooks.filter(({ vendor }) => vendor !== "apple-s2s"),
         emits: area.emits.filter(({ wire }) => wire.to !== "agents"),
       }
     }

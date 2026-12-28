@@ -1184,7 +1184,7 @@ pure val acceptBillingDeleteStoppedProjects: W::Wire = {
 }
 pure val acceptHostingPromoteProjects: W::Wire = {
   name: "hostingPromoteProjects", side: W::Accept, from: "hosting",
-  after: Set("promote"), to: "projects",
+  after: Set("promote", "confirmPromotion"), to: "projects",
   does: "deploy", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 

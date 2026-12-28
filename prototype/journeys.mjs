@@ -838,6 +838,37 @@ const JOURNEYS = [
     await press("Cancel", dialog()); await nav("usage");
     await page.evaluate(() => { VC.state.org.domainPilotOrders[0].status = "released"; VC.render(); });
     await expect('[data-act="open-top-up"]', "a released hold still prevents deposits");
+    at("a removed project cannot redirect a cap edit to the organization");
+    const orgCap = await page.evaluate(() => VC.state.billing.capCents);
+    await tap('[data-quint="changeProjectCap"][data-id="fieldnotes"]');
+    await fill("#usage-cap-input", "10");
+    await page.evaluate(() => {
+      VC.state.ui.capFor = "removed-project";
+      document.querySelector('form[data-submit="save-cap"]').requestSubmit();
+    });
+    await toast("This project is no longer available.");
+    deepStrictEqual(await page.evaluate(() => VC.state.billing.capCents), orgCap);
+    at("a large increase requires the exact cap even with a higher personal approval preference");
+    const preference = await page.evaluate(() => {
+      const prefs = VC.state.prefs.approve;
+      const before = prefs.spendCents;
+      prefs.spendCents = 2000;
+      return before;
+    });
+    await tap('[data-quint="changeProjectCap"][data-id="fieldnotes"]');
+    await fill("#usage-cap-input", "33.34");
+    await expect('.dialog button[type="submit"]', "a 500-unit raise required a passkey");
+    await fill("#usage-cap-input", "33.37");
+    await see("Raising the cap from 16.67 points to 33.37 points requires a passkey.");
+    await page.evaluate(() => { VC.state.projects.find((p) => p.id === "fieldnotes").capCents = 501; });
+    await press("Approve with passkey", dialog());
+    await toast("The cap changed. Review the new limit before approving.");
+    deepStrictEqual(await page.evaluate(() => VC.state.projects.find((p) => p.id === "fieldnotes").capCents), 501);
+    await page.evaluate((before) => {
+      VC.state.prefs.approve.spendCents = before;
+      VC.state.projects.find((p) => p.id === "fieldnotes").capCents = 500;
+      VC.render();
+    }, preference);
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 points");
     at("the spending cap also locks the Projects model picker");
     const chooseModel = await offlinePicker();
@@ -1462,7 +1493,7 @@ const JOURNEYS = [
     await kind.selectOption("all");
     await kind.selectOption("staff");
     if (await entries.filter({ hasText: rows[0].summary }).count()) throw new Error("the previous year’s event stayed in the record");
-    at("limit the record to the newest 50 before filtering");
+    at("limit the visible record to the newest 50 before filtering");
     await press("Members");
     await page.evaluate(() => {
       VC.state.audit.push(...Array.from({ length: 50 }, (_, minutesAgo) => ({
@@ -1475,6 +1506,18 @@ const JOURNEYS = [
     if (await entries.count() !== 50 || latest.length !== 50 || latest.some((r, i) => r.summary !== `Top-up ${i}`)) throw new Error("the latest 50 were not exported newest first");
     await kind.selectOption("staff");
     if (!await page.getByRole("button", { name: "Export activity", disabled: true }).count()) throw new Error("filtering reached older staff actions");
+    at("export older events without expanding the recent table");
+    await press("Members");
+    await page.evaluate(() => {
+      VC.state.audit.push({ channel: "staff", what: "Slop staff reinstated the organization", ...VC.activityStamp(60) });
+    });
+    await press("Activity");
+    await kind.selectOption("all");
+    const complete = await exportActivity();
+    if (await entries.count() !== 50 || complete.length !== 51 || complete.at(-1).channel !== "staff") throw new Error("the export lost the older event");
+    await kind.selectOption("staff");
+    const older = await exportActivity();
+    if (await entries.filter({ hasText: older[0].summary }).count() || older.length !== 1 || older[0].event_id !== complete.at(-1).event_id) throw new Error("the filter did not apply to the full activity record");
     at("a signed-out staff link requires sign-in");
     await avatar("Sign out");
     await open("admin/org/kite-dev");

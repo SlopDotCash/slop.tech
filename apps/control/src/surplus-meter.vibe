@@ -11,6 +11,7 @@ export function surplusTables(db: D1DatabaseLike) {
       UNIQUE(org, requestId), UNIQUE(org, receipt)
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS surplus_pending ON control_surplus_usage(retryAt) WHERE retryAt IS NOT NULL"),
+    db.prepare("CREATE TABLE IF NOT EXISTS control_surplus_dispute (key TEXT PRIMARY KEY REFERENCES control_surplus_usage(key) ON DELETE CASCADE)"),
   ]
 }
 
@@ -23,22 +24,40 @@ export function surplusJournal(db: D1DatabaseLike): SurplusJournal {
     if (!changed) throw conflict
   }
   return {
-    begin: ({ key, org, project, model }) =>
-      change("INSERT INTO control_surplus_usage (key,org,project,model) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING", key, org, project, model),
+    begin: ({ key, org, project, model }) => effect {
+      change("INSERT INTO control_surplus_usage (key,org,project,model) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING", key, org, project, model) catch effect (failure) => {
+        if (failure.retryable) throw failure
+        const status = try Effect.tryPromise({
+          try: () => db.prepare(`SELECT CASE WHEN requestId IS NULL THEN 'unknown'
+            WHEN retryAt IS NULL THEN 'settled' ELSE 'pending' END AS status
+            FROM control_surplus_usage WHERE key=? AND org=? AND project=? AND model=?`).bind(key, org, project, model).first<string>("status"),
+          catch: () => unavailable,
+        })
+        if (!status) throw conflict
+        if (status === "settled") throw { ...conflict, message: "This request already has a receipt in Billing. No new request was sent." }
+        if (status === "pending") throw { ...conflict, message: "We’re still checking the provider charge. No new request was sent." }
+        throw { ...conflict, message: `We can’t confirm the earlier charge. No new request was sent. Contact support with reference ${key.slice(0, 12)}.` }
+      }
+    },
     pending: ({ key, org, project, model }, requestId, timeoutSeconds) =>
       change(`UPDATE OR IGNORE control_surplus_usage
         SET requestId=?, retryAt=coalesce(retryAt, unixepoch()+?+1)
         WHERE key=? AND org=? AND project=? AND model=? AND receipt IS NULL AND (requestId IS NULL OR requestId=?)`,
         requestId, timeoutSeconds, key, org, project, model, requestId),
-    record: ({ key, org, project, model, receipt, requestId, inputTokens, outputTokens, buyerCostMicro }) => {
+    dispute: ({ key, org, project, model }, requestId) =>
+      change(`INSERT OR REPLACE INTO control_surplus_dispute (key)
+        SELECT key FROM control_surplus_usage WHERE key=? AND org=? AND project=? AND model=? AND requestId=? AND buyerCostMicro IS NULL`,
+        key, org, project, model, requestId),
+    record: ({ key, org, project, model, receipt, requestId, inputTokens, outputTokens, buyerCostMicro }, verifiedOperation) => {
       const usage = [receipt, requestId, inputTokens, outputTokens, buyerCostMicro ?? null]
       return change(`UPDATE OR IGNORE control_surplus_usage
         SET receipt=?, requestId=?, inputTokens=?, outputTokens=?, buyerCostMicro=?,
             retryAt=CASE WHEN receipt IS NULL THEN unixepoch() ELSE retryAt END
         WHERE key=? AND org=? AND project=? AND model=?
           AND (requestId IS NULL OR requestId=?)
+          AND (key=? OR NOT EXISTS (SELECT 1 FROM control_surplus_dispute WHERE key=?))
           AND (receipt IS NULL OR (receipt=? AND requestId=? AND inputTokens=? AND outputTokens=? AND (buyerCostMicro IS NULL OR buyerCostMicro=?)))`,
-        ...usage, key, org, project, model, requestId, ...usage)
+        ...usage, key, org, project, model, requestId, verifiedOperation ?? null, key, ...usage)
     },
     finish: (key, outcome) => outcome === "declined"
       ? change("DELETE FROM control_surplus_usage WHERE key=? AND receipt IS NULL", key)

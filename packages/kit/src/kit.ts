@@ -216,13 +216,20 @@ export type SqlValue = string | number | null | Uint8Array
 
 export const cellSchema: typeof schema = schema
 
+export interface LensStep {
+  readonly event: { readonly type: string }
+  readonly cause: LogPosition
+  readonly detail: unknown
+  readonly at: Instant
+}
+
 export interface Lens<S, Proof, Detail> {
   readonly sharedKey?: InstanceKey
   readonly resolveKey?: (requested: InstanceKey) => Effect.Effect<InstanceKey, never, CellStore>
   /** @throws {never} */ readonly forPerson?: (person: PersonId) => Pick<Lens<S, Proof, Detail>, "load" | "write" | "rows">
   /** @throws {never} */ readonly receipt?: (reply: Extract<Reply, { kind: "done" }>) => Extract<Reply, { kind: "done" }>
-  readonly load: (key: InstanceKey) => Effect.Effect<S, never, CellStore>
-  readonly write: (key: InstanceKey, accepted: Proof, detail: Detail) => Effect.Effect<void, never, CellStore>
+  readonly load: (key: InstanceKey, step?: LensStep) => Effect.Effect<S, never, CellStore>
+  readonly write: (key: InstanceKey, accepted: Proof, detail: Detail, step?: LensStep) => Effect.Effect<void, never, CellStore>
   readonly rows?: (key: InstanceKey) => Effect.Effect<ReadonlyArray<unknown>, never, CellStore>
 }
 
@@ -469,7 +476,8 @@ export type SurplusEntry = typeof SurplusEntry.Type
 export interface SurplusJournal {
   readonly begin: (attempt: SurplusAttempt, turn?: string) => BuildEffect<void>
   readonly pending: (attempt: SurplusAttempt, requestId: string, timeoutSeconds: number) => BuildEffect<void>
-  readonly record: (entry: SurplusEntry) => BuildEffect<void>
+  readonly dispute: (attempt: SurplusAttempt, requestId: string) => BuildEffect<void>
+  readonly record: (entry: SurplusEntry, verifiedOperation?: string) => BuildEffect<void>
   readonly finish: (key: string, outcome: "settled" | "declined") => BuildEffect<void>
 }
 

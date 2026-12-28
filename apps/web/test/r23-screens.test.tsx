@@ -153,8 +153,9 @@ function makeServer(options: ServerOptions = {}) {
   const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
   const watches = new Set<string>()
 
+  const organization = { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 }
   const scenes: Record<string, unknown> = {
-    [`org:${org}/identity/mara`]: { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 },
+    [`org:${org}/identity/mara`]: organization,
     [`org:${org}/billing/`]: { spentCents: 4200, capCents: 20000, month: "December" },
     "project:tidewater/harbor/prd/": {
       sections: [
@@ -359,6 +360,7 @@ function makeServer(options: ServerOptions = {}) {
         return jsonResponse(key)
       }
       if (path === "/auth/passkey/delete-passkey" && passkeys.length > 1) {
+        if (new Headers(init?.headers).get("x-slop-session") !== devices.current) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
         const target = passkeys.findIndex((key) => key.id === body.id)
         if (target < 0) return jsonResponse({}, 404)
         passkeys.splice(target, 1)
@@ -539,7 +541,7 @@ function makeServer(options: ServerOptions = {}) {
     return response
   }
   return {
-    fetcher, toolCalls, watches, passkeys, sessions, devices, staff, agents, membership, windows, serviceQuote, providerSetup, domain, privateAccess,
+    fetcher, toolCalls, watches, passkeys, sessions, devices, staff, agents, membership, organization, windows, serviceQuote, providerSetup, domain, privateAccess,
     switchAccount: () => {
       userId = "sam"
       scenes[`org:${org}/identity/sam`] = scenes[`org:${org}/identity/mara`]
@@ -1271,13 +1273,10 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.shows("presented in the last 5 minutes")
     await account.shows("iPhone · slop.tech")
     await account.shows("Account deletion isn’t available yet.")
+    await account.shows("You’re the only verified Owner.")
     await account.shows("Make another member an Owner before you leave.")
     assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
     assert.strictEqual(document.querySelector('a[aria-label="Open Team for Tidewater Studio"]')?.getAttribute("href"), "/tidewater/team")
-    account.server.membership.soleOwner = false
-    clickByText("Refresh organizations")
-    await waitForUi(() => assert.isNotNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]')))
-    assert.notInclude(account.text(), "Make another member an Owner before you leave.")
     const clickAction = async (label: string, quint?: "signOut" | "signOutOthers") => {
       const action = await waitForUi(() => [...document.querySelectorAll("button")].find((button) => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
       if (quint) {
@@ -1286,6 +1285,22 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
       }
       act(() => action.click())
     }
+    account.server.membership.soleMember = true
+    await clickAction("Refresh organizations")
+    await account.shows("Invite someone to take ownership before leaving, or close this organization in Team.")
+    assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
+    account.server.organization.suspended = true
+    await clickAction("Refresh organizations")
+    await account.shows("Ask support to reinstate the organization before transferring ownership or closing it.")
+    assert.isNull(document.querySelector('a[aria-label="Open Team for Tidewater Studio"]'))
+    assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
+    account.server.organization.suspended = false
+    account.server.membership.soleMember = false
+    account.server.membership.soleOwner = false
+    await clickAction("Refresh organizations")
+    await waitForUi(() => assert.isNotNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]')))
+    assert.notInclude(account.text(), "Make another member an Owner before you leave.")
+    assert.notInclude(account.text(), "You’re the only verified Owner.")
     clickByText("Verify with a passkey")
     await account.shows("Add a passkey")
     clickByText("Add a passkey")
@@ -1299,8 +1314,16 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.shows("Verify with a passkey")
     await waitForUi(() => assert.isNull(document.querySelector('[role="dialog"]')))
     assert.lengthOf(account.server.passkeys, 2)
+    devices.passkeyAt = Date.now() - 5 * 60_000 + 1_500
+    resume("pageshow")
+    await clickAction("Remove passkey YubiKey 5")
+    await account.shows("Remove YubiKey 5?")
+    await account.shows("Verify with a passkey")
+    await waitForUi(() => assert.isNull(document.querySelector('[role="dialog"]')))
+    assert.lengthOf(account.server.passkeys, 2)
     await clickAction("Verify with a passkey")
     await account.shows("Add a passkey")
+    assert.isNull(document.querySelector('[role="dialog"]'))
     await clickAction("Remove passkey MacBook Touch ID")
     await account.shows("Remove MacBook Touch ID?")
     account.server.passkeys.pop()

@@ -33,6 +33,7 @@ export interface StageExecution {
   readonly exitCode?: number;
   readonly seconds: number;
   readonly output: string;
+  readonly stdout?: string;
 }
 
 export const orderedStages: readonly Stage[] = [
@@ -114,9 +115,10 @@ export function stageCommand(stage: Stage, app: App): string | undefined {
 /** @throws {never} */
 export async function stageReceipt(repo: RepoAt, sha: string, stage: Stage, command: string, image: string, trigger: Trigger): Promise<StageReceipt> {
   const scope = trustSensitive(stage) ? trigger === "Merge" ? "trusted" : "branch" : "shared";
-  const inputs = await sha256Hex(JSON.stringify([repo.org, repo.project, sha, stage, command, image, scope]));
+  const version = stage === "Proofs" || stage === "Tests" ? 2 : 1;
+  const inputs = await sha256Hex(JSON.stringify([repo.org, repo.project, sha, stage, command, image, scope, ...(version === 2 ? [version] : [])]));
   const entry = `checks/${encodeURIComponent(repo.org)}/${encodeURIComponent(repo.project)}/${sha}/${stage.toLowerCase()}-${inputs.slice(0, 16)}${scope === "trusted" ? ".trusted" : ""}.json`;
-  const body = JSON.stringify({ version: 1, inputs, scope, passed: true, exitCode: 0 });
+  const body = JSON.stringify({ version, inputs, scope, passed: true, exitCode: 0 });
   return { entry, body, sha256: await sha256Hex(body) };
 }
 

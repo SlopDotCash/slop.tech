@@ -1,11 +1,11 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Alert, Badge, Button, Card, CardTitle, Checkbox, Input, Label } from "@repo/ui"
-import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, paidBalance, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
+import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, paidBalance, projectWallet, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
-import { quoteExpiredAt } from "../../frames.vibe"
+import { projectBudget, quoteExpiredAt } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { points, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
@@ -162,6 +162,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const [error, setError] = useState<string>()
   if (!registration || !eligible || !role) return null
   const { wallet, mode } = registration
+  const scoped = projectWallet(wallet, projectBudget(meter, project.project))
   const orders = registration.orders.filter((order) => order.org === project.org)
   const searchOrder = requested?.mode === mode ? requested : undefined
   const current = orders.find((order) => order.project === project.project && order.orderId === searchOrder?.id &&
@@ -179,8 +180,8 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
     : !meter.refunds || !Number.isSafeInteger(meter.refunds.refundableCents) || meter.refunds.refundableCents < 0 ||
         current?.backedCredits !== paidBalance(wallet) || !offer.holdCredits
       ? "The wallet balance needs review. Contact support to verify the original Stripe payments before adding funds."
-    : offer.holdCredits > budgetFor(wallet, true) ? "The price must fit the available organization and project spending caps."
-    : offer.registrationCents > meter.refunds.refundableCents || !canReserveDomain(wallet, offer.holdCredits, role) ? <>
+    : offer.holdCredits > budgetFor(scoped, true) ? "The price must fit the available organization and project spending caps."
+    : offer.registrationCents > meter.refunds.refundableCents || !canReserveDomain(scoped, offer.holdCredits, role) ? <>
         Add domain funds in Billing. Registration uses refundable cash. Add at least {usd(Math.max(minimumTopUp, offer.registrationCents - meter.refunds.refundableCents))}.{" "}
         <Link className="underline" target="_blank" rel="noopener noreferrer" to={to.orgPlace(project.org, "billing")}>Open billing in a new tab</Link>
       </>

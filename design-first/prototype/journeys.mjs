@@ -637,6 +637,22 @@ const JOURNEYS = [
     await w.route("billing");
     await w.see("Today", "Monthly workspace plan", "$25");
     await w.gone("Download a copy");
+    w.at("restart on Free without reusing or resetting the paid person");
+    const paid = await w.page.evaluate(() => VC.state.meId);
+    await w.demo("new-person");
+    await w.route("projects");
+    await w.see("33.33 points left", "What do you want to make?");
+    await w.gone("Yoga Studio");
+    const reset = await w.page.evaluate((id) => {
+      const prior = VC.model.person(id);
+      const { me, ui } = VC.state;
+      return { id: me.id, plan: me.plan.id, receipts: me.plan.receipts.length, passkey: me.passkey, project: ui.project, size: ui.size,
+        projects: VC.model.projects("mine").length, previous: prior.plan.id, kept: VC.state.projects.some((p) => p.owner === id && p.name === "Yoga Studio") };
+    }, paid);
+    if (reset.id === paid || reset.plan !== "free" || reset.receipts || reset.passkey || reset.project || reset.size !== "normal" || reset.projects || reset.previous !== "pro-100-month" || !reset.kept) throw new Error("Starting again on Free mixed two accounts");
+    await w.reload();
+    await w.see("33.33 points left");
+    await w.gone("Yoga Studio");
   }],
 
   ["Create the app and watch it build", "project/app", async (w) => {
@@ -890,6 +906,9 @@ const JOURNEYS = [
     await w.see("Setting up", "lindenhair.com", "There is nothing to add");
     await w.wait(5);
     await w.see("Active", "Your app answers here, and linden-hair.slop.tech sends visitors here.", "Renew every year", "The registrar sets the price at renewal.", "Move it to another company");
+    await w.press("Check renewal price");
+    await w.see("Estimated renewal $14.50 for one year", "Recheck price");
+    await w.gone("Estimated renewal $12 for one year");
     await w.tap(".ap-back");
     await w.route("project/app");
     await w.text('.ap-track [data-act="app-open"][data-which="live"].link', "lindenhair.com");
@@ -1008,13 +1027,13 @@ const JOURNEYS = [
     await openProject(w, "Pocket Plants");
     await w.tab("stories");
     await w.see("Rules", "Every step of 'Place an order' can be reached in order", "Proved", "Tested");
-    await w.see("Status inferred from build scripts");
+    await w.see("Results from build scripts");
     await w.tap(".st-rules summary");
     await w.see("module PlaceAnOrder", "var step: int");
     w.at("App shows technical detail and the code download");
     await w.tab("app");
     await w.tap('[data-disclosure="app-technical"] > summary');
-    await w.see("Technical detail", "Version", "Rules", "proved", "Download app code", "Status inferred from build scripts");
+    await w.see("Technical detail", "Version", "Rules", "proved", "Download app code", "Results from build scripts");
     await w.press("Download app code");
     await w.toast("Downloading pocket-plants.zip");
     w.at("switch it off and it is all gone");
@@ -1186,6 +1205,52 @@ const JOURNEYS = [
     await w.gone("Update card");
     const retried = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
     if (retried.payFailed || retried.id !== lower.next || retried.next || retried.startsAt !== lower.endsAt || retried.receipts.length !== lower.receipts.length + 1 || retried.lots.length !== lower.lots.length + 1 || retried.lots.at(-1).units !== 60000000) throw new Error("Card recovery did not settle the scheduled renewal exactly once");
+    w.at("show and settle the same paid share on a mid-month upgrade");
+    await w.press("Change plan");
+    await w.press("Move to Pro", w.page.locator(planRegion));
+    await w.press("Move to $25");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    await w.see("Renewal price $25 a month");
+    await w.demo("next-cycle");
+    const beforeUpgrade = await w.page.evaluate(() => {
+      const plan = VC.state.me.plan;
+      if (plan.id !== "pro-100-month") throw new Error("The smaller plan did not take effect");
+      plan.now = (plan.startsAt + plan.endsAt) / 2;
+      return VC.model.creditsLeft();
+    });
+    await w.press("Change plan");
+    await w.press("Move to Business", w.page.locator(planRegion));
+    await w.see("25 points added", "$12.50 charged");
+    await w.press("Move to $50");
+    await w.see("Added after payment", "25 points");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const upgraded = await w.page.evaluate(() => ({ plan: structuredClone(VC.state.me.plan), left: VC.model.creditsLeft() }));
+    if (upgraded.plan.id !== "business-100-month" || upgraded.plan.receipts[0].cents !== 1250 || upgraded.plan.lots.at(-1).units !== 15000000 || Math.abs(upgraded.left - beforeUpgrade - 25) > 0.01) throw new Error("A paid upgrade with the same monthly allowance did not add the promised amount");
+    w.at("spread a prorated annual upgrade over the remaining months");
+    await w.press("Change plan");
+    await w.press("Yearly", w.page.locator(planRegion));
+    await w.press("Move to Pro", w.page.locator(planRegion));
+    await w.press("Move to $250");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const annual = await w.page.evaluate(() => {
+      const plan = VC.state.me.plan;
+      plan.now = plan.endsAt - 45 * 86400000;
+      return structuredClone(plan);
+    });
+    await w.press("Change plan");
+    await w.press("Move to Business", w.page.locator(planRegion));
+    await w.see("monthly for 2 months including today");
+    await w.press("Move to $500");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const updated = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    const due = Math.round(25000 * (annual.endsAt - annual.now) / (annual.endsAt - annual.startsAt));
+    const extra = updated.lots.slice(annual.lots.length);
+    if (updated.receipts[0].cents !== due || extra.length !== 2 || extra.some((lot) => lot.units !== Math.floor(360000000 * due / 50000) || lot.expiresAt !== annual.lots.at(-1).expiresAt) || extra[0].releasesAt !== annual.now || extra[1].releasesAt <= annual.now || extra[1].releasesAt >= annual.endsAt) throw new Error("An annual upgrade did not distribute the paid share over the remaining releases");
+    if (JSON.stringify(updated.lots.slice(0, annual.lots.length)) !== JSON.stringify(annual.lots)) throw new Error("An upgrade changed prior grants");
   }],
 
   ["Old call sessions migrate once without changing the design", "project/design", async (w) => {
@@ -1424,8 +1489,8 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
   if (only.length && !only.includes(i + 1)) continue;
   ran += 1;
   const misses = [];
-  for (const [width, height] of WIDTHS) {
-    const page = await browser.newPage({ viewport: { width, height } });
+  for (const [width, height] of WIDTHS) for (const colorScheme of ["light", "dark"]) {
+    const page = await browser.newPage({ viewport: { width, height }, colorScheme });
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
@@ -1438,8 +1503,8 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
       await walk(w);
       if (errors.length) throw new Error(errors[0]);
     } catch (e) {
-      misses.push(`${width} px${w.step() ? `, ${w.step()}` : ""}: ${e.message.split("\n")[0]}`);
-      if (shots) await page.screenshot({ path: join(shots, `j${i + 1}-${width}.png`) }).catch(() => {});
+      misses.push(`${width} px ${colorScheme}${w.step() ? `, ${w.step()}` : ""}: ${e.message.split("\n")[0]}`);
+      if (shots) await page.screenshot({ path: join(shots, `j${i + 1}-${width}-${colorScheme}.png`) }).catch(() => {});
     }
     await page.close();
   }

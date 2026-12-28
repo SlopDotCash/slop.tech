@@ -23,8 +23,11 @@ for a parallel goal cannot launch replacement workers. Stop that goal and
 start a new one with the intended work.
 Workers use that plan when dispatched, including after a rejected handoff.
 For a goal with several tasks the planner supplies a shared summary and
-one distinct instruction for each task, in dispatch order. The first
-startable tasks must be independent. Reject a missing, blank or duplicate
+one distinct instruction for each task. Tasks are numbered from one in
+the planner's order. When some must wait, ask for a list of prerequisite
+numbers per task. The first startable tasks must be independent. Every
+later task names at least one earlier task, without repeating a number.
+A forward reference, a cycle or a partial list invalidates the plan. Reject a missing, blank or duplicate
 assignment before sending work. A malformed paid response still has a
 receipt and needs an explicit retry. Workers receive the summary and only
 their own assignment. A retry keeps the same assignment and appends any
@@ -40,8 +43,13 @@ The scheduler reserves a separate branch, thread identifier and delivery
 for each task it starts. A retry after a lost response uses the same
 delivery key. Settling a plan queues only reservations still waiting for
 that plan. A delayed refusal from a failed plan stays a refusal even if
-another task gets a new plan first. Once a receipt is recorded, the
-scheduler ignores further deliveries for that attempt.
+another task gets a new plan first. Every worker gets the canonical repository name of the organization and
+project. The worker service must confirm that repository and the requested
+branch. Naming a repository does not grant write access.
+A receipt already associated with a task cannot identify a new attempt.
+Once a receipt is recorded, the scheduler ignores further deliveries for
+that attempt. When several tasks share a state, a command that does not
+identify a thread cannot choose between them.
 A worker that has already accepted that key returns its
 original receipt for the same branch and instructions and rejects a
 different request using that key. A refused start releases only that
@@ -368,10 +376,18 @@ for a ready task and its branch is kept; a pending retry goes with it. A
 task that asks me a question or waits for an approval is running here,
 since it keeps its place. When the task was the last one ahead of those
 blocked, it releases at least one of them: dependencies never form a
-circle. A task can report the number of dependent tasks at hand-in.
-When the merge or drop happens, other tasks may have finished too.
+circle. For a plan with prerequisite numbers, the scheduler records the
+remaining dependencies and releases each waiting task only when its
+last prerequisite is merged or dropped. A worker or a drop command
+cannot override these links with a count. Ready tasks join the queue in
+the order they become ready, with the planner's order breaking ties.
+Retrying a task leaves its dependents blocked. An added task has no
+place in the planner's numbering and cannot release a planner dependency.
+
+Older plans without numbered prerequisites use the count reported at
+hand-in or on drop. Other tasks may have finished in the meantime.
 Release at most the number still blocked and at least one if this was
-the last remaining dependency.
+the last remaining dependency. A stopped goal never dispatches work.
 
 A task that is running is Working and one retrying is Retrying; one that
 waits on me is Stuck; one ready for review is Conflicted when it is marked
@@ -381,6 +397,13 @@ Can't merge, else Unchecked, Passed or ChecksFailed, as its checks said.
 type Mine = Working | Retrying | Stuck | Unchecked | Passed | ChecksFailed | Conflicted
 pure def readyForReview(which: Mine): bool =
   which == Unchecked or which == Passed or which == ChecksFailed or which == Conflicted
+pure def validPrerequisites(task: int, startable: int, needs: List[int]): bool =
+  (task <= startable iff needs.length() == 0) and
+    not(needs.some(id => id <= 0 or id >= task or needs.select(n => n == id).length() > 1))
+
+pure def remainingPrerequisites(needs: List[int], completedId: int): List[int] =
+  needs.select(id => id != completedId)
+
 pure def releases(unblocks: int, g: Goal): bool =
   0 <= unblocks and unblocks <= g.blocked and
   ((g.blocked > 0 and ahead(g) == 1) implies unblocks > 0)

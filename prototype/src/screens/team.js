@@ -121,8 +121,10 @@
 
   const activity = (s) => {
     const now = Date.now();
-    const shown = record(s, now).filter((r) => s.ui.auditKind === "all" || kindOf(r) === s.ui.auditKind);
-    const rows = shown.map((r) => ({
+    const retained = record(s, now, Infinity);
+    const matches = (r) => s.ui.auditKind === "all" || kindOf(r) === s.ui.auditKind;
+    const shown = retained.slice(0, ACTIVITY_LIMIT).filter(matches);
+    const rows = retained.filter(matches).map((r) => ({
       event_id: r.eventId, event_kind: kindOf(r), actor: r.channel === "staff" ? "Slop staff" : r.by, project_id: r.project ?? "",
       channel: r.channel, summary: r.what, occurred_at: new Date(r.occurredAt).toISOString(),
     }));
@@ -130,8 +132,8 @@
       ? `<a class="btn sm" download="${esc(s.org.slug)}-activity.json" href="data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}">Export activity</a>`
       : ui.btn("Export activity", null, { size: "sm", disabled: true });
     return `<div class="row between wrap"><label><span class="sr">Show</span><select class="select" id="team-kind" data-model="ui.auditKind" data-model-live style="width:auto">${KINDS.map(([k, label]) => `<option value="${k}"${k === s.ui.auditKind ? " selected" : ""}>${label}</option>`).join("")}</select></label>${download}</div>
-      <p class="small quiet">Filter the ${ACTIVITY_LIMIT} most recent events. Export saves the rows shown here.</p>
-      <section class="card flush" aria-label="Activity">${rows.map((r, index) => {
+      <p class="small quiet">Showing the ${ACTIVITY_LIMIT} most recent events. Export includes all matching events from the past 12 months.</p>
+      <section class="card flush" aria-label="Activity">${rows.slice(0, shown.length).map((r, index) => {
         const by = r.channel === "staff" ? r.actor : `${r.actor} · ${CHANNELS[r.channel] ?? "Channel unavailable"}`;
         return `<div class="team-entry"><span>${esc(r.summary)}</span><span class="num small quiet">${ui.ago(shown[index].minutesAgo)}</span><span class="small quiet">${esc(by)}${r.project_id ? ` · ${esc(r.project_id)}` : ""}</span></div>`;
       }).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>`;

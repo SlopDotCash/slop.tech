@@ -46,7 +46,7 @@ import {
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
-import { builderRoster, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
+import { builderRoster, drainPreviewRevocations, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { projectAdmission, usageSink } from "../src/policies.vibe"
 import { usageCron } from "../src/scheduled.vibe"
 import { drainSurplus } from "../src/surplus-meter.vibe"
@@ -502,8 +502,9 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
     const clock = twinClock(endpoints.clock)
     let interrupt = false
     let offline = false
+    let holdReceipts = false
     const mem = memoryD1(({ sql }) => {
-      if (offline) return true
+      if (offline || (holdReceipts && sql.startsWith("DELETE FROM control_boat_meter"))) return true
       if (!interrupt || !(sql.startsWith("DELETE FROM control_boat_meter") || sql.startsWith("UPDATE control_surplus_usage SET retryAt=NULL"))) return false
       interrupt = false
       return true
@@ -616,6 +617,47 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try isTrue((try boat.getUsage(personal.id)).running)
         try meter.close(personal.id)
         try isUndefined(try boat.getSandbox(personal.id))
+
+        const fleet = { kind: "org" as const, org: ids.make("OrgId") }
+        const overdue = ids.make("ProjectId")
+        const healthy = ids.make("ProjectId")
+        try runtime.command(fleet, { kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "fund" })
+        try cells.freezeClock(try clock.now)
+        const machines = try Effect.forEach(Array.from({ length: 82 }, (_, i) => i), (i) => effect {
+          const machine = try boat.createSandbox({ name: "fleet-" + i, noEnv: true, ttlSeconds: 600 })
+          try meter.open({ org: fleet.org, project: i < 61 ? overdue : healthy, sandbox: machine.id, ttlSeconds: 600 })
+          return machine.id
+        }, { concurrency: 4 })
+        try cells.advance(10_000)
+        try promise(() => mem.db.prepare(`UPDATE control_boat_meter SET expires = 1,
+          checked = CASE sandbox WHEN ? THEN 1 WHEN ? THEN 3 ELSE 2 END WHERE project = ?`)
+          .bind(machines[0], machines[60], overdue).run())
+        try promise(() => sendHttp("POST", `${new URL(endpoints.boat).origin}/__control/fault`, {
+          body: { method: "POST", path: `/boat/sandboxes/${machines[0]}/stop`, status: 503, count: 1 },
+        }))
+        const unchecked = () => promise(() => mem.db.prepare("SELECT count(*) AS n FROM control_boat_meter WHERE project = ? AND checked = 0")
+          .bind(healthy).first<number>("n"))
+        holdReceipts = true
+        try isTrue(Result.isFailure(try Effect.result(reopen().drain(fleet.org))))
+        try strictEqual(try unchecked(), 1)
+        try isTrue((try boat.getUsage(machines[0])).running)
+        try isTrue((try boat.getUsage(machines[60])).running)
+        try strictEqual(try promise(() => mem.db.prepare("SELECT count(*) AS n FROM control_boat_meter WHERE project = ? AND final = 10")
+          .bind(overdue).first<number>("n")), 59)
+        try isTrue(Result.isFailure(try Effect.result(reopen().drain(fleet.org))))
+        try strictEqual(try unchecked(), 0)
+        try isUndefined(try boat.getSandbox(machines[60]))
+        try isTrue((try boat.getUsage(machines[61])).running)
+        holdReceipts = false
+        try promise(() => mem.db.prepare("UPDATE control_boat_meter SET expires = 1 WHERE project = ?").bind(healthy).run())
+        try reopen().drain(fleet.org)
+        try reopen().drain(fleet.org)
+        try isNull(try promise(() => mem.db.prepare("SELECT 1 FROM control_boat_meter WHERE org = ?").bind(fleet.org).first()))
+        const totals = try runtime.read(fleet, "billing", "" as InstanceKey, releaseOwner(fleet.org, person))
+        const readings = totals?.rows?.filter(Schema.is(UsageReceiptSchema)).filter((row) => row.meter === "boat") ?? []
+        try lengthOf(readings, machines.length)
+        try isTrue(readings.every((row) => row.seconds === 10))
+        try cells.setClock(try clock.now)
       }
       const usage = reopenUsage()
       const attempt = { org, project, key: "inference-1", model: "gpt-6.2-sol" as const }
@@ -733,9 +775,62 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       const replay = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
       const repeats = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(replay.json)
       try lengthOf(repeats.requests, 5)
+
+      const stoppedMessage = (input: typeof generation) => effect {
+        const stopped = try Effect.result(generateSurplus({ ...input, usage: reopenUsage() }, request))
+        if (Result.isSuccess(stopped)) return try Effect.die("An interrupted request cannot return a new reply")
+        const failure = try Schema.decodeUnknownEffect(Schema.Struct({ retryable: Schema.Literal(false), message: Schema.NonEmptyString }))(stopped.failure)
+        return failure.message
+      }
+      const withoutId = { ...generation, operation: ids.make("IdemKey") }
+      try fault({ method: "POST", path: messages, status: 503, body: { type: "error", error: { type: "overloaded_error" } } })
+      const firstWarning = try stoppedMessage(withoutId)
+      try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+      const stillUnknown = try stoppedMessage(withoutId)
+      const reference = try promise(() => mem.db.prepare(`SELECT substr(key, 1, 12) AS support FROM control_surplus_usage
+        WHERE org=? AND project=? AND key<>? AND receipt IS NULL AND requestId IS NULL AND retryAt IS NULL`).bind(org, project, unknown.key).first<string>("support"))
+      if (!reference) return try Effect.die("Missing durable reference for unconfirmed order")
+      try isTrue(firstWarning.includes("no request ID") && firstWarning.includes(reference))
+      try isTrue(stillUnknown.includes("No new request was sent") && stillUnknown.includes(reference))
+
+      const nested = { ...generation, operation: ids.make("IdemKey") }
+      const details = "/llm/v1/requests/nested-request"
+      try fault({ method: "POST", path: messages, status: 503, body: { request: { id: "nested-request" } } })
+      try fault({ method: "GET", path: details, status: 200, body: { buyer_cost_micro: 700_000 } })
+      try stoppedMessage(nested)
+      try isTrue((try stoppedMessage(nested)).includes("still checking"))
+      const nestedKey = try promise(() => mem.db.prepare(`SELECT key FROM control_surplus_usage
+        WHERE requestId='nested-request' AND retryAt IS NOT NULL AND buyerCostMicro IS NULL`).first<string>("key"))
+      if (!nestedKey) return try Effect.die("An unbound price must remain pending")
+      try deepStrictEqual(try charges(), recovered)
+      try fault({ method: "GET", path: details, status: 200, body: { request: { idempotency_key: nestedKey, buyer_cost_micro: 80_000 } } })
+      for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+      try isTrue((try stoppedMessage(nested)).includes("already has a receipt"))
+      try deepStrictEqual(try charges(), [[80_000, 20, true, 0], ...recovered])
+
+      try fault({ method: "POST", path: messages, status: 200, headers: { "x-request-id": "header-order" },
+        body: { request_id: "other-order", id: "other-receipt", usage: { input_tokens: 10, output_tokens: 12, buyer_cost_micro: 600_000 } } })
+      try stoppedMessage({ ...generation, operation: ids.make("IdemKey") })
+      try deepStrictEqual(try charges(), [[80_000, 20, true, 0], ...recovered])
+      const due = () => promise(() => mem.db.prepare(`UPDATE control_surplus_usage SET retryAt=unixepoch()
+        WHERE requestId='header-order' AND buyerCostMicro IS NULL RETURNING key`).first<string>("key"))
+      const disputed = "/llm/v1/requests/header-order"
+      const result = { request_id: "header-order", buyer_cost_micro: 20_000 }
+      try due()
+      try fault({ method: "GET", path: disputed, status: 200, body: result })
+      try isTrue(Result.isFailure(try Effect.result(drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey))))
+      try deepStrictEqual(try charges(), [[80_000, 20, true, 0], ...recovered])
+      const verified = try due()
+      if (!verified) return try Effect.die("A conflicting response must await the operation key")
+      try fault({ method: "GET", path: disputed, status: 200, body: { ...result, idempotency_key: verified } })
+      for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+      try deepStrictEqual(try charges(), [[20_000, 5, true, 0], [80_000, 20, true, 0], ...recovered])
+      const sent = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
+      const checked = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(sent.json)
+      try lengthOf(checked.requests, 8)
       provide makeSwarmProviders({ ...cells.secrets, HARNESS_TOKEN: "twin-harness-token" }, endpoints) {
         const path = "/harness/codex/v1/handoff"
-        const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")
+        const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination", generation)
         try isTrue(try stalledRead(path, 10_000, launch, 201))
         const worker = try launch
         const snapshot = try promise(() => sendHttp("GET", `${origin}/__control/state`))
@@ -756,12 +851,24 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let lostFounderInsert = true
+    let interruptSpare = false
     let loseDeleteReceipt = false
     let delaySuspension = false
     let interruptRevocation = false
-    const routes = memoryD1(({ sql }) => interruptRevocation && /UPDATE dispatch_private_preview/.test(sql))
+    let duringRevocation: (() => void) | undefined
+    const unavailablePreviews = new Set<string>()
+    const routes = memoryD1(({ sql, binds }) => {
+      if (!/UPDATE dispatch_private_preview/.test(sql)) return false
+      if (binds.some((value) => typeof value === "string" && unavailablePreviews.has(value))) return true
+      duringRevocation?.()
+      return interruptRevocation
+    })
     const mem = memoryD1(({ sql, binds }) => {
       if (delaySuspension && binds.includes("identity_suspend") && /INSERT INTO lists_activity/.test(sql)) return true
+      if (interruptSpare && sql.includes("INSERT INTO control_boat_meter")) {
+        interruptSpare = false
+        return true
+      }
       if (loseDeleteReceipt && /UPDATE control_active_build SET deleted/.test(sql)) {
         loseDeleteReceipt = false
         return true
@@ -789,7 +896,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
     const courier: CourierShape = { deliver: (signal) => deliver(signal) }
     const modules = [
-      { ...identity, hosts: organizationListHosts(identity.hosts, lists) },
+      ...managedAreas([{ ...identity, hosts: organizationListHosts(identity.hosts, lists) }]),
       { ...billing, hosts: organizationListHosts(billing.hosts, lists) },
       ...managedAreas([{ ...approvals, hosts: organizationListHosts(approvals.hosts, lists) }]),
       prd, ...productionAreas([projects, chatWithAdmission(admission, undefined, builds)], mem.db, courier, lists),
@@ -890,6 +997,17 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const pending = try tryPromise(async () => {
       const organizationId = ids.parse("OrgId", firstOrg)
       if (!organizationId) throw new Error("Organization ID is missing")
+      // spec/identity/index.md, "Story: Delete my account"
+      const apple = await httpCall(recovered, `${base}/hooks/apple-s2s`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: jsonText({ org: organizationId }),
+      })
+      assert.strictEqual(apple.status, 404)
+      assert.deepStrictEqual(apple.body, { error: "no webhook for apple-s2s" })
+      const workspace = await Effect.runPromise(cells.at({ kind: "org", org: organizationId }))
+      const forwarded = await Effect.runPromise(workspace.command({
+        kind: "outside", type: "apple.s2s", id: "consent", receipt: "apple-s2s/consent", body: { action: "consent-revoked" },
+      }))
+      assert.deepStrictEqual(forwarded, { kind: "refused", why: { kind: "NotAnInput", issues: "No listener for a receipted event" } })
       const threadId = ids.make("ThreadId")
       const preview = {
         org: organizationId, project: ids.make("ProjectId"), threadId, thread: threadNumberOf(threadId), version: 1,
@@ -1023,9 +1141,12 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           await Effect.runPromise(pool.settle())
         }
         const machines = async () => (await Effect.runPromise(boat.listSandboxes())).filter((box) => box.labels?.project === scope.project)
+        interruptSpare = true
         await signal(ids.make("ThreadId"))
+        assert.isFalse(interruptSpare)
         const first = await machines()
         assert.lengthOf(first, 1)
+        assert.isTrue((await Effect.runPromise(boat.getUsage(first[0].id))).running)
         await Effect.runPromise(pool.crash(scope))
         const thread = ids.make("ThreadId")
         await signal(thread)
@@ -1441,6 +1562,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.isDefined(await frame("billing/", memberCookie))
           assert.strictEqual((await tool("billing_readWallet", { cookie: memberCookie })).status, 200)
           assert.strictEqual((await tool("billing_readInvoices", { cookie: memberCookie })).status, 200)
+          assert.strictEqual((await tool("billing_changeCap", { cookie: memberCookie }, { cap: 5_500 })).status, 403)
           assert.strictEqual((await tool("billing_changeCap", { cookie: memberCookie }, { cap: 8_000 })).status, 403)
           assert.strictEqual((await tool("billing_quoteFee", { cookie: memberCookie }, { cost: 200 })).status, 403)
         }
@@ -1519,6 +1641,19 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const colleague = "colleague@vibecloud.test"
       assert.strictEqual((await role("owner")).status, 200)
       assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: false, soleMember: false })
+      await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(joined.userId).run()
+      assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: true, soleMember: false })
+      // spec/identity/index.md, "Story: Delete my account"
+      assert.strictEqual((await tool("identity_deleteAccount", founderAccess)).status, 404)
+      const lastOwner = await post("leave", { organizationId })
+      assert.strictEqual(lastOwner.status, 409)
+      assert.include(lastOwner.text, "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER")
+      for (const query of ["DELETE FROM member WHERE id = ?", "UPDATE member SET role = 'admin' WHERE id = ?"]) {
+        const result = await mem.db.prepare(query).bind(founder.id).run().then(() => "updated", (error: unknown) => String(error))
+        assert.include(result, "An organization requires a verified owner")
+      }
+      await mem.db.prepare("UPDATE user SET emailVerified = 1 WHERE id = ?").bind(joined.userId).run()
+      assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: false, soleMember: false })
       const ownerInvite = await invite(colleague, "owner", joinedCookie)
       const colleagueCookie = await signIn(colleague)
       const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
@@ -1569,7 +1704,11 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.deepStrictEqual(await inspectCap(risky.key), withdrawn)
       assert.strictEqual((await generation(developerAccess)).status, 403)
       await suspension("billing")
-      assert.strictEqual((await tool("billing_changeCap", { cookie: joinedCookie }, { cap: 8_000 })).status, 200)
+      // spec/billing/index.md, "Builds and previews are paused exactly when the month's spend has reached the cap, the wallet is empty or the plan charge was declined"
+      assert.strictEqual((await tool("billing_changeCap", { cookie: joinedCookie }, { cap: 5_500 })).status, 200)
+      const unapproved = await tool("billing_changeCap", { cookie: joinedCookie }, { cap: 8_000 })
+      assert.strictEqual(unapproved.status, 403)
+      assert.deepStrictEqual(unapproved.body, { kind: "refused", why: { kind: "NotPermitted", needs: "Passkey" } })
       assert.isNull((await member())?.tenure)
       assert.strictEqual(await revisionLeases(), 0)
       const late = await createBox(starting)
@@ -1744,7 +1883,53 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         .bind(organizationId, joined.userId).first<number>("pending")
       assert.strictEqual(await pendingRoster(), 1)
       assert.isUndefined(await member())
+      const retryPreviews = () => drainPreviewRevocations(mem.db, routes.db)
+      const pendingLoss = () => mem.db.prepare("SELECT revision FROM control_preview_revocation WHERE org_id = ?")
+        .bind(organizationId).first<number>("revision")
+      const revision = Schema.decodeUnknownSync(Schema.Int)(await pendingLoss())
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(retryPreviews()))))
+      assert.strictEqual(await pendingLoss(), revision)
+      assert.isTrue(await memberLink() === afterDeparture)
       interruptRevocation = false
+      if (workspacePlan) {
+        duringRevocation = () => {
+          mem.raw.prepare("UPDATE control_preview_revocation SET revision = revision + 1 WHERE org_id = ?").run(organizationId)
+        }
+        await Effect.runPromise(retryPreviews())
+        duringRevocation = undefined
+        const firstRetry = await memberLink()
+        assert.isTrue(firstRetry !== afterDeparture)
+        assert.strictEqual(await pendingLoss(), revision + 1)
+        await Effect.runPromise(retryPreviews())
+        const recoveredLink = await memberLink()
+        assert.isTrue(recoveredLink !== firstRetry)
+        assert.isNull(await pendingLoss())
+        await Effect.runPromise(retryPreviews())
+        assert.isTrue(await memberLink() === recoveredLink)
+        assert.strictEqual(await pendingRoster(), 1)
+        const delayedPreview = { ...preview, org: secondOrg, project: ids.make("ProjectId") }
+        await storeProductionPolicy(routes.db, secondOrg, 1, null, false, true)
+        await storeProjectPolicy(routes.db, secondOrg, delayedPreview.project, 1, true)
+        const handle = await registerPrivatePreview(routes.db, ingress, delayedPreview, now)
+        const delayedLink = () => issuePrivatePreview(routes.db, ingress, { ...delayedPreview, registration: handle }, now)
+        const beforeRetry = await delayedLink()
+        const backlogged = Array.from({ length: 20 }, () => ids.make("OrgId"))
+        for (const org of backlogged) unavailablePreviews.add(org)
+        const queued = [...backlogged, secondOrg]
+        await mem.db.batch(queued.map((org) =>
+          mem.db.prepare("INSERT INTO control_preview_revocation (org_id, revision) VALUES (?, 1)").bind(org)))
+        const backlog = async () => (await mem.db.prepare("SELECT org_id FROM control_preview_revocation")
+          .all<{ readonly org_id: string }>()).results.map((row) => row.org_id)
+        assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(retryPreviews()))))
+        assert.sameMembers(await backlog(), queued)
+        assert.isTrue(await delayedLink() === beforeRetry)
+        assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(retryPreviews()))))
+        assert.isTrue(await delayedLink() !== beforeRetry)
+        assert.sameMembers(await backlog(), backlogged)
+        unavailablePreviews.clear()
+        await Effect.runPromise(retryPreviews())
+        assert.deepStrictEqual(await backlog(), [])
+      }
       assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie, restarted)).status, 200)
       assert.strictEqual(await pendingRoster(), 0)
       assert.isTrue(await memberLink() !== afterDeparture)
@@ -1787,7 +1972,6 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
           const purchasedTenure = (await member())?.tenure
           assert.isString(purchasedTenure)
-          const { revision } = await plan()
           const offer = workspacePlan ? { plan: "Pro", cadence: "month", points: 100 } as const : undefined
           const orgCell = await Effect.runPromise(cells.at({ kind: "org", org: organizationId }))
           const passkey = await enrollPasskey(recovered, cookie, founder.userId)
@@ -1803,6 +1987,11 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
               return asMember(name, approvedInput, cookiePair(passed.setCookies), key, ask)
             }
           }
+          const raise = await askFor("billing_approveCapRaise", { previousCap: 5_500, cap: 8_000 })
+          const raised = await raise()
+          assert.strictEqual(raised.status, 200)
+          assert.isTrue(Schema.is(Schema.Struct({ value: Schema.Struct({ cap: Schema.Literal(8_000) }) }))(raised.body))
+          const { revision } = await plan()
           const planConflict = Schema.is(Schema.Struct({ kind: Schema.Literal("refused"), why: Schema.Struct({ kind: Schema.Literal("NotAnInput") }) }))
           const close = async (expected: 200 | 400) => {
             const confirm = await askFor("identity_closeOrganization", {})
@@ -3562,6 +3751,15 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual(await historyAt(Date.UTC(2028, 2, 2)), ["future"])
       assert.deepStrictEqual(await historyAt(Date.UTC(2028, 2, 1) + 1), ["newer"])
       assert.deepStrictEqual(await activity(), [...prior, "newer", "boundary"])
+      const history = await httpCall(handler, `${base}/api/v1/lists/activity?${scoped}&activityThrough=latest&limit=1`, {
+        headers: { authorization: `Bearer session:${owner}` },
+      })
+      const snapshot = Schema.decodeUnknownSync(Schema.Struct({
+        activityThrough: Schema.Int, total: Schema.Int, items: Schema.Array(Schema.Struct({ event_id: Schema.String })),
+      }))(history.body)
+      assert.deepStrictEqual([history.status, snapshot.total, snapshot.items], [200, 2, [{ event_id: "newer" }]])
+      assert.deepStrictEqual(await activity(`${scoped}&activityThrough=${since}`), ["boundary"])
+      assert.deepStrictEqual(await activity(`${scoped}&activityThrough=${snapshot.activityThrough}&offset=1&limit=1`), ["boundary"])
       assert.deepStrictEqual(await activity(`${scoped}&offset=1&limit=1`), ["boundary"])
       assert.deepStrictEqual(await activity(`${scoped}&offset=2`), [])
       await projectThreadState(lists, { ...legacy, actor: developer })
@@ -4025,16 +4223,20 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
         const listed = await httpCall(handler, `${base}/auth/passkey/list-user-passkeys`, { headers })
         return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.Literal(userId), createdAt: Schema.String })))(listed.body)
       }
-      const remove = (id: string, actor: Readonly<Record<string, string>> = headers) => httpCall(handler, `${base}/auth/passkey/delete-passkey`, {
+      const bound = { ...headers, "x-slop-session": approvedSession.session.id }
+      const remove = (id: string, actor: Readonly<Record<string, string>> = bound) => httpCall(handler, `${base}/auth/passkey/delete-passkey`, {
         method: "POST", headers: actor, body: jsonText({ id }),
       })
       assert.strictEqual(verification.second, 200)
       const both = await keys()
       assert.lengthOf(both, 2)
       const first = both[0] ?? assert.fail("Missing the first key")
-      assert.strictEqual((await remove(first.id, { ...headers, "x-slop-person": "another-account" })).status, 403)
+      assert.strictEqual((await remove(first.id, headers)).status, 403)
+      assert.strictEqual((await remove(first.id, { ...bound, "x-slop-person": "another-account" })).status, 403)
+      assert.strictEqual((await remove(first.id, { ...bound, "x-slop-session": sessionId })).status, 403)
+      assert.deepStrictEqual(await keys(), both)
       await mem.db.prepare("UPDATE session SET passkeyAt = NULL WHERE id = ?").bind(sessionId).run()
-      assert.strictEqual((await remove(first.id, { ...headers, cookie })).status, 403)
+      assert.strictEqual((await remove(first.id, { ...headers, cookie, "x-slop-session": sessionId })).status, 403)
       const race = await Promise.all(both.map(({ id }) => remove(id)))
       assert.deepStrictEqual(race.map((reply) => reply.status).sort(), [200, 409])
       const remaining = await keys()
@@ -4044,7 +4246,6 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
       const list = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String, userId: Schema.Literal(userId), updatedAt: Schema.String, token: Schema.String })))(devices.body)
       const other = list.find(({ id }) => id === sessionId) ?? assert.fail("Missing the other sign-in")
       // spec/identity/index.md, "Each device holds its own sign-in, and only the person signs a device out"
-      const bound = { ...headers, "x-slop-session": approvedSession.session.id }
       const target = JSON.stringify({ token: other.token })
       const unbound = { cookie: approvedCookie, origin: base, "content-type": "application/json" }
       const stale: ReadonlyArray<Record<string, string>> = [
@@ -4591,7 +4792,9 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const saved = try held(concurrent.thread)
     try paidOrders(2)
     try strictEqual(try refs, builtRefs)
-    try setCap(5000)
+    const unapproved = try tool("billing_changeCap", ids.make("IdemKey"), { cap: 5_000 })
+    try Effect.try(() => assert.strictEqual(unapproved.status, 403))
+    try setCap(502)
     const work = { org: createdOrg, ...target }
     const checkedSha = try promise(() => roundTripEdits(handler, base, cookie, work,
       () => Effect.runPromise(cells.crash({ kind: "thread", ...work })),

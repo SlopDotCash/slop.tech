@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/checks/index.md, "Story: Check every change"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/review/index.md, "Story: Comment and approve as a client"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/agents/index.md, "Story: Keep working when a limit hits"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; spec/cache/index.md, "Story: Never install twice"
 import { assert, it } from "@effect/vitest"
 import { TestClock } from "effect/testing"
-import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
+import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, ProjectBudgetRow, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
 import { buildsWithSource, deviceHostConfigured, NativeJob, nativeArtifact } from "@vc/builds"
 import { handleFetch as cacheRequest, handleScheduled as cacheSchedule, mintCacheToken } from "@vc/cache-gateway"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
@@ -818,6 +818,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).status, 200)
     const main = try upload(first, "refs/heads/main", 1)
     try check(main.artifact.scriptName !== preview.scriptName, "Identical source needs distinct databases")
+    const missingStatic = { ...main, artifact: { scriptName: `tenant-${main.source.sha.slice(0, 12)}-${repeatText("e", 36)}`, etag: "missing" } }
+    const missingWorker = try Effect.result(publication.activate(missingStatic, 1, false))
+    try same(Result.isFailure(missingWorker) ? missingWorker.failure : "published", { retryable: true })
     try check(Result.isFailure(try Effect.result(revoked.activate(main, 1, false))), "Publishing requires the original connections")
     const withoutBackup = tenantPublication(db, "production", { ...dispatch, storageToken: undefined })
     const blockedMigration = try Effect.result(withoutBackup.activate(main, 1, false))
@@ -826,6 +829,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const pendingRelease = try Effect.result(publication.activate(main, 1, false))
     try same(Result.isFailure(pendingRelease) ? pendingRelease.failure : "published", { retryable: true })
     const live = try publication.activate(main, 1, false)
+    const replay = tenantPublication(db, "production", { ...dispatch, invoke: undefined })
+    for (const inspect of [false, true]) {
+      try workerRead(main.artifact.scriptName, 403, 10000)
+      const deniedRead = try Effect.result(replay.activate(main, 1, false, inspect))
+      try same(Result.isFailure(deniedRead) ? deniedRead.failure : "published", { retryable: true })
+    }
+    try same(try replay.activate(main, 1, false), live)
+    try same(try replay.activate(main, 1, false, true), live)
+    try check(Result.isFailure(try Effect.result(replay.activate(main, 2, false, true))), "a missing generation cannot be installed on restart")
+    try same(try replay.activate(main, 1, false, true), live)
     const sessionProof = (base: string) => promise(async () => (await serve(base + "api/session-proof")).text())
     const signing = try sessionProof(live + "/")
     try check(signing.length === 64 && signing !== (try sessionProof(url)), "A preview key cannot sign production sessions")
@@ -1987,7 +2000,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
         const domains = customerDomains(routes, zone)
         const target = stage === "production" ? "production" as const
           : { stage: "staging" as const, ...(stage === "smoke" ? { smoke: { org, project, sha, hostname } } : {}) }
-        const hosting = hostingWithPublication(tenantPublication(routes, target), stage === "production" ? domains : undefined)
+        const hosting = hostingWithPublication(tenantPublication(routes, target, dispatch), stage === "production" ? domains : undefined)
         let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
         const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } }, { read: (...args) => read(...args) })
         const reviews = hostedReview(control, stage === "production" ? "https://slop.tech" : "https://staging.slop.tech")
@@ -3149,9 +3162,14 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
       const wallet = try cells.at(organization)
       try wallet.command({ kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
       try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "new", body: { hadTrial: false } })
-      const setCap = (cap: number) => effect {
-        const changed = try wallet.command({ kind: "tool", tool: "billing_changeCap", acting, idem: ids.make("IdemKey"), input: { org, cap } })
-        try same(changed.kind, "done")
+      const raiseCap = (scope?: ProjectId) => effect {
+        const input = { org, previousCap: 1, cap: 5000, ...(scope ? { project: scope } : {}) }
+        const tool = scope ? "billing_approveProjectCapRaise" : "billing_approveCapRaise"
+        const request = { kind: "tool" as const, tool, acting, idem: ids.make("IdemKey"), input }
+        const ask = ids.parse("AskId", askIdFrom(try command(organization, request)))
+        if (!ask) return try Effect.die("Expected a cap increase challenge")
+        const approved = releaseOwner(org, person, { ask, at: try cells.clock.now })
+        try same((try command(organization, { ...request, acting: approved })).kind, "done")
       }
       const created = try command(setup, {
         kind: "tool", tool: "projects_create", acting, idem: ids.make("IdemKey"),
@@ -3179,7 +3197,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
       const answer = "Group the catalogue by author and publication year."
       const privateReply = "A former builder requested this section"
       const last = "List the editions on each book page."
-      try setCap(1)
+      try same((try wallet.command({ kind: "tool", tool: "billing_changeCap", acting, idem: ids.make("IdemKey"), input: { org, cap: 1 } })).kind, "done")
       try promise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
         body: { replies: [answer, privateReply, ...Array.from({ length: 8 }, () => last)].map((text) => ({ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: text }, usage: { inputTokens: 0, outputTokens: 4000 } })) },
       }))
@@ -3203,7 +3221,27 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
         return (try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log.json)).messages.length
       }
       try same(try attempts(), 1)
-      try setCap(5000)
+      const neighbor = { ...setup, project: ids.make("ProjectId") }
+      const next = try command(neighbor, {
+        kind: "tool", tool: "projects_create", acting, idem: ids.make("IdemKey"),
+        input: { org, project: neighbor.project, origin: "Prompted", name: "Book club", prompt: "Plan meetings" },
+      })
+      try same(next.kind, "done")
+      try cells.settle()
+      const limited = try command(organization, {
+        kind: "tool", tool: "billing_changeProjectCap", acting, idem: ids.make("IdemKey"), input: { org, project, cap: 1 },
+      })
+      try same(limited.kind, "done")
+      try same(try admit(neighbor, "infrastructure", person), "paused")
+      try raiseCap()
+      try cells.crash(organization)
+      try same(try admit(setup, "generation", person), "paused")
+      try same(try admit(neighbor, "generation", person), "ready")
+      try same(try admit(setup, "infrastructure", person), "paused")
+      try same(try admit(neighbor, "infrastructure", person), "ready")
+      try same(try workspaceAccess({ read }, org, "newPrompt", person), { kind: "trial" })
+      try raiseCap(project)
+      try same(try admit(setup, "generation", person), "ready")
       try same((try member("Developer", 1)).kind, "ack")
       removeDuringSettlement = true
       const removed = try start("Suggest a new section", { ...releaseOwner(org, colleague), role: "Developer" })
@@ -3232,6 +3270,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
         buyerCostMicro: 4000, inputTokens: 2000, outputTokens: 0,
       })
       try same((try start("After credit runs out")).phase, "failed")
+      try same(try admit(neighbor, "infrastructure", person), "paused")
       try same(try attempts(), 10)
       const closed = try read(organization, "billing", "" as InstanceKey, acting)
       try same(closed?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 498, 0, 1, 0])
@@ -4718,7 +4757,12 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try expectStatus(expired, 409, "j11 expired Checkout approval")
       try expectStatus(try env.apiTool("billing_replaceCard", `session:${biller}`, { org, card: 4242 }), 400, "j11 saved card cannot be fabricated")
       try expectStatus(try env.apiTool("billing_chooseAutoTopUp", `session:${biller}`, { org, wanted: true }), 400, "j11 automatic charges unavailable")
-      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 5500 }), 200, "increase at the approval boundary")
+      try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 403, "larger increases need the exact approval")
+      const raised = { org, previousCap: 5500, cap: 8000 }
+      const approvalKey = ids.make("IdemKey")
+      try env.apiPasskeyTool("billing_approveCapRaise", owner, raised, approvalKey)
+      try expectStatus(try env.apiTool("billing_approveCapRaise", `session:${owner}`, raised, approvalKey), 200, "replay the approved cap")
       try expectStatus(try env.apiTool("billing_changeProjectCap", `session:${owner}`, { org, cap: 2000 }), 200, "j11 changeProjectCap")
 
       const issued = try env.apiTool("keys_issuePercent", `staff:${staff}`, { org, key: "harbor", percent: 50, uses: 1, days: 31, word: "HARBOR", suffix: "4471" })
@@ -4793,9 +4837,10 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try same(requested.json.value, { kind: "refundRequested", amount: refundable })
       try env.stack.cells.settle()
       const readRefund = () => env.watchRows(orgRef, "billing", `session:${biller}`)
+      const unassigned = { kind: "projectBudget", project: "", spent: 900, cap: 2000, held: 0 }
       try same(try readRefund(), [
         { kind: "walletRefunds", cashBonusSpent: 383, refundableCents: 0, organizationActive: true, latest: { amount: refundable, status: "pending" } },
-        registrar,
+        registrar, unassigned,
       ])
       const afterRefund = try wallet()
       try same({ balance: afterRefund.balance, domainCash: afterRefund.domainCash, spent: afterRefund.spent, trial: afterRefund.trialCredit, included: afterRefund.included }, {
@@ -4831,7 +4876,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try expectStatus(try signedNotice(failed), 200, "j11 out-of-order refund delivery")
       try same(try readRefund(), [
         { kind: "walletRefunds", cashBonusSpent: 383, refundableCents: 0, organizationActive: true, latest: { amount: refundable, status: "succeeded" } },
-        registrar,
+        registrar, unassigned,
       ])
 
       const closingOrg = ids.make("OrgId")
@@ -4950,6 +4995,10 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         const order = () => effect {
           return try Schema.decodeUnknownEffect(DomainOrderSchema)((try billingRows())[2])
         }
+        const projectHolds = () => effect {
+          const rows = try billingRows()
+          return rows.filter(Schema.is(ProjectBudgetRow)).map((row) => [row.project, row.spent, row.held])
+        }
         const offer = try order()
         try same([offer.status, offer.registrationCents, offer.renewalCents, offer.sandbox], ["quoted", 1046, 1046, true])
         try same([offer.holdCredits, offer.backedCredits], [1569, 3750])
@@ -4969,6 +5018,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try env.stack.cells.settle()
         const held = try account()
         try same([held?.balance, held?.domainCash, held?.domainHold, held?.domainCashHeld, held?.spent, (try order()).status], [0, 2181, 1569, 1569, 0, "checking"])
+        try same(try projectHolds(), [["", 0, 0], [target, 0, 1569]])
         const supportBill = () => effect {
           const snapshot = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org: buyer })
           try expectStatus(snapshot, 200, "j11 support bill")
@@ -4982,6 +5032,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 0, organizationActive: true })
         try env.stepMachine(ref, "billing", "" as InstanceKey, [{ type: "newMonth" }])
         try same((try account())?.domainHold, 1569)
+        try same(try projectHolds(), [["", 0, 0], [target, 0, 1569]])
         if (outcome === "failed") {
           try env.apiPasskeyTool("identity_closeOrganization", owner, { org: buyer })
           try env.stepMachine(ref, "identity", "" as InstanceKey, [{ type: "elapse", days: 30 }, { type: "purge" }])
@@ -4994,6 +5045,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try same([final?.balance, final?.domainCash, final?.domainHold, final?.domainCashHeld, final?.spent],
           outcome === "success" ? [0, 2181, 0, 0, 1569] : [0, 0, 0, 0, 0])
         if (outcome === "success") {
+          try same(try projectHolds(), [["", 0, 0], [target, 1569, 0]])
           try same((try order()).status, "registered")
           try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 1046, billCents: 1046 })
           try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 523, domainBonusSpent: 523, refundableCents: 1454, organizationActive: true })
@@ -5048,6 +5100,10 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           const quote = (hostname: string) => effect {
             const project = ids.make("ProjectId")
             try expectStatus(try pilot.apiTool("projects_create", phaseToken, { org: pilotOrg, project, origin: "Named", name: project }), 200, "create pilot project")
+            try pilot.stack.cells.settle()
+            try expectStatus(try pilot.apiTool("billing_changeProjectCap", phaseToken, { org: pilotOrg, project, cap: 4000 }), 200, "limit a workspace project")
+            try expectStatus(try pilot.apiTool("billing_changeProjectCap", phaseToken, { org: pilotOrg, project: ids.make("ProjectId"), cap: 4000 }), 409, "no budget for an unknown project")
+            try pilot.apiPasskeyTool("billing_approveProjectCapRaise", owner, { org: pilotOrg, project, previousCap: 4000, cap: 5000 })
             try pilot.stack.cells.settle()
             try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: pilotOrg, projectId: project, name: project, slug: project, status: "Active", seq: 1, updatedAt: pilot.stack.clockNow() }))
             const request = { org: pilotOrg, project, hostname }
@@ -5550,7 +5606,9 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         provide FetchHttpClient.Fetch = localFetch {
           for (const purpose of ["checks", "actions"] as const) try same((try sourceApi.token(sourceCell, connected.epoch, purpose)).repository, 42)
         }
-        try expectStatus(try env.apiTool("billing_changeCap", session, { org, cap: wallet.cap }), 200, "resume paid infrastructure")
+        try expectStatus(try env.apiTool("billing_changeCap", session, { org, cap: wallet.cap }), 403, "a large increase requires a passkey")
+        try env.apiPasskeyTool("billing_approveCapRaise", owner, { org, previousCap: wallet.spent, cap: wallet.cap })
+        try same(try admit({ org, project }, "infrastructure", owner, connected.owner), "ready")
         const requester = { person: founder, tenure: seat.tenure }
         const { secrets, endpoints } = providerInputs
         const provider = try Effect.try(() => makeBoatProviderLayer(secrets, endpoints))

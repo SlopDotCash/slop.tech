@@ -302,7 +302,7 @@
   const projects = (s) => s.projects.map((p) => {
       const cap = capOf(p);
       const inner = `<span class="row clip">${p.capPaused ? ui.dot("wait", VC.pausedAs(s, p)) : `<span class="dot" style="visibility:hidden" aria-hidden="true"></span>`}<span class="clip">${esc(p.name)}</span></span>${ui.meter(p.spentCents, cap, tone(p.spentCents / cap), `${p.name} spend against its cap`)}<span class="num small nowrap">${ui.credits(p.spentCents)} <span class="quiet">of ${ui.credits(cap)} cap</span></span>`;
-      return !VC.may("caps") ? `<div>${inner}</div>` : `<button type="button" data-act="open-cap" data-id="${p.id}" aria-label="${esc(p.name)}, ${ui.credits(p.spentCents)} of the ${ui.credits(cap)} cap, change the cap">${inner}</button>`;
+      return !VC.may("caps") ? `<div>${inner}</div>` : `<button type="button" data-story='spec/billing/index.md, "Story: Never be surprised by a bill"' data-quint="changeProjectCap" data-act="open-cap" data-id="${p.id}" aria-label="${esc(p.name)}, ${ui.credits(p.spentCents)} of the ${ui.credits(cap)} cap, change the cap">${inner}</button>`;
     }).join("");
 
   const urgent = (s) => !!s.billing.stop || VC.wallet(s).funds <= 0;
@@ -439,17 +439,29 @@
   /* The cap in the dialog: a project's when it was opened from that project's row, the organization's otherwise. */
   const capped = (s) => {
     const p = s.projects.find((x) => x.id === s.ui.capFor);
+    if (s.ui.capFor && !p) return null;
     return p
       ? { picks: PRESETS.project, name: p.name, spent: p.spentCents, cap: capOf(p), set: (c) => { p.capCents = c; } }
       : { picks: PRESETS.org, name: s.org.name, spent: s.billing.spentCents, cap: s.billing.capCents, set: (c) => { s.billing.capCents = c; } };
   };
   const raising = (name, from, to) => `Raise the ${name} cap from ${ui.credits(from)} to ${ui.credits(to)}`;
+  const capQuote = (s, from, to) => JSON.stringify([s.me.email, s.org.slug, s.ui.capFor, from, to]);
+  const draftCap = (s, current) => {
+    const value = s.ui.capDraft;
+    if (typeof value === "number") return Math.round(value * Studio.pointUnits);
+    const text = value.trim().replace(",", ".");
+    if (!/^\d+(?:\.\d{0,2})?$/.test(text)) return NaN;
+    const entered = Math.round(Number(text) * 100);
+    return entered === Math.round(current / Studio.pointUnits * 100) ? current : Math.floor(entered * Studio.pointUnits / 100);
+  };
   VC.capRaise = raising;
   VC.on("open-cap", (el) => {
     const s = VC.state;
     if (!VC.may("caps")) return;
     s.ui.capFor = el.dataset.id || null;
-    s.ui.capDraft = capped(s).cap / Studio.pointUnits;
+    const of = capped(s);
+    if (!of) return VC.toast("This project is no longer available.");
+    s.ui.capDraft = (of.cap / Studio.pointUnits).toFixed(2);
     s.ui.capNote = null;
     s.ui.dialog = "cap";
   });
@@ -457,10 +469,17 @@
     const s = VC.state;
     if (!VC.may("caps")) return;
     const of = capped(s);
-    const cap = Math.round(Number(s.ui.capDraft) * Studio.pointUnits);
-    s.ui.capNote = !Number.isFinite(cap) || cap < Studio.pointUnits ? "A cap is at least 1 point" : null;
+    if (!of) {
+      s.ui.dialog = null;
+      return VC.toast("This project is no longer available.");
+    }
+    const cap = draftCap(s, of.cap);
+    s.ui.capNote = !Number.isSafeInteger(cap) || cap <= 0 ? "Enter a positive amount with up to two decimal places." : null;
     if (s.ui.capNote) return;
-    if (cap > of.cap && VC.ask("spend", "save-cap", el.dataset, { title: raising(of.name, of.cap, cap), detail: `${ui.credits(of.spent)} spent`, cents: cap - of.cap, verb: `Raise to ${ui.credits(cap)}` })) return;
+    const quote = capQuote(s, of.cap, cap);
+    if (el.dataset.confirmed && el.dataset.quote !== quote) return VC.toast("The cap changed. Review the new limit before approving.");
+    if (cap === of.cap) { s.ui.dialog = null; return; }
+    if (cap > of.cap && VC.ask("spend", "save-cap", { quote, confirmed: el.dataset.confirmed }, { title: raising(of.name, of.cap, cap), detail: `${ui.credits(of.spent)} spent`, cents: cap - of.cap, verb: `Raise to ${ui.credits(cap)}` }, VC.risky)) return;
     of.set(cap);
     record(s, `Set the ${of.name} cap to ${ui.credits(cap)}`);
     s.ui.dialog = null;
@@ -468,17 +487,20 @@
     VC.toast(`${of.name} cap ${ui.credits(cap)}${moved ? `. Builds ${moved}` : ""}`);
   });
   VC.dialog("cap", {
-    get title() { return `${capped(VC.state).name} cap`; },
+    get title() { const of = capped(VC.state); return of ? `${of.name} cap` : "Project unavailable"; },
     render: (s) => {
       const of = capped(s);
-      const cap = Math.round(Number(s.ui.capDraft) * Studio.pointUnits);
-      const save = cap > of.cap && VC.needs("spend", cap - of.cap)
-        ? ui.passkey("save-cap", {}, raising(of.name, of.cap, cap), "", { label: "Save" })
+      if (!of) return `<p>This project is no longer available.</p>${ui.btn("Close", "close-dialog")}`;
+      const cap = draftCap(s, of.cap);
+      const needsApproval = Number.isSafeInteger(cap) && VC.risky("spend", cap - of.cap);
+      const save = needsApproval
+        ? ui.passkey("save-cap", { quote: capQuote(s, of.cap, cap) }, raising(of.name, of.cap, cap))
         : `<button type="submit" class="btn primary">Save</button>`;
       return `<form class="stack loose" data-submit="save-cap">
         ${ui.seg("ui.capDraft", of.picks.map((c) => [c / Studio.pointUnits, ui.credits(c)]), { label: "Common caps" })}<label>Cap in points<input class="input num" id="usage-cap-input" inputmode="decimal" data-model="ui.capDraft" data-model-live value="${esc(s.ui.capDraft)}"${s.ui.capNote ? ' aria-invalid="true"' : ""}></label>
         ${s.ui.capNote ? `<span class="small tone-fail" role="alert">${esc(s.ui.capNote)}</span>` : ""}
-        ${cap && cap <= of.spent ? capSteps(cap, true) : `<p class="small">At ${ui.credits(cap)} new builds and previews pause; production stays up</p>`}
+        ${needsApproval ? `<p class="small" role="status">Raising the cap from ${ui.credits(of.cap)} to ${ui.credits(cap)} requires a passkey.</p>` : ""}
+        ${!Number.isSafeInteger(cap) || cap <= 0 ? "" : cap <= of.spent ? capSteps(cap, true) : `<p class="small">At ${ui.credits(cap)} new builds and previews pause. Production stays up.</p>`}
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${save}</div>
       </form>`;
     },

@@ -986,7 +986,7 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
           { kind: "tool_use", name: "write_file", input: { path, content } },
           { kind: "text", text: said },
         ]
-        const rule = (text: string, proves: boolean) => ({ text, quint: `pure def ${proves ? "alwaysKept" : "sometimesDone"}(s: State): bool = true`, proves })
+        const rule = (text: string, proves: boolean) => ({ text, quint: proves ? "pure def alwaysKept(bookings: int): bool = bookings <= 1" : "pure def sometimesDone(bookings: int): bool = bookings == 0", proves })
         try check(env.taskImage.startsWith("slop-box-") && env.taskImage !== "slop-box-bare", `the box runs slop.tech's runner from the published image, not ${env.taskImage}`)
 
         try scripted(env, [changeReply("Made a booking screen and a bookings screen, with a story each.", {
@@ -1070,7 +1070,36 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
           ...helper("book.txt", "book a table\n", "Booking works now."),
           ...helper("cancel.txt", "cancel\n", "Cancelling works."),
         ])
-        try pushBranch(env.repos, at, "main", { "package.json": jsonText({ name: "tables", private: true, scripts: { proofs: "node -e 0", test: "node -e 0", build: "mkdir -p dist && cp *.txt dist/" } }) }, false)
+        const proofRule = rule("Two bookings never take the same table at the same time", true)
+        const testRule = rule("A booking can be cancelled", false)
+        const reports = {
+          Proofs: { story: book, text: proofRule.text, quint: proofRule.quint },
+          Tests: { story: cancel, text: testRule.text, quint: testRule.quint },
+        }
+        const scripts = {
+          proofs: "if [ -f cancel.txt ] && [ ! -f bookings.txt ]; then node rules.cjs Proofs; else node -e 0; fi",
+          test: "node rules.cjs Tests",
+          build: "mkdir -p dist && cp *.txt dist/",
+        }
+        try pushBranch(env.repos, at, "main", {
+          "package.json": jsonText({ name: "tables", private: true, scripts }),
+          "table.cjs": "exports.book = n => n === 0 ? 1 : n; exports.cancel = () => 0",
+          "rules.cjs": [
+            'const assert = require("node:assert/strict")',
+            'const { book, cancel } = require("./table.cjs")',
+            'const stage = process.argv[2]',
+            'const complete = require("node:fs").existsSync("cancel.txt")',
+            'const commit = complete ? process.env.SLOP_CHECK_COMMIT : "wrong-revision"',
+            `const rules = [${jsonText(reports)}[stage]]`,
+            'if (stage === "Proofs") {',
+            '  for (const n of [0, 1]) for (const move of [book, cancel]) assert.ok([0, 1].includes(move(n)))',
+            '} else {',
+            '  assert.equal(book(0), 1)',
+            '  assert.equal(cancel(book(0)), 0)',
+            '}',
+            'console.log("SLOP_RULES " + JSON.stringify({ commit, stage, rules }))',
+          ].join("\n"),
+        }, false)
         beforeAsk.skip = 2
         beforeAsk.run = () => sendHttp("POST", `${env.endpoints.boat}/__twin/fail`, { namespace: env.namespace, body: { route: "/commands", status: 403, times: 1 } })
         try read<unknown>("builds_create", at)
@@ -1093,6 +1122,12 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
         const createdCalls = try calls
         const createdTrace = try traced("build-3")
         const createdMoves = try moves(3)
+        const log = openDatabase(dbPathFor(env.dir, projRef))
+        const observed = log.rows<{ readonly result: string; readonly count: number }>(
+          "select json_extract(event, '$.result') as result, json_array_length(event, '$.reported') as count from log where area = 'builds' and json_extract(event, '$.type') = 'check' and json_extract(event, '$.number') = 3 and json_extract(event, '$.task') = 0 order by rowid",
+        )
+        log.close()
+        try same(observed.map((r) => [r.result, r.count]), [["Proved", 0], ["Tested", 0]])
         const readyMails = try mails
 
         try read<unknown>("design_editText", { ...at, element: cancelButton, words: "Cancel this booking" })
@@ -1141,10 +1176,12 @@ it.live(`Create the app and watch it build (${buildsCite}; ${stopCite}): validat
         try until((now) => now.builds.current.number === 6 && now.builds.current.merged && now.builds.current.stage === "Checking")
         try env.stack.advanceClock(1000)
         const awaiting = try until((now) => now.builds.current.number === 6 && now.builds.current.waited > 0)
+        try same(awaiting.builds.carried.map((r) => [r.story, r.state]), [[book, "NotChecked"]])
         const stopWhileFinishing = (try env.apiTool("builds_stop", as, at)).status
         try env.stack.advanceClock(31 * 60_000)
         const expired = try until((now) => now.builds.current.number === 6 && now.builds.current.stage !== "Checking")
         try env.settle
+        try same(expired.builds.rules.map((r) => [r.story, r.state]), [[book, "Proved"]])
         const expiredCalls = try calls
         const expiredMails = try mails
         const expiredMain = try onMain(env.repos, at, "bookings.txt")
@@ -2072,6 +2109,12 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try env.stack.advanceClock(60_000)
       try env.stack.deliverAll()
       const kept = try domainOf(at)
+      const renewalFor = "www.shopfront.com"
+      effect function renewalOf(where: { readonly org: string; readonly project: string }) {
+        return try tool<{ readonly host: string; readonly renewalPrice?: number }>("hosting_readDomain", { ...where, renewalFor })
+      }
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "shopfront.com", renewalPrice: 13.50 } })
+      try same(try renewalOf(at), { host: renewalFor, renewalPrice: 1350 })
       const connectKept = try tool<{ readonly connected: boolean; readonly whatToDo: string }>("hosting_connectDomain", { ...at, host: "shopfront.com" })
       const used = try tool<{ readonly used: boolean }>("hosting_useDomain", { ...elsewhere, host: "shopfront.com" })
       try activate("www.shopfront.com")
@@ -2089,11 +2132,29 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       try env.stack.fetchTwin("registrar", "/__control/transferOut", { method: "POST", body: { domainName: "shopfront.net" } })
       try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "shopfront.com", renewalPrice: 14 } })
 
+      const beforeLookup = try account()
+      try same(try renewalOf(elsewhere), { host: renewalFor, renewalPrice: 1400 })
+      try expectStatus(try env.apiTool("hosting_readDomain", session, { ...at, renewalFor }), 403, "a name attached to a different app cannot be quoted here")
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "shopfront.com", renewalPrice: 0 } })
+      try same((try renewalOf(elsewhere)).renewalPrice, undefined)
+      try same([(try account()).orders, (try domainOf(elsewhere)).domain.renews], [beforeLookup.orders, true])
+      try env.stack.fetchTwin("registrar", "/__control/price", { method: "POST", body: { domainName: "shopfront.com", renewalPrice: 14 } })
+
       const ends = registered.domain.expires
       try pass(345 * dayMs)
       const reminded = try domainOf(elsewhere)
-      const movingOut = try tool<{ readonly host: string; readonly name: string; readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      effect function interruptTransfer(step: string) {
+        try expectStatus(try env.stack.fetchTwin("registrar", "/__control/interruptTransfer", { method: "POST", body: { domainName: "shopfront.com", step } }), 200, step)
+        return try tool<{ readonly host: string; readonly name: string; readonly code: string; readonly whatToDo: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      }
+      const noCode = try interruptTransfer("code")
+      try same([noCode.code, noCode.whatToDo, (try registrarHolds()).find((held) => held.domainName === "shopfront.com")?.locked], ["", "The domain is still locked. Try getting the transfer code again.", true])
+      const movingOut = try interruptTransfer("unlock")
       const unlocked = (try registrarHolds()).find((held) => held.domainName === "shopfront.com")
+      const lostCode = try interruptTransfer("code")
+      try same([lostCode.code, lostCode.whatToDo], ["", "The domain is unlocked. Try getting the transfer code again."])
+      const retriedCode = try tool<{ readonly code: string }>("hosting_moveOutDomain", { ...elsewhere, host: "shopfront.com" })
+      try same(retriedCode.code, unlocked?.authCode)
       const mails = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly subject: string; readonly text: string }> }>("email", "/__twin/messages?subject=renews")
       const movedAway = try domainOf(at)
       const netOrders = ordersOf(try account(), "www.shopfront.net").map((order) => [order.stage, order.renewal])

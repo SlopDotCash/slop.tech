@@ -1204,8 +1204,12 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   (support view opened,
   suspended, reinstated). Owners and Admins read the record on `#team`
   (Activity). The view and support history cover the last 12 calendar
-  months in UTC. Export saves the entries shown with
-  the current filter. A store submission and its final decision appear
+  months in UTC. Team shows the newest 50 events. Export includes all
+  retained events matching the current filter, including older pages.
+  The web app checks the organization, viewer, event count and server
+  cutoff. If a page fails, the record exceeds 100,000 entries or the
+  download preparation takes over a minute, it offers a retry and
+  withholds the partial file. A store submission and its final decision appear
   separately, including when Slop learns of both at once.
 - A person can delete their account: they leave every organization, their
   sessions, containers and cloud boxes end, their passkeys, cloud-box logins,
@@ -1666,7 +1670,8 @@ paid term. Regions beyond the EU and US are still under consideration.
    failover, phone channels, iOS and Android builds and device sessions.
    Journeys 3, 5, 6, 7.
 4. **Desktop and teams**: macOS and Windows builds, roles, Sync to GitHub,
-   export, suspending an organization from the Staff console. Journeys 10, 13.
+   project export, [full filtered Activity export](../identity/),
+   suspending an organization from the Staff console. Journeys 10, 13.
 
 ### Later
 
@@ -1684,7 +1689,6 @@ prototype may already show it.
 | Session recordings and unreleased builds deleted after 30 days | [builds](../builds/) | 3 |
 | Invite and manage TestFlight and Play testers | [builds](../builds/) | 3 |
 | Start and stop a thread from a channel | [approvals](../approvals/) | 3 |
-| Export the full activity record beyond the current view | [identity](../identity/) | 4 |
 | Closing a dormant account after notice and refunding its paid balance | [billing](../billing/), [identity](../identity/) | 4 |
 | After Sync to GitHub, an Owner or Admin can make the repository public and list it on [Slop Cash](https://slop.cash/go/slop-tech): the whole history is checked for secrets while the repository is still private, a license is added when there is none, the person types the repository name to confirm what becomes public, and private vulnerability reporting is turned on. Slop Cash's listing form then opens with the repository filled in. Sync keeps working with the public repository. Nothing becomes public by default, and the page promises no contributors or money. Waits for new projects finishing setup (#166) and Sync to GitHub working in production | [projects](../projects/) | 4 |
 | One sign-in across Slop Tech, Slop Cash and Sloperator. Not designed yet | [identity](../identity/) | Not set |

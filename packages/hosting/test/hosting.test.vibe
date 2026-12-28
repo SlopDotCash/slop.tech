@@ -691,12 +691,27 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
 
       const registeredRoutes: Array<{ readonly scriptName: string; readonly thread: number; readonly threadId?: string }> = []
       let available = false
+      let stopAfterWrite: (() => unknown!!) | undefined
+      let installed: { sha: string; generation: number } | undefined
+      let installs = 0
+      let readOutage = false
       let lostRegistration = false
       let refusedSha: string | undefined
       const hostingArea = hostingWithPublication({
-        activate: (candidate, _generation, rollback) => effect {
+        activate: (candidate, generation, rollback, inspect) => effect {
           if (rollback && !available) throw { retryable: false }
-          return `https://prod.slop.tech/${candidate.source.sha}`
+          const sha = candidate.source.sha
+          if (inspect) {
+            if (readOutage) throw { retryable: true }
+            if (installed?.sha !== sha || installed.generation !== generation) throw { retryable: false }
+          } else {
+            installed = { sha, generation }
+            installs += 1
+            const stop = stopAfterWrite
+            stopAfterWrite = undefined
+            if (stop) try stop()
+          }
+          return `https://prod.slop.tech/${sha}`
         },
         registerPreview: (target) => effect {
           if (target.sha === refusedSha) throw { retryable: false }
@@ -903,8 +918,12 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
         const result = try callTool(cells, owner, "hosting_readHosting", { org, project })
         if (!result.ok || result.reply.kind !== "done") return try Effect.die("Missing release history")
         const published = try Schema.decodeUnknownEffect(Schema.Struct({ release: Schema.Struct({
+          production: Schema.Struct({ version: Schema.Int, sha: Schema.String, url: Schema.String }),
           history: Schema.Array(Schema.Struct({ version: Schema.Int, sha: Schema.String })),
         }) }))(result.reply.value)
+        const receipt = published.release.production
+        try same(receipt.version, (try readApp(cells, org, project)).production)
+        try same(receipt.url, `https://prod.slop.tech/${receipt.sha}`)
         return published.release.history
       }
       try same(try publishedVersions(), [{ version: approved, sha: release.sha }])
@@ -922,7 +941,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       try same((try readApp(cells, org, project)).production, latest)
       const bill = (wire: string, seq: number) => runtime.command({
         kind: "signal", signal: {
-          id: wire, from: { kind: "org", org }, to: ref, key: "" as InstanceKey,
+          id: `${wire}-${seq}`, from: { kind: "org", org }, to: ref, key: "" as InstanceKey,
           body: { kind: "wire", wire, msg: {} },
           cause: { cell: { kind: "org", org }, area: "billing", key: "" as InstanceKey, seq },
         },
@@ -930,7 +949,7 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       const moving = try runtime.command({ kind: "tool", tool: "hosting_rollBack", acting: owner,
         input: { org, project, current: latest, version: approved }, idem: ids.make("IdemKey") })
       try same(moving.kind, "done")
-      try bill("billingStopHostingProd", 31)
+      stopAfterWrite = () => bill("billingStopHostingProd", 31)
       try cells.settle()
       const stopped = try readApp(cells, org, project)
       try same([stopped.stopped, stopped.production], [true, latest])
@@ -938,6 +957,75 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       try cells.settle()
       const resumed = try readApp(cells, org, project)
       try same([resumed.stopped, resumed.production, resumed.rollbacks], [false, approved, stopped.rollbacks + 1])
+      const undo = try runtime.command({ kind: "tool", tool: "hosting_rollBack", acting: owner,
+        input: { org, project, current: approved, version: latest }, idem: ids.make("IdemKey") })
+      try same(undo.kind, "done")
+      stopAfterWrite = () => bill("billingStopHostingProd", 33)
+      try cells.settle()
+      available = false
+      try bill("billingRestartHostingProd", 34)
+      try cells.settle()
+      const unconfirmed = try readApp(cells, org, project)
+      try same([unconfirmed.stopped, unconfirmed.production, unconfirmed.rollbacks], [false, approved, resumed.rollbacks])
+      const interrupted = try requestMain(try checked(repeatText("c", 40), 35))
+      try runWithPasskey(cells, "hosting_approve", org, "Owner", interrupted)
+      const deploy = (input: typeof interrupted) => runtime.command({
+        kind: "tool", tool: "hosting_promote", acting: owner, input, idem: ids.make("IdemKey"),
+      })
+      const beforeInstall = installs
+      stopAfterWrite = () => bill("billingStopHostingProd", 36)
+      try same((try deploy(interrupted)).kind, "done")
+      try cells.settle()
+      const paused = try readApp(cells, org, project)
+      try same([paused.stopped, paused.production, paused.requests, installs], [true, approved, [], beforeInstall + 1])
+      try same((try publishedVersions()).map(item => item.version), [latest])
+      const legacy = (missingEvidence: boolean) => {
+        const database = openDatabase(cellDbPath(dir, ref))
+        database.run("update machine set state = json_remove(state, '$.publishing') where area = 'hosting' and key = ''")
+        if (missingEvidence) database.run("delete from row where area = 'hosting' and kind = 'passkeyApproval' and id = ''")
+        database.close()
+      }
+      legacy(false)
+      readOutage = true
+      try bill("billingRestartHostingProd", 37)
+      try cells.settle()
+      for (let attempt = 1; attempt < 8; attempt++) try cells.advance(120_000)
+      const awaiting = try readApp(cells, org, project)
+      try same([awaiting.production, awaiting.publishing.length, installs], [approved, 1, beforeInstall + 1])
+      readOutage = false
+      try cells.advance(120_000)
+      const recovered = try readApp(cells, org, project)
+      try same([recovered.stopped, recovered.production, recovered.requests, recovered.publishing, installs],
+        [false, paused.checked[0], [], [], beforeInstall + 1])
+      try same(recovered.shipped, [...paused.shipped, paused.checked[0]])
+      try same((try publishedVersions()).map(item => item.version), [approved, latest])
+      try check(!(try callTool(cells, owner, "hosting_promote", interrupted)).ok, "the recovered publication spent its approval")
+      const cancelled = try requestMain(try checked(repeatText("d", 40), 38))
+      try runWithPasskey(cells, "hosting_approve", org, "Owner", cancelled)
+      try same((try deploy(cancelled)).kind, "done")
+      try bill("billingStopHostingProd", 39)
+      try cells.settle()
+      try bill("billingRestartHostingProd", 40)
+      try cells.settle()
+      const absent = try readApp(cells, org, project)
+      try same([absent.production, absent.shipped, absent.requests, absent.publishing, installs],
+        [recovered.production, recovered.shipped, [], [], beforeInstall + 1])
+      try check(!(try callTool(cells, owner, "hosting_promote", cancelled)).ok, "an uninstalled release needs a new approval")
+      const lostEvidence = try requestMain(try checked(repeatText("e", 40), 41))
+      try runWithPasskey(cells, "hosting_approve", org, "Owner", lostEvidence)
+      try same((try deploy(lostEvidence)).kind, "done")
+      try bill("billingStopHostingProd", 42)
+      try cells.settle()
+      legacy(true)
+      try bill("billingRestartHostingProd", 43)
+      try cells.settle()
+      const refused = try readApp(cells, org, project)
+      try same([refused.production, refused.requests, refused.publishing, installs], [recovered.production, [], [], beforeInstall + 1])
+      const nextRequest = try requestMain(try checked(repeatText("f", 40), 44))
+      try runWithPasskey(cells, "hosting_approve", org, "Owner", nextRequest)
+      try same((try deploy(nextRequest)).kind, "done")
+      try cells.settle()
+      try same(installs, beforeInstall + 2)
       try cells.close()
     }
   },

@@ -258,6 +258,8 @@ const isListPage = Schema.is(Schema.Struct({
   kind: Schema.String,
   org: Schema.String,
   person: Schema.optional(Schema.String),
+  activityThrough: Schema.optional(Schema.Int),
+  total: Schema.optional(Schema.Int),
   offset: Schema.Int,
   limit: Schema.Int,
   items: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
@@ -280,16 +282,20 @@ function rowKey(kind: ListRef["kind"], row: Record<string, unknown>) {
 
 async function readList(fetcher: typeof globalThis.fetch, url: string, list: ListRef, headers: Readonly<Record<string, string>>, signal: AbortSignal) {
   const rows = new Map<string, Record<string, unknown>>()
-  let limit = list.kind === "activity" ? 50 : 200
+  const exporting = list.kind === "activity" && list.exportFor !== undefined
+  let cutoff: number | undefined
+  let total: number | undefined
+  let limit = list.kind === "activity" && !exporting ? 50 : 200
   for (;;) {
-    const pageUrl = `${url}&limit=${limit}&offset=${rows.size}`
+    const snapshot = exporting ? `&activityThrough=${cutoff ?? "latest"}` : ""
+    const pageUrl = `${url}&limit=${limit}&offset=${rows.size}${snapshot}`
     const response = await fetcher(pageUrl, { method: "GET", credentials: "include", cache: "no-store", headers: { accept: "application/json", ...headers }, signal })
     const status = response.status
     if (status === 404 && rows.size) throw new Error("Missing continuation page")
     if (!response.ok) return { status, payload: undefined }
     const page: unknown = await response.json()
     if (!isListPage(page)) {
-      if (rows.size || !isRecord(page) || "limit" in page || "offset" in page) throw new Error("Incomplete list page")
+      if (exporting || rows.size || !isRecord(page) || "limit" in page || "offset" in page) throw new Error("Incomplete list page")
       if (list.kind === "projects" && !isProjectsFrame(normalizeListEnvelope("projects", page, 0).state)) throw new Error("Invalid project list")
       return { status, payload: page }
     }
@@ -297,13 +303,25 @@ async function readList(fetcher: typeof globalThis.fetch, url: string, list: Lis
         page.limit < 1 || page.limit > limit || (rows.size && page.limit !== limit) || page.items.length > page.limit ||
         (list.kind === "waiting" && page.person !== list.person)) throw new Error("Unexpected list page")
     limit = page.limit
+    if (exporting) {
+      cutoff ??= page.activityThrough
+      total ??= page.total
+      const through = page.activityThrough
+      if (through === undefined || through < 0 || through !== cutoff || total === undefined || total < 0 || total > 100_000 ||
+          (page.total !== undefined && page.total !== total) ||
+          rows.size + page.items.length > total || page.items.some((item) => item.org_id !== list.org ||
+            typeof item.occurred_at !== "number" || item.occurred_at > through)) throw new Error("Invalid activity snapshot")
+    }
     for (const item of page.items) {
       const id = rowKey(list.kind, item)
       if (typeof id !== "string" || !id || rows.has(id) || (item.org_id !== undefined && item.org_id !== list.org) ||
           ("project" in list && item.project_id !== undefined && item.project_id !== list.project)) throw new Error("Invalid or repeated list row")
       rows.set(id, item)
     }
-    if (list.kind === "activity" || page.items.length < limit) return { status, payload: { ...page, items: [...rows.values()] } }
+    if ((list.kind === "activity" && !exporting) || page.items.length < limit) {
+      if (exporting && total !== rows.size) throw new Error("Incomplete activity snapshot")
+      return { status, payload: { kind: page.kind, org: page.org, person: page.person, items: [...rows.values()] } }
+    }
   }
 }
 
@@ -315,6 +333,15 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
     watch: (list: ListRef) =>
       Stream.callback<Frame, ListFailure>((queue) => effect {
         const actor = try streamActor()
+        if (list.kind === "activity" && list.exportFor !== undefined) {
+          if (actor.person !== list.exportFor) return try Queue.fail(queue, { kind: "Forbidden" as const })
+          const url = listUrl(baseUrl, list)
+          const response = Effect.timeout(Effect.tryPromise((signal) => readList(fetcher, url, list, actor.headers, signal)), "1 minute") catch () => undefined
+          if (response?.status === 401) try actor.recheck
+          if (!response?.payload || (try streamActor()).person !== list.exportFor) return try Queue.fail(queue, { kind: "Unavailable" as const })
+          try Queue.offer(queue, normalizeListEnvelope(list.kind, response.payload, 1))
+          return
+        }
         const seed = actor.person && list.kind === "projects" ? seedKey(actor.person, list.org) : undefined
         let closed = false
         let seq = 0

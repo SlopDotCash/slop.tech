@@ -1465,6 +1465,8 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   await admin.shows("November")
   await admin.shows("550.00 points of 666.67 points")
   assert.notInclude(admin.text(), "Cap 666.67 points")
+  assert.include(admin.text(), "Project spend caps")
+  assert.notInclude(admin.text(), "Edit cap")
   assert.notInclude(admin.text(), "Add domain funds")
   assert.notInclude(admin.text(), "Redeem key")
   assert.notInclude(admin.text(), "deal key on record")

@@ -1,10 +1,10 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Choose a plan"
-import { Alert, Button, Progress, Skeleton, useToast } from "@repo/ui"
+import { Alert, Button, Progress, Skeleton, type ToastInput, useToast } from "@repo/ui"
 import { useState } from "react"
 import { availableIn, spendable, type Account } from "../../../gen/billing.effect.vibe"
 import { allowanceOf, pointCents, pointUnits, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
 import { billingOffers, creditsLeft, renewalCreditCents } from "../../../gen/web.effect.vibe"
-import { accountOf, cancelPlan, openPortal, topUpCredits } from "../../account.vibe"
+import { accountOf, cancelPlan, openPortal, retryStripe, StripeBlocked, topUpCredits } from "../../account.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { useOnPricing } from "../../location.ts"
@@ -13,6 +13,7 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
+import { Refused } from "../../transport.vibe"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
 import { count, dayText, planName, priceText, periodText } from "./words.ts"
 
@@ -24,6 +25,28 @@ const waitingChange = (account: Account): string | undefined => {
   return undefined
 }
 
+function RetryStripe({ runtime, blocked }: { readonly runtime: AppRuntime; readonly blocked: StripeBlocked }) {
+  const [busy, setBusy] = useState(false)
+  const { toast, dismiss } = useToast()
+  const retry = async () => {
+    setBusy(true)
+    const outcome = await attempt(runtime, retryStripe(blocked.person, blocked.key))
+    setBusy(false)
+    if (outcome.kind === "ok") dismiss("stripe")
+    else toast(stripeProblem(runtime, outcome.error, blocked.reason))
+  }
+  return <Button size="sm" variant="outline" disabled={busy} loading={busy} onClick={() => void retry()}>Retry Stripe</Button>
+}
+
+export function stripeProblem(runtime: AppRuntime, error: unknown, fallback: string): ToastInput {
+  const blocked = error instanceof StripeBlocked
+  return {
+    id: "stripe", local: true, variant: "danger",
+    title: blocked || error instanceof Refused ? error.reason : fallback,
+    action: blocked ? <RetryStripe runtime={runtime} blocked={error} /> : null,
+  }
+}
+
 function usePortal(runtime: AppRuntime, viewer: Viewer) {
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
@@ -31,7 +54,7 @@ function usePortal(runtime: AppRuntime, viewer: Viewer) {
     setBusy(true)
     const outcome = await attempt(runtime, openPortal(viewer.id))
     setBusy(false)
-    if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
+    if (outcome.kind === "failed") toast(stripeProblem(runtime, outcome.error, "Stripe's page did not open. Try again."))
   }
   return { busy, open }
 }
@@ -82,7 +105,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
     setToppingUp(true)
     const result = await attempt(runtime, topUpCredits(viewer.id))
     setToppingUp(false)
-    if (result.kind === "failed") toast({ title: "Point checkout could not open. Try again.", variant: "danger" })
+    if (result.kind === "failed") toast(stripeProblem(runtime, result.error, "Point checkout could not open. Try again."))
   }
   return (
     <>
@@ -102,7 +125,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
         ) : null}
         {released.some((lot) => !spendable(account, lot)) ? <Alert role="status">Resubscribe to unlock your paid points before they expire.</Alert> : null}
         {upcoming && account.plan !== "Free" ? <p className="text-sm">Next release of {count(pointCents(upcoming.units) / 100)} points on {dayText(upcoming.start)}.</p> : null}
-        {back > 0 ? <p className="text-sm text-muted-foreground">Next renewal adds {count(back / 100)} points on {dayText(account.periodEnds)} after payment.</p> : null}
+        {back > 0 ? <p className="text-sm text-muted-foreground">Next renewal adds {count(back / 100)} points on {dayText(account.periodEnds)} after payment. Renewal price {priceText(account.next)} {periodText(account.next)}.</p> : null}
         {change === undefined ? null : (
           <Alert variant={account.pastDue ? "destructive" : "warn"} role="status">
             <div className="flex flex-wrap items-center gap-3">

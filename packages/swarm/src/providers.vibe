@@ -1,9 +1,11 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-import { generateSurplus, type Generation, type Endpoints, type IdemKey, jsonText, uriPart } from "@vc/kit"
+import { artifactsRepoName, generateSurplus, type Generation, type Endpoints, type IdemKey, type OrgId, type ProjectId, jsonText, uriPart } from "@vc/kit"
+import { validPrerequisites } from "../gen/swarm.effect.vibe"
 
 export interface PlannedDecomposition {
   readonly summary: string
   readonly assignments?: ReadonlyArray<string>
+  readonly requires?: ReadonlyArray<ReadonlyArray<number>>
   readonly inputTokens: number
   readonly outputTokens: number
 }
@@ -15,14 +17,14 @@ export interface WorkerLaunch {
 
 export service SwarmProviders {
   decompose(generation: Generation, goal: { readonly instruction: string; readonly tasks: number; readonly startable: number }): PlannedDecomposition!{ readonly retryable: boolean }
-  dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey, plan: string): WorkerLaunch!{ readonly retryable: boolean }
+  dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey, plan: string, scope: { readonly org: OrgId; readonly project: ProjectId }): WorkerLaunch!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
 }
 
 schema HarnessResponse {
   id?: string
   handoff_id?: string
-  status?: string
+  status: string
 }
 
 schema RefsResponse {
@@ -36,6 +38,7 @@ const planText = Schema.NonEmptyString.check(Schema.makeFilter((text) => text.tr
 const assignments = Schema.fromJsonString(Schema.Struct({
   summary: planText,
   tasks: Schema.Array(planText),
+  requires: Schema.optional(Schema.Array(Schema.Array(Schema.Int))),
 }))
 
 function serviceEndpoint(address: string, credential: string | undefined) {
@@ -80,8 +83,10 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
     decompose: (generation, { instruction, tasks, startable }) => effect {
       if (!model || !worker || model.local !== worker.local || !instruction.trim() || !Number.isSafeInteger(tasks) || tasks < 1) throw terminal
       if (!Number.isSafeInteger(startable) || startable < 1 || startable > tasks) throw terminal
+      const links = tasks === startable ? "" :
+        ` Include "requires", an array of ${tasks} arrays of earlier task numbers counting from 1. The first ${startable} arrays must be empty. Every later array must name at least one prerequisite without duplicates.`
       const format = tasks === 1 ? "Give one concise task instruction." :
-        `Return only JSON with a short shared "summary" string and a "tasks" array of exactly ${tasks} different task instructions as strings in dispatch order. The first ${startable} can run independently. State any dependencies in later instructions.`
+        `Return only JSON with a short shared "summary" string and a "tasks" array of exactly ${tasks} different task instructions as strings in dispatch order. The first ${startable} can run independently. State any dependencies in later instructions.${links}`
       const { text, inputTokens, outputTokens } = try generateSurplus(generation, {
         base: model.base, apiKey: model.token, maxTokens: 512,
         content: `${format}\nGoal:\n${instruction}`,
@@ -90,19 +95,28 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
       const plan = Schema.decodeUnknownEffect(assignments)(text) catch effect () => { throw terminal }
       const parts = plan.tasks.map((item) => item.trim())
       if (parts.length !== tasks || new Set(parts.map((item) => item.toLowerCase().replace(/\s+/g, " "))).size !== tasks) throw terminal
-      return { summary: plan.summary.trim(), assignments: parts, inputTokens, outputTokens }
+      const requires = plan.requires
+      if (requires && (requires.length !== tasks || requires.some((needs, i) => !validPrerequisites(i + 1, startable, [...needs])))) throw terminal
+      return { summary: plan.summary.trim(), assignments: parts, requires, inputTokens, outputTokens }
     },
-    dispatchWorker: (vendor, taskKey, branch, idem, plan) => Effect.provide(effect {
+    dispatchWorker: (vendor, taskKey, branch, idem, plan, scope) => Effect.provide(effect {
       if (!worker || !plan.trim()) throw terminal
       const url = vendor === "grok" ? `${worker.base}/grok/v1/agents` : `${worker.base}/codex/v1/handoff`
-      const raw = try postJson(
-        url,
-        { authorization: `Bearer ${worker.token}`, "idempotency-key": idem },
-        { prompt: `Execute swarm task ${taskKey} using this project plan:\n${plan}`, branch },
-      )
+      const repository = artifactsRepoName(scope)
+      const prompt = `Execute swarm task ${taskKey} using this project plan:\n${plan}`
+      const body = vendor === "grok" ? { prompt: { text: prompt }, source: { repository, ref: branch }, target: { branchName: branch } } : { prompt, branch, repository }
+      const raw = try postJson(url, { authorization: `Bearer ${worker.token}`, "idempotency-key": idem }, body)
       const parsed = Schema.decodeUnknownEffect(HarnessResponse)(raw) catch effect () => { throw retryable }
+      const matches = vendor === "grok" ? Schema.is(Schema.Struct({
+        source: Schema.Struct({ repository: Schema.Literal(repository), ref: Schema.Literal(branch) }),
+        target: Schema.Struct({ branchName: Schema.Literal(branch) }),
+      })) : Schema.is(Schema.Struct({
+        vendor: Schema.Literal("codex"),
+        syncState: Schema.Struct({ synced: Schema.Literal(true), repository: Schema.Literal(repository), branch: Schema.Literal(branch) }),
+      }))
+      if (!matches(raw)) throw terminal
       const id = (parsed.id ?? parsed.handoff_id)?.trim()
-      const status = parsed.status ?? "queued"
+      const status = parsed.status
       if (!id || !["queued", "pending", "running", "completed"].includes(status.toLowerCase())) throw terminal
       return { id, status }
     }, FetchHttpClient.layer),

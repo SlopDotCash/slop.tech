@@ -1673,11 +1673,10 @@ VC.model = (() => {
   const POINT_UNITS = 600000;
   const addMonths = (at, count) => {
     const date = new Date(at);
-    const day = date.getDate();
-    date.setDate(1);
-    date.setMonth(date.getMonth() + count);
-    const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-    date.setDate(Math.min(day, last));
+    const day = date.getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() + count, 1);
+    const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    date.setUTCDate(Math.min(day, last));
     return date.getTime();
   };
   const SIZES = [
@@ -1751,6 +1750,12 @@ VC.model = (() => {
     plan.receipts.unshift({ when: "Today", cents, what: "50-point top-up" });
     return { units: 50 * POINT_UNITS, cents };
   };
+  // spec/billing/index.md, "Paid points roll over until their original expiry and lock when the plan lapses"
+  const paidShare = (face, price, cents) => {
+    if (price <= 0 || cents <= 0) return 0;
+    if (cents >= price) return face;
+    return Math.floor(face / price) * cents + Math.floor((face % price) * cents / price);
+  };
   const planQuote = (id) => {
     const to = PLANS.find((plan) => plan.id === id);
     const from = planOf();
@@ -1764,19 +1769,20 @@ VC.model = (() => {
     const resume = !from.price && (me().plan.frozenUnits || pointLots().length);
     const change = schedule ? "schedule" : prorate ? "upgrade" : resume ? "resume" : "start";
     const cents = schedule ? 0 : Math.round((prorate ? (to.price - from.price) * fraction : to.price) * 100);
-    const lastRelease = Math.max(start, ...pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= now).map((lot) => lot.releasesAt));
-    const monthlyFraction = from.cadence === "year" ? Math.max(0, Math.min(1, (addMonths(lastRelease, 1) - now) / (addMonths(lastRelease, 1) - lastRelease))) : fraction;
-    const extra = Math.max(0, to.credits - from.credits) * CREDIT_UNITS;
-    const units = schedule ? 0 : Math.round(prorate ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
-    const futureUnits = prorate && from.cadence === "year" ? extra : 0;
-    return { id, from: from.id, change, cents, units, futureUnits, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
+    const months = to.cadence === "year" ? 12 : 1;
+    const releases = prorate ? Array.from({ length: months }, (_, i) => addMonths(now, i)).filter((at) => at < end) : [];
+    const monthly = Math.round(to.credits * CREDIT_UNITS);
+    const face = releases.length ? Math.floor(monthly * months / releases.length) : monthly;
+    const units = schedule ? 0 : prorate ? paidShare(face, to.price * 100, cents) : monthly;
+    return { id, from: from.id, change, cents, units, releases, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
   };
   const releasePlan = (to, at, units = to.credits * CREDIT_UNITS) => {
     const plan = me().plan;
     const months = to.cadence === "year" ? 12 : 1;
     plan.startsAt = at;
     plan.endsAt = addMonths(at, months);
-    for (let i = 0; i < months; i += 1) (plan.lots ||= []).push({ kind: "Plan", units, releasesAt: addMonths(at, i), expiresAt: addMonths(at, months === 12 ? 13 : 2) });
+    const expiresAt = months === 12 ? addMonths(plan.endsAt, 1) : addMonths(at, 2);
+    for (let i = 0; i < months; i += 1) (plan.lots ||= []).push({ kind: "Plan", units, releasesAt: addMonths(at, i), expiresAt });
   };
   const choosePlan = (id, quote = planQuote(id)) => {
     const plan = me().plan;
@@ -1792,9 +1798,8 @@ VC.model = (() => {
       releasePlan(to, quote.startsAt, quote.units);
     } else {
       plan.endsAt ||= endsAt;
-      const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(billingNow(), 2);
-      for (const lot of pointLots()) if (lot.kind === "Plan" && lot.releasesAt > billingNow()) lot.units += quote.futureUnits;
-      (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt: billingNow(), expiresAt });
+      const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(quote.startsAt, 2);
+      for (const releasesAt of quote.releases) (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt, expiresAt });
     }
     plan.receipts.unshift({ when: "Today", cents: quote.cents, what: prorate ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
@@ -2900,6 +2905,7 @@ VC.model = (() => {
   const still = (html) => html.replace(/<(\/?)(?:button|a|label)\b/g, "<$1span").replace(/ data-(?:el|to)="[^"]*"/g, "");
   ui.thumb = (p, screenId, doc) => `<span class="thumb" aria-hidden="true" inert>${still(ui.proto(p, screenId, doc))}</span>`;
 
+  const freshUI = (project, theme = "system") => ({ project, side: "canvas", size: "normal", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme, menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false });
   const seed = () => {
     const paidPlan = (id, units, day) => ({ ...freePlan(), id, units, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
     const people = [
@@ -3013,12 +3019,12 @@ VC.model = (() => {
         { id: "rp-2", project: "pr-plants", what: "app", by: "A visitor", text: "This uses our shop's name and photos. We are Pocket Plants Ltd and we did not make it.", minutesAgo: 95, state: "open", down: null },
         { id: "rp-1", project: "pr-plants", what: "preview", by: "A visitor", text: "I think this link was sent to me by mistake.", minutesAgo: 1500, state: "open", down: null },
       ],
-      ui: { project: "pr-harbour", side: "canvas", size: "normal", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme: "system", menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false },
+      ui: freshUI("pr-harbour"),
     };
   };
 
   return {
-    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, freshUI, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
@@ -3199,7 +3205,7 @@ const VC_SEED = VC.model.seed();
           <div class="stack tight"><span class="quiet">${esc(called(plan))}</span>
             <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">points available</span></p></div>
           ${ui.meter(left, Math.max(left, points(plan)), low ? "warn" : "", "Points available", `${left} points`)}
-          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(next || plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
+          ${sub.payFailed || (next && !next.price) ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(next || plan))} points on ${on}${plan.price ? ` after payment. Renewal price ${ui.usd((next || plan).price * 100)} a ${(next || plan).cadence || "month"}` : ""}.</p>`}
           <ul class="list">${model.pointLots().map((lot) => `<li class="row between wrap"><span>${lot.kind} · ${countPoints(lot.units / model.POINT_UNITS)} points${model.paid() ? lot.releasesAt > model.billingNow() ? " · upcoming" : lot.kind === "Plan" && lot.releasesAt < currentRelease ? " · rollover" : "" : " · suspended"}</span><span class="small quiet">${lot.releasesAt > model.billingNow() ? `Releases ${day(new Date(lot.releasesAt))} · ` : ""}Expires ${day(new Date(lot.expiresAt))}</span></li>`).join("")}</ul>
           ${sub.units > 0 ? `<p class="small quiet">${countPoints(sub.units / model.POINT_UNITS)} points in your retained ${plan.price ? "prior balance" : "trial allowance"}.</p>` : ""}
           ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "billing?change=1", size: "sm" })) : ""}
@@ -3602,7 +3608,7 @@ const VC_SEED = VC.model.seed();
       const quote = move ? (view().quote?.id === move.id && view().quote.from === plan.id ? view().quote : (view().quote = model.planQuote(move.id))) : null;
       const terms = quote?.change === "start" ? "for a new annual term" : "for the rest of this billing period";
       const moving = move ? `<section class="card stack" aria-label="Change plan"><h2>Move to ${esc(called(move))}?</h2>
-          <p>${quote.change === "schedule" ? `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.` : `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} ${terms}. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}`}</p>
+          <p>${quote.change === "schedule" ? `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.` : `It starts today with ${model.creditWords(quote.units)} added and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} ${terms}. Your unexpired points keep their original expiry.${quote.releases.length > 1 ? ` This upgrade adds ${model.creditWords(quote.units)} monthly for ${quote.releases.length} months including today.` : ""}`}</p>
           <div class="row end">${ui.btn("Not now", null, { go: "portal", kind: "ghost" })}${ui.btn(`Move to ${price(move)}`, "portal-move", { kind: "primary", data: { plan: move.id } })}</div></section>`
         : "";
       const others = sub.payFailed ? [] : model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);
@@ -3641,8 +3647,8 @@ const VC_SEED = VC.model.seed();
       const q = approval.quote;
       const to = planBy(q.id);
       return `<div class="stack loose"><p>${esc(called(to))} · ${countPoints(points(to))} points monthly · all builders included.</p>
-        <dl class="pay-rows"><div><dt>Due now</dt><dd>${ui.usd(q.cents)}</dd></div><div><dt>Change</dt><dd>${q.change === "schedule" ? `Scheduled for ${day(new Date(q.startsAt))}` : q.change === "resume" ? "Resume paid access" : "Starts now"}</dd></div></dl>
-        <p class="small quiet">${to.cadence === "year" ? "12 monthly releases, paid annually. Points expire one month after the term." : "Monthly points expire after two billing cycles."} This prototype simulates approval; it makes no payment or passkey request.</p>
+        <dl class="pay-rows"><div><dt>Due now</dt><dd>${ui.usd(q.cents)}</dd></div>${q.change === "upgrade" ? `<div><dt>Added after payment</dt><dd>${model.creditWords(q.units)}</dd></div>` : ""}<div><dt>Change</dt><dd>${q.change === "schedule" ? `Scheduled for ${day(new Date(q.startsAt))}` : q.change === "resume" ? "Resume paid access" : "Starts now"}</dd></div></dl>
+        <p class="small quiet">${to.cadence === "year" ? "Paid annually. Points expire one month after the term." : "Monthly points expire after two billing cycles."} This prototype simulates approval without a payment or passkey request.</p>
         <div class="row end wrap">${ui.btn("Not now", "close-dialog", { kind: "ghost" })}${ui.btn(s.me.passkey ? "Approve with passkey" : "Add passkey and approve", "plan-approve", { kind: "primary" })}</div></div>`;
     },
   });
@@ -5169,7 +5175,7 @@ const VC_SEED = VC.model.seed();
     const rows = [
       p.app ? ["Version", `${p.app.n}${from ? `, built from "${esc(m.revText(from))}"` : ""}`] : null,
       b ? ["Trace", `<code>${esc(b.trace)}</code>`] : null,
-      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}${rules.some((r) => r.state !== "unchecked") ? '<p class="small quiet">Status inferred from build scripts</p>' : ""}`] : null,
+      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}${rules.some((r) => r.state !== "unchecked") ? '<p class="small quiet">Results from build scripts</p>' : ""}`] : null,
       ["Models", "Chosen by each stage, through the slop.tech gateway. Every call is recorded under the trace."],
     ].filter(Boolean);
     const stage = (name, i) => {
@@ -5199,8 +5205,15 @@ const VC_SEED = VC.model.seed();
   const record = (d) => `<div class="ap-record"><dl><div><dt class="small quiet">Type</dt><dd>${esc(d.record.type)}</dd></div><div><dt class="small quiet">Name, or Host</dt><dd>${esc(d.record.name)}</dd></div><div><dt class="small quiet">Value, or Points to</dt><dd class="ap-wrap">${esc(d.record.value)}</dd></div></dl><div class="row wrap"><button type="button" class="btn sm" data-act="copy" data-text="${esc(d.record.value)}">${ui.icon("copy", 14)}<span>Copy value</span></button><button type="button" class="btn ghost sm" data-act="copy" data-text="${esc(steps(d))}">${ui.icon("mail", 14)}<span>Copy the steps to send someone</span></button></div></div>
     ${ui.disclosure("app-domain-where", "Where do I add it?", `<ul class="stack tight small">${COMPANIES.map(([who, where]) => `<li><strong>${who}:</strong> ${esc(where)}.</li>`).join("")}<li>Somewhere else: look for the domain's settings and a list of records.</li></ul>`)}`;
   /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
+  let renewalQuote = null;
+  VC.on("app-domain-quote", (el) => {
+    const name = el.dataset.name;
+    renewalQuote = { name, cents: m.searchDomains(name).find((x) => x.name === name)?.renewalPrice };
+  });
   const yearly = (d) => `<div class="stack ap-yearly">
       ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: "Renew every year", note: d.autoRenew ? `Expires ${d.renews}. The registrar sets the price at renewal. We charge your card five days before expiry. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
+      <div class="row wrap">${ui.btn(renewalQuote?.name === d.name ? "Recheck price" : "Check renewal price", "app-domain-quote", { size: "sm", data: { name: d.name } })}
+        <span role="status" class="small">${renewalQuote?.name !== d.name ? "" : renewalQuote.cents > 0 ? `Estimated renewal ${ui.usd(renewalQuote.cents)} for one year` : "Renewal price unavailable."}</span></div>
       ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name. You can transfer your domain with or without a plan once the registrar’s transfer lock expires. Requesting a code unlocks the domain. Only give this code to the company you’re moving to.</p>
         ${transferFor === d.name ? ui.copy(transferCode(d), "Copy code") : ""}
         ${ui.btn(transferFor === d.name ? "Hide code" : "Get the transfer code", "app-domain-code", { size: "sm", data: { name: d.name } })}`)}
@@ -5255,7 +5268,7 @@ const VC_SEED = VC.model.seed();
     return wrap(`${head}${p.domain ? domainState(s, p) : finder(s, p)}`);
   };
 
-  VC.pane("app", { title: "App", enter: () => { transferFor = null; }, render: (s, p, r) => (r.segs[1] === "domain" ? domainPage(s, p) : appPage(s, p)) });
+  VC.pane("app", { title: "App", enter: () => { transferFor = null; renewalQuote = null; }, render: (s, p, r) => (r.segs[1] === "domain" ? domainPage(s, p) : appPage(s, p)) });
 
   VC.part("buildNotice", (s, p) => {
     if (!p || VC.tab() === "app") return "";
@@ -6164,7 +6177,7 @@ const VC_SEED = VC.model.seed();
       const mark = `<span class="st-mark ${tone}" aria-hidden="true">${icon ? ui.icon(icon, 14) : `<span class="dot ${r.state === "tested" ? "ok" : r.state === "failing" ? "fail" : "off"}"></span>`}</span>`;
       return `<li>${ui.disclosure(`rule-${p.id}-${r.id}`, `${mark}<span class="grow">${esc(r.text)}</span><span class="small nowrap ${tone}">${word}</span>`, `<pre class="code" tabindex="0" aria-label="Formal model, in Quint">${esc(r.quint)}</pre>`)}</li>`;
     };
-    return `<section class="st-rules" aria-label="Rules of ${esc(st.title)}"><h3 class="small quiet">Rules${list.some((r) => r.state !== "unchecked") ? " · Status inferred from build scripts" : ""}</h3>${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="small quiet">No rules yet. They are written when the app is ${p.app ? "updated" : "created"}.</p>`}</section>`;
+    return `<section class="st-rules" aria-label="Rules of ${esc(st.title)}"><h3 class="small quiet">Rules${list.some((r) => r.state !== "unchecked") ? " · Results from build scripts" : ""}</h3>${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="small quiet">No rules yet. They are written when the app is ${p.app ? "updated" : "created"}.</p>`}</section>`;
   };
 
   const card = (s, p, st, o) => {
@@ -6419,8 +6432,10 @@ const VC_SEED = VC.model.seed();
 
   VC.demo("new-person", () => "Start again as a new person on Free", () => true, (s) => {
     model.signOut();
-    s.ui.prompt = "";
-    model.signUp({ name: "Ada Brandt", email: "ada@example.com" });
+    s.ui = model.freshUI(null, s.ui.theme);
+    let email = "ada@example.com";
+    for (let n = 2; s.people.some((p) => p.email === email || p.id === `u-${model.slug(email)}`); n += 1) email = `ada${n}@example.com`;
+    model.signUp({ name: "Ada Brandt", email });
     VC.go("projects");
   });
   VC.demo("last-call", () => "Leave enough for one Normal message", (s) => s.signedIn && model.creditsLeft() > 0.1, (s) => { s.me.plan.units = 200000; (s.me.plan.lots || []).forEach((lot) => { lot.units = 0; }); });

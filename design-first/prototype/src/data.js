@@ -52,11 +52,10 @@ VC.model = (() => {
   const POINT_UNITS = 600000;
   const addMonths = (at, count) => {
     const date = new Date(at);
-    const day = date.getDate();
-    date.setDate(1);
-    date.setMonth(date.getMonth() + count);
-    const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-    date.setDate(Math.min(day, last));
+    const day = date.getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() + count, 1);
+    const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    date.setUTCDate(Math.min(day, last));
     return date.getTime();
   };
   const SIZES = [
@@ -130,6 +129,12 @@ VC.model = (() => {
     plan.receipts.unshift({ when: "Today", cents, what: "50-point top-up" });
     return { units: 50 * POINT_UNITS, cents };
   };
+  // spec/billing/index.md, "Paid points roll over until their original expiry and lock when the plan lapses"
+  const paidShare = (face, price, cents) => {
+    if (price <= 0 || cents <= 0) return 0;
+    if (cents >= price) return face;
+    return Math.floor(face / price) * cents + Math.floor((face % price) * cents / price);
+  };
   const planQuote = (id) => {
     const to = PLANS.find((plan) => plan.id === id);
     const from = planOf();
@@ -143,19 +148,20 @@ VC.model = (() => {
     const resume = !from.price && (me().plan.frozenUnits || pointLots().length);
     const change = schedule ? "schedule" : prorate ? "upgrade" : resume ? "resume" : "start";
     const cents = schedule ? 0 : Math.round((prorate ? (to.price - from.price) * fraction : to.price) * 100);
-    const lastRelease = Math.max(start, ...pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= now).map((lot) => lot.releasesAt));
-    const monthlyFraction = from.cadence === "year" ? Math.max(0, Math.min(1, (addMonths(lastRelease, 1) - now) / (addMonths(lastRelease, 1) - lastRelease))) : fraction;
-    const extra = Math.max(0, to.credits - from.credits) * CREDIT_UNITS;
-    const units = schedule ? 0 : Math.round(prorate ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
-    const futureUnits = prorate && from.cadence === "year" ? extra : 0;
-    return { id, from: from.id, change, cents, units, futureUnits, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
+    const months = to.cadence === "year" ? 12 : 1;
+    const releases = prorate ? Array.from({ length: months }, (_, i) => addMonths(now, i)).filter((at) => at < end) : [];
+    const monthly = Math.round(to.credits * CREDIT_UNITS);
+    const face = releases.length ? Math.floor(monthly * months / releases.length) : monthly;
+    const units = schedule ? 0 : prorate ? paidShare(face, to.price * 100, cents) : monthly;
+    return { id, from: from.id, change, cents, units, releases, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
   };
   const releasePlan = (to, at, units = to.credits * CREDIT_UNITS) => {
     const plan = me().plan;
     const months = to.cadence === "year" ? 12 : 1;
     plan.startsAt = at;
     plan.endsAt = addMonths(at, months);
-    for (let i = 0; i < months; i += 1) (plan.lots ||= []).push({ kind: "Plan", units, releasesAt: addMonths(at, i), expiresAt: addMonths(at, months === 12 ? 13 : 2) });
+    const expiresAt = months === 12 ? addMonths(plan.endsAt, 1) : addMonths(at, 2);
+    for (let i = 0; i < months; i += 1) (plan.lots ||= []).push({ kind: "Plan", units, releasesAt: addMonths(at, i), expiresAt });
   };
   const choosePlan = (id, quote = planQuote(id)) => {
     const plan = me().plan;
@@ -171,9 +177,8 @@ VC.model = (() => {
       releasePlan(to, quote.startsAt, quote.units);
     } else {
       plan.endsAt ||= endsAt;
-      const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(billingNow(), 2);
-      for (const lot of pointLots()) if (lot.kind === "Plan" && lot.releasesAt > billingNow()) lot.units += quote.futureUnits;
-      (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt: billingNow(), expiresAt });
+      const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(quote.startsAt, 2);
+      for (const releasesAt of quote.releases) (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt, expiresAt });
     }
     plan.receipts.unshift({ when: "Today", cents: quote.cents, what: prorate ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
@@ -1279,6 +1284,7 @@ VC.model = (() => {
   const still = (html) => html.replace(/<(\/?)(?:button|a|label)\b/g, "<$1span").replace(/ data-(?:el|to)="[^"]*"/g, "");
   ui.thumb = (p, screenId, doc) => `<span class="thumb" aria-hidden="true" inert>${still(ui.proto(p, screenId, doc))}</span>`;
 
+  const freshUI = (project, theme = "system") => ({ project, side: "canvas", size: "normal", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme, menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false });
   const seed = () => {
     const paidPlan = (id, units, day) => ({ ...freePlan(), id, units, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
     const people = [
@@ -1392,12 +1398,12 @@ VC.model = (() => {
         { id: "rp-2", project: "pr-plants", what: "app", by: "A visitor", text: "This uses our shop's name and photos. We are Pocket Plants Ltd and we did not make it.", minutesAgo: 95, state: "open", down: null },
         { id: "rp-1", project: "pr-plants", what: "preview", by: "A visitor", text: "I think this link was sent to me by mistake.", minutesAgo: 1500, state: "open", down: null },
       ],
-      ui: { project: "pr-harbour", side: "canvas", size: "normal", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme: "system", menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false },
+      ui: freshUI("pr-harbour"),
     };
   };
 
   return {
-    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, freshUI, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,

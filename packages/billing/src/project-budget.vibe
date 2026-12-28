@@ -1,0 +1,155 @@
+// spec/billing/index.md, "A project's builds and previews are paused exactly when its own spend has reached its own cap, or everyone's are"
+import { CellStore, ids, jsonText, type InstanceKey, type Lens, type LensStep, type SqlDriver, wholeState } from "@vc/kit"
+import { collectProjectCharge, initial, projectBudgetView, projectLedger, type Wallet } from "../gen/billing.effect.vibe"
+import { decodeWallet, recordDevicePause } from "./wallet.vibe"
+
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const limit = Schema.Int.check(Schema.isGreaterThan(0))
+
+export schema ProjectBudgetRow {
+  readonly kind: "projectBudget"
+  readonly project: string
+  readonly spent: count
+  readonly cap: count
+  readonly held: count
+}
+const stored = Schema.Struct({ spent: count, held: count, cap: Schema.optional(limit) })
+type Entry = typeof stored.Type
+const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(stored))
+const empty: Entry = { spent: 0, held: 0 }
+const shared = "" as InstanceKey
+const state = wholeState<Wallet, Wallet>(decodeWallet, initial)
+
+export function projectWallet(wallet: Wallet, budget?: ProjectBudgetRow) {
+  return budget ? projectBudgetView(budget.spent, budget.cap, budget.held, false, wallet) : wallet
+}
+
+function projectOf({ event, cause, detail }: LensStep) {
+  if (event.type === "charge" && "inProject" in event && !event.inProject) return undefined
+  if (event.type === "chargeMachine" || event.type === "chargeDevice" || event.type === "charge") {
+    return "project" in cause.cell ? cause.cell.project : undefined
+  }
+  if (event.type === "settleUsage" || event.type === "reservePrompt" || event.type === "changeProjectCap" ||
+      event.type === "reserveDomain" || event.type === "releaseDomain" || event.type === "settleDomain") {
+    return typeof detail === "object" && detail && "project" in detail && typeof detail.project === "string" ? detail.project : undefined
+  }
+  return undefined
+}
+
+effect function entry(db: SqlDriver, project: string) {
+  const [row] = db.rows<{ readonly body: string }>("select body from row where area='billing' and kind='projectBudget' and id=?", project)
+  return row ? try orDie(decode(row.body)) : empty
+}
+
+function put(db: SqlDriver, project: string, value: Entry) {
+  db.run("insert or replace into row (area, kind, id, body) values ('billing', 'projectBudget', ?, ?)", project, jsonText(value))
+}
+
+function unassigned(wallet: Wallet, total: Entry) {
+  return total.spent !== wallet.projectSpent || total.held !== wallet.domainHold
+}
+
+function budgetOf(wallet: Wallet, total: Entry, project: string, own: Entry, prior?: Wallet): ProjectBudgetRow {
+  const legacy = unassigned(wallet, total)
+  const ceiling = total.cap ?? wallet.projectCap
+  const room = prior?.made ? Math.max(0, prior.projectCap - prior.projectSpent - prior.domainHold) : ceiling
+  const cap = own.cap ?? Math.min(ceiling, room)
+  return { kind: "projectBudget", project, cap: legacy ? Math.min(cap, ceiling) : cap,
+    spent: legacy ? wallet.projectSpent : own.spent, held: legacy ? wallet.domainHold : own.held }
+}
+
+export effect function projectBudgetRows(key: InstanceKey) {
+  if (key !== "") return []
+  const db = try CellStore
+  const wallet = try state.load(shared)
+  if (!wallet.made) return []
+  const total = try entry(db, "")
+  const budgets = [budgetOf(wallet, total, "", empty)]
+  const records = db.rows<{ readonly id: string; readonly body: string }>("select id, body from row where area='billing' and kind='projectBudget' and id != '' order by id")
+  const prior = new Map<string, Wallet>()
+  for (const { key: id } of db.rows<{ readonly key: InstanceKey }>("select key from machine where area='billing' and key like 'prj_%'")) {
+    if (ids.parse("ProjectId", id)) prior.set(id, try state.load(id))
+  }
+  for (const row of records) {
+    budgets.push(budgetOf(wallet, total, row.id, try orDie(decode(row.body)), prior.get(row.id)))
+    prior.delete(row.id)
+  }
+  for (const [project, old] of prior) budgets.push(budgetOf(wallet, total, project, empty, old))
+  return budgets.length === 1 && wallet.projectSpent === 0 && wallet.domainHold === 0 ? [] : budgets
+}
+
+export effect function walletForProject(wallet: Wallet, project: string, editing = false) {
+  const db = try CellStore
+  const row = budgetOf(wallet, try entry(db, ""), project, try entry(db, project), try state.load(project as InstanceKey))
+  return projectBudgetView(row.spent, row.cap, row.held, editing, wallet)
+}
+
+effect function load(key: InstanceKey, step?: LensStep) {
+  if (!step && ids.parse("ProjectId", key)) {
+    const wallet = try state.load(shared)
+    if (wallet.made) return try walletForProject(wallet, key)
+  }
+  const current = try state.load(key)
+  const project = key === "" && step ? projectOf(step) : undefined
+  return project ? try walletForProject(current, project, step?.event.type === "changeProjectCap") : current
+}
+
+function pause(db: SqlDriver, project: string, at: number, before: ProjectBudgetRow, after: ProjectBudgetRow) {
+  const paused = after.spent + after.held >= after.cap
+  if (paused === (before.spent + before.held >= before.cap)) return
+  if (paused) db.run("insert or replace into row (area, kind, id, body) values ('billing','projectPause',?,'null')", jsonText([project, at]))
+  else db.run("update row set body=? where area='billing' and kind='projectPause' and body='null' and json_extract(id,'$[0]')=?", String(at), project)
+}
+
+function paused(wallet: Wallet, total: Entry) {
+  return wallet.buildsPaused || (unassigned(wallet, total) && wallet.projectPaused)
+}
+
+effect function write(key: InstanceKey, accepted: Wallet, _detail: void, step?: LensStep) {
+  if (key !== "" || !step) return try state.write(key, accepted, undefined)
+  const project = projectOf(step)
+  const editing = step.event.type === "changeProjectCap"
+  const db = try CellStore
+  const wallet = try state.load(key)
+  const total = try entry(db, "")
+  const ceiling = total.cap ?? wallet.projectCap
+  if (!project) {
+    const fresh = step.event.type === "newMonth"
+    const after = fresh && total.cap !== undefined ? projectLedger(ceiling, accepted) : accepted
+    const aggregate = { spent: fresh ? 0 : total.spent, held: total.held,
+      cap: editing || ceiling === after.projectCap ? undefined : ceiling }
+    if (fresh || editing) {
+      const rows = try projectBudgetRows(key)
+      if (fresh) {
+        db.run("update row set body=json_set(body,'$.spent',0) where area='billing' and kind='projectBudget'")
+        db.run("delete from row where area='billing' and kind='projectBudget' and json_extract(body,'$.held')=0 and json_extract(body,'$.cap') is null")
+      }
+      if (total.cap !== aggregate.cap) put(db, "", aggregate)
+      for (const row of rows) {
+        if (!row.project) continue
+        const prior = try state.load(row.project as InstanceKey)
+        pause(db, row.project, step.at, row, budgetOf(after, aggregate, row.project, try entry(db, row.project), prior))
+      }
+    }
+    if (paused(wallet, total) !== paused(after, aggregate)) try recordDevicePause(step.at, paused(after, aggregate))
+    return try state.write(key, after, undefined)
+  }
+  const own = try entry(db, project)
+  const prior = try state.load(project as InstanceKey)
+  const before = budgetOf(wallet, total, project, own, prior)
+  const after = collectProjectCharge(ceiling, editing, wallet, accepted)
+  const debit = after.spent - wallet.spent
+  const held = step.event.type === "reserveDomain" ? after.domainHold : step.event.type === "releaseDomain" || step.event.type === "settleDomain" ? 0 : own.held
+  const next = { spent: own.spent + debit, held, cap: editing ? accepted.projectCap : own.cap }
+  const aggregate = { spent: total.spent + debit, held: total.held + held - own.held,
+    cap: ceiling === after.projectCap ? undefined : ceiling }
+  if (editing || debit > 0 || held !== own.held) {
+    put(db, project, next)
+    put(db, "", aggregate)
+    pause(db, project, step.at, before, budgetOf(after, aggregate, project, next, prior))
+  }
+  if (paused(wallet, total) !== paused(after, aggregate)) try recordDevicePause(step.at, paused(after, aggregate))
+  try state.write(key, after, undefined)
+}
+
+export const walletState: Lens<Wallet, Wallet, void> = { load, write }

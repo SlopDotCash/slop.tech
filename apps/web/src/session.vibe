@@ -172,7 +172,16 @@ export function accountAccess(person: PersonId) {
   }
   return Stream.switchMap(accessChecks, (available) => {
     if (!available) return Stream.make(null)
-    return Stream.concat(Stream.make(undefined), Stream.fromEffect(Effect.result(read)))
+    const snapshot = Stream.flatMap(Stream.fromEffect(Effect.result(read)), (result) => {
+      if (Result.isFailure(result) || !result.success.freshUntil) return Stream.make(result)
+      const access = result.success
+      return Stream.concat(Stream.make(result), Stream.fromEffect(effect {
+        const remaining = access.freshUntil - (try Clock.currentTimeMillis)
+        if (remaining > 0) try Effect.sleep(Duration.millis(remaining))
+        return Result.succeed({ ...access, freshUntil: 0 })
+      }))
+    })
+    return Stream.concat(Stream.make(undefined), snapshot)
   })
 }
 
@@ -857,7 +866,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         const now = try Clock.currentTimeMillis
         return {
           passkeys: keys.value,
-          fresh: passkeyAt != null && passkeyAt <= now && now - passkeyAt <= 5 * 60_000,
+          freshUntil: passkeyAt != null && passkeyAt <= now && now - passkeyAt <= 5 * 60_000 ? passkeyAt + 5 * 60_000 + 1 : 0,
           current: id,
           sessions: sessions.map((device) => ({ id: device.id, userAgent: device.userAgent, updatedAt: device.updatedAt })),
         } satisfies AccountAccess
@@ -873,7 +882,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         }
         const refused = new SignInRefused({ reason: "Could not confirm that change. Check your sign-in details and try again." })
         const update = (path: string, body: object) => effect {
-          const result = try accountRequest(person, path, body, "current" in change ? change.current : undefined)
+          const result = try accountRequest(person, path, body, change.current)
           if (!isRecord(result) || result.status !== true) throw refused
         }
         if (change.kind === "remove") return try update("passkey/delete-passkey", { id: change.id })

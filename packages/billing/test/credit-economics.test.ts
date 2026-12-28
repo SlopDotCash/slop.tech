@@ -2,7 +2,7 @@
 import { it } from "@effect/vitest";
 import assert from "node:assert/strict";
 import { Effect, Schema } from "effect";
-import { CellStore, ids, type InstanceKey, type Instant, type JobPlan } from "@vc/kit";
+import { CellStore, CurrentArea, ids, type InstanceKey, type Instant, type JobPlan } from "@vc/kit";
 import { openDatabase } from "@vc/harness";
 import { billingHost, initial, type Event, type Role, type Wallet } from "../src/billing.vibe";
 import { senderOf } from "../src/sender.auth.ts";
@@ -12,6 +12,8 @@ import { PaidInvoice, WorkspacePlan, PlanAdjustment } from "../src/plan.ts";
 import { DeviceReading, decodeWallet, machineCharge } from "../src/wallet.vibe";
 import { usageEvents } from "../src/usage.vibe";
 import { cacheLine } from "../gen/billing__prices.ts";
+import { alwaysDomainHoldIsPaid, alwaysProjectPausedAtItsCap, budgetFor, projectBudgetView, projectLedger } from "../gen/billing.ts";
+import { projectBudgetRows, walletState } from "../src/project-budget.vibe";
 import { creditGrant, machineCarry, machineDue, machineHourlyCents, price, reversedGrant } from "../src/index.ts";
 
 async function deposit(account: ReturnType<typeof ledger>, paymentIntent: string, amount: number, domainOnly = false) {
@@ -150,6 +152,16 @@ it('Domain approval binds the USD price and the paid credits taken from each Che
     const order = { orderId: ids.make("IdemKey"), registrationCents: 820, holdCredits: 1230 };
     await assert.rejects(account.dispatch({ type: "reserveDomain", amount: 820 }, { ...order, holdCredits: 820 }));
     await account.dispatch({ type: "reserveDomain", amount: order.holdCredits }, order);
+    const aggregate = projectLedger(1000, account.wallet());
+    const holder = projectBudgetView(0, order.holdCredits, order.holdCredits, false, aggregate);
+    const neighbor = projectBudgetView(0, 1000, 0, false, aggregate);
+    const exhausted = projectBudgetView(0, 0, order.holdCredits, false, aggregate);
+    assert.equal(budgetFor(exhausted, true), 0);
+    for (const view of [aggregate, holder, neighbor, exhausted]) {
+      assert.ok(alwaysDomainHoldIsPaid(view));
+      assert.ok(alwaysProjectPausedAtItsCap(view));
+    }
+    assert.deepEqual([budgetFor(holder, true), budgetFor(neighbor, true), neighbor.domainHold], [0, 1000, order.holdCredits]);
     const funds = () => account.db.rows("select available, credits from billing_checkout_payment order by rowid");
     assert.deepEqual(funds(), [{ available: 180, credits: 270 }]);
     await account.dispatch({ type: "newMonth" }, undefined, "Staff");
@@ -289,6 +301,16 @@ it("Legacy paid balances retain cash value beside new grants and meter carry mig
       assert.equal(machineDue(3595, seconds) + machineDue(carry, 9876), machineDue(3595, seconds + 9876));
       assert.equal(machineCarry(carry, 9876), machineCarry(3595, seconds + 9876));
     }
+    const prior = account.wallet();
+    const exhausted = { ...prior, projectCap: prior.projectSpent, projectPaused: true };
+    account.db.run("insert into machine values ('billing','',?), ('billing',?,?)", JSON.stringify(prior), project, JSON.stringify(exhausted));
+    const rows = await account.run(Effect.provideService(projectBudgetRows(account.key), CurrentArea, "billing"));
+    assert.deepEqual(rows.map((row) => [row.project, row.spent, row.cap]), [
+      ["", prior.projectSpent, prior.projectCap], [project, prior.projectSpent, 0],
+    ]);
+    const projected = await account.run(Effect.provideService(walletState.load(project as unknown as InstanceKey), CurrentArea, "billing"));
+    assert.equal(projected.projectPaused, true);
+    assert.equal(budgetFor(projected, true), 0);
     assert.equal(reversedGrant(3750, 2500, 100), 150);
     assert.equal(reversedGrant(751, 501, 1), 2);
     for (const reversed of [1, 49_999_999, 99_999_998, 99_999_999]) {

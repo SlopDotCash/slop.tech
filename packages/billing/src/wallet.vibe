@@ -30,7 +30,7 @@ export effect function recordDevicePause(at: number, paused: boolean) {
   }
 }
 
-effect function eligibleDeviceSeconds(reading: Schema.Schema.Type<typeof DeviceReading>) {
+effect function eligibleDeviceSeconds(reading: Schema.Schema.Type<typeof DeviceReading>, project: string) {
   if (reading.periods === undefined) return reading.seconds
   const store = try CellStore
   const [overlap] = store.rows<{ readonly ms: number }>(
@@ -41,9 +41,17 @@ effect function eligibleDeviceSeconds(reading: Schema.Schema.Type<typeof DeviceR
     ), pauses as (
       select cast(id as integer) as start, cast(body as integer) as finish
       from row where area = 'billing' and kind = 'workPause' and body != 'null'
+      union all
+      select json_extract(id, '$[1]'), cast(body as integer)
+      from row where area = 'billing' and kind = 'projectPause' and body != 'null' and json_extract(id, '$[0]') = ?
+    ), merged as (
+      select start, finish, max(finish) over (order by start, finish rows between unbounded preceding and 1 preceding) as prior
+      from pauses
+    ), periods as (
+      select max(start, coalesce(prior, start)) as start, finish from merged where prior is null or prior < finish
     )
     select coalesce(sum(min(last, finish) - max(first, start)), 0) as ms
-      from usage join pauses on start < last and finish > first`, jsonText(reading.periods),
+      from usage join periods on start < last and finish > first`, jsonText(reading.periods), project,
   )
   return Math.max(0, reading.seconds - Math.ceil((overlap?.ms ?? 0) / 1000))
 }
@@ -89,7 +97,7 @@ export effect function deviceCharge(reading: Schema.Schema.Type<typeof DeviceRea
   const browser = reading.platform === "Web" || reading.platform === "WebApp"
   const carry = try readCarry(cause.cell.project, browser)
   return {
-    event: { type: "chargeDevice" as const, browser, carry, seconds: try eligibleDeviceSeconds(reading) },
+    event: { type: "chargeDevice" as const, browser, carry, seconds: try eligibleDeviceSeconds(reading, cause.cell.project) },
     detail: { kind: "machineReading" as const, source: cellName(cause.cell) },
   }
 }

@@ -76,7 +76,7 @@ export interface ReleaseIntent {
 
 export interface ReleaseRouteStore {
   readonly reserve: (intent: ReleaseIntent) => Promise<void>
-  readonly activate: (intent: ReleaseIntent, record: RouteRecord) => Promise<RouteRecord | undefined>
+  readonly activate: (intent: ReleaseIntent, record: RouteRecord, prepare?: "inspect" | (() => Promise<void>)) => Promise<RouteRecord | undefined>
 }
 
 export interface PreviewRouteStore {
@@ -494,24 +494,56 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase): Promise<Re
       await db.prepare("INSERT INTO dispatch_release_intent (route_key, release_id, sha, generation) VALUES (?, ?, ?, ?) ON CONFLICT(route_key, release_id) DO NOTHING")
         .bind(publicRouteKey(intent.route), intent.id, intent.sha, intent.generation).run()
     },
-    async activate(intent, record) {
+    async activate(intent, record, prepare) {
       const key = publicRouteKey(intent.route)
       const release = [key, intent.id, intent.sha, intent.generation, key]
-      await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NULL`)
-        .bind(JSON.stringify(record), ...release).run()
       const managed = record.revisionSha !== undefined
-      const active = await db.prepare(
-        `INSERT INTO dispatch_routes (route_key, payload)
-         SELECT route_key, payload FROM dispatch_release_intent
-         WHERE route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest} AND payload IS NOT NULL
-         ${managed ? `AND EXISTS (SELECT 1 FROM dispatch_org_policy p WHERE p.org_id = json_extract(payload, '$.orgId') AND ${productionAllowed})
-           AND ${projectAllowed("payload")}` : ""}
-         ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload
-         WHERE json_extract(dispatch_routes.payload, '$.orgId') = json_extract(excluded.payload, '$.orgId')
-           AND json_extract(dispatch_routes.payload, '$.projectId') = json_extract(excluded.payload, '$.projectId')
-         RETURNING payload`,
-      ).bind(...release, ...(managed ? [Date.now()] : [])).first<{ readonly payload: string }>()
-      return decodeRouteRecord(active?.payload)
+      const route = decodeRouteRecord(record)
+      if (!route || route.status !== "active" || route.env !== "production") return undefined
+      if (managed && (route.revisionSha !== intent.sha || !verifiedArtifact(intent.sha, route.scriptName, route.env) ||
+          route.customHostname !== (intent.route.kind === "custom" ? intent.route.hostname : undefined) ||
+          (intent.route.kind === "production" && key !== productionRouteKey(route.orgId.replace("_", "-"), route.projectId.replace("_", "-"))))) return undefined
+      const matches = `route_key = ? AND release_id = ? AND sha = ? AND generation = ? AND ${latest}`
+      if (prepare !== "inspect") {
+        await db.prepare(`UPDATE dispatch_release_intent SET payload = ? WHERE ${matches} AND payload IS NULL`)
+          .bind(JSON.stringify(route), ...release).run()
+      }
+      const allowed = managed ? `EXISTS (SELECT 1 FROM dispatch_org_policy p WHERE p.org_id = json_extract(payload, '$.orgId') AND ${productionAllowed})
+          AND ${projectAllowed("payload")}` : "1"
+      const eligible = `${matches} AND payload IS NOT NULL AND ${allowed}`
+      const policy = () => managed ? [Date.now()] : []
+      const read = () => db.prepare(`SELECT payload, (${allowed}) AS allowed, EXISTS (
+          SELECT 1 FROM dispatch_routes r WHERE r.route_key = dispatch_release_intent.route_key
+            AND r.payload = dispatch_release_intent.payload
+        ) AS installed FROM dispatch_release_intent WHERE ${matches} AND payload IS NOT NULL`)
+        .bind(...policy(), ...release).first<{ readonly payload: string; readonly installed: number; readonly allowed: number }>()
+      const pending = await read()
+      const saved = decodeRouteRecord(pending?.payload)
+      if (!pending || !saved || saved.revisionSha !== route.revisionSha) return undefined
+      if (managed && JSON.stringify({ ...saved, deployedAt: undefined }) !== JSON.stringify({ ...route, deployedAt: undefined })) return undefined
+      if (pending.installed === 1 && !pending.allowed) throw new Error("Installed release is suspended")
+      if (!pending.allowed) return undefined
+      if (pending.installed === 1) return saved
+      if (prepare === "inspect") return undefined
+      await prepare?.()
+      const confirmed = async () => {
+        const active = await read()
+        if (active?.installed === 1 && !active.allowed) throw new Error("Installed release is suspended")
+        return active?.installed === 1 && active.payload === pending.payload
+      }
+      try {
+        await db.prepare(
+          `INSERT INTO dispatch_routes (route_key, payload)
+           SELECT route_key, payload FROM dispatch_release_intent WHERE ${eligible} AND payload = ?
+           ON CONFLICT(route_key) DO UPDATE SET payload = excluded.payload
+           WHERE json_extract(dispatch_routes.payload, '$.orgId') = json_extract(excluded.payload, '$.orgId')
+             AND json_extract(dispatch_routes.payload, '$.projectId') = json_extract(excluded.payload, '$.projectId')`,
+        ).bind(...release, ...policy(), pending.payload).run()
+      } catch (error) {
+        if (await confirmed()) return saved
+        throw error
+      }
+      return await confirmed() ? saved : undefined
     },
   }
 }

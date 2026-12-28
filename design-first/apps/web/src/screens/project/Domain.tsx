@@ -8,7 +8,7 @@ import type { App as HostedApp } from "../../../gen/hosting.ts"
 import type { Domain } from "../../../gen/hosting__domains.ts"
 import { type Access, buysOn, disconnectOffered, domainSaid, domainStart, type DomainTold, domainTold, moveOutOffered, recordShown, renewAgainOffered, renewalOffered, useOffered as usableHere } from "../../../gen/web.effect.vibe"
 import { pausedFor } from "../../account.vibe"
-import { buyDomain, connectDomain, disconnectDomain, type DomainOffer, domainOf, type DomainView, type KeptDomain, moveOut, renewAgain, searchDomains, setRenewal, putOnApp } from "../../domain.vibe"
+import { buyDomain, connectDomain, disconnectDomain, type DomainOffer, domainOf, type DomainView, type KeptDomain, moveOut, renewAgain, renewalQuote, searchDomains, setRenewal, putOnApp } from "../../domain.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { to } from "../../routes.ts"
@@ -16,6 +16,7 @@ import { attempt } from "../../run.ts"
 import type { AppServices } from "../../runtime.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { Refused } from "../../transport.vibe"
+import { stripeProblem } from "../account/Billing.tsx"
 import type { Place } from "./acting.tsx"
 import { domainWords } from "./words.ts"
 
@@ -100,6 +101,21 @@ function RecordToAdd({ view }: { readonly view: DomainView }) {
   )
 }
 
+function RenewalQuote({ place, host }: { readonly place: Place; readonly host: string }) {
+  const [quote, setQuote] = useState<number | "checking" | "missing">()
+  const check = async () => {
+    setQuote("checking")
+    const reply = await attempt(place.runtime, renewalQuote(place.org, place.project, host))
+    setQuote(reply.kind === "failed" ? "missing" : reply.value ?? "missing")
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" disabled={quote === "checking"} loading={quote === "checking"} onClick={() => void check()}>{quote === undefined ? "Check renewal price" : quote === "checking" ? "Checking" : "Recheck price"}</Button>
+      <span role="status" className="text-sm">{typeof quote === "number" ? `Estimated renewal ${usd(quote)} for one year` : quote === "missing" ? "Renewal price unavailable." : null}</span>
+    </div>
+  )
+}
+
 function Owned({ place, dom, switchable, renewable, movable }: { readonly place: Place; readonly dom: Domain; readonly switchable: boolean; readonly renewable: boolean; readonly movable: boolean }) {
   const [moving, setMoving] = useState<{ readonly name: string; readonly code: string } | undefined>(undefined)
   const [requesting, setRequesting] = useState(false)
@@ -121,9 +137,10 @@ function Owned({ place, dom, switchable, renewable, movable }: { readonly place:
           </span>
         </span>
       ) : dom.expires > 0 ? <p className="text-sm text-muted-foreground">{dom.renews ? `Expires ${dayOf(dom.expires)}. Renewal starts five days earlier.` : `Ends on ${dayOf(dom.expires)}`}</p> : null}
-      <div className="flex flex-wrap items-center gap-3">
-        {renewable ? <Button size="sm" variant="outline" onClick={() => void acted(place, renewAgain(place.org, place.project, dom.host), "Renewing")}>Renew again</Button> : null}
-      </div>
+      {switchable ? <RenewalQuote key={`${dom.owner}/${dom.host}/${dom.expires}`} place={place} host={dom.host} /> : null}
+      {renewable ? (
+        <Button size="sm" variant="outline" onClick={() => void acted(place, renewAgain(place.org, place.project, dom.host), "Renewing")}>Renew again</Button>
+      ) : null}
       {movable && moving === undefined ? (
         <Disclosure summary="Move it to another company">
           <div className="flex flex-col gap-2">
@@ -181,7 +198,8 @@ function FindOne({ place, account, person }: { readonly place: Place; readonly a
   }
   const buy = async (offer: DomainOffer) => {
     setBusy(offer.name)
-    await acted(place, buyDomain(place.org, place.project, person, offer))
+    const outcome = await attempt(place.runtime, buyDomain(place.org, place.project, person, offer))
+    if (outcome.kind === "failed") place.toast(stripeProblem(place.runtime, outcome.error, "Domain checkout could not open. Try again."))
     setBusy("")
   }
   return (

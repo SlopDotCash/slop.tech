@@ -17,21 +17,31 @@ import {
   toolRenameOrganization,
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
-import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
+import { canForgetAdvanced, canKnowAdvanced, checkoutFor, orderCheckout, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
 import { listed, mine, posted, read } from "./lists.vibe"
 import { Session, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
 import { asked, reasonOf, Refused } from "./transport.vibe"
 
+interface StripePage {
+  readonly person: PersonId
+  readonly url: string
+  readonly current: (view: AccountView) => string
+}
+
+export error StripeBlocked { reason: string; person: PersonId; key: string }
+
 export service Away {
-  go(url: string): void!!
+  readonly blocked: Map<string, StripePage>
+  go(url: string): void!Refused
 }
 
 export function awayLayer(redirect?: (url: string) => void) {
   const leave = redirect ?? browserRedirect
   return Layer.succeed(Away, {
+    blocked: new Map<string, StripePage>(),
     effect go(url: string) {
-      Effect.try(() => leave(url)) catch () => undefined
+      Effect.try(() => leave(url)) catch effect () => { throw new Refused({ reason: "The page did not open. Try again." }) }
     },
   })
 }
@@ -66,27 +76,65 @@ const notOpened = new Refused({ reason: "Stripe's page did not open. Try again."
 
 const stripeOpensWithin = Duration.seconds(30)
 
-export effect function leaveFor(person: PersonId, url: (view: AccountView) => string) {
+effect function openStripe(key: string, page: StripePage) {
   const away = try Away
+  const session = try Session
+  if ((try session.promptScope()) !== spaceOf(page.person)) {
+    away.blocked.delete(key)
+    throw notOpened
+  }
+  away.go(page.url) catch effect () => {
+    away.blocked.set(key, page)
+    throw new StripeBlocked({ reason: notOpened.reason, person: page.person, key })
+  }
+  away.blocked.delete(key)
+}
+
+export effect function retryStripe(person: PersonId, key: string) {
+  const away = try Away
+  const page = away.blocked.get(key)
+  if (!page || page.person !== person) return false
+  const session = try Session
+  try session.recheck()
+  if ((try session.promptScope()) !== spaceOf(person)) {
+    away.blocked.delete(key)
+    throw notOpened
+  }
+  const latest = try Effect.mapError(readAccount(person), () => new StripeBlocked({ reason: "Could not check this payment. Try again.", person, key }))
+  if (away.blocked.get(key) !== page) return true
+  if (latest.account.closed || page.current(latest) !== page.url) {
+    away.blocked.delete(key)
+    throw new Refused({ reason: "This Stripe page is no longer available. Start again." })
+  }
+  try openStripe(key, page)
+  return true
+}
+
+export effect function leaveFor(person: PersonId, key: string, url: (view: AccountView) => string) {
   const found = try Effect.mapError(accountOf(person) |> Stream.map(%, url) |> Stream.filter(%, (each) => each !== "") |> Stream.runHead(%) |> Effect.timeoutOption(%, stripeOpensWithin), () => notOpened)
   if (Option.isNone(found) || Option.isNone(found.value)) throw notOpened
-  try away.go(found.value.value)
+  try openStripe(key, { person, url: found.value.value, current: url })
 }
 
 export effect function choosePlan(person: PersonId, plan: PaidPlan, back: string) {
+  const key = `checkout/${plan}/${back}`
+  if (try retryStripe(person, key)) return
   try asked(toolStartCheckout.instance.fullName, { person, plan, back })
-  try leaveFor(person, (view) => checkoutFor(view.account, plan))
+  try leaveFor(person, key, (view) => checkoutFor(view.account, plan))
 }
 
 export effect function topUpCredits(person: PersonId) {
+  if (try retryStripe(person, "top-up")) return
   const order = ids.make("IdemKey")
   try asked(toolTopUp.instance.fullName, { person, order })
-  try leaveFor(person, (view) => view.account.orders.find((o) => o.id === order)?.checkout ?? "")
+  try leaveFor(person, "top-up", (view) => orderCheckout(view.account, order))
 }
 
 export effect function openPortal(person: PersonId, plan?: PaidPlan) {
+  const key = `portal/${plan ?? "Free"}`
+  if (try retryStripe(person, key)) return
   try asked(toolOpenPortal.instance.fullName, { person, plan })
-  try leaveFor(person, (view) => view.account.portalPlan === (plan ?? "Free") ? view.account.portal : "")
+  try leaveFor(person, key, (view) => view.account.portalPlan === (plan ?? "Free") ? view.account.portal : "")
 }
 
 export effect function cancelPlan(person: PersonId) {

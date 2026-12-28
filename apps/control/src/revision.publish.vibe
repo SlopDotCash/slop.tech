@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, verifyUploadedWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
+import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, inspectDispatchWorker, verifyUploadedWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
 import { fetchWithoutRedirect, AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -450,7 +450,7 @@ export function tenantPublication(
       try: () => issuePrivatePreview(database, ingress, preview, Date.now()),
       catch: () => ({ retryable: true }),
     }),
-    activate: (candidate, generation, rollback) => effect {
+    activate: (candidate, generation, rollback, inspect) => effect {
       const source = candidate.source
       if (!target || !verifiedArtifact(source.sha, candidate.artifact.scriptName, "production")) throw { retryable: false }
       const org = ids.parse("OrgId", source.org)
@@ -462,27 +462,28 @@ export function tenantPublication(
       const route = smoke && smokeRevision(smoke, source)
         ? { kind: "custom" as const, hostname: smoke.hostname }
         : { kind: "production" as const, orgSlug, projectSlug }
-      if (rollback || candidate.artifact.storage) {
-        if (!dispatch) throw { retryable: false }
-        const verify = rollback ? verifyDispatchWorker : verifyUploadedWorker
-        const exists = try Effect.tryPromise({
-          try: async () => await currentConnections(dispatch, source, candidate.artifact.connections) &&
-            await verify(dispatch, candidate.artifact),
-          catch: () => ({ retryable: true }),
-        })
-        if (!exists) throw { retryable: false }
-      }
+      if (!dispatch) throw { retryable: false }
+      const exists = try Effect.tryPromise({
+        try: async () => {
+          if (!await currentConnections(dispatch, source, candidate.artifact.connections)) return false
+          const worker = await inspectDispatchWorker(dispatch, candidate.artifact.scriptName)
+          if (!worker && !rollback && !inspect) throw new Error("Uploaded Worker is not visible yet")
+          return worker?.etag === candidate.artifact.etag
+        },
+        catch: () => ({ retryable: true }),
+      })
+      if (!exists) throw { retryable: false }
       const active = try Effect.tryPromise({
         try: async () => {
           const routes = await d1ReleaseRouteStore(database)
           const intent = {
             id: generation === candidate.version && !rollback ? source.id : JSON.stringify([source.id, generation]), sha: source.sha, generation, route,
           }
-          await routes.reserve(intent)
-          if (!rollback && candidate.artifact.migrations && dispatch) {
-            const key = route.kind === "production" ? productionRouteKey(orgSlug, projectSlug) : customDomainKey(route.hostname)
-            await prepareProduction(database, dispatch, candidate, key, generation)
-          }
+          if (!inspect) await routes.reserve(intent)
+          const key = route.kind === "production" ? productionRouteKey(orgSlug, projectSlug) : customDomainKey(route.hostname)
+          const prepare = !rollback && candidate.artifact.migrations
+            ? () => prepareProduction(database, dispatch, candidate, key, generation)
+            : undefined
           return await routes.activate(intent, {
             orgId: org,
             projectId: project,
@@ -495,7 +496,7 @@ export function tenantPublication(
             env: "production",
             status: "active",
             deployedAt: Date.now(),
-          })
+          }, inspect ? "inspect" : prepare)
         },
         catch: (error) => ({ retryable: error instanceof RevisionUploadFailed ? error.retryable : !(error instanceof AppStorageUnavailable) }),
       })

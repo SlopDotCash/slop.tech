@@ -10,6 +10,7 @@ import {
   BuilderGrants,
   BuilderPlanSchema,
   InvoiceSummary,
+  ProjectBudgetRow,
   SupportUsage,
   UsageReceiptSchema,
   supportUsageKey,
@@ -147,6 +148,18 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const frames = try (live.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
       return frames[0]?.state as Wallet
     }
+    effect function requestCap(tool: "billing_approveCapRaise" | "billing_approveProjectCapRaise", input: {
+      readonly org: typeof org; readonly previousCap: number; readonly cap: number; readonly project?: string
+    }) {
+      const live = try env.at({ kind: "org", org: input.org })
+      const order = { kind: "tool" as const, tool, input, idem: ids.make("IdemKey") }
+      const challenge = try live.command({ ...order, acting: personActing("Owner", input.org, ownerPerson) })
+      const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+        ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
+      if (!ask) return try die(new Error("No spending limit approval challenge"))
+      const acting = personActing("Owner", input.org, ownerPerson, { ask, at: try env.clock.now })
+      return (replacement: unknown = input) => live.command({ ...order, acting, input: replacement })
+    }
     const usageOrg = ids.make("OrgId")
     const payee = { kind: "org" as const, org: usageOrg }
     const paying = personActing("Owner", usageOrg, ownerPerson)
@@ -235,6 +248,53 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         [usageProject, 15, 260 * gb + boundaryBytes, 1, 1, 555], [neighbor, 1, 10 * gb, 0, 0, 20],
       ])
     })
+    const budgets = () => effect {
+      const live = try env.at(payee)
+      const frames = try (live.watch("billing", "" as InstanceKey, paying) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const rows = frames[0]?.rows?.filter(Schema.is(ProjectBudgetRow)) ?? []
+      return [usageProject, neighbor].map((id) => {
+        const row = rows.find((r) => r.project === id)
+        return [row?.spent, row?.cap, row?.held]
+      })
+    }
+    const budgetCap = (cap: number, scope?: string) => env.transport(paying).tool(
+      "billing_changeProjectCap", { org: usageOrg, cap, ...(scope ? { project: scope } : {}) }, ids.make("IdemKey"),
+    )
+    const bill = (id: string, scope: string, receipt = id) => effect {
+      const live = try env.at(payee)
+      return (try settle(id, { ...solReading, project: scope, receipt, buyerCostMicro: 4000 }, live)).kind
+    }
+    try strictEqual(try bill("invalid-project", "bad"), "refused")
+    try budgetCap(cached.spent)
+    try budgetCap(2, neighbor)
+    const raiseNeighbor = { org: usageOrg, project: neighbor, previousCap: 2, cap: 503 }
+    const bypass = (tool: string, input: unknown) => receipts.command({
+      kind: "tool", acting: paying, tool, input, idem: ids.make("IdemKey"),
+    })
+    try strictEqual((try bypass("billing_changeProjectCap", raiseNeighbor)).kind, "refused")
+    try strictEqual((try bypass("billing_changeProjectCap", { org: usageOrg, key: neighbor, cap: 503 })).kind, "refused")
+    try strictEqual((try bypass("billing_changeProjectCap", { org: usageOrg, cap: 661 })).kind, "refused")
+    try strictEqual((try bypass("billing_approveProjectCapRaise", { ...raiseNeighbor, key: neighbor })).kind, "refused")
+    const approveNeighbor = try requestCap("billing_approveProjectCapRaise", raiseNeighbor)
+    try strictEqual((try approveNeighbor({ ...raiseNeighbor, project: usageProject })).kind, "refused")
+    try strictEqual((try approveNeighbor()).kind, "done")
+    try strictEqual((try approveNeighbor()).kind, "done")
+    try deepEqual(try budgets(), [[160, 160, 0], [0, 503, 0]])
+    try budgetCap(2, neighbor)
+    try strictEqual((try reserve("a-capped-prompt", "turn/10")).kind, "refused")
+    try strictEqual(try bill("a-paused", usageProject), "ack")
+    try strictEqual(try bill("b-first", neighbor), "ack")
+    try env.crash(payee)
+    try strictEqual(try bill("b-replay", neighbor, "b-first"), "ack")
+    try strictEqual(try bill("b-conflict", usageProject, "b-first"), "refused")
+    try deepEqual(try budgets(), [[160, 160, 0], [1, 2, 0]])
+    try strictEqual(try bill("b-next", neighbor), "ack")
+    try strictEqual(try bill("b-limit", neighbor), "ack")
+    try budgetCap(cached.spent + 1, usageProject)
+    try strictEqual((try reserve("a-resumed-prompt", "turn/10")).kind, "ack")
+    try strictEqual(try bill("a-open", usageProject), "ack")
+    try deepEqual(try budgets(), [[161, 161, 0], [2, 2, 0]])
+    try strictEqual((try wallet(payee, paying)).spent, cached.spent + 3)
     try strictEqual((try reserve("trial-build", "trial-turn", org)).kind, "ack")
     const checkoutDelivery = env.receiveWebhook(
       "stripe",
@@ -329,13 +389,20 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       input: { org },
       idem: "fee-a-1" as IdemKey,
     })
-    const capSet = try rt.command({
-      kind: "tool",
-      tool: "billing_changeCap",
-      acting: owner,
-      input: { org, cap: 8000 },
-      idem: "cap-1" as IdemKey,
+    const directCap = (cap: number) => rt.command({
+      kind: "tool", tool: "billing_changeCap", acting: owner, input: { org, cap }, idem: ids.make("IdemKey"),
     })
+    try strictEqual((try directCap(5501)).kind, "refused")
+    const staleCap = try requestCap("billing_approveCapRaise", { org, previousCap: 5000, cap: 8000 })
+    try strictEqual((try directCap(5500)).kind, "done")
+    try strictEqual((try staleCap()).kind, "refused")
+    try strictEqual((try wallet(orgCell, owner)).cap, 5500)
+    const raise = { org, previousCap: 5500, cap: 8000 }
+    const confirmCap = try requestCap("billing_approveCapRaise", raise)
+    try strictEqual((try confirmCap({ ...raise, cap: 8001 })).kind, "refused")
+    const capSet = try confirmCap()
+    try strictEqual((try confirmCap()).kind, "done")
+    try strictEqual((try wallet(orgCell, owner)).cap, 8000)
 
     const project = ids.make("ProjectId")
     const machine = (scope = project): CellRef => ({ kind: "container", org, project: scope, container: ids.make("ContainerId") })
@@ -443,7 +510,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try device(devices, 8, "Ios", 2, 60)
     const atLimit = try walletAt(0)
     try device(devices, 9, "Ios", 3, 60)
-    try projectCap(minute.projectCap)
+    const lift = try requestCap("billing_approveProjectCapRaise", { org: trialOrg, previousCap: 20, cap: minute.projectCap })
+    try strictEqual((try lift()).kind, "done")
     try device(devices, 10, "Ios", 3, 60)
     const afterCapLifted = try walletAt(0)
     const deviceUsage = try supportRows(trialCell, trialOwner)
@@ -461,6 +529,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const renewed = try wallet(orgCell, owner)
     const ongoingTrial = try wallet(trialCell, trialOwner)
     const carried = try wallet(payee, paying)
+    try deepEqual(try budgets(), [[0, 161, 0], [0, 2, 0]])
     try Effect.try(() => assert.deepEqual([carried.freePromptsUsed, carried.freeSecondsUsed], [10, 7200]))
     try Effect.try(() => {
       assert.deepStrictEqual([beforeMonth.spent, beforeMonth.buildsPaused, beforeMonth.balance], [601, true, 2899])
@@ -494,7 +563,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.deepStrictEqual(updated, { ...replayed, builders: 2, billers: 1 })
     })
     try env.advance(12 * hour)
-    try env.transport(trialOwner).tool("billing_changeCap", { org: trialOrg, cap: 9000 }, ids.make("IdemKey"))
+    const trialRaise = try requestCap("billing_approveCapRaise", { org: trialOrg, previousCap: ongoingTrial.cap, cap: 9000 })
+    try strictEqual((try trialRaise()).kind, "done")
     const firstDay = try walletAt(day + 1000)
     try Effect.try(() => assert.strictEqual(firstDay.trialDays, 29))
     const secondDay = try walletAt(2 * day + 13 * hour)

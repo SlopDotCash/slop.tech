@@ -7,6 +7,7 @@ import {
   defineArea,
   emit,
   host,
+  ids,
   ProviderInputs,
   shown,
   wholeState,
@@ -499,7 +500,7 @@ const identityEmits = [
 ]
 
 schema EmptyWire {}
-schema AppleS2sEventMsg { readonly action: string }
+const AppleS2sEventMsg = Schema.Struct({ action: Schema.Literal("consent-revoked") })
 
 const identityAccepts = [
   accept(
@@ -523,10 +524,10 @@ const cronPurgeListener: Listener<Event, Sender<Role>, undefined, EmptyWire> = {
   sender: () => succeed(staffSender()),
 }
 
-const appleS2sListener: Listener<Event, Sender<Role>, undefined, AppleS2sEventMsg> = {
+const appleS2sListener: Listener<Event, Sender<Role>, undefined, typeof AppleS2sEventMsg.Type> = {
   type: "apple.s2s",
   decode: AppleS2sEventMsg,
-  event: (o) => (o.action === "account-delete" ? [{ event: { type: "deleteAccount" as const }, detail: undefined }] : [{ event: { type: "signOut" as const }, detail: undefined }]),
+  event: () => [{ event: { type: "signOut" as const }, detail: undefined }],
   sender: () => succeed(ownerSender()),
 }
 
@@ -546,14 +547,16 @@ const Membership = Schema.Struct({
   billers: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 })
 
+const authUserId = /^[A-Za-z0-9]{32}$/
+
 const membershipConfirmed: Listener<Event, Sender<Role>, undefined, typeof Membership.Type> = {
   type: "identity.membershipConfirmed",
   decode: Membership,
   snapshotRevision: (entry) => entry.revision,
-  event: ({ role, owners, admins, developers, billers }) => [{
-    event: { type: "confirmMembership" as const, role, owners, admins, developers, billers },
-    detail: undefined,
-  }],
+  event: ({ role, owners, admins, developers, billers }, key) => {
+    if (!ids.parse("PersonId", key) && !authUserId.test(key)) return []
+    return [{ event: { type: "confirmMembership" as const, role, owners, admins, developers, billers }, detail: undefined }]
+  },
   sender: () => succeed(staffSender()),
 }
 
@@ -569,10 +572,12 @@ const appleS2sWebhook = {
     const verified = try Effect.promise(() =>
       verifyAppleS2sJwt(headers, body, inputs.value.endpoints, inputs.value.secrets, nowMs),
     )
-    if (verified === null) throw { kind: "Unsigned" as const }
+    if (verified === null || !verified.sub.trim()) throw { kind: "Unsigned" as const }
+    if (verified.action !== "consent-revoked") return []
     return [{
       cell: { kind: "org", org: verified.org } as CellRef,
       type: "apple.s2s",
+      receipt: verified.jti,
       body: { action: verified.action },
     }]
   },

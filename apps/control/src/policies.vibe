@@ -3,7 +3,7 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made"
 import type { ProjectAdmission } from "@vc/chat"
 import { SourceRevisionSchema, pushId, jsonText } from "@vc/kit"
-import { BuilderGrants } from "@vc/billing"
+import { BuilderGrants, ProjectBudgetRow, projectWallet } from "@vc/billing"
 import { Clock, ids, type ProviderInputsShape, type UsageSink, type SurplusJournal, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
 import { parsePersonId } from "./lists.vibe"
 import { parseProject } from "@vc/projects"
@@ -36,19 +36,15 @@ type WorkReader = Parameters<Policies["lease"]["mayWork"]>[0]
 type WorkCells = Pick<Cells.Shape, "read" | "membershipCeiling">
 type Operation = Parameters<ProjectAdmission>[1]
 
-const underProjectCap = (wallet: ReturnType<typeof walletOf>) => !wallet?.made || wallet.projectSpent < wallet.projectCap
-
 effect function mayLease(read: WorkReader, project: ProjectId) {
-  const funded = walletOf(try read("billing", wholeOrg))
-  const projectWallet = walletOf(try read("billing", project as unknown as InstanceKey))
-  const wallet = funded?.made ? funded : projectWallet
+  const wallet = walletOf(try read("billing", project as unknown as InstanceKey))
   const org = orgOf(try read("identity", wholeOrg))
-  return underProjectCap(projectWallet) && wallet !== undefined && org !== undefined && mayWork(wallet, org)
+  return wallet !== undefined && org !== undefined && mayWork(wallet, org)
 }
 
 export schema WalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean; readonly organizationSuspended?: boolean }
 
-export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Operation | "newPrompt", person?: PersonId) {
+export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Operation | "newPrompt", person?: PersonId, project?: ProjectId) {
   const cell = { kind: "org" as const, org }
   const frame = try cells.read(cell, "billing", wholeOrg, edgeViewer)
   const status = Option.getOrUndefined(Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0]))
@@ -75,20 +71,21 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Opera
   const identity = orgOf((try cells.read(cell, "identity", wholeOrg, edgeViewer))?.state)
   if (!identity) return undefined
   if (kind === "deliverReply") return mayDeliverReply(wallet, identity) ? { kind } as const : { kind: "paused" } as const
-  if (!mayWork(wallet, identity)) return { kind: "paused" } as const
+  const scoped = project === undefined
+    ? projectWallet(wallet, frame?.rows?.filter(Schema.is(ProjectBudgetRow)).find((row) => row.project === ""))
+    : walletOf((try cells.read(cell, "billing", project as unknown as InstanceKey, edgeViewer))?.state)
+  if (!scoped || wallet.buildsPaused || !mayWork(scoped, identity)) return { kind: "paused" } as const
   if (kind === "infrastructure") return { kind } as const
-  if (kind === "newPrompt" && !canReservePrompt(wallet, false, "Staff")) return { kind: "promptLimit" } as const
+  if (kind === "newPrompt" && !canReservePrompt(scoped, false, "Staff")) return { kind: "promptLimit" } as const
   return through > 0 ? { kind: "included", through } as const : { kind: "trial" } as const
 }
 
 export effect function interactiveWork(cells: WorkCells, org: OrgId, project: ProjectId, kind: Operation, person?: PersonId) {
-  const access = try workspaceAccess(cells, org, kind, person)
+  const access = try workspaceAccess(cells, org, kind, person, project)
   if (!access || access.kind === "paused") return "paused" as const
   if (access.kind === "approvalRequired") return "seat" as const
   if (access.kind === "subscriptionRequired") return "subscription" as const
-  if (access.kind === "deliverReply") return "ready" as const
-  const frame = try cells.read({ kind: "org", org }, "billing", project as unknown as InstanceKey, edgeViewer)
-  return underProjectCap(walletOf(frame?.state)) ? "ready" as const : "paused" as const
+  return "ready" as const
 }
 
 effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, operation: Operation, person?: string, owner?: BuildOwner) {

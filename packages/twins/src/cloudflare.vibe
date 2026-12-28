@@ -89,6 +89,34 @@ module node {
     }
   }
 
+  export async function d1Snapshot(root: string, id: string, change?: string | ReadonlyArray<string>) {
+    const { Miniflare, convertV4MiniflareOptions } = await import("miniflare")
+    const name = "checkpoint-" + id
+    const options = convertV4MiniflareOptions({
+      cf: false, host: "127.0.0.1", logRequests: false, resourcePersistencePath: join(root, "storage"),
+      isolatedResourcePersistencePath: join(root, name), unsafeDevRegistryPath: join(root, "registry"),
+      workers: [{ name, modules: true, script: "export default {}", compatibilityDate: "2026-04-29", d1Databases: { DB: id } }],
+    })
+    const worker = new Miniflare({ ...options, unsafeEnableSharedStorage: true })
+    try {
+      const db = await worker.getD1Database("DB", name)
+      const read = async () => {
+        const [statements] = await db.prepare("PRAGMA miniflare_d1_export(?,?,?);").bind(0, 0).raw<string[]>()
+        if (!statements?.length || !statements.every(sql => typeof sql === "string")) throw new Error("Invalid D1 export")
+        return statements
+      }
+      if (typeof change === "string") await db.exec(change)
+      if (change === undefined || typeof change === "string") return { statements: await read() }
+      const before = await read()
+      const objects = await db.prepare("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view', 'trigger') AND substr(name,1,7) != 'sqlite_' AND substr(name,1,4) != '_cf_' ORDER BY type DESC").raw<[string, string]>()
+      const drops = objects.map(([type, object]) => 'DROP ' + type + ' IF EXISTS "' + object.replaceAll('"', '""') + '"')
+      await db.batch(["PRAGMA defer_foreign_keys=TRUE;", ...drops, ...change].map(sql => db.prepare(sql)))
+      return { before, statements: await read() }
+    } finally {
+      await worker.dispose()
+    }
+  }
+
   export async function serveApplication(root: string, script: {
     readonly durableDir: string
     readonly main: string
@@ -216,7 +244,7 @@ module node {
     return [...found]
   }
 }
-import { answers, extractExportedClasses, forward, freePort, halt, localDatabases, serve, serveApplication, unstarted, workerd } from node
+import { answers, d1Snapshot, extractExportedClasses, forward, freePort, halt, localDatabases, serve, serveApplication, unstarted, workerd } from node
 import type { Runtime, Workerd } from node
 
 const workerName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/
@@ -370,7 +398,7 @@ interface KvNamespace {
 interface D1Bookmark {
   readonly bookmark: string
   readonly timestamp: number
-  readonly sql: string
+  readonly statements: ReadonlyArray<string>
 }
 
 interface D1Database {
@@ -378,8 +406,7 @@ interface D1Database {
   readonly account: string
   readonly name: string
   readonly createdAt: number
-  sql: string
-  currentBookmark: string
+  current: D1Bookmark
   readonly bookmarks: Array<D1Bookmark>
 }
 
@@ -1182,7 +1209,26 @@ effect function cfKv(w: CfWorld, request: HttpServerRequest.HttpServerRequest, a
 }
 
 function d1View(db: D1Database) {
-  return { uuid: db.uuid, name: db.name, version: "production", num_tables: (db.sql.match(/CREATE TABLE/gi) ?? []).length, file_size: new TextEncoder().encode(db.sql).byteLength, created_at: iso(db.createdAt) }
+  const statements = db.current.statements
+  return { uuid: db.uuid, name: db.name, version: "production", num_tables: statements.filter(sql => /^CREATE TABLE/i.test(sql)).length, file_size: new TextEncoder().encode(statements.join("\n")).byteLength, created_at: iso(db.createdAt) }
+}
+
+function rememberD1(db: D1Database, timestamp: number, statements: ReadonlyArray<string>, restored = false) {
+  const previous = db.current
+  if (!restored && statements.length === previous.statements.length && statements.every((sql, at) => sql === previous.statements[at])) return previous
+  const bookmark = `${String(db.bookmarks.length + 1).padStart(8, "0")}-${randomToken(8)}`
+  db.current = { bookmark, timestamp, statements }
+  db.bookmarks.push(db.current)
+  return db.current
+}
+
+effect function checkpointD1(w: CfWorld, db: D1Database, change?: string | ReadonlyArray<string>) {
+  const snapshot = tryPromise(() => d1Snapshot(w.root, db.uuid, change)) catch () => undefined
+  if (snapshot === undefined) return undefined
+  const now = try w.controls.now
+  const previous = snapshot.before ? rememberD1(db, now, snapshot.before) : db.current
+  const current = rememberD1(db, now, snapshot.statements, snapshot.before !== undefined)
+  return { current, previous }
 }
 
 effect function cfD1(w: CfWorld, request: HttpServerRequest.HttpServerRequest, account: string, rest: ReadonlyArray<string>) {
@@ -1198,9 +1244,8 @@ effect function cfD1(w: CfWorld, request: HttpServerRequest.HttpServerRequest, a
     const name = input.name.trim()
     if ([...w.d1Databases.values()].some((db) => db.account === account && db.name === name)) return try w.fail(400, 7502, `D1 database ${name} already exists`)
     const uuid = randomToken(16)
-    const initialBookmark = `00000001-${randomToken(8)}`
-    const sql = `-- D1 export for ${name}\n`
-    const db: D1Database = { uuid, account, name, createdAt: now, sql, currentBookmark: initialBookmark, bookmarks: [{ bookmark: initialBookmark, timestamp: now, sql }] }
+    const current = { bookmark: `00000001-${randomToken(8)}`, timestamp: now, statements: [] }
+    const db: D1Database = { uuid, account, name, createdAt: now, current, bookmarks: [current] }
     w.d1Databases.set(uuid, db)
     return try w.ok(d1View(db))
   }
@@ -1215,11 +1260,13 @@ effect function cfD1(w: CfWorld, request: HttpServerRequest.HttpServerRequest, a
     return try w.fail(405, 10000, "Method not allowed")
   }
   if (sub === "export" && request.method === "POST") {
+    const saved = try checkpointD1(w, db)
+    if (!saved) return try w.fail(500, 7500, "D1 export failed")
     const dumpId = randomToken(12)
     const filename = `${db.name}-${dumpId}.sql`
-    w.d1Dumps.set(dumpId, { filename, sql: db.sql })
+    w.d1Dumps.set(dumpId, { filename, sql: saved.current.statements.join("\n") })
     const host = header(request, "host") ?? "127.0.0.1"
-    return try w.ok({ at_bookmark: db.currentBookmark, status: "complete", success: true, type: "export", result: { filename, signed_url: `http://${host}/cloudflare/__control/d1-dump/${dumpId}` } })
+    return try w.ok({ at_bookmark: saved.current.bookmark, status: "complete", success: true, type: "export", result: { filename, signed_url: `http://${host}/cloudflare/__control/d1-dump/${dumpId}` } })
   }
   if (sub === "time_travel" && sub2 === "bookmark" && request.method === "GET") {
     const tsParam = query(request).get("timestamp")
@@ -1227,15 +1274,16 @@ effect function cfD1(w: CfWorld, request: HttpServerRequest.HttpServerRequest, a
       const target = Date.parse(tsParam)
       if (!Number.isFinite(target)) return try w.fail(400, 7400, "Invalid timestamp")
       const matching = [...db.bookmarks].reverse().find((b) => b.timestamp <= target) ?? db.bookmarks[0]
-      return try w.ok({ bookmark: matching?.bookmark ?? db.currentBookmark })
+      return try w.ok({ bookmark: matching?.bookmark ?? db.current.bookmark })
     }
-    return try w.ok({ bookmark: db.currentBookmark })
+    const saved = try checkpointD1(w, db)
+    if (!saved) return try w.fail(500, 7500, "D1 checkpoint failed")
+    return try w.ok({ bookmark: saved.current.bookmark })
   }
   if (sub === "time_travel" && sub2 === "restore" && request.method === "POST") {
     const params = query(request)
     const requested = params.get("bookmark")
     const tsParam = params.get("timestamp")
-    const previousBookmark = db.currentBookmark
     let target: D1Bookmark | undefined
     if (requested !== null) {
       target = db.bookmarks.find((b) => b.bookmark === requested)
@@ -1247,13 +1295,10 @@ effect function cfD1(w: CfWorld, request: HttpServerRequest.HttpServerRequest, a
     } else {
       return try w.fail(400, 7400, "bookmark or timestamp query parameter is required")
     }
-    if (target !== undefined) {
-      db.sql = target.sql
-      const restoredBookmark = `0000${String(db.bookmarks.length + 1).padStart(4, "0")}-${randomToken(8)}`
-      db.currentBookmark = restoredBookmark
-      db.bookmarks.push({ bookmark: restoredBookmark, timestamp: now, sql: target.sql })
-    }
-    return try w.ok({ bookmark: db.currentBookmark, previous_bookmark: previousBookmark, message: `Restored database ${db.name}` })
+    if (!target) return try w.fail(400, 7400, "D1 restore point not found")
+    const saved = try checkpointD1(w, db, target.statements)
+    if (!saved) return try w.fail(500, 7500, "D1 restore failed")
+    return try w.ok({ bookmark: saved.current.bookmark, previous_bookmark: saved.previous.bookmark, message: `Restored database ${db.name}` })
   }
   return try w.fail(404, 7003, "Could not route to the requested resource")
 }
@@ -1541,14 +1586,9 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
     const input = try bodyJson(request)
     const db = typeof input.uuid === "string" ? w.d1Databases.get(input.uuid) : undefined
     if (db === undefined) return try w.fail(404, 7404, "D1 database not found")
-    if (typeof input.sql === "string") {
-      const now = try w.controls.now
-      db.sql = input.sql
-      const bm = `0000${String(db.bookmarks.length + 1).padStart(4, "0")}-${randomToken(8)}`
-      db.currentBookmark = bm
-      db.bookmarks.push({ bookmark: bm, timestamp: now, sql: input.sql })
-    }
-    return try reply({ uuid: db.uuid, bookmark: db.currentBookmark })
+    const saved = try checkpointD1(w, db, typeof input.sql === "string" ? input.sql : undefined)
+    if (!saved) return try w.fail(500, 7500, "D1 control failed")
+    return try reply({ uuid: db.uuid, bookmark: saved.current.bookmark })
   }
   if (name === "d1-dump" && parts[1] !== undefined && request.method === "GET") {
     const dump = w.d1Dumps.get(parts[1])

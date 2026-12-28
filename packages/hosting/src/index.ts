@@ -26,6 +26,7 @@ export {
   deleteDispatchWorker,
   deleteWorkerSecret,
   ensureDispatchNamespace,
+  inspectDispatchWorker,
   listCustomHostnameIds,
   provisionAppDatabase,
   retireAppDatabase,

@@ -5,7 +5,7 @@ import { emitBillingChargeKeys, emitBillingPauseBuilds, paidBalance, type Event,
 import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
 import { recordPrompt, recordUsage } from "./usage.vibe"
 import { creditGrant, price, reversedGrant } from "../gen/billing__prices.effect.vibe"
-import { decodeWallet, recordDevicePause, recordMachineCharge } from "./wallet.vibe"
+import { decodeWallet, recordMachineCharge } from "./wallet.vibe"
 import { ReserveDomainInput } from "./domain-order.ts"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
@@ -288,7 +288,6 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       saveChanges(db, notice.paymentIntent, history)
       if (payment) db.run("update billing_checkout_payment set credits = ?, available = ? where payment_intent = ?",
         payment.credits, payment.available, notice.paymentIntent)
-      if ((before as Wallet).projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
       return skip
     }
     if (event.type === "creditCheckout" || event.type === "returnCheckoutPayment") {
@@ -303,7 +302,6 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       }
       if (event.type === "creditCheckout" && !checkoutAllowed(db)) throw { kind: "Rejected" as const, event: event.type }
       if (checkoutRecorded(db, paymentIntent)) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
-      if (event.type === "creditCheckout" && (before as Wallet).projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
       const notices = pack?.notices ?? (try recordedChanges(db, paymentIntent)).notices
       const { granted, held, reversedCredit, credits } = posting(amount, notices)
       const available = try cashFor(credits, amount, granted, notices)
@@ -326,7 +324,6 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       try recordPrompt(context.cell, key, event, detail, prior)
       return skip
     }
-    if (key === "" && prior.projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
     if (event.type === "settleUsage") try recordUsage(context.cell, key, event, detail, prior, accepted, now)
     if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail, prior, accepted, now)
     if (event.type === "charge" && detail !== undefined) {

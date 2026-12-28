@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
 import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" }
 import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
-import { BuyDomainInput, initial as initialWallet, type WorkspaceOffer, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
+import { BuyDomainInput, initial as initialWallet, type WorkspaceOffer, PlanQuoteSchema, ProjectBudgetRow, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
 import { ids, mostSubscriptions, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { TestClock } from "effect/testing"
@@ -160,6 +160,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   ]
   const exportDelays = new Array<Promise<void>>()
   const activityDelays = new Array<Promise<void>>()
+  const activityPages: Array<string> = []
+  const interruptedPages: Array<"missing" | "other" | "incomplete"> = []
   const visits = new Map<string, { org_id: string; project_id: string; event_id: string; actor: string; event_kind: string; summary: string; occurred_at: number }>()
   let replacement: typeof organization
   const joinedOrg = { id: ids.make("OrgId"), slug: "harbor-group", name: "Harbor Group" }
@@ -766,7 +768,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           org_id: organizationId, event_kind: "chat_startThread", actor: "mara",
           summary: "Started a thread · Booking deposits", occurred_at: 1_750_010_000_000,
         }
-        return writeJson(req, res, 200, { kind: "activity", org: organizationId, items: [
+        const rows = [
           ...[...visits.values(), ...suspensionHistory].filter((visit) => visit.org_id === organizationId).map((visit) => ({ ...visit, data: { via: "staff" } })),
           { ...threadStart, project_id: harbor, event_id: "start-harbor", data: { thread: "root", via: "web" } },
           { ...threadStart, project_id: "fieldnotes", event_id: "start-notes", data: { thread: "root", via: "agent" } },
@@ -776,7 +778,18 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             summary: "Released build 12 on App Store", occurred_at: 1_750_001_000_000, data: { via: "store", build: 12 } },
           { org_id: organizationId, project_id: domainProject, event_id: "a1", actor: "mara", event_kind: "approvals_approve",
             summary: "Deployed v12 of Harbor Booking", occurred_at: 1_750_000_000_000, data: { private: true, via: "legacy" } },
-        ] })
+        ]
+        const through = url.searchParams.get("activityThrough")
+        const page = listPage(url, rows)
+        if (through === null) return writeJson(req, res, 200, { kind: "activity", org: organizationId, ...page })
+        activityPages.push(`${through}/${page.offset}`)
+        const interrupted = page.offset ? interruptedPages.shift() : undefined
+        if (interrupted === "missing") return writeJson(req, res, 503, { error: "unavailable" })
+        return writeJson(req, res, 200, {
+          kind: "activity", org: organizationId, ...page, total: rows.length, activityThrough: 1_750_400_000_000,
+          ...(interrupted === "other" ? { items: rows.slice(page.offset, page.offset + page.limit).map((row) => ({ ...row, org_id: joinedOrg.id })) } : {}),
+          ...(interrupted === "incomplete" ? { items: [] } : {}),
+        })
       }
       if (path === "/api/v1/lists/sections") {
         const orgParam = url.searchParams.get("org")
@@ -989,6 +1002,16 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
         }
 
+        if (tool === "billing_changeProjectCap" && options.checkoutOrg !== undefined) {
+          if (body.org !== options.checkoutOrg || (body.project !== undefined && body.project !== domainProject) || typeof body.cap !== "number" || !Number.isInteger(body.cap) || !idem) {
+            return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected a project and cap" } })
+          }
+          const sub = `org:${options.checkoutOrg}/billing/`
+          const rows = rowsBySub.get(sub)?.map((row) => Schema.is(ProjectBudgetRow)(row) && row.project === (body.project ?? "") ? { ...row, cap: body.cap } : row)
+          publish(sub, scenes[sub], rows)
+          return writeJson(req, res, 200, { kind: "done", seq, value: { ...wallet, projectCap: body.cap } })
+        }
+
         if (tool === "billing_changeCap" && options.checkoutOrg !== undefined) {
           if (body.org !== options.checkoutOrg || typeof body.cap !== "number" || !Number.isInteger(body.cap) || idem === undefined) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected organization and cap in cents" } })
@@ -1023,10 +1046,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (tool === "billing_quotePlan" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Number.isInteger(body.revision)) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { quoteId: replaceQuote() } })
         }
-        if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain" ||
+        const capRaise = tool === "billing_approveCapRaise" || tool === "billing_approveProjectCapRaise"
+        if ((capRaise || tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain" ||
             tool === "billing_approvePlan" || tool === "billing_stopRenewal" || tool === "billing_managePlan") && options.checkoutOrg !== undefined) {
           const valid = tool === "billing_reserveDomain"
             ? Schema.is(BuyDomainInput)(body) && body.orderId === domainOrder && body.project === domainProject
+            : capRaise ? typeof body.cap === "number" && typeof body.previousCap === "number" && body.cap - body.previousCap > 500 &&
+              (body.project === undefined || (tool === "billing_approveProjectCapRaise" && body.project === domainProject))
             : tool === "billing_approvePlan" ? Schema.is(PlanQuoteSchema)(body) && body.quoteId === planQuote
             : tool === "billing_stopRenewal" ? Schema.decodeUnknownOption(StopRenewalInput)(body)._tag === "Some"
             : tool === "billing_managePlan" || (typeof body.amount === "number" && Number.isInteger(body.amount))
@@ -1039,6 +1065,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Wallet Checkout approval expired" } })
             }
             const value = tool === "billing_reserveDomain" ? { orderId: domainOrder }
+              : tool === "billing_approveProjectCapRaise" ? { ...wallet, projectCap: body.cap }
+              : tool === "billing_approveCapRaise" ? { ...wallet, cap: body.cap }
               : tool === "billing_approvePlan" ? { quoteId: planQuote }
               : tool === "billing_stopRenewal" ? { periodEnd: body.periodEnd, renewing: body.renewing }
               : tool === "billing_managePlan" ? { url: ++portalSessions === 1 ? "https://billing.stripe.com/p/session/test_workspace" : "https://billing.stripe.com/p/session?secret=test_workspace" }
@@ -1254,6 +1282,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     suspensionHistory,
     exportDelays,
     activityDelays,
+    activityPages,
+    interruptedPages,
     decisions,
     connections,
     invalidateCallback: () => { invalidCallback = true },
@@ -3689,6 +3719,8 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
 
     act(() => checkout.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, domainCash: 1851 }, [{ kind: "walletRefunds", refundableCents: 1234 }]))
     await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$12.34"))
+    await checkout.shows("0.00 points / 166.67 points")
+    assert.isNotNull(document.querySelector('button[aria-label="Edit Domain project cap"]'))
     assert.notInclude(checkout.text(), "Add domain funds")
     assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "0.00 points")
     await clickButton("Request refund")
@@ -3702,6 +3734,109 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     const update = (state: typeof funded, ...rows: ReadonlyArray<unknown>) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, [
       { kind: "walletRefunds", organizationActive: true, refundableCents: state.domainHold ? 0 : state.balance }, ...rows,
     ]))
+    const defaults = { kind: "projectBudget", project: "", spent: 0, cap: 6000, held: 0 }
+    const budget = { ...defaults, project, spent: 120, cap: 1200, held: 180 }
+    update({ ...funded, spent: 120, projectSpent: 120, domainHold: 180 }, registrar, defaults, budget)
+    await checkout.shows("10.00 points / 40.00 points")
+    await checkout.shows("Includes 6.00 points reserved for a domain.")
+    await checkout.shows("0.00 points / 200.00 points")
+    assert.notInclude(checkout.text(), "Edit shared limit")
+    const editDomainCap = async () => {
+      const edit = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Domain project cap"]') ?? assert.fail("no project cap editor"))
+      assert.strictEqual(edit.dataset.quint, "changeProjectCap")
+      act(() => edit.click())
+      await checkout.shows("Domain project spend cap")
+      return waitForUi(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no project cap"))
+    }
+    const projectCap = await editDomainCap()
+    assert.strictEqual(projectCap.value, "40.00")
+    setInput(projectCap, "9.99")
+    await clickButton("Save cap")
+    await checkout.shows("The cap must cover current usage and the pending domain order.")
+    const projectCapCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_changeProjectCap")
+    assert.isEmpty(projectCapCalls())
+    setInput(projectCap, "11")
+    await clickButton("Save cap")
+    await checkout.shows("10.00 points / 11.00 points")
+    await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
+    assert.deepStrictEqual(projectCapCalls().map((call) => call.input), [{ org, project, cap: 330 }])
+    assert.include(checkout.text(), "0.00 points / 200.00 points")
+    assert.include(checkout.text(), "Cap 666.67 points")
+    update({ ...funded, spent: 30, projectSpent: 30 }, registrar, { ...defaults, spent: 30 })
+    await checkout.shows("Earlier usage could not be assigned to a project.")
+    assert.strictEqual(checkout.text().split("Edit shared limit").length, 2)
+    setInput(await editDomainCap(), "201")
+    await clickButton("Save cap")
+    await checkout.shows("Enter at most 200.00 points while usage is shared.")
+    await clickButton("Cancel")
+    await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
+    setInput(await editDomainCap(), "50")
+    const setRole = (role: "Admin" | "Owner") => act(() => checkout.srv.publish(`org:${org}/identity/mara`, {
+      role, name: "Tidewater Studio", phase: "Active", suspended: false, daysDeleted: 0,
+    }))
+    setRole("Admin")
+    await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
+    assert.include(checkout.text(), "Project spend caps")
+    assert.notInclude(checkout.text(), "Edit shared limit")
+    assert.isNull(document.querySelector('[data-quint="changeProjectCap"]'))
+    setRole("Owner")
+    await waitForUi(() => assert.isNotNull(document.querySelector('[data-quint="changeProjectCap"]')))
+    assert.lengthOf(projectCapCalls(), 1)
+    const setProjectCap = (cap: number) => update({ ...funded, spent: 120, projectSpent: 120 }, registrar, defaults, { ...budget, cap, held: 0 })
+    setProjectCap(330)
+    await checkout.shows("4.00 points / 11.00 points")
+    setInput(await editDomainCap(), "27.67")
+    await clickButton("Save cap")
+    await checkout.shows("4.00 points / 27.67 points")
+    assert.deepStrictEqual(projectCapCalls()[1]?.input, { org, project, cap: 830 })
+    const raises = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_approveProjectCapRaise")
+    const requestRaise = async () => {
+      const input = await editDomainCap()
+      setInput(input, "44.37")
+      await clickButton("Continue to approval")
+      await checkout.shows("Approve with passkey")
+      assert.isTrue(input.readOnly)
+      return raises().at(-1) ?? assert.fail("missing project cap approval")
+    }
+    const staleRaise = await requestRaise()
+    assert.deepStrictEqual(staleRaise.input, { org, project, previousCap: 830, cap: 1331 })
+    await checkout.shows("Raising the cap from 27.67 points to 44.37 points requires a passkey.")
+    setProjectCap(800)
+    await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
+    const freshRaise = await requestRaise()
+    assert.notStrictEqual(freshRaise.idem, staleRaise.idem)
+    assert.deepStrictEqual(freshRaise.input, { org, project, previousCap: 800, cap: 1331 })
+    await clickButton("Approve with passkey")
+    await checkout.shows("Domain project cap set to 44.37 points")
+    assert.deepStrictEqual(raises(), [staleRaise, freshRaise, { ...freshRaise, ask: checkout.srv.checkoutAsk() }])
+    await clickButton("Cap 666.67 points")
+    setInput(await waitForUi(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no workspace cap")), "700")
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve with passkey")
+    const orgRaises = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_approveCapRaise")
+    const orgRaise = orgRaises()[0] ?? assert.fail("missing workspace cap approval")
+    assert.deepStrictEqual(orgRaise.input, { org, previousCap: 20000, cap: 21000 })
+    await clickButton("Approve with passkey")
+    await checkout.shows("Organization cap set to 700.00 points")
+    assert.deepStrictEqual(orgRaises(), [orgRaise, { ...orgRaise, ask: checkout.srv.checkoutAsk() }])
+    update({ ...funded, domainHold: 180 }, registrar, { ...defaults, held: 180 })
+    const editShared = async (value: string) => {
+      await clickButton("Edit shared limit")
+      await checkout.shows("Shared project spend cap")
+      setInput(document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no shared cap"), value)
+    }
+    await editShared("201")
+    await clickButton("Save cap")
+    await checkout.shows("Projects share a limit of 201.00 points")
+    assert.deepStrictEqual(projectCapCalls().at(-1)?.input, { org, cap: 6030 })
+    await editShared("220")
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve with passkey")
+    const sharedRaise = raises().at(-1) ?? assert.fail("missing shared cap approval")
+    assert.deepStrictEqual(sharedRaise.input, { org, previousCap: 6030, cap: 6600 })
+    await clickButton("Approve with passkey")
+    await checkout.shows("Shared project cap set to 220.00 points")
+    assert.deepStrictEqual(raises().at(-1), { ...sharedRaise, ask: checkout.srv.checkoutAsk() })
     update(funded, registrar, pilot)
     act(() => navigate(path))
     await checkout.lands(path)
@@ -3759,6 +3894,19 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isNull(document.querySelector('a[target="_blank"][href$="/billing"]'))
     update({ ...funded, projectCap: 100 }, registrar, quoted)
     await checkout.shows("spending caps")
+    assert.isNull(document.querySelector("#registration-terms"))
+    const neighbor = { ...budget, project: ids.make("ProjectId"), spent: 1200, held: 0 }
+    const activeWallet = { ...funded, buildsPaused: false, spent: 1200, projectSpent: 1200, projectCap: defaults.cap }
+    update({ ...activeWallet, projectCap: 1200 }, registrar, quoted, defaults, neighbor)
+    await waitForUi(() => assert.isNotNull(document.querySelector("#registration-terms")))
+    const cappedProject = "This project reached its spending cap."
+    assert.notInclude(checkout.text(), cappedProject)
+    update(activeWallet, registrar, quoted, defaults, { ...neighbor, project })
+    await checkout.shows(cappedProject)
+    assert.isNull(document.querySelector("#registration-terms"))
+    update({ ...activeWallet, spent: 120, projectSpent: 120 }, registrar, quoted, defaults, { ...budget, held: 0 })
+    await waitForUi(() => assert.notInclude(checkout.text(), cappedProject))
+    assert.include(checkout.text(), "spending caps")
     assert.isNull(document.querySelector("#registration-terms"))
     update(funded, registrar, quoted)
     const terms = () => document.querySelector<HTMLButtonElement>("#registration-terms") ?? assert.fail("no terms")
@@ -3959,7 +4107,9 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await clickButton("Cancel")
   assert.isNull(document.querySelector('[aria-label="New project"]'))
   act(() => {
-    payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200 }, [{ kind: "domainRegistrar", sandbox: true }])
+    payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200 }, [
+      { kind: "domainRegistrar", sandbox: true }, { kind: "projectBudget", project: payerProject, spent: 0, held: 0, cap: 1500 },
+    ])
     navigate(payerLink)
   })
   await payer.shows("Register a domain")
@@ -3967,6 +4117,8 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.isNull(document.querySelector('[aria-label="Production"]'))
   act(() => navigate("/tidewater/billing"))
   await payer.lands("/tidewater/billing")
+  await payer.shows("Project spend caps")
+  assert.strictEqual(document.querySelector('[data-quint="changeProjectCap"]')?.getAttribute("aria-label"), `Edit ${payerProject} cap`)
   await clickButton("Add domain funds")
   await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
   const openCheckout = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
@@ -4757,6 +4909,28 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
     pending.resolve()
   }
   await clickButton("Members")
+  const recent = Array.from({ length: 52 }, (_, index) => ({ ...reinstated, event_id: `event-${index}`, occurred_at: 1_750_390_000_000 - index }))
+  page.srv.suspensionHistory.unshift(...recent)
+  await clickButton("Activity")
+  await waitForUi(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Recent activity"] tbody tr'), 50))
+  filterActivity("chat_startThread")
+  await page.shows("No matches in recent activity")
+  for (const error of ["missing", "other", "incomplete"] as const) {
+    page.srv.interruptedPages.push(error)
+    await clickButton("Export activity")
+    await waitForUi(() => assert.isEmpty(page.srv.interruptedPages))
+    await page.shows("Could not prepare this export.")
+    assert.isNull(document.querySelector("a[download]"))
+  }
+  page.srv.activityPages.length = 0
+  assert.deepStrictEqual(await exportActivity(), threadStarts)
+  assert.deepStrictEqual(page.srv.activityPages, ["latest/0", "1750400000000/50"])
+  filterActivity("all")
+  const complete = await exportActivity()
+  assert.lengthOf(Array.isArray(complete) ? complete : assert.fail("Missing activity rows"), 63)
+  await page.shows("63 events ready to download.")
+  await clickButton("Members")
+  page.srv.suspensionHistory.splice(0, recent.length)
   const unredacted = page.srv.suspensionHistory[0] ?? assert.fail("No staff history")
   const previousActor = unredacted.actor
   unredacted.actor = "individual@staff.example"

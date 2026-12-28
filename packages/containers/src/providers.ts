@@ -122,7 +122,7 @@ export interface BoatProviderShape {
   readonly getUsage: (sandboxId: string, sinceIso?: string, untilIso?: string) => Effect.Effect<BoatUsageResult, { readonly retryable: boolean }>;
   readonly saveSnapshot: (sandboxId: string, name: string) => Effect.Effect<{ readonly name: string }, { readonly retryable: boolean }>;
   readonly listSavedSnapshots: (olderThanDays?: number) => Effect.Effect<ReadonlyArray<BoatSavedSnapshotInfo>, { readonly retryable: boolean }>;
-  readonly deleteSavedSnapshot: (name: string) => Effect.Effect<void, { readonly retryable: boolean }>;
+  readonly deleteSavedSnapshot: (name: string, sourceSandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly checkEgress: (sandboxId: string, host: string) => Effect.Effect<BoatEgressDecision, { readonly retryable: boolean }>;
   readonly getEgressLogs: (sandboxId: string) => Effect.Effect<ReadonlyArray<BoatEgressLogEntry>, { readonly retryable: boolean }>;
   readonly setNetworkPolicy: (sandboxId: string, onTrial: boolean) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -310,6 +310,20 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     });
   }
 
+  const snapshotReady = (name: string, sourceSandboxId: string) => Effect.gen(function* () {
+    const receipt = yield* requestJson("GET", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]);
+    if (receipt.status === 404) {
+      if (receipt.data.code === "snapshot_not_found") return false;
+      return yield* Effect.fail({ retryable: true });
+    }
+    const parsed = Schema.decodeUnknownOption(SnapshotReceipt)(receipt.data);
+    if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
+    const { snapshot } = parsed.value;
+    if (snapshot.name !== name || snapshot.sourceSandboxId !== sourceSandboxId) return yield* Effect.fail({ retryable: false });
+    if (snapshot.status !== "ready") return yield* Effect.fail({ retryable: snapshot.status === "saving" });
+    return true;
+  });
+
   const shape: BoatProviderShape = {
     createSandbox: (input) =>
       requestJson(
@@ -433,17 +447,10 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     },
 
     saveSnapshot: (sandboxId, name) => Effect.gen(function* () {
-      const read = requestJson("GET", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]);
-      let receipt = yield* read;
-      if (receipt.status === 404) {
+      if (!(yield* snapshotReady(name, sandboxId))) {
         yield* requestJson("POST", "/saved-snapshots", { sandboxId, name });
-        receipt = yield* read;
+        if (!(yield* snapshotReady(name, sandboxId))) return yield* Effect.fail({ retryable: true });
       }
-      const parsed = Schema.decodeUnknownOption(SnapshotReceipt)(receipt.data);
-      if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
-      const { snapshot } = parsed.value;
-      if (snapshot.name !== name || snapshot.sourceSandboxId !== sandboxId) return yield* Effect.fail({ retryable: false });
-      if (snapshot.status !== "ready") return yield* Effect.fail({ retryable: snapshot.status === "saving" });
       return { name };
     }),
 
@@ -466,8 +473,11 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       );
     },
 
-    deleteSavedSnapshot: (name) =>
-      requestJson("DELETE", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]).pipe(Effect.asVoid),
+    deleteSavedSnapshot: (name, sourceSandboxId) => Effect.gen(function* () {
+      if (!(yield* snapshotReady(name, sourceSandboxId))) return;
+      yield* requestJson("DELETE", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]);
+      if (yield* snapshotReady(name, sourceSandboxId)) return yield* Effect.fail({ retryable: true });
+    }),
 
     checkEgress: (sandboxId, host) =>
       requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/egress-check`, { host }, undefined, [403]).pipe(

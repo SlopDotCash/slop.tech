@@ -66,7 +66,7 @@ type Build = {
   marks: List[Mark], asked: List[int], call: str, recorded: bool, steps: int -> Step, count: int,
   rules: List[Rule], merged: bool, previewed: bool, waited: int, repaired: bool, why: Why
 }
-type Builds = { current: Build, built: int, marks: List[Mark], whole: str, rules: List[Rule], app: str, next: int, notice: bool }
+type Builds = { current: Build, built: int, marks: List[Mark], whole: str, rules: List[Rule], carried: List[Rule], app: str, next: int, notice: bool }
 
 pure val noMarks: List[Mark] = List()
 pure val noStories: List[int] = List()
@@ -78,7 +78,7 @@ pure val noBuild: Build = {
   marks: noMarks, asked: noStories, call: "", recorded: false, steps: Map(), count: 0,
   rules: noRules, merged: false, previewed: false, waited: 0, repaired: false, why: NoReason
 }
-pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, whole: "", rules: noRules, app: "", next: 1, notice: false }
+pure val initial: Builds = { current: noBuild, built: -1, marks: noMarks, whole: "", rules: noRules, carried: noRules, app: "", next: 1, notice: false }
 
 pure def running(b: Build): bool = b.stage == Planning or b.stage == Building or b.stage == Checking
 pure def isCurrent(bs: Builds, number: int): bool = number >= 1 and bs.current.number == number
@@ -144,7 +144,7 @@ pure def wellMarked(marks: List[Mark]): bool =
 
 pure def begun(kind: Kind, bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], asked: List[int]): Builds =
   { ...bs, current: { ...noBuild, number: bs.next, kind: kind, who: who, revision: revision, whole: whole, began: at, stage: Planning, marks: marks, asked: asked },
-    next: bs.next + 1, notice: false }
+    carried: noRules, next: bs.next + 1, notice: false }
 
 pure def canCreate(bs: Builds, who: str, revision: int, whole: str, at: int, marks: List[Mark], by: Sender): bool =
   by == Person and not(running(bs.current)) and bs.built < 0 and bs.app != "" and who != "" and revision >= 0 and whole != "" and wellMarked(marks)
@@ -349,32 +349,62 @@ pure def stepCallsAreHeldOnlyAsABuildStarts(before: Builds, via: str, after: Bui
 
 ### Checks set each rule's state: proved, tested or failing
 
-A proof that passes on a step's work proves the rules of its story that a
-proof checks, a test run that passes marks those a test checks as tested,
-and a failure at a stage that checks rules marks the story's rules failing.
-What checks find on the whole app, or on a step that fixes it, applies to
-every rule. Nobody else changes a rule, and a person sees them only in
-Advanced mode.
+The result of a successful proof or test script applies only to the rules
+it reports for that commit and stage. The story number, sentence and
+formal model all have to match. A step checks the story it builds. A
+step fixing the whole app and a check on main can cover every story.
+For each eligible rule without a matching report, that stage leaves the
+state at not checked yet, even if a previous attempt reported a success.
+An absent script supplies no report. When a proof stage fails, the
+affected story's proof rules show failing. A test stage failure applies
+only to its test rules. Results for unchanged stories are carried
+separately while main checks the new version. Nobody else changes a
+rule, and a person sees them only in Advanced mode. These are the app's
+reported results. A report is not an independent certification.
 
 ```quint
-pure def fitsResult(r: Rule, result: Check): bool =
-  result == Failing or (result == Proved and r.proves) or (result == Tested and not(r.proves))
+type ReportedRule = { story: int, text: str, quint: str }
+
+pure def reportedState(r: Rule, result: Check, reported: List[ReportedRule]): Check =
+  if (result == Failing or reported.includes({ story: r.story, text: r.text, quint: r.quint })) result
+  else NotChecked
+
+pure val rValues = Set(
+  { story: 2, text: "Two bookings never overlap", quint: "pure def alwaysNoOverlap(s: State): bool = true", proves: true, state: Proved },
+  { story: 4, text: "A booking can be cancelled", quint: "pure def sometimesCancelled(s: State): bool = true", proves: false, state: Tested }
+)
+
+pure def lawAnEmptyReportProvesNothing(r: Rule, result: Check): bool =
+  result != Failing implies reportedState(r, result, List()) == NotChecked
+
+pure def fitsResult(r: Rule, result: Check, failedProof: bool): bool =
+  if (result == Failing) r.proves == failedProof else (result == Proved and r.proves) or (result == Tested and not(r.proves))
+
+pure def checkedRules(rules: List[Rule], story: int, result: Check, failedProof: bool, reported: List[ReportedRule]): List[Rule] =
+  rules.listMap(r => if ((story == 0 or r.story == story) and fitsResult(r, result, failedProof)) { ...r, state: reportedState(r, result, reported) } else r)
+
+pure def carriedRules(bs: Builds): List[Rule] =
+  if (bs.carried.length() > 0) bs.carried
+  else bs.rules.select(r => not(bs.current.asked.includes(r.story)) and storiesOf(bs.current.marks).includes(r.story)).listMap(r => { ...r, state: NotChecked })
 
 pure def storyChecked(b: Build, task: int): int = if (task < 0) 0 else taskOf(b, task).story
 
-pure def canCheck(bs: Builds, number: int, task: int, result: Check, by: Sender): bool =
+pure def canCheck(bs: Builds, number: int, task: int, result: Check, failedProof: bool, reported: List[ReportedRule], by: Sender): bool =
   by == Checks and number >= 1 and task >= -1 and result != NotChecked
-pure def check(bs: Builds, number: int, task: int, result: Check, by: Sender): Builds =
+pure def check(bs: Builds, number: int, task: int, result: Check, failedProof: bool, reported: List[ReportedRule], by: Sender): Builds =
   val story = storyChecked(bs.current, task)
-  if (not(isCurrent(bs, number)) or task >= bs.current.count) bs
-  else { ...bs, current: { ...bs.current,
-    rules: bs.current.rules.listMap(r => if ((story == 0 or r.story == story) and fitsResult(r, result)) { ...r, state: result } else r) } }
+  if (not(isCurrent(bs, number)) or task >= bs.current.count or not(bs.current.stage == Building or bs.current.stage == Checking)) bs
+  else { ...bs,
+    carried: if (task < 0) checkedRules(carriedRules(bs), 0, result, failedProof, reported) else bs.carried,
+    current: { ...bs.current, rules: checkedRules(bs.current.rules, story, result, failedProof, reported) } }
 
 pure def stepRuleStatesComeFromChecks(before: Builds, via: str, after: Builds): bool =
-  (after.current.number == before.current.number and after.current.rules != before.current.rules) implies
+  (after.current.number == before.current.number and (after.current.rules != before.current.rules or after.carried != before.carried)) implies
     (via == "planStep" or via == "check")
 
 pure val resultValues = Set(Proved, Tested, Failing)
+pure val bookingReport: List[ReportedRule] = List({ story: 2, text: "Two bookings never overlap", quint: "pure def alwaysNoOverlap(s: State): bool = true" })
+pure val reportedValues = Set(List(), bookingReport)
 ```
 
 ### A build becomes the app’s current version only after merge, checks and a live preview
@@ -386,14 +416,16 @@ Either may come first. The build then releases its access hold and records
 the version of the design
 and the stories it was made from, with each story's rules: those it wrote
 for the stories it was asked to build, and, for each other story still in
-the design, the rules the app was built with before. A failed, stopped or
+the design, the rules the app was built with before. These unchanged
+definitions start with no credit from earlier versions. Only the checks
+on main can give them a result for this version. A failed, stopped or
 refused build changes nothing the app was built from, and the preview and the published
 app stay as they were; only a build whose preview was late (below) may
 still show up in the preview.
 
 ```quint
 pure def keptRules(b: Build, bs: Builds): List[Rule] =
-  b.rules.concat(bs.rules.select(r => not(b.asked.includes(r.story)) and storiesOf(b.marks).includes(r.story)))
+  b.rules.concat(carriedRules(bs))
 
 pure def readied(b: Build, bs: Builds): Builds =
   { ...bs, current: { ...b, stage: PreviewReady, previewed: true }, built: b.revision, marks: b.marks, whole: b.whole, rules: keptRules(b, bs), notice: true }
@@ -588,7 +620,7 @@ pure val eval_witness_sometimesRulesProved = (
   ("record", 1, "call_1", "Answered", "{}", 1, 1, 0, 0, 1000, Planner),
   ("planStep", 1, 2, Set(), bookingRule, "Build the booking screen", Planner),
   ("go", 1, Planner),
-  ("check", 1, 0, Proved, Checks)
+  ("check", 1, 0, Proved, false, bookingReport, Checks)
 )
 
 pure def sometimesAFixStep(bs: Builds): bool = taskOf(bs.current, bs.current.count - 1).story == 0 and bs.current.count >= 2
@@ -894,7 +926,7 @@ pure val acceptSwarmFinishBuilds: W::Wire = {
 }
 pure val acceptChecksRulesBuilds: W::Wire = {
   name: "checksRulesBuilds", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "openFailure"), to: "builds",
+  after: Set("runStage", "reuseStage", "skipStage", "openFailure"), to: "builds",
   does: "check", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptHostingReadyBuilds: W::Wire = {

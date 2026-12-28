@@ -101,6 +101,7 @@ export interface CacheDetail {
   readonly entry: string
   readonly trusted: boolean
   readonly kept?: KeptStage
+  readonly reported?: ReadonlyArray<ReportedRule>
   readonly reused?: ReceiptRow
   readonly usedAt?: number
 }
@@ -110,7 +111,23 @@ schema HandInPayload { trigger?: "Push" | "Merge" }
 schema ReadChecksInput { org: string; project: string; key?: string }
 
 schema FoundRow { stage: string; output: string }
-schema ReceiptRow { writer: "Merge" | "Push"; sha256: string; expires: number }
+schema ReportedRule { story: number; text: string; quint: string }
+schema RuleReport { commit: string; stage: "Proofs" | "Tests"; rules: ReadonlyArray<ReportedRule> }
+schema ReceiptRow { writer: "Merge" | "Push"; sha256: string; expires: number; reported?: ReadonlyArray<ReportedRule> }
+
+const readRuleReport = Schema.decodeUnknownOption(Schema.fromJsonString(RuleReport))
+const marker = "SLOP_RULES "
+
+function reportedRules(stdout: string | undefined, stage: Stage, commit: string): ReadonlyArray<ReportedRule> {
+  if (!stdout || (stage !== "Proofs" && stage !== "Tests")) return []
+  const lines = stdout.split("\n").filter((line) => line.startsWith(marker))
+  const line = lines[0]
+  if (lines.length !== 1 || !line || line.length > 32768) return []
+  const report = Option.getOrUndefined(readRuleReport(line.slice(marker.length)))
+  if (!report || report.stage !== stage || report.commit !== commit || report.rules.length > 128) return []
+  if (report.rules.some((r) => !Number.isSafeInteger(r.story) || r.story < 1 || !r.text || !r.quint)) return []
+  return report.rules
+}
 
 schema PinRow {
   ref: string
@@ -235,16 +252,22 @@ const checksLens: Lens<Run, Run, CacheDetail | undefined> = {
   load: keptRun.load,
   write: (key, accepted, detail) => effect {
     try keptRun.write(key, accepted, undefined)
-    if (detail?.usedAt === undefined) return
+    if (detail === undefined) return
+    const store = try CellStore
+    if (detail.usedAt === undefined) {
+      const stage = accepted.result === "Failed" ? upNext(accepted) : stageAt(accepted.position)
+      if (!buildsTheApp(stage, accepted.trigger)) store.run("delete from row where area = 'checks' and kind = 'receipt' and id = ?", detail.entry)
+      return
+    }
     const sha256 = detail.kept?.sha256 ?? detail.reused?.sha256
     const writer = detail.reused?.writer ?? accepted.trigger
     if (sha256 === undefined || writer === "NotArrived") return
-    const store = try CellStore
     if (accepted.position === accepted.skipped.length + 1) {
       store.run("delete from row where area = 'checks' and kind = 'receipt' and case when json_valid(body) then coalesce(json_extract(body, '$.expires'), 0) <= ? else 1 end", detail.usedAt)
     }
     const expires = detail.usedAt + receiptLifetimeDays(stageAt(accepted.position)) * dayMs
-    const receipt: ReceiptRow = { writer, sha256, expires }
+    const reported = detail.reused?.reported ?? detail.reported
+    const receipt: ReceiptRow = { writer, sha256, expires, ...(reported?.length ? { reported } : {}) }
     store.run("insert into row (area, kind, id, body) values ('checks', 'receipt', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", detail.entry, jsonText(receipt))
   },
 }
@@ -374,7 +397,8 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
     execute: (sandbox, stage, command, sha, shipTo) =>
       effect {
         const started = try Clock.currentTimeMillis
-        const ran = try ranIn(sandbox, `cd app && ${command}`, stageSeconds)
+        const tracking = stage === "Proofs" || stage === "Tests"
+        const ran = try ranIn(sandbox, `cd app && ${command}`, stageSeconds, tracking ? { SLOP_CHECK_COMMIT: sha } : {})
         if (try vanished(sandbox, ran)) throw new ChecksRunnerError({ retryable: true, message: `the check machine went away during ${stage}: ${ran.output.slice(0, 2000)}` })
         const finished = try Clock.currentTimeMillis
         const execution: StageExecution = {
@@ -382,6 +406,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
           ...(ran.exitCode === undefined ? {} : { exitCode: ran.exitCode }),
           seconds: Math.max(1, Math.ceil((finished - started) / 1000)),
           output: ran.output,
+          ...(tracking && !ran.truncated ? { stdout: ran.stdout } : {}),
         }
         if (!execution.passed || stage !== "Preview") return execution
         const site = try sited(sandbox, "site")
@@ -495,13 +520,14 @@ const runStageJob = {
       if (!(try stillAt(key, accepted.position))) return []
       if (!outcome.passed) {
         try keepFound(key, stage, outcome.output)
-        return [{ type: "failStage" as const, seconds }]
+        return [{ event: { type: "failStage" as const, seconds }, detail }]
       }
+      const reported = reportedRules(outcome.stdout, stage, pin.sha)
       const mayStore = !fresh && cached !== undefined
       const kept = mayStore ? (runner.keep(receipt) catch () => undefined) : undefined
       if (mayStore && !(try confirmed(current))) return [{ type: "supersede" as const, spent: seconds }]
       if (!(try stillAt(key, accepted.position))) return []
-      return [{ event: { type: "runStage" as const, seconds }, detail: kept === undefined ? detail : { ...detail, kept, usedAt: try clock.now } }]
+      return [{ event: { type: "runStage" as const, seconds }, detail: { ...detail, reported, ...(kept === undefined ? {} : { kept, usedAt: try clock.now }) } }]
     },
   giveUp: () => [{ type: "stopWithItsWork" as const, spent: 0 }],
 }
@@ -597,12 +623,12 @@ function toCache(msg: { readonly entry: string }, from: CellRef) {
 }
 
 const checksEmits = [
-  emit<Run, Detail, { readonly build: number; readonly task: number; readonly result: "Proved" | "Tested" | "Failing" }>(
+  emit<Run, Detail, { readonly build: number; readonly task: number; readonly result: "Proved" | "Tested" | "Failing"; readonly failedProof: boolean; readonly reported: ReadonlyArray<ReportedRule> }>(
     emitChecksRulesBuilds,
-    (after, before, _detail, key) => {
+    (after, before, detail, key) => {
       const run = buildRunOf(key)
       const result = ruleResultOf(after, before as Run)
-      return run === undefined || result === undefined ? undefined : { ...run, result }
+      return run === undefined || result === undefined ? undefined : { ...run, result, failedProof: result === "Failing" && (after.shows === "UnprovedRule" || after.shows === "TraceAndBrokenRule"), reported: detail?.reused?.reported ?? detail?.reported ?? [] }
     },
     (_msg, from) => ({ cell: from, key: "builds" as InstanceKey }),
   ),

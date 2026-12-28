@@ -163,15 +163,18 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
   }
 
   effect function drain(org?: string) {
+    const pending = "SELECT sandbox FROM control_boat_meter WHERE checked <= unixepoch() AND (? IS NULL OR org = ?)"
+    const scope = [org ?? null, org ?? null]
     const rows = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = unixepoch()
-      WHERE sandbox IN (SELECT sandbox FROM control_boat_meter WHERE expires <> -1 AND checked <= unixepoch() AND (? IS NULL OR org = ?)
-        ORDER BY checked, expires LIMIT 20) RETURNING ${meterFields}`).bind(org ?? null, org ?? null).all())
+      WHERE sandbox IN (
+        SELECT sandbox FROM (${pending} AND expires BETWEEN 0 AND unixepoch() ORDER BY checked, expires, sandbox LIMIT 60)
+        UNION ALL
+        SELECT sandbox FROM (${pending} AND expires > unixepoch() ORDER BY checked, expires, sandbox LIMIT 20)
+      ) RETURNING ${meterFields}`).bind(...scope, ...scope).all())
     const meters = Schema.decodeUnknownEffect(Schema.Array(Meter))(rows.results) catch effect () => { throw retryLater }
-    let failed = false
-    for (const meter of meters) {
-      if (Result.isFailure(try Effect.result(collect(meter)))) failed = true
-    }
-    if (failed) throw retryLater
+    const ordered = [...meters].sort((a, b) => b.expired - a.expired)
+    const results = try Effect.forEach(ordered, (meter) => Effect.result(collect(meter)), { concurrency: 4 })
+    if (results.some(Result.isFailure)) throw retryLater
   }
   const wake: BoatMeter["wake"] = (sandbox, ttl) => effect {
     if (!Number.isSafeInteger(ttl) || ttl < 1) throw denied
