@@ -17,7 +17,7 @@ import {
   toolRenameOrganization,
   toolSetAdvanced,
 } from "../gen/identity.effect.vibe"
-import { canForgetAdvanced, canKnowAdvanced, checkoutFor, orderCheckout, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
+import { canForgetAdvanced, canKnowAdvanced, checkoutFor, orderCheckout, Machine, type Membership, pausedSaid, topUpMatches } from "../gen/web.effect.vibe"
 import { listed, type Lists, mine, posted, read } from "./lists.vibe"
 import { Session, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
@@ -114,13 +114,15 @@ export effect function retryStripe(person: PersonId, key: string) {
   return true
 }
 
-export effect function leaveFor(person: PersonId, key: string, url: (view: AccountView) => string, current?: StripeTarget) {
+export effect function leaveFor(person: PersonId, key: string, url: (view: AccountView) => string | undefined, current?: StripeTarget) {
   const found = try Effect.mapError(accountOf(person) |> Stream.map(%, url) |> Stream.filter(%, (each) => each !== "") |> Stream.runHead(%) |> Effect.timeoutOption(%, stripeOpensWithin), () => notOpened)
   if (Option.isNone(found) || Option.isNone(found.value)) throw notOpened
-  try openStripe(key, { person, url: found.value.value, current: current ?? ((view: AccountView) => succeed(url(view))) })
+  const page = found.value.value
+  if (page === undefined) throw new Refused({ reason: "The price changed. Check the new price and try again." })
+  try openStripe(key, { person, url: page, current: current ?? ((view: AccountView) => succeed(url(view) ?? "")) })
 }
 
-effect function forgetReplaced(person: PersonId, kind: "checkout" | "portal") {
+effect function forgetReplaced(person: PersonId, kind: "checkout" | "portal" | "top-up") {
   const away = try Away
   for (const [key, page] of away.blocked) {
     if (page.person === person && key.startsWith(`${kind}/`)) away.blocked.delete(key)
@@ -135,11 +137,16 @@ export effect function choosePlan(person: PersonId, plan: PaidPlan, back: string
   try leaveFor(person, key, (view) => checkoutFor(view.account, plan))
 }
 
-export effect function topUpCredits(person: PersonId) {
-  if (try retryStripe(person, "top-up")) return
+export effect function topUpCredits(person: PersonId, price: number) {
+  const key = `top-up/${price}`
+  if (try retryStripe(person, key)) return
   const order = ids.make("IdemKey")
   try asked(toolTopUp.instance.fullName, { person, order })
-  try leaveFor(person, "top-up", (view) => orderCheckout(view.account, order))
+  try forgetReplaced(person, "top-up")
+  try leaveFor(person, key, (view) => {
+    const url = orderCheckout(view.account, order)
+    return url === "" || topUpMatches(view.account, order, price) ? url : undefined
+  })
 }
 
 export effect function openPortal(person: PersonId, plan?: PaidPlan) {

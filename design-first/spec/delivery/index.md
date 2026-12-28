@@ -223,6 +223,9 @@ pure val eval_witness_sometimesRefusedThenApplied = (
 
 ### A default Boat lease reserves its $0.036 hourly provider price at 1.80 credits per dollar
 
+A task reserves a six-hour lease before taking a fresh machine or a warm
+spare. At this price the reservation is 777,600 wallet units. Stopping the
+task releases the unused portion after the provider confirms usage.
 The lease has a fixed provider TTL. Renewing requires a new reservation;
 a running machine is never extended for free. The provider's cumulative
 usage receipt, read after stopping, settles the operation. Missing receipts

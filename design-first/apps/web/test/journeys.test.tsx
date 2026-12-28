@@ -838,6 +838,25 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
     await lands("/billing")
     await shows(`${label} ${label === "Business" ? "200" : "100"} · ${charge}`)
     assert.deepStrictEqual(fresh.tools(), ["billing_startCheckout"])
+    if (label === "Business") {
+      await click("button", "Card and receipts")
+      await vi.waitFor(() => assert.lengthOf(redirects, 2), wait)
+      await click("button", "Add 50 points · $30")
+      await shows("Stripe's page did not open. Try again.")
+      assert.lengthOf(redirects, 3)
+      act(() => { fresh.stripe(redirects[1] ?? "", plan === "Business200" ? "Pro800" : "Pro800Annual") })
+      await shows("Add 50 points · $15")
+      if (plan === "Business200Annual") {
+        await click("button", "Retry Stripe")
+        await shows("This Stripe page is no longer available. Start again.")
+        await hides("Retry Stripe")
+        assert.lengthOf(redirects, 3)
+      }
+      await click("button", "Add 50 points · $15")
+      await vi.waitFor(() => assert.lengthOf(redirects, 4), wait)
+      assert.notStrictEqual(redirects[2], redirects[3])
+      assert.deepStrictEqual(fresh.tools(), ["billing_startCheckout", "billing_openPortal", "billing_topUp", "billing_topUp"])
+    }
     if (plan === "Pro100Annual") {
       await click("button", "Add 50 points · $15")
       await shows("Stripe's page did not open. Try again.")

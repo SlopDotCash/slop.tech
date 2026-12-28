@@ -1,4 +1,4 @@
-// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
+// spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next task on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"; spec/delivery/index.md, "Story: Budget paid compute before opening a machine"
 import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
 import { Clock, ProviderInputs, ids, ownerOfSpace, jsonText } from "@vc/kit"
@@ -25,6 +25,7 @@ const cleanUp = `spec/containers/index.md, "Story: Clean up after me"`
 const wireContainers = `spec/containers/index.md, "Story: Wire and tool bindings for containers"`
 const warmSpare = `spec/containers/pool.md, "Story: Start the next task on a warm spare"`
 const spareSleep = `spec/containers/pool.md, "Story: Let an unused spare sleep"`
+const paidCompute = `spec/delivery/index.md, "Story: Budget paid compute before opening a machine"`
 const wirePool = `spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"`
 
 effect function readContainer(
@@ -152,7 +153,7 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
-it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task, made like the spare from the helper image, that takes the spare and is deleted when let go, a task that starts once Boat holds no image by that name losing its container instead of getting one without the helper, another organization's project of the same id never touching them, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
+it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool, a task container per started task, made like the spare from the helper image, that takes the spare and is deleted when let go, a task that starts once Boat holds no image by that name losing its container instead of getting one without the helper, another organization's project of the same id never touching them, no container while the project is stopped, build gating, and 24h orphan sweep (${cleanUp}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool}; ${paidCompute})`, () =>
   effect {
     const taskImage = `slop-box-pool-${ids.make("IdemKey").toLowerCase().replace(/[^a-z0-9]/g, "")}`.slice(0, 40)
     const namespace = `cont-wires-${ids.make("IdemKey")}`
@@ -276,6 +277,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         const matches = outstanding.usages.filter((line) => line.id.includes(`/task:${id}/`))
         assert.strictEqual(matches.length, 1)
         const entry = matches[0]
+        assert.deepStrictEqual([entry?.kind, entry?.final, entry?.pending, entry?.reserved], ["Compute", false, false, 777_600])
         return entry?.id.slice(entry.source.length + 1) ?? assert.fail("Missing task reservation")
       }
       try Effect.try(() => assert.deepStrictEqual(
@@ -429,7 +431,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
           assert.deepStrictEqual([machine.labels?.container, machine.labels?.goal, machine.labels?.task], [secondTask, "g1", "1"])
           assert.deepStrictEqual([charges.length, open.length, open[0]?.pending], [closed + 1, 1, false])
           assert.strictEqual(open[0]?.id, `${open[0]?.source}/${machine.labels?.billingOperation}`)
-          assert.isAbove(open[0]?.reserved ?? 0, 0)
+          assert.strictEqual(open[0]?.reserved, 777_600)
         })
         return machine.id
       }

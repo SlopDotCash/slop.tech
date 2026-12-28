@@ -81,7 +81,7 @@ function Plan({ runtime, viewer, account }: { readonly runtime: AppRuntime; read
   const [toppingUp, setToppingUp] = useState(false)
   const topUp = async () => {
     setToppingUp(true)
-    const result = await attempt(runtime, topUpCredits(viewer.id))
+    const result = await attempt(runtime, topUpCredits(viewer.id, topUpPrice))
     setToppingUp(false)
     if (result.kind === "failed") toast(stripeProblem(runtime, result.error, "Point checkout could not open. Try again."))
   }

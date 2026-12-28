@@ -865,6 +865,9 @@ top-up, domain order or portal. The page stays only in this tab's memory.
 Retry holds the selected terms steady while it checks the signed-in
 person and reads the account again. A changed
 account, closed order or replaced link cannot open the old page.
+A top-up opens only when the order amount, the price on the button
+and the current plan's top-up price agree. If the price changes, the
+person can start a new checkout at the new price in one step.
 If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).
@@ -2059,7 +2062,10 @@ the registrar's current renewal estimate, or says no renewal price was
 quoted. The person pays on Stripe's page. Until registration succeeds,
 Domain distinguishes checking the price, waiting for payment and registering
 the name. A buyer returning after closing Stripe or reloading can continue
-the same open checkout at the original price. The domain sets itself up with
+the same open checkout at the original price. Only the owner who placed
+that order can continue it, while the project is active. An expired order
+cannot be resumed. Restoring a project does not reopen an expired order.
+The domain sets itself up with
 nothing to add. A domain reads Setting up, Active, Needs attention, which
 says what to do, or Disconnecting. A connected domain reads "Paused while
 the app is taken down" during a published takedown, unless it is already
@@ -2231,6 +2237,11 @@ pure def lawBuyingNeedsAPaidPlan(account: B::Account): bool = buysOn(account) im
 
 pure def orderCheckout(account: B::Account, order: str): str =
   if (order != "" and B::orderAt(account, order).stage == B::Open) B::orderAt(account, order).checkout else ""
+
+pure def topUpMatches(account: B::Account, order: str, price: int): bool =
+  val item = B::orderAt(account, order)
+  not(account.closed) and price > 0 and Pr::topUpCents(account.plan) == price and
+    item.about == "credits" and not(item.renewal) and item.amount == price
 
 pure def domainCheckout(dom: Dm::Domain, account: B::Account, person: str, access: Access, app: str): str =
   val order = B::orderAt(account, dom.order)
