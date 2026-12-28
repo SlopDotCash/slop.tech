@@ -14,7 +14,7 @@ import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { studioSelection, to, type Where } from "../../shell/where.ts"
 import { secureUrl, storageNames } from "./frames.ts"
-import { refreshHosting, releaseAsk, releaseCommand, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
+import { refreshHosting, releaseAsk, releaseCommand, releasePending, type HostingRelease, type ReleaseAction, type ReleaseCandidate, type ReleaseProject, sameRelease } from "./release.vibe"
 
 interface ApprovalPrompt {
   readonly kind: "enroll" | "assert"
@@ -202,7 +202,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
       {candidate ? (
         <div className="flex flex-wrap items-center gap-3">
           {status === "publishing" ? <span role="status">Publishing</span> : null}
-          {request?.status === "approved" && canApprove ? <Button disabled={busy} onClick={() => void submit({ kind: "promote", requestSeq: request.requestSeq }, candidate)}>Deploy to production</Button> : null}
+          {request?.status === "approved" && canApprove ? <Button disabled={busy || releasePending(release)} onClick={() => void submit({ kind: "promote", requestSeq: request.requestSeq }, candidate)}>Deploy to production</Button> : null}
           {status === "approved" && !canApprove ? <span role="status">Approved · awaiting deployment</span> : null}
           {status === "requested" && !canApprove ? <span role="status">Awaiting approval</span> : null}
           {request?.status === "requested" && canApprove ? (

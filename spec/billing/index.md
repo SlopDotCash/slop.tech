@@ -723,6 +723,12 @@ in points and its cash value in dollars only when the payment ledger
 confirms the bonus portion. Never infer cash from a fixed conversion or
 assign a registration to a month based on its approval date.
 
+A Billing member can set a cap before the first charge or after a monthly
+reset by pasting a known project ID. Show IDs for existing project budgets
+without exposing project names or the project directory. Check that the
+project is active or provisioning in this organization before saving.
+Apply the same approval threshold to the inherited cap as to a custom one.
+
 An Owner or Billing member can open the pending order from Billing without
 leaving the wallet or starting a new purchase. Show the same receipt as
 in Publish, with its current status and a copyable order ID for support.

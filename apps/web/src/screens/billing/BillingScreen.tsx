@@ -475,18 +475,40 @@ function ReportForm({ where, currentMonth }: { readonly where: Where; readonly c
 }
 
 function ProjectCaps({ where, meter, canEdit }: { readonly where: Where; readonly meter: MeterFrame; readonly canEdit: boolean }) {
+  const [draft, setDraft] = useState("")
   const budgets = new Map(meter.projectBudgets?.map((row) => [row.project, row]))
   const fallback = budgets.get("")
   const ceiling = fallback && (fallback.spent > 0 || fallback.held > 0) ? fallback.cap : undefined
-  const listed = where.projects ?? (where.orgFrame?.role === "Billing" ? [...budgets.keys()].filter(Boolean).map((id) => ({ id, name: id })) : [])
+  const billingOnly = where.orgFrame?.role === "Billing"
+  const byId = billingOnly && canEdit && fallback
+  const candidate = ids.parse("ProjectId", draft.trim())
+  const listed = billingOnly ? [...budgets.keys()].filter(Boolean).map((id) => ({ id, name: id })) : where.projects ?? []
   const caps: ReadonlyArray<ProjectCap> = budgets.size ? listed.flatMap(({ id, name }) => {
     const row = budgets.get(id) ?? fallback
     return row ? [{ id, name, spentCents: row.spent, capCents: row.cap, domainHoldCents: row.held }] : []
-  }) : meter.projectCaps ?? []
-  if (!caps.length && ceiling === undefined) return null
+  }) : billingOnly ? [] : meter.projectCaps ?? []
+  if (!caps.length && ceiling === undefined && !byId) return null
   return (
     <Card className="gap-3">
       <CardTitle>Project spend caps</CardTitle>
+      {byId ? (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="cap-project">Set a cap by project ID</Label>
+          <div className="flex items-center gap-2">
+            <Input id="cap-project" placeholder="prj_…" autoComplete="off" autoCapitalize="none" spellCheck={false}
+              value={draft} onChange={(event) => setDraft(event.target.value)} aria-describedby="cap-project-hint" />
+            {candidate && !budgets.has(candidate) ? (
+              <ChangeCap key={JSON.stringify([candidate, byId.cap, ceiling])} where={where} ceiling={ceiling}
+                meter={{ id: candidate, name: candidate, spentCents: byId.spent, capCents: byId.cap, domainHoldCents: byId.held }} />
+            ) : null}
+          </div>
+          <p id="cap-project-hint" role="status" className="text-xs text-muted-foreground">
+            {candidate && budgets.has(candidate) ? "This project is listed below."
+              : draft.trim() && !candidate ? "Enter the full project ID starting with prj_."
+              : "You can set a cap before the first charge."}
+          </p>
+        </div>
+      ) : null}
       {fallback && ceiling !== undefined ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <p className="grow basis-64 text-muted-foreground">Earlier usage could not be assigned to a project. It counts once toward the organization total. Projects share a limit of {points(ceiling)} until this usage resets.</p>
@@ -1260,7 +1282,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
       ) : null}
       <UsageCard meter={meter} />
       {meter.receipts?.length ? <RecentUsage key={where.org} receipts={meter.receipts} projects={where.projects} /> : null}
-      <ProjectCaps where={where} meter={meter} canEdit={canCaps} />
+      <ProjectCaps key={JSON.stringify([where.org, where.viewer.id, role])} where={where} meter={meter} canEdit={canCaps} />
       {meter.invoices?.length ? (
         <Card className="gap-3 p-0">
           <CardTitle className="px-4 pt-4">Subscription invoices</CardTitle>

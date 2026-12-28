@@ -217,6 +217,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let productionStatus: "live" | "stopped" | undefined = "live"
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live", storage: "database" }
   const history = [{ revisionId: "archived-main-push", sha: "1".repeat(40), version: 11, storage: "databaseAndFiles" }]
+  let switchingTo: (typeof history)[number] | undefined
   let seq = 1
   const watchers = new Map<ServerResponse, Set<string>>()
 
@@ -954,7 +955,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ...releaseRequest,
           }
           return writeJson(req, res, 200, { kind: "done", seq, value: {
-            release: { candidate: releaseCandidate, approval, history, production: productionStatus && { ...liveRelease, status: productionStatus } },
+            release: { candidate: releaseCandidate, approval, history, production: productionStatus && { ...liveRelease, status: productionStatus },
+              rollback: switchingTo && { release: switchingTo, status: "publishing" } },
             app: {
               hostname: domainStatus === "removing" ? "" : hostname,
               domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
@@ -972,6 +974,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               ...(domainStatus === "pending" ? {} : { checkedAt: 1781787800000 }),
             } : undefined,
           } })
+        }
+        if (options.publishRelease && tool === "hosting_rollBack") {
+          const target = history.find((entry) => entry.version === body.version)
+          if (!target || switchingTo || body.current !== liveRelease.version) {
+            return writeJson(req, res, 409, { kind: "refused", why: { kind: "NotAnInput", issues: "Refresh the live release before switching" } })
+          }
+          switchingTo = target
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ok: true } })
         }
         if (options.publishRelease && (tool === "hosting_addDomain" || tool === "hosting_removeDomain")) {
           const eligible = customDomainsAvailable && body.org === "tidewater" && body.project === "harbor" && idem !== undefined
@@ -1007,7 +1017,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "expected a project and cap" } })
           }
           const sub = `org:${options.checkoutOrg}/billing/`
-          const rows = rowsBySub.get(sub)?.map((row) => Schema.is(ProjectBudgetRow)(row) && row.project === (body.project ?? "") ? { ...row, cap: body.cap } : row)
+          const rows = (rowsBySub.get(sub) ?? []).map((row) => Schema.is(ProjectBudgetRow)(row) && row.project === (body.project ?? "") ? { ...row, cap: body.cap } : row)
+          if (body.project && !rows.some((row) => Schema.is(ProjectBudgetRow)(row) && row.project === body.project)) {
+            const state = scenes[sub]
+            if (Schema.is(Schema.Struct({ projectCap: Schema.Int }))(state) && !rows.some(Schema.is(ProjectBudgetRow))) {
+              rows.push({ kind: "projectBudget", project: "", spent: 0, held: 0, cap: state.projectCap })
+            }
+            rows.push({ kind: "projectBudget", project: body.project, spent: 0, held: 0, cap: body.cap })
+          }
           publish(sub, scenes[sub], rows)
           return writeJson(req, res, 200, { kind: "done", seq, value: { ...wallet, projectCap: body.cap } })
         }
@@ -1332,10 +1349,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     loseProductionRecord: () => { productionStatus = undefined },
     stopProduction: () => { productionStatus = "stopped" },
     finishRemovalAndResume: () => { hostname = ""; productionStatus = "live" },
-    completeRollback: () => {
+    completeRollback: (from: 12 | 13) => {
       const target = history.shift()
-      if (!target || liveRelease.version !== 13 || target.version !== 11) throw new Error("Missing rollback target")
-      history.push({ revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, storage: "database" }, liveRelease)
+      if (!target || switchingTo !== target || liveRelease.version !== from || target.version !== 11) throw new Error("Missing rollback target")
+      switchingTo = undefined
+      if (from === 13) history.push({ revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, storage: "database" })
+      history.push(liveRelease)
       liveRelease = { ...liveRelease, ...target }
     },
     completeRelease: () => {
@@ -3721,6 +3740,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$12.34"))
     await checkout.shows("0.00 points / 166.67 points")
     assert.isNotNull(document.querySelector('button[aria-label="Edit Domain project cap"]'))
+    assert.isNull(document.querySelector("#cap-project"))
     assert.notInclude(checkout.text(), "Add domain funds")
     assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "0.00 points")
     await clickButton("Request refund")
@@ -4135,8 +4155,8 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await clickButton("Cancel")
   assert.isNull(document.querySelector('[aria-label="New project"]'))
   act(() => {
-    payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200 }, [
-      { kind: "domainRegistrar", sandbox: true }, { kind: "projectBudget", project: payerProject, spent: 0, held: 0, cap: 1500 },
+    payer.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, balance: 4200, projectCap: 6000 }, [
+      { kind: "domainRegistrar", sandbox: true },
     ])
     navigate(payerLink)
   })
@@ -4146,6 +4166,34 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => navigate("/tidewater/billing"))
   await payer.lands("/tidewater/billing")
   await payer.shows("Project spend caps")
+  assert.notInclude(payer.text(), "Domain project")
+  assert.notInclude(payer.text(), payerProject)
+  const capProject = document.querySelector<HTMLInputElement>("#cap-project") ?? assert.fail("no project ID field")
+  setInput(capProject, "prj_bad")
+  await payer.shows("Enter the full project ID")
+  assert.isNull(document.querySelector('[data-quint="changeProjectCap"]'))
+  setInput(capProject, ` ${payerProject} `)
+  const editNewCap = async () => {
+    await clickButton("Edit cap")
+    const input = await waitForUi(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("missing inherited cap"))
+    assert.strictEqual(input.value, "200.00")
+    return input
+  }
+  setInput(await editNewCap(), "220")
+  await clickButton("Continue to approval")
+  await payer.shows("Add a passkey to approve this")
+  assert.deepStrictEqual(payer.srv.toolCalls.find((call) => call.tool === "billing_approveProjectCapRaise")?.input,
+    { org, project: payerProject, previousCap: 6000, cap: 6600 })
+  await clickButton("Cancel")
+  await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
+  setInput(await editNewCap(), "50")
+  await clickButton("Save cap")
+  await payer.shows("This project is listed below.")
+  await payer.shows("0.00 points / 50.00 points")
+  assert.deepStrictEqual(payer.srv.toolCalls.filter((call) => call.tool === "billing_changeProjectCap").map((call) => call.input),
+    [{ org, project: payerProject, cap: 1500 }])
+  assert.lengthOf(document.querySelectorAll('[data-quint="changeProjectCap"]'), 1)
+  assert.notInclude(payer.text(), "Domain project")
   assert.strictEqual(document.querySelector('[data-quint="changeProjectCap"]')?.getAttribute("aria-label"), `Edit ${payerProject} cap`)
   await clickButton("Add domain funds")
   await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
@@ -4606,6 +4654,11 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await guest.shows("Review spending cap increase")
   await waitForUi(() => assert.notInclude(guest.text(), requestTitle))
   act(() => navigate(current))
+  await clickButton("Roll back")
+  await guest.shows("Switching traffic to v11")
+  assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Deploy to production")?.disabled)
+  guest.srv.completeRollback(12)
+  await guest.shows("v11 live")
   await clickButton("Deploy to production")
   const publishingLink = `/${org}/${reviewedProject}/ship?revision=${sha}`
   await guest.lands(publishingLink)
@@ -4752,7 +4805,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Refresh")
   await waitForUi(() => assert.exists(document.querySelector("#ship-domain")))
   assert.notInclude(address(), "book.tidewater.example")
-  page.srv.completeRollback()
+  page.srv.completeRollback(13)
   await clickButton("Refresh")
   await page.shows("v11 live")
   const switches = () => Array.from(document.querySelectorAll('section[aria-label="Release history"] button'), button => button.getAttribute("aria-label"))

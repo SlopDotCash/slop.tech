@@ -787,8 +787,11 @@ revision and expiry in tab storage for this person, organization, project,
 revision choice and scope. Never store a signed link there. A newer release
 does not change the original choice. Show the saved revision when it differs
 from the current choice. Reopening History never starts compute. Resume
-uses the same authorization and key as the original request. While
-preparation is running, a duplicate waits or reports that work is in progress. Replay the
+requires the same account or CLI grant and request key as the original
+request. Recheck permissions on every resume. If access is denied, keep
+the pending request for its original account until expiry and withhold the
+download. While preparation is running, a duplicate waits or reports that
+work is in progress. Replay the
 same verified receipt without another sandbox or a later expiration.
 Reject a changed selection under the same key. After expiration or an
 interrupted preparation with an unknown outcome, ask for a new export.

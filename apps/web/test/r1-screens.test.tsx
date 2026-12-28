@@ -64,6 +64,7 @@ const branchChecks = `project:${chatOrg}/${chatProject}/checks/${chatRef}`
 const chatChecks = `${branchChecks}:${chatSha}`
 const chatPreview = `https://tenant.slop.tech/_slop/preview/${"f".repeat(64)}/${chatSha}/`
 const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
+const devon = { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" }
 
 interface FakeServerOptions {
   readonly closed?: boolean
@@ -105,7 +106,6 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     sendSecrets?.(`event: frame\ndata: ${JSON.stringify({ sub: secretsSub, frame: { seq: toolCalls.length, state: names } })}\n\n`)
   }
   let requested: { readonly tool: string; readonly idem: string; readonly ask: string; verified: boolean } | undefined
-  const devon = { id: "devon", name: "Devon Brooks", email: "devon@tidewater.example" }
   const membership = { id: "m-1", organizationId: "tidewater", userId: mara.id, role: role.toLowerCase() }
   const pending = { organizationId: "tidewater", status: "pending", expiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString() }
   const invitation = { ...pending, id: "inv-123", role: membership.role, email: mara.email, organizationName: "Tidewater Studio", inviterEmail: devon.email }
@@ -113,6 +113,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   const status = { phase: options.closed ? "Deleted" : "Active", suspended: false, daysDeleted: 0 }
   const scenes: Record<string, unknown> = {
     "org:tidewater/identity/mara": { ...(options.membership ?? { name: "Tidewater Studio", role }), ...status },
+    "org:tidewater/identity/devon": { name: "Tidewater Studio", role: "Developer", ...status },
     "org:tidewater/keys/": { held: true, kind: "Unlimited", percent: 0, allowance: 9000, label: "Free hosting" },
     "org:tidewater/billing/": {
       spentCents: 16500,
@@ -1246,7 +1247,9 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
 })
 
 it(`Settings screen manages General, secret names, Machines, Code, and Delete/Restore with role gating (spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work")`, async () => {
+  let otherAccount = false
   const page = mountApp("/tidewater/harbor/settings/secrets", {
+    authResponse: (path) => otherAccount && path === "/auth/get-session" ? jsonResponse({ user: devon }) : undefined,
     getAssertion: () => Promise.resolve({
       id: "cred-1", rawId: new Uint8Array([1]).buffer, type: "public-key",
       response: { authenticatorData: new Uint8Array([2]).buffer, clientDataJSON: new Uint8Array([3]).buffer, signature: new Uint8Array([4]).buffer, userHandle: null },
@@ -1349,6 +1352,18 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
     assert.lengthOf(exportsSent(), count)
     assert.isNull(document.querySelector("a[download]"))
   }
+  await reopenHistory()
+  otherAccount = true
+  assert.equal(await interrupted(() => jsonResponse({ error: "unauthorized" }, 401), "Resume source export", "Export source"), original)
+  assert.equal((await currentViewer(page.runtime))?.id, devon.id)
+  assert.notInclude(page.text(), "Resume source export")
+  assert.notInclude(page.text(), "Export complete project")
+  otherAccount = false
+  act(() => { window.dispatchEvent(new Event("pageshow")) })
+  await page.shows("Resume source export")
+  assert.equal((await currentViewer(page.runtime))?.id, mara.id)
+  assert.equal(await interrupted(() => jsonResponse({ kind: "refused", why: { kind: "NotPermitted", needs: "Build" } }, 403)), original)
+  await page.shows("Check your account and export access")
   await reopenHistory()
   await act(() => Promise.resolve(page.server.publish(promoted)))
   await page.shows("Live · " + promoted.slice(0, 12))

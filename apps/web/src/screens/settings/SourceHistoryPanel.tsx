@@ -109,8 +109,9 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
       return
     }
     const issue = reply?.kind === "refused" && reply.why.kind === "NotAnInput" ? reply.why : undefined
-    const error = issue?.issues ?? "Could not verify the export. Retry when Git is available."
-    const retry = reply?.kind !== "refused" || issue?.retryable === true
+    const denied = reply?.kind === "refused" && reply.why.kind === "NotPermitted"
+    const error = denied ? "Check your account and export access, then retry." : issue?.issues ?? "Could not verify the export. Retry when Git is available."
+    const retry = denied || reply?.kind !== "refused" || issue?.retryable === true
     if (!retry) finish()
     setState(retry ? { kind: "retry", request, error } : { kind: "failed", error })
   }
