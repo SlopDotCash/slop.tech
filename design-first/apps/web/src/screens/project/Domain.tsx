@@ -16,7 +16,7 @@ import { attempt } from "../../run.ts"
 import type { AppServices } from "../../runtime.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { Refused } from "../../transport.vibe"
-import { stripeProblem } from "../account/Billing.tsx"
+import { stripeProblem } from "../account/stripeProblem.ts"
 import type { Place } from "./acting.tsx"
 import { domainWords } from "./words.ts"
 

@@ -1,10 +1,10 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Choose a plan"
-import { Alert, Button, Progress, Skeleton, type ToastInput, useToast } from "@repo/ui"
+import { Alert, Button, Progress, Skeleton, useToast } from "@repo/ui"
 import { useState } from "react"
 import { availableIn, spendable, type Account } from "../../../gen/billing.effect.vibe"
 import { allowanceOf, pointCents, pointUnits, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
 import { billingOffers, creditsLeft, renewalCreditCents } from "../../../gen/web.effect.vibe"
-import { accountOf, cancelPlan, openPortal, retryStripe, StripeBlocked, topUpCredits } from "../../account.vibe"
+import { accountOf, cancelPlan, openPortal, topUpCredits } from "../../account.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { useOnPricing } from "../../location.ts"
@@ -13,8 +13,8 @@ import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
-import { Refused } from "../../transport.vibe"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
+import { stripeProblem } from "./stripeProblem.ts"
 import { count, dayText, planName, priceText, periodText } from "./words.ts"
 
 const waitingChange = (account: Account): string | undefined => {
@@ -23,28 +23,6 @@ const waitingChange = (account: Account): string | undefined => {
   if (account.ending) return `Your plan ends on ${on}. After that you're on Free, with ${count(pointCents(allowanceOf("Free")) / 100)} points a month.`
   if (account.next !== account.plan) return `You move to ${planName(account.next)} on ${on}. Until then nothing changes.`
   return undefined
-}
-
-function RetryStripe({ runtime, blocked }: { readonly runtime: AppRuntime; readonly blocked: StripeBlocked }) {
-  const [busy, setBusy] = useState(false)
-  const { toast, dismiss } = useToast()
-  const retry = async () => {
-    setBusy(true)
-    const outcome = await attempt(runtime, retryStripe(blocked.person, blocked.key))
-    setBusy(false)
-    if (outcome.kind === "ok") dismiss("stripe")
-    else toast(stripeProblem(runtime, outcome.error, blocked.reason))
-  }
-  return <Button size="sm" variant="outline" disabled={busy} loading={busy} onClick={() => void retry()}>Retry Stripe</Button>
-}
-
-export function stripeProblem(runtime: AppRuntime, error: unknown, fallback: string): ToastInput {
-  const blocked = error instanceof StripeBlocked
-  return {
-    id: "stripe", local: true, variant: "danger",
-    title: blocked || error instanceof Refused ? error.reason : fallback,
-    action: blocked ? <RetryStripe runtime={runtime} blocked={error} /> : null,
-  }
 }
 
 function usePortal(runtime: AppRuntime, viewer: Viewer) {
