@@ -9,7 +9,7 @@ import { href, startHref, type StartReturn } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { type OrgLink, signOut, type Viewer } from "../../session.vibe"
 import { type AppRuntime, type Frame, restored, valueOf } from "../../shell/watches.ts"
-import { to } from "../../shell/where.ts"
+import { to, workspaceLabel } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 
 interface ClosedProps {
@@ -19,9 +19,10 @@ interface ClosedProps {
   readonly agent?: StartReturn["agent"]
 }
 
-function OrganizationRecovery({ member, org, pending, restore }: {
+function OrganizationRecovery({ member, org, label, pending, restore }: {
   readonly member: Frame<OrgFrame>
   readonly org: OrgLink
+  readonly label: string
   readonly pending?: string
   readonly restore: (org: OrgLink) => void
 }) {
@@ -30,12 +31,12 @@ function OrganizationRecovery({ member, org, pending, restore }: {
   const days = 30 - (state?.daysDeleted ?? 0)
   return (
     <Card>
-      <CardTitle>{org.name}</CardTitle>
+      <CardTitle>{label}</CardTitle>
       {member.kind === "waiting" ? <Spinner aria-label="Checking organization" />
         : member.kind === "failed" && member.trouble === "missing" ? <Alert variant="warn">You no longer have access to this organization.</Alert>
         : !state ? <Alert variant="warn">Could not verify the organization’s status.</Alert>
-        : state.phase === "Active" && state.suspended ? <Link to={to.org(org.id)}>Open {org.name} with limited access</Link>
-        : state.phase === "Active" ? <Link to={to.org(org.id)}>Open {org.name}</Link>
+        : state.phase === "Active" && state.suspended ? <Link to={to.org(org.id)}>Open {label} with limited access</Link>
+        : state.phase === "Active" ? <Link to={to.org(org.id)}>Open {label}</Link>
         : state.phase === "Deleted" && days > 0 ? (
           <>
             <Badge variant="warning" dot className="w-fit">Closed · {days} days left</Badge>
@@ -71,7 +72,7 @@ export function Recovery({ runtime, viewer, closedOrg, agent, targets, members }
     setPending(undefined)
     if (window.location.href !== address) return
     if (outcome.kind === "failed" || outcome.value.kind !== "done" || !restored(outcome.value.value)) {
-      setError(`Could not confirm restoration of ${org.name}. Check its status before trying again.`)
+      setError(`Could not confirm restoration of ${workspaceLabel(viewer, org)}. Check its status before trying again.`)
       return
     }
     navigate(to.org(org.id), { replace: true })
@@ -95,7 +96,7 @@ export function Recovery({ runtime, viewer, closedOrg, agent, targets, members }
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       {targets.length === 0 ? <Alert variant="warn">This organization is unavailable for your account.</Alert> : null}
       {targets.map((org, i) => (
-        <OrganizationRecovery key={org.id} member={members[i] ?? { kind: "waiting" }} org={org} pending={pending} restore={(target) => void restore(target)} />
+        <OrganizationRecovery key={org.id} member={members[i] ?? { kind: "waiting" }} org={org} label={workspaceLabel(viewer, org)} pending={pending} restore={(target) => void restore(target)} />
       ))}
       <Card>
         <CardTitle>Restore within 30 days</CardTitle>

@@ -4,7 +4,7 @@
 .projects-start { display: flex; flex-direction: column; gap: 0.625rem; max-width: 40rem; border: 0; padding: 0; margin: 0; min-width: 0; }
 .projects-start[disabled] { opacity: 0.5; }
 .projects-start textarea { min-height: 4rem; }
-.projects-from { display: flex; gap: 1.25rem; padding-left: 0.75rem; }
+.projects-from { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding-left: 0.25rem; }
 .projects-from button { color: var(--muted-foreground); font-size: 0.8125rem; }
 .projects-from button:hover { color: var(--foreground); text-decoration: underline; }
 .projects-find { max-width: 24rem; }
@@ -50,7 +50,9 @@
     return `<article class="card projects-card">
       <button type="button" class="plain name" data-act="open-project" data-id="${p.id}"><strong class="clip">${esc(p.name)}</strong></button>
       ${p.client && !s.org.name.startsWith(p.client) ? `<span class="small quiet clip">${esc(p.client)}</span>` : ""}
-      <span class="row small${tone === "wait" ? " tone-warn" : tone === "fail" ? " tone-fail" : ""}">${ui.dot(tone, words)}<span class="clip">${esc(words)}</span></span>
+      <div class="row between wrap small"><span class="row${tone === "wait" ? " tone-warn" : tone === "fail" ? " tone-fail" : ""}">${ui.dot(tone, words)}<span class="clip">${esc(words)}</span></span>
+        <a href="#settings" data-act="project-settings" data-id="${p.id}" aria-label="Settings for ${esc(p.name)}">Settings</a>
+      </div>
       <span class="small foot">${prod ? `<a class="clip mono" href="https://${esc(prod.url)}" target="_blank" rel="noopener">${esc(prod.url)}</a>` : ""}${VC.may("usage") ? `<span class="quiet nowrap"><span class="money">${ui.credits(p.spentCents)}</span> this month</span>` : ""}</span>
     </article>`;
   };
@@ -76,8 +78,9 @@
         ${VC.unfunded(s) ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds blocked")}<span class="grow">${esc(VC.unfundedLine())}</span>${VC.may("topUp") ? ui.btn("Add a card", null, { kind: "primary", go: "usage" }) : ""}</div>` : ""}
         ${blocked && !VC.unfunded(s) && VC.may("build") ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds paused")}<span class="grow">${esc(VC.pauseWord(s, { spentCents: 0 }))}. New projects start when builds resume</span></div>` : ""}
         ${VC.may("build") ? `<fieldset class="projects-start" data-story='spec/projects/index.md, "Story: Start a project from a prompt"' data-quint="create"${blocked ? " disabled" : ""}>
+          ${s.projects.length ? "" : "<h2>Start your first project</h2>"}
           ${ui.composer({ id: "projects-prompt", model: "ui.newProject.prompt", tier: "ui.newProject.tier", placeholder: "What do you want to build?", verb: "Start", submit: "projects-start", attachments: "ui.newProject.attachments", attachmentError: "ui.newProject.attachmentError", primary: !blocked })}
-          <div class="projects-from"><button type="button" class="plain" data-act="new-project" data-from="github">Import from GitHub</button><button type="button" class="plain" data-act="new-project" data-from="push">From your terminal</button></div>
+          <div class="projects-from"><button type="button" class="plain" data-act="new-project" data-from="prompt">Start with a name</button><button type="button" class="plain" data-act="new-project" data-from="github">Import from GitHub</button></div>
         </fieldset>` : ""}
         ${waits.length || VC.settled(s, null).length ? `<section class="stack" aria-labelledby="projects-waiting"><h2 id="projects-waiting">Waiting on you</h2>${ui.waitList(s, waits, null)}</section>` : ""}
         ${s.projects.length ? `<div class="stack">${search}${matches.length ? `<section class="grid" aria-label="Project list">${matches.map((p) => card(s, p)).join("")}</section>` : `<p role="status" class="small quiet">No projects match this name.</p>`}</div>` : VC.may("build") ? "" : `<p class="quiet">No projects yet. Owners, Admins and Developers start them.${VC.may("usage") ? ` <a href="#usage" data-go="usage">Billing</a>` : ""}</p>`}
@@ -86,6 +89,7 @@
     },
   });
 
+  VC.on("project-settings", (el) => { VC.state.ui.project = el.dataset.id; VC.go("settings"); });
   VC.on("project-clear", () => { VC.state.ui.projectQuery = ""; VC.state.ui.focus = "find-project"; });
   VC.on("projects-start", () => {
     const np = VC.state.ui.newProject;

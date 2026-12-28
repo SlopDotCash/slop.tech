@@ -9,7 +9,7 @@ import { points, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp, type Viewer } from "../../session.vibe"
 import { type AppRuntime, useFrame } from "../../shell/watches.ts"
-import { to } from "../../shell/where.ts"
+import { to, workspaceLabel } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { releaseAsk } from "../ship/release.vibe"
 
@@ -145,5 +145,5 @@ function RequestPage({ target, name, ...scope }: Scope & { readonly target: Targ
 export function ApproveScreen({ runtime, viewer, target }: Scope & { readonly target: Target | undefined }) {
   const workspace = viewer.orgs.find(({ id }) => id === target?.org)
   if (!target || !workspace) return <Unavailable />
-  return <RequestPage runtime={runtime} viewer={viewer} target={target} name={workspace.name} />
+  return <RequestPage runtime={runtime} viewer={viewer} target={target} name={workspaceLabel(viewer, workspace)} />
 }

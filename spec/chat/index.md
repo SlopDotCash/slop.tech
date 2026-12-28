@@ -18,6 +18,14 @@ pending prompt, draft files, active goal and imported project. New thread
 always opens a separate draft. Carry the selection through Plan, Design,
 Build and Publish.
 
+If a live read fails, Retry chat reconnects to the selected conversation
+without reloading the page or losing a draft. Sending waits until the
+conversation is available. A refused read for a listed or previously opened
+thread never starts a fresh conversation. New thread still opens a blank draft.
+Show the generation tier on the first request
+and when it changes. Match sent requests by client ID. Equal text can be
+an intentional repeat. The send shortcut waits for text composition to finish.
+
 The composer sends one message. The coordinator can propose a plan, design
 the interface or build the requested change. Planning waits for approval.
 Design and Build share the checked preview pipeline. A build goal is split into threads
@@ -3700,8 +3708,10 @@ turns stop as when the person stops the agent
 ([Identity](../identity/index.md#removing-a-member-ends-their-sessions-containers-cloud-boxes-and-cloud-box-logins-at-once),
 [Identity](../identity/index.md#a-members-role-can-be-changed-by-someone-who-may-give-the-new-role-and-take-the-old-one)),
 and the thread keeps its branch and its stage. On screen it reads "<name>
-left the team", or "<name> no longer builds here" after a role change, with a
-Continue on my account action. Moving that person back to a role that builds
+left the team", or "<name> no longer builds here" after a role change.
+If only the access change is known, say that the original builder no longer
+has access to this thread. Offer Continue on my account.
+Moving that person back to a role that builds
 does not give the thread back to them; they may continue it like any builder. Its question or
 try again goes to every builder, and an approval still to everyone who may
 give it, but nothing puts an agent on the thread until a builder continues

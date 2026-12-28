@@ -1,13 +1,13 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
 import { useToast } from "@repo/ui"
-import { ids, type OrgId, type ProjectId } from "@vc/kit"
+import { ids, type OrgId } from "@vc/kit"
 import { useState } from "react"
 import type { OrgFrame, ProjectRow, WaitRow } from "../frames.vibe"
 import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import { href, placePattern, releasePin, releaseQuery, type Route, type spine } from "../routes.ts"
 import { attempt } from "../run.ts"
-import { signOut, staffAccess, type Viewer } from "../session.vibe"
+import { signOut, staffAccess, type OrgLink, type Viewer } from "../session.vibe"
 import type { AppRuntime } from "./watches.ts"
 
 export interface Where {
@@ -20,10 +20,21 @@ export interface Where {
   readonly project: ProjectRow | undefined
 }
 
-export function workspaceName({ viewer, org, orgFrame }: Where) {
-  const name = viewer.orgs.find((entry) => entry.id === org)?.name.trim()
-  return name && name !== org ? name : orgFrame?.name.trim() || org
+export function workspaceLabel(viewer: Viewer, org: OrgLink) {
+  const name = org.name.trim()
+  const same = viewer.orgs.filter((other) => other.id !== org.id && other.name.trim().toLowerCase() === name.toLowerCase())
+  if (!same.length) return name
+  const unique = org.slug && !same.some((other) => other.slug === org.slug)
+  return `${name} · ${unique ? org.slug : org.id}`
 }
+
+export function activeWorkspace({ viewer, org, orgFrame }: Where): OrgLink {
+  const entry = viewer.orgs.find((item) => item.id === org)
+  const name = entry?.name.trim()
+  return entry && name && name !== org ? entry : { id: org, name: orgFrame?.name.trim() || org }
+}
+
+export const workspaceName = (where: Where) => workspaceLabel(where.viewer, activeWorkspace(where))
 
 export const studioThread = ({ route }: Where) => route.params.thread ?? route.query.get("thread") ?? undefined
 
@@ -78,8 +89,6 @@ export const to = {
   account: () => href("/account/:section?"),
   staff: () => href("/staff/:section?"),
 } as const
-
-export const projectIdOf = (route: Route) => route.params.project as ProjectId | undefined
 
 export function useStaffAccess({ runtime, viewer }: Pick<Where, "runtime" | "viewer">, retry = false) {
   const access = useLive(runtime, `staff/access/${viewer.id}/${retry}`, () => staffAccess(viewer.id))

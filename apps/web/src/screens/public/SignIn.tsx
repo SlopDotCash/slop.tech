@@ -240,7 +240,7 @@ export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }:
   const joinTo = returnTo === "/signin?mode=in" ? "/signin?mode=join"
     : start ? startHref({ ...start, mode: undefined }) : undefined
   const { prompt, attachments } = useHomeDraft()
-  const resumeDraft = !invite && (join || returnTo === "/signin?mode=in" || (start !== undefined && !offer))
+  const resumeDraft = !invite && !offer && (join || returnTo === "/signin?mode=in" || start !== undefined)
 
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
@@ -253,7 +253,7 @@ export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }:
       ) : null}
       {invite ? (
         <Alert variant="info">You have been invited to join an organization on slop.tech. Sign in with the email address that received the invitation to review it.</Alert>
-      ) : <Said text={prompt} attachments={attachments} />}
+      ) : resumeDraft ? <Said text={prompt} attachments={attachments} /> : null}
       {join && !invite && !offer ? <TrialFacts /> : null}
       <Doors
         key={invite || mode}

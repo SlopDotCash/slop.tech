@@ -385,6 +385,10 @@ pure def lawAnAgentGoesAheadAloneOnlyWithRoutineWorkOrAnOwnersOrAdminsSecrets(
 
 ### What needs approval beyond production deploys, database restores and store submissions is the user's setting
 
+Account shows the fixed safeguards first. Owners and Billing members
+with access to limits can open Billing to change them. Keep saved personal
+preferences separate and explain which ones are not yet enforced.
+
 Only the person, from a signed-in session, puts a change on the list, takes
 it off or sets the spend limit, so an agent cannot excuse its own work. A
 production deploy, a database restore or a store submission is never taken off.

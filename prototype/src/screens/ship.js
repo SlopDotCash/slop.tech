@@ -1,11 +1,7 @@
 (() => {
   const { ui, esc } = VC;
   VC.css(`
-.ship-dest { display: flex; gap: 0.25rem; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--border); }
-.ship-dest a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted-foreground); white-space: nowrap; }
-.ship-dest a:hover { color: var(--foreground); text-decoration: none; }
-.ship-dest a[aria-current="page"] { color: var(--foreground); border-bottom-color: var(--foreground); font-weight: 500; }
-@media (max-width: 479px) { .ship-dest { gap: 0; } .ship-dest a { padding-inline: 0.4375rem; gap: 0.375rem; } .ship-dest a > svg { display: none; } }
+.ship-dest .select { width: auto; }
 .ship-top { display: flex; align-items: center; gap: 0.75rem 1.5rem; flex-wrap: wrap; }
 .ship-addr { font: 500 1.375rem/1.25 var(--mono); letter-spacing: -0.02em; color: var(--foreground); overflow-wrap: anywhere; }
 .ship-addr:hover { text-decoration: underline; }
@@ -90,7 +86,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
 @media (max-width: 44rem) { .ship-stage { min-height: 0; } .ship-screen { aspect-ratio: auto; } .ship-window { flex: none; margin-inline: 0.75rem; } .ship-window .ship-page { flex: none; padding-block: 0.75rem; } }
 `);
 
-  const DEST = [["web", "Web", "globe"], ["ios", "iOS", "apple"], ["android", "Android", "android"], ["macos", "macOS", "desktop"], ["windows", "Windows", "desktop"]];
+  const DEST = [["web", "Web"], ["ios", "iOS"], ["android", "Android"], ["macos", "macOS"], ["windows", "Windows"]];
   const STORE = {
     ios: { track: "TestFlight", review: "Apple review", store: "App Store", submit: "Submit to App Store", maker: "Apple", tracks: ["App Store", "TestFlight (external testers)"], reason: "Demo account missing (Guideline 2.1)", device: "ios", tryVerb: "Try on iPhone", where: "mac-1", phases: [["Archive", 5], ["Sign", 3], ["Upload", 3]], done: "In TestFlight", needs: ["Apple Developer membership", "App Store Connect API key", "App record created", "Privacy answers"] },
     android: { track: "Play testing", review: "Play review", store: "Google Play", submit: "Submit to Google Play", maker: "Google", tracks: ["Google Play", "Closed testing"], reason: "Screenshots show another app (metadata policy)", device: "android", tryVerb: "Try on Android", box: "Android build", phases: [["Bundle", 4], ["Sign", 2], ["Upload", 3]], done: "In Play testing", needs: ["Play Console account", "Play API access", "Play app record"] },
@@ -140,7 +136,6 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     return t;
   };
   const undone = (t) => t.needs.find((n) => !n[1]);
-  const setUp = (s, id) => (id === "web" ? s.envs.length > 0 : !!s.targets.find((t) => t.id === id) && (targetOf(s, id).needs.some((n) => n[1]) || buildsOf(s, id).length > 0));
   const deviceOf = (s, id) => s.devices.find((d) => d.id === id) || { id, name: (FRESH_DEVICES[id] || [id])[0], kind: (FRESH_DEVICES[id] || [, ""])[1], state: "off", secs: 0, by: "", steps: [], step: 0, costCents: 0, idleSecs: 0 };
 
   const addressOf = (s) => {
@@ -176,8 +171,9 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     return p.checked && !p.live ? main : undefined;
   };
   const deployButton = (s, e) => {
-    const version = VC.route().params.version;
-    if (version && version !== e.version) return "";
+    const { query } = VC.route();
+    if (["version", "revision", "thread", "requestSeq", "revisionId"].some((key) => query.getAll(key).length > 1)) return "";
+    if (query.has("version") && query.get("version") !== e.version) return "";
     const p = promotion(s, e);
     const label = ui.deployTitle(e.version, true);
     if (!approver()) return p.ask ? `<span class="small quiet">Asked for production</span>` : VC.may("build") ? ui.btn("Ask for production", "ship-ask", { kind: "primary", data: { id: e.id, version: e.version } }) : "";
@@ -185,15 +181,6 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     return p.ask ? ui.btn(label, "approve", { kind: "primary", icon, data: { id: p.ask.id } }) : ui.btn(label, "ship-deploy", { kind: "primary", icon, data: { id: e.id, version: e.version } });
   };
 
-  const webState = (s) => {
-    const live = production(s);
-    const main = s.runs.find((r) => r.trigger === "merge");
-    if (live && live.state === "stopped") return ["fail", "production stopped"];
-    if (main && main.state === "fail") return ["fail", "a check failed on the merged version"];
-    if (s.inbox.some((i) => !i.done && i.project === s.here && i.kind === "deploy")) return ["wait", approver() ? "deploy waiting on you" : "waiting for approval"];
-    if (live) return ["ok", "live"];
-    return previews(s).some((e) => e.state === "ok") ? ["ok", "preview live"] : previews(s).length ? ["run", "checking"] : null;
-  };
   const storeState = (s, id) => {
     const m = STORE[id];
     const t = targetOf(s, id);
@@ -213,14 +200,16 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (undone(t)) return null;
     return ["off", "Ready to build"];
   };
-  const stateOf = (s, id) => (id === "web" ? webState(s) : storeState(s, id));
-
-  const destRow = (s, at) => `<nav class="ship-dest" aria-label="Destinations">${DEST.map(([id, name, icon]) => {
-      const on = setUp(s, id);
-      const st = on ? stateOf(s, id) : null;
-      const dot = !on ? ui.dot("off", `${name}, not set up yet`) : st && st[0] !== "off" ? ui.dot(st[0], st[1]) : "";
-      return `<a href="#ship/${id}" data-go="ship/${id}"${id === at ? ' aria-current="page"' : ""}>${ui.icon(icon)}<span>${name}</span>${dot}</a>`;
-    }).join("")}</nav>`;
+  const destRow = (at) => `<nav class="ship-dest row small" aria-label="Destinations" data-story='spec/hosting/index.md, "Story: Ship to production safely"'>
+    <label for="ship-target">Destination</label><select class="select" id="ship-target">${DEST.map(([id, name]) =>
+      `<option value="${id}"${id === at ? " selected" : ""}>${name}</option>`).join("")}</select>
+  </nav>`;
+  document.addEventListener("change", (ev) => {
+    if (ev.target.id !== "ship-target") return;
+    const { query } = VC.route();
+    query.delete("session");
+    VC.go(`ship/${ev.target.value}${query.size ? "?" + query : ""}`);
+  });
 
   /* Web: what waits on the person, then what is live and how it is doing, then what it costs and where it answers. */
   const topLine = (s) => {
@@ -277,14 +266,14 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       const i = s.deploys.indexOf(d);
       const back = i > liveAt;
       return `<div class="ship-ver">${ui.dot("off", "earlier")}<span class="mono small">${d.v}</span><span class="stack tight grow"><span class="clip">${esc(d.what)}</span>${d.storage ? `<span class="small quiet">${Studio.storageNames[d.storage]}</span>` : ""}</span><span class="num small quiet">${ui.ago(d.minutesAgo)}</span>
-        ${approver() && !stoppedLive(s) ? ui.btn(back ? "Roll back" : "Roll forward", "ship-rollback", { kind: "ghost", size: "sm", label: `${back ? "Roll back to" : "Roll forward to"} ${d.v}`, data: { v: d.v } }) : ""}</div>`;
+        ${approver() && !stoppedLive(s) ? ui.btn(back ? "Roll back" : "Roll forward", "ship-rollback", { kind: "ghost", size: "sm", label: `${back ? "Roll back to" : "Roll forward to"} ${d.v}`, data: { v: d.v, story: 'spec/hosting/index.md, "Story: Take it back"', quint: "rollBack" } }) : ""}</div>`;
     };
-    if (!list.length && !live && !earlier.length) return `<section class="ship-sec" aria-labelledby="ship-versions"><h2 class="ship-h" id="ship-versions">Versions</h2><p class="small quiet">No versions yet. A merged thread's preview appears here.</p></section>`;
+    if (!list.length && !live && !earlier.length) return "";
     return `<section class="ship-sec" aria-labelledby="ship-versions"><h2 class="ship-h" id="ship-versions">Versions</h2>
       <div class="card flush list">
         ${list.length ? `<div class="ship-group">Previews (${list.length})</div>${list.map((e) => previewRow(s, e, top)).join("")}` : ""}
         ${live ? `<div class="ship-group">${stoppedLive(s) ? "Stopped" : "Live"}</div><div class="ship-ver">${stoppedLive(s) ? ui.dot("fail", "stopped") : ui.dot("ok", "live")}<span class="mono small">${live.v}</span><span class="grow clip">${esc(live.what)}</span>${ui.avatar(live.by)}<span class="num small quiet">${ui.ago(live.minutesAgo)}</span></div>` : ""}
-        ${earlier.length ? `<div class="ship-group">Earlier</div>${earlier.slice(0, 5).map(row).join("")}` : ""}
+        ${earlier.length ? `<div class="ship-group">Earlier${approver() && !stoppedLive(s) ? " · Switching versions changes only the code. Data and migrations stay in place." : ""}</div>${earlier.slice(0, 5).map(row).join("")}` : ""}
       </div>
       ${earlier.length > 5 ? ui.disclosure(`ship-all-${s.here}`, "Show all", `<div class="card flush list">${earlier.slice(5).map(row).join("")}</div>`) : ""}
     </section>`;
@@ -582,8 +571,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     live: (s) => ({ "ship-db-at": when(SPAN - pickAt(s)) }),
     render: (s) => {
       const at = s.ui.shipTarget || "web";
-      if (at === "web" && VC.pendingPlan?.(s)) return `<div class="page">${destRow(s, at)}<h1>Review your plan</h1><div>${ui.btn("Open plan", null, { go: "prd", kind: "primary" })}</div></div>`;
-      return `<div class="page">${destRow(s, at)}${at === "web" ? web(s) : store(s, at)}</div>`;
+      if (at === "web" && VC.pendingPlan?.(s)) return `<div class="page">${destRow(at)}<h1>Review your plan</h1><div>${ui.btn("Open plan", null, { go: "prd", kind: "primary" })}</div></div>`;
+      return `<div class="page">${destRow(at)}${at === "web" ? web(s) : store(s, at)}</div>`;
     },
   });
 

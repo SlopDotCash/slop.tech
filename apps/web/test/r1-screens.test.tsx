@@ -709,6 +709,10 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   projectList = "empty"
   clickByText("Try again")
   await page.shows("Start your first project")
+  const firstStart = document.querySelector('section[aria-label="Start a project"]') ?? assert.fail("missing starter")
+  assert.strictEqual(firstStart.querySelector("h2")?.textContent, "Start your first project")
+  assert.lengthOf(firstStart.querySelectorAll(`form[data-story='spec/projects/index.md, "Story: Start a project from a prompt"'][data-quint="create"]`), 1)
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Start your first project"))
   projectList = "ready"
   act(() => { window.dispatchEvent(new Event("online")) })
   await page.shows("Harbor Booking")
@@ -720,7 +724,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await page.shows("Reconnecting")
   act(() => setConnectionState("connected"))
 
-  clickByText("New project")
+  clickByText("Start with a name")
   const projectName = () => document.querySelector<HTMLInputElement>("#project-name")
   setInputValue(await waitForUi(() => projectName() ?? assert.fail("no project name")), "Harbor Weather")
   projectList = "malformed"
@@ -761,6 +765,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove tide.txt"]') ?? assert.fail("missing file removal")
   act(() => remove.click())
   assert.notInclude(page.text(), "tide.txt")
+  act(() => { promptInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })) })
   act(() => { promptInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })) })
   assert.isFalse(page.server.toolCalls.some((call) => call.tool === "projects_create"))
   projectList = "offline"
@@ -882,9 +887,10 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   const returning = mountApp("/tidewater", account)
   await returning.shows("Harbor Booking")
   assert.isUndefined((await currentViewer(returning.runtime))?.workspaceTourPending)
-  clickByText("New project")
+  clickByText("Start with a name")
   const name = await waitForUi(() => projectName() ?? assert.fail("missing new project dialog"))
   setInputValue(name, "Weather Radar")
+  assert.isNull(name.form?.querySelector('button[aria-label^="Model quality,"]'))
   clickByText("Create project")
   assert.isTrue(name.disabled)
   clickByText("Close")
@@ -904,7 +910,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   )
   clickByText("Import and plan")
   clickByText("Close")
-  clickByText("New project")
+  clickByText("Start with a name")
   const other = projectName() ?? assert.fail("missing second dialog")
   setInputValue(other, "Tide Gauge")
   await returning.shows("Review and retry")

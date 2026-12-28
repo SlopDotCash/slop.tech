@@ -358,7 +358,7 @@
         "10d3e71fbc8a"
       ],
       "Story: Work as a team / An organization is named by its maker, and only an Owner renames it": [
-        "cb6d5c963749",
+        "0642d163005a",
         "d2c42379d1ce",
         "c18bf23d9dfb"
       ],
@@ -576,7 +576,7 @@
         "c845dcf041f6"
       ],
       "Story: Step up for anything risky / What needs approval beyond production deploys, database restores and store submissions is the user's setting": [
-        "4a867274d6d0",
+        "362a6ed79365",
         "e7e5239eaf95",
         "efbe3182270c"
       ],
@@ -1307,7 +1307,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "42cfc8893ba6"
+        "c48477d00d30"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "bf3140fc2549",
@@ -1460,7 +1460,7 @@
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / A thread whose starter left waits for a builder to continue it on their own account": [
-        "7e34334ff99a",
+        "399bcb84e7cf",
         "ad80314b36a6",
         "39d527e405bc"
       ],
@@ -2471,7 +2471,7 @@
         "686b34771852"
       ],
       "## Story: Ship to production safely": [
-        "f525744129d9"
+        "5191995ee955"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "2a41a6fca6f2"
+        "90ba0d96828d"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3069,7 +3069,7 @@
         "9baa2856be02"
       ],
       "Story: Start a project from a prompt / The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there": [
-        "145a21a7c82f",
+        "f0b4962ca190",
         "f097387b99de",
         "9baa2856be02"
       ],

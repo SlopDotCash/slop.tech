@@ -21,34 +21,33 @@ interface RouteDef {
   readonly shell: Shell
   readonly who: Who
   readonly title: string
-  readonly watches: ReadonlyArray<string>
 }
 
 export const routes = {
-  "/": { place: "home", shell: "public", who: "anyone", title: "", watches: [] },
-  "/examples/:project?": { place: "example", shell: "bare", who: "anyone", title: "Explore", watches: [] },
-  "/pricing": { place: "pricing", shell: "public", who: "anyone", title: "Pricing", watches: [] },
-  "/pricing/usage": { place: "pricing", shell: "public", who: "anyone", title: "Usage estimator", watches: [] },
-  "/connect": { place: "connect", shell: "public", who: "anyone", title: "Use your agent", watches: [] },
-  "/start": { place: "start", shell: "public", who: "anyone", title: "Start a project", watches: [] },
-  "/signin": { place: "signin", shell: "public", who: "anyone", title: "Sign in", watches: [] },
-  "/signin/consent": { place: "signin", shell: "public", who: "anyone", title: "Connect an agent", watches: [] },
-  "/r/:link": { place: "review", shell: "bare", who: "reviewer", title: "Review", watches: ["project › review"] },
-  "/r/stop/email": { place: "reviewStop", shell: "bare", who: "anyone", title: "Version emails", watches: [] },
-  "/approve/:ask": { place: "approve", shell: "bare", who: "person", title: "Approve", watches: ["org › approvals"] },
-  "/:org": { place: "projects", shell: "org", who: "person", title: "Projects", watches: ["org › billing", "D1 projects of the org"] },
-  "/:org/:project/chat/:thread?": { place: "chat", shell: "project", who: "person", title: "Chat", watches: ["project › projects, pool", "thread › chat, checks, handoff"] },
-  "/:org/:project/prd/:section?": { place: "prd", shell: "project", who: "person", title: "Plan", watches: ["project › prd"] },
-  "/:org/:project/design": { place: "design", shell: "project", who: "person", title: "Design", watches: ["project › review"] },
-  "/:org/:project/build/:thread?": { place: "build", shell: "project", who: "person", title: "Build", watches: ["thread › chat, checks"] },
-  "/:org/:project/ship/:target?": { place: "ship", shell: "project", who: "person", title: "Publish", watches: ["project › hosting, builds"] },
-  "/:org/:project/settings/:section?": { place: "settings", shell: "org", who: "person", title: "Project settings", watches: ["project › projects, hosting, pool", "container › containers"] },
-  "/:org/agents": { place: "agents", shell: "org", who: "person", title: "Agents", watches: [] },
-  "/:org/billing": { place: "billing", shell: "org", who: "person", title: "Billing", watches: ["org › billing, keys"] },
-  "/:org/team/:section?": { place: "team", shell: "org", who: "person", title: "Team", watches: ["org › identity"] },
-  "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations", watches: [] },
-  "/account/:section?": { place: "account", shell: "person", who: "person", title: "Your account", watches: ["org › approvals"] },
-  "/staff/:section?": { place: "staff", shell: "person", who: "person", title: "Staff console", watches: ["Staff access", "Organization directory"] },
+  "/": { place: "home", shell: "public", who: "anyone", title: "" },
+  "/examples/:project?": { place: "example", shell: "bare", who: "anyone", title: "Explore" },
+  "/pricing": { place: "pricing", shell: "public", who: "anyone", title: "Pricing" },
+  "/pricing/usage": { place: "pricing", shell: "public", who: "anyone", title: "Usage estimator" },
+  "/connect": { place: "connect", shell: "public", who: "anyone", title: "Use your agent" },
+  "/start": { place: "start", shell: "public", who: "anyone", title: "Start a project" },
+  "/signin": { place: "signin", shell: "public", who: "anyone", title: "Sign in" },
+  "/signin/consent": { place: "signin", shell: "public", who: "anyone", title: "Connect an agent" },
+  "/r/:link": { place: "review", shell: "bare", who: "reviewer", title: "Review" },
+  "/r/stop/email": { place: "reviewStop", shell: "bare", who: "anyone", title: "Version emails" },
+  "/approve/:ask": { place: "approve", shell: "bare", who: "person", title: "Approve" },
+  "/:org": { place: "projects", shell: "org", who: "person", title: "Projects" },
+  "/:org/:project/chat/:thread?": { place: "chat", shell: "project", who: "person", title: "Chat" },
+  "/:org/:project/prd/:section?": { place: "prd", shell: "project", who: "person", title: "Plan" },
+  "/:org/:project/design": { place: "design", shell: "project", who: "person", title: "Design" },
+  "/:org/:project/build/:thread?": { place: "build", shell: "project", who: "person", title: "Build" },
+  "/:org/:project/ship/:target?": { place: "ship", shell: "project", who: "person", title: "Publish" },
+  "/:org/:project/settings/:section?": { place: "settings", shell: "org", who: "person", title: "Project settings" },
+  "/:org/agents": { place: "agents", shell: "org", who: "person", title: "Agents" },
+  "/:org/billing": { place: "billing", shell: "org", who: "person", title: "Billing" },
+  "/:org/team/:section?": { place: "team", shell: "org", who: "person", title: "Team" },
+  "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations" },
+  "/account/:section?": { place: "account", shell: "person", who: "person", title: "Your account" },
+  "/staff/:section?": { place: "staff", shell: "person", who: "person", title: "Staff console" },
 } as const satisfies Partial<Record<RoutePattern, RouteDef>>
 
 export type Pattern = keyof typeof routes

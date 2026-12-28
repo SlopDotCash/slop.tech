@@ -17,7 +17,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import links from "../../../links.json" with { type: "json" }
+import { Icon } from "../../Icon.tsx"
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { ids, type OrgId, type SurplusTier } from "@vc/kit"
 import { Schema } from "effect"
@@ -82,16 +82,14 @@ export function ProjectGrid({ projects, stopped, org }: {
       {sorted.map((project) => {
         const status = statusOf(project, stopped)
         return (
-          <Card key={project.id} className={org ? "gap-3 p-5 transition-colors hover:border-input" : "gap-3 p-5"}>
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <CardTitle className="min-w-0 truncate">
-                {org ? <Link to={to.chat(org, project.id)} className="text-foreground no-underline hover:underline">{project.name}</Link> : project.name}
-              </CardTitle>
+          <Card key={project.id} className={org ? "relative gap-3 p-5 transition-colors focus-within:border-ring hover:border-input" : "gap-3 p-5"}>
+            <CardTitle className="truncate">
+              {org ? <Link to={to.chat(org, project.id)} className="text-foreground no-underline after:absolute after:inset-0 hover:underline">{project.name}</Link> : project.name}
+            </CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <Badge variant={status.variant} dot>{status.label}</Badge>
+              {org ? <Link to={to.settings(org, project.id)} aria-label={`Settings for ${project.name}`} className="relative py-1 text-xs text-muted-foreground hover:text-foreground">Settings</Link> : null}
             </div>
-            {org ? <div className="mt-auto flex items-center justify-end pt-2 text-xs">
-              <Link to={to.settings(org, project.id)} className="text-muted-foreground hover:text-foreground">Settings</Link>
-            </div> : null}
           </Card>
         )
       })}
@@ -250,7 +248,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogTitle>{source === "github" ? "Import from GitHub" : "New project"}</DialogTitle>
+        <DialogTitle>{source === "github" ? "Import from GitHub" : "Start with a name"}</DialogTitle>
         <form
           ref={dialogFormRef}
           data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
@@ -266,10 +264,6 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="project-repo">Public GitHub repository</Label>
               <Input id="project-repo" disabled={busy} required autoCapitalize="none" spellCheck={false} placeholder="owner/repository" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setError(undefined) }} />
-              <p className="text-sm text-muted-foreground">
-                Want outside help with it?{" "}
-                <a href={links.counted.list} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">List it on Slop Cash</a>, free.
-              </p>
             </div>
           ) : null}
           <div className="flex flex-col gap-1.5">
@@ -285,7 +279,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
-            {source === "prompt" || prompt.trim() ? <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} /> : null}
+            {prompt.trim() ? <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} /> : null}
           </div>
           {busy ? <p role="status" className="text-sm text-muted-foreground">You can close this window. Your request will continue.</p> : null}
           <CardFooter>
@@ -323,25 +317,22 @@ function ProjectInbox({ where }: { readonly where: Where }) {
       <Card className="divide-y divide-border p-0">
         {orgWaits.map((item) => {
           const destination = to.waiting(where.org, item)
+          const project = item.project && projectNames.get(item.project)
           return (
-            <div key={waitingKey(item)} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <div key={waitingKey(item)} className="relative flex items-center justify-between gap-2 px-4 py-3">
               <div className="flex min-w-0 flex-col gap-0.5">
                 {destination ? (
-                  <Link to={destination} className="truncate font-medium text-foreground">
+                  <Link to={destination} aria-label={project ? `${item.title}, ${project}` : undefined} className="font-medium wrap-anywhere text-foreground after:absolute after:inset-0 hover:underline">
                     {item.title}
                   </Link>
                 ) : (
                   <span className="truncate font-medium text-foreground">{item.title}</span>
                 )}
-                <span className="text-xs text-muted-foreground">
-                  {item.release ? `${projectNames.get(item.release.project)} · ` : ""}{agoText(item.minutesAgo)} ago
+                <span className="truncate text-xs text-muted-foreground">
+                  {project ? `${project} · ` : ""}{agoText(item.minutesAgo)} ago
                 </span>
               </div>
-              {destination ? (
-                <Button asChild size="sm" variant="outline">
-                  <Link to={destination}>Review</Link>
-                </Button>
-              ) : null}
+              {destination ? <Icon name="arrow" className="size-4 shrink-0 text-muted-foreground" /> : null}
             </div>
           )
         })}
@@ -439,6 +430,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
 
       {canBuild ? (
         <section aria-label="Start a project" className="flex max-w-2xl flex-col gap-2">
+          {projects.length === 0 ? <h2 className="text-base font-semibold tracking-tight">Start your first project</h2> : null}
           <ProjectRecoveryAlerts
             where={where}
             dialogOpen={modal.open}
@@ -498,7 +490,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               className="cursor-pointer hover:text-foreground hover:underline disabled:opacity-50"
               onClick={() => setModal({ open: true, source: "prompt" })}
             >
-              New project
+              Start with a name
             </button>
             <button
               type="button"
@@ -514,20 +506,16 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
 
       <ProjectInbox where={where} />
 
-      {projects.length === 0 ? (
-        <EmptyState title={canBuild ? "No projects yet" : "No projects yet. Owners, Admins and Developers start them."}>
-          {canBuild ? (
-            <Button disabled={quickBusy} onClick={() => setModal({ open: true, source: "prompt" })}>
-              Start your first project
-            </Button>
-          ) : may(role, "billing") ? (
+      {projects.length ? (
+        <ProjectGrid key={where.org} projects={projects} stopped={stopped} org={where.org} />
+      ) : canBuild ? null : (
+        <EmptyState title="No projects yet. Owners, Admins and Developers start them.">
+          {may(role, "billing") ? (
             <Button asChild variant="outline">
               <Link to={to.orgPlace(where.org, "billing")}>Go to Billing</Link>
             </Button>
           ) : null}
         </EmptyState>
-      ) : (
-        <ProjectGrid key={where.org} projects={projects} stopped={stopped} org={where.org} />
       )}
 
       {canManage && trash.kind === "failed" && trash.trouble === "missing" ? <Alert variant="warn">You don’t have access to deleted projects.</Alert> : null}

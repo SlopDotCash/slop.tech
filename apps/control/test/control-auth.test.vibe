@@ -46,7 +46,7 @@ import {
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
-import { builderRoster, drainPendingRosters, drainPreviewRevocations, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
+import { builderRoster, drainDepartedThreads, drainPendingRosters, drainPreviewRevocations, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { edgeViewer } from "../src/edge.auth.vibe"
 import { projectAdmission, usageSink } from "../src/policies.vibe"
 import { usageCron } from "../src/scheduled.vibe"
@@ -918,6 +918,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     }
     let unavailable = true
     let membershipInterrupted = false
+    let interruptDeparture = false
     const authBundle = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) =>
       productionAuthBundle({
         db: mem.db,
@@ -929,6 +930,9 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         cells: {
           read,
           command: (ref, command) => effect {
+            if (interruptDeparture && command.kind === "signal" && command.signal.body.kind === "wire" && command.signal.body.wire === "identityMemberLeftChat") {
+              return { kind: "refused", why: { kind: "NoLease" } } as const
+            }
             if (membershipInterrupted && command.kind === "outside" && command.type === "billing.rosterConfirmed") {
               membershipInterrupted = false
               return { kind: "refused", why: { kind: "Rejected", event: command.type } } as const
@@ -2187,8 +2191,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
             }
             return { thread: input.thread, send, receipt: result.body }
           }
-          const questions = async (cookie: string, person?: string) => {
-            const scope = `org=${organizationId}&project=${paidProject}${person ? `&person=${person}` : ""}`
+          const questions = async (cookie: string, person?: string, global = false) => {
+            const scope = global ? `person=${person}` : `org=${organizationId}&project=${paidProject}${person ? `&person=${person}` : ""}`
             const response = await httpCall(recovered, `${base}/api/v1/lists/waiting?${scope}`, { headers: { cookie } })
             assert.strictEqual(response.status, 200)
             return Schema.decodeUnknownSync(Schema.Struct({
@@ -2270,6 +2274,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           assert.strictEqual((await tool("approvals_requestApproval", developerAccess, departing)).status, 200)
           const chatSub = `thread:${organizationId}/${paidProject}/${covered.thread}/chat/${covered.thread}`
           const watchChat = () => openSse(recovered, `${base}/api/v1/watch?sub=${uriPart(chatSub)}`, developerAccess)
+          // spec/chat/index.md, "A thread whose starter left waits for a builder to continue it on their own account"
+          interruptDeparture = true
           const priorChat = await watchChat()
           assert.strictEqual((await priorChat.next())?.[0], "frame")
           membershipInterrupted = true
@@ -2297,6 +2303,32 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
             await priorChat.close()
             await currentChat.close()
           }
+          interruptDeparture = false
+          const delayed: Array<Extract<Command, { kind: "signal" }>> = []
+          const sweepThreads = () => Effect.runPromise(drainDepartedThreads(mem.db, (ref, command) => effect {
+            if (command.kind === "signal" && ref.kind === "thread" && ref.thread === covered.thread) delayed.push(command)
+            return try (try cells.at(ref)).command(command)
+          }))
+          await sweepThreads()
+          await Effect.runPromise(cells.settle())
+          assert.lengthOf(delayed, 1)
+          assert.deepStrictEqual(await questions(cookie), [covered.thread])
+          assert.include(await questions(newcomer), covered.thread)
+          assert.include(await questions(cookie, founder.userId, true), covered.thread)
+          assert.strictEqual((await asMember("chat_answer", { ...fromPrd, answer: "Use mine" }, joinedCookie)).status, 409)
+          const claimant = workspacePlan ? joinedCookie : cookie
+          assert.strictEqual((await asMember("chat_continueThread", fromPrd, claimant)).status, 200)
+          const prior = delayed[0]
+          if (!prior) throw new Error("Expected an interrupted departure")
+          await Effect.runPromise(Effect.flatMap(cells.at(chat), (runtime) => runtime.command({
+            ...prior, signal: { ...prior.signal, id: ids.make("IdemKey") },
+          })))
+          await sweepThreads()
+          await Effect.runPromise(cells.settle())
+          assert.lengthOf(delayed, 1)
+          assert.strictEqual((await asMember("chat_continueThread", fromPrd)).status, 409)
+          assert.deepStrictEqual(await questions(claimant), [covered.thread])
+          assert.deepStrictEqual(await questions(workspacePlan ? cookie : joinedCookie), [])
           const rejoined = await generate("rejoined", joinedCookie, workspacePlan ? 200 : 409)
           if (workspacePlan) await afterGeneration(rejoined.thread, joinedCookie)
           await expectAccess(founderAccess, included)

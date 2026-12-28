@@ -174,6 +174,11 @@ browser history entry cannot replace the text, attach newer files to an
 older prompt or bring back a cleared brief. Returning from terminal
 approval or sign-in keeps the organization I explicitly chose.
 
+Projects has one primary brief, including when I have no projects.
+I can also start with a name or import a repository. A project card opens
+its chat and has a separate settings action. Each inbox entry links to
+its project and the decision that needs me.
+
 Projects uses the same brief, model and files as Home. I can add files by
 choosing, dropping or pasting them, remove any of them and start with a
 file alone. Enter starts the project and Shift+Enter adds a line. An empty
@@ -302,7 +307,9 @@ Boat workspace can start a machine. Cache entries are created on demand.
 The last step checks capacity without renting a machine before there is
 work to do. A failed check holds progress at that step. Retry automatically
 with increasing delays, at most a day apart, and show the next attempt in
-chat while waiting. Log which service held the step and why for the people
+chat while waiting. Name the step that is waiting. If the last check fails,
+explain that Slop will recheck build capacity automatically. Do not ask
+the builder to buy more usage or resubmit the project. Log which service held the step and why for the people
 who run Slop: the HTTP status, the error code and, from Boat, whether it can
 start a machine, needs a checkout or gives a reason it is blocked. Never log
 the key or the rest of the answer.

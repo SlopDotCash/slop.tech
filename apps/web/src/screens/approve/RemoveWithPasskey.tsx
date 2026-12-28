@@ -9,7 +9,7 @@ import { navigate, readWorkspace, trackVisit } from "../../location.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, refreshViewer, registerPasskey, signOut, verifyStepUp } from "../../session.vibe"
-import { to, type Where } from "../../shell/where.ts"
+import { to, workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { releaseAsk } from "../ship/release.vibe"
 
@@ -117,7 +117,7 @@ export function RemoveWithPasskey({ where, name, active, target }: {
       </div>
       <Dialog open={step !== undefined} onOpenChange={(open) => { if (!open && !busy) setStep(undefined) }}>
         <DialogContent>
-          <DialogTitle>{close ? "Close" : "Delete"} {name}?</DialogTitle>
+          <DialogTitle>{close ? "Close" : "Delete"} {close ? workspaceName(where) : name}?</DialogTitle>
           <p className="text-sm text-muted-foreground">
             {close ? "Builds and production stop immediately. You can restore the organization and its projects for 30 days."
               : "Production stops and open threads close without merging. Monthly fees stop. An Owner or Admin can restore the project within 30 days."}

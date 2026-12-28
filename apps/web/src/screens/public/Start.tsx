@@ -25,7 +25,7 @@ import { createOrganization, type OrgLink, type Viewer } from "../../session.vib
 import { Settle } from "../../Settle.tsx"
 import { may } from "../../shell/may.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
-import { to } from "../../shell/where.ts"
+import { to, workspaceLabel } from "../../shell/where.ts"
 import { type Vendor, vendors } from "./catalog.ts"
 import { Recovery } from "./Closed.tsx"
 import { OnYourComputer, VendorPicker } from "./ConnectAgent.tsx"
@@ -43,7 +43,8 @@ const suggestedOrgName = (viewer: Viewer): string => {
   const emailName = viewer.email.split("@")[0]?.split(/[._+-]+/).filter(Boolean)
     .map((part) => part.slice(0, 1).toUpperCase() + part.slice(1)).join(" ")
   const profileName = viewer.name.trim()
-  return profileName && profileName !== viewer.email ? profileName : emailName || "My Studio"
+  const name = profileName && profileName !== viewer.email ? profileName : emailName || "My Studio"
+  return viewer.orgs.length ? `${name.split(/\s+/)[0]}'s organization` : name
 }
 
 type FirstOrganizationProps = {
@@ -56,8 +57,7 @@ type FirstOrganizationProps = {
 )
 
 function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: FirstOrganizationProps) {
-  const suggestion = suggestedOrgName(viewer)
-  const [name, setName] = useState("")
+  const [name, setName] = useState(() => suggestedOrgName(viewer))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -100,7 +100,6 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-6 pt-4 sm:pt-14">
       <div className="flex flex-col gap-2">
-        <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Step 1 of 2</p>
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Name your organization</h1>
         <p className="text-sm text-muted-foreground">
           {offer && viewer.orgs.length
@@ -124,8 +123,8 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
             id="org-name"
             aria-label="Organization name"
             autoFocus
+            onFocus={(event) => event.currentTarget.select()}
             autoComplete="organization"
-            placeholder={suggestion}
             value={name}
             disabled={busy}
             aria-invalid={error !== undefined || undefined}
@@ -153,12 +152,13 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
 interface FirstProjectProps {
   readonly runtime: AppRuntime
   readonly org: OrgLink
+  readonly label: string
   readonly draft: ReturnType<typeof useProjectDraft>
   readonly onStart: () => Promise<void>
   readonly onSwitchToAgent: () => void
 }
 
-function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstProjectProps) {
+function FirstProject({ runtime, org, label, draft, onStart, onSwitchToAgent }: FirstProjectProps) {
   const {
     prompt, tier = "Normal", attachments, error, busy, dragging, setDragging, fieldRef,
     onAddFiles, updatePrompt, updateTier, removeAttachment, handleDrop, handlePaste,
@@ -168,12 +168,9 @@ function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstPr
     <div className="mx-auto flex w-full max-w-xl flex-col gap-6 pt-4 sm:pt-14">
       <div className="flex flex-col gap-2">
         <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          Step 2 of 2 · {org.name}
+          {label}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Start your first project</h1>
-        <p className="text-sm text-muted-foreground">
-          Describe what you want to build and we’ll open your project chat.
-        </p>
       </div>
       <form
         data-dragging={dragging ? "true" : "false"}
@@ -279,7 +276,11 @@ function PlanStart({ runtime, viewer, offer }: Pick<StartProps, "runtime" | "vie
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-4 pt-8">
       <h1 className="text-2xl font-semibold tracking-tight">Choose a workspace for {offer.plan}</h1>
-      {eligible.map(({ id, name }) => <Button asChild variant="outline" key={id}><Link to={billingHref(id, offer)}>{name}</Link></Button>)}
+      {eligible.map((org) => (
+        <Button asChild className="h-auto min-h-10 wrap-anywhere whitespace-normal" variant="outline" key={org.id}>
+          <Link to={billingHref(org.id, offer)}>{workspaceLabel(viewer, org)}</Link>
+        </Button>
+      ))}
       {incomplete ? <>
         <Alert variant="warn">Could not verify all your billing permissions.</Alert>
         <Button onClick={() => setRevision(revision + 1)}>Try again</Button>
@@ -385,6 +386,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
   if (choice.kind === "closed") return <Recovery runtime={runtime} viewer={viewer} closedOrg={org} agent={agent} targets={targets} members={choice.members} />
   const homeOrg = targets.find((item) => item.id === choice.org)
   if (!homeOrg) return <h1 role="alert" className="font-semibold text-destructive">Could not check your organizations.</h1>
+  const label = workspaceLabel(viewer, homeOrg)
   if (choice.kind === "billing") {
     return (
       <div className="mx-auto flex max-w-md flex-col gap-4 pt-8">
@@ -392,7 +394,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
         <Said text={promptText} attachments={attachments} />
         <p>Billing members can manage payments. Ask an Owner or Admin for a builder role, or create your own organization.</p>
         <Button asChild><Link to={startHref({ place: "start", step: "organization", agent })}>Create organization</Link></Button>
-        <Link to={to.org(homeOrg.id)}>Open {homeOrg.name}</Link>
+        <Link to={to.org(homeOrg.id)}>Open {label}</Link>
       </div>
     )
   }
@@ -408,7 +410,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
   if (canStartInBrowser && !agent && step !== "project") {
     return (
       <div className="mx-auto flex max-w-xl flex-col gap-6 pt-8">
-        <h1 className="text-3xl font-bold tracking-tight">Start in {homeOrg.name}</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Start in {label}</h1>
         <Said text={promptText} attachments={attachments} />
         {error ? <Alert variant="destructive">{error}</Alert> : null}
         <div className="flex flex-wrap gap-3">
@@ -426,6 +428,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
       <FirstProject
         runtime={runtime}
         org={homeOrg}
+        label={label}
         draft={draft}
         onStart={() => launchFromPrompt(homeOrg)}
         onSwitchToAgent={() => connect(vendor)}
@@ -441,7 +444,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
       <OnYourComputer vendor={vendor} back="/start" org={selected} />
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
-        <p className="w-full text-sm text-muted-foreground">Or build in {homeOrg.name} with Slop.</p>
+        <p className="w-full text-sm text-muted-foreground">Or build in {label} with Slop.</p>
         {canStartInBrowser ? (
           <>
             <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />

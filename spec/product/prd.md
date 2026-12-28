@@ -23,6 +23,27 @@ App builders such as Lovable and Bolt hide that work, but they lock the model,
 meter in private credits, and stop at the web. Agent clouds such as Claude Code
 on the web and Codex cloud run one vendor's agent and host nothing.
 
+## Web MVP
+
+A builder can start a project in the browser, approve the plan, review
+the design, try a checked preview and publish that version to the web.
+They can return to the project, change it, roll back a release, stop
+spending and take their work with them. The root Studio owns this path.
+The rest of this document also describes later releases.
+
+| Required outcome | Evidence before release |
+|---|---|
+| Start and return | Complete a new project on staging. Retry a failed sign-in or setup with the same brief and files, without a second project or charge. |
+| Build and review | Run the generator and checks. Confirm the reviewed plan, preview and approved version agree. Keep a failed draft editable. A private review link must respect revocation. |
+| Publish and recover | Publish the approved web build, interrupt a rollout and recover the last working version. Verify customer data survives, including writes during the switch. |
+| Pay and leave | Verify trial limits, paid checkout and renewals, receipts, cancellation, spending limits, export and deletion. Reconcile a lost response before retrying a charge. |
+| Work as a team | Verify invitations, roles, revocation during an active session, Business reports and the last owner's recovery path. |
+
+Keep existing agent handoff, Git access, domains and supported integrations
+usable. Honor paid entitlements and outstanding orders even when a new
+feature is deferred. Keep authorization, account cleanup, billing accuracy,
+data recovery and tenant isolation in the release checks.
+
 ## Goals
 
 | Goal | Held by |
@@ -1141,9 +1162,12 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   ([Connect your agent](#connect-your-agent)).
 - Everything belongs to an organization: projects, secrets, the wallet. A
   person can belong to several.
-- An organization is named after the person who makes their first one; a
-  later one is named in the New organization dialog (prefilled
-  "{first name}'s organization"); an Owner renames it from Team.
+- First setup suggests an editable workspace name based on the creator.
+  Confirming it can start the first project in the same action. A later
+  organization starts with "{first name}'s organization" in the New
+  organization dialog. An Owner renames it from Team.
+- Signing in for a plan shows the selected terms. Keep any separate
+  project draft and files for the builder's return to Projects.
 
 | Role | May | Opens |
 |---|---|---|
@@ -1553,7 +1577,7 @@ from the infrastructure calculator. All charges follow [billing](../billing/pric
 | **Building** | | | | |
 | Machine, 4 vCPU and 8 GB | hour | $0.036 | 0.07 | 60 across the swarm, plus 40 checks of 8 minutes |
 | Machine, 8 vCPU and 16 GB (when available) | hour | $0.072 | 0.13 | |
-| Apple build | minute | $0.08 | 0.144 | 20 |
+| Apple build | minute | $0.08 | 0.144 | |
 | Windows build | minute | $0.008 | 0.0144 | |
 | Device test | minute | $0.10 | 0.18 | |
 | Browser test | hour | $0.018 | 0.04 | |
@@ -1590,6 +1614,8 @@ compute, one database call that reads 20 rows and writes 1, a tenth of a file
 write, one file read and 1.5 KB of logs: $2.82 per million at provider price,
 itemized in the [research](./research/cloudflare.md#41-small-app-1m-requests-per-month).
 
+The first version preset estimates a web app. Native builds add time
+only when selected. Label the Apple and Windows runner rates as estimates.
 The calculator prices each preset from its meter quantities. At $0.036 per
 hour, a default machine costs 0.0648 credits before hourly rounding and
 0.07 credits after rounding. Sixty hours cost 4.20 credits. Forty eight-minute
@@ -1660,24 +1686,28 @@ paid term. Regions beyond the EU and US are still under consideration.
 
 ## Release order
 
-1. **Connector**: sign-in, projects, managed repository, containers, cache,
-   checks, previews, the chat and "what is running", trial, wallet and the
-   usage meter. Agents on the user's computer and on API keys. Journeys 1, 2.
-2. **Ship**: production hosting, domains, approvals, caps, deal keys and the
-   Staff console (each organization's revenue against cost, keys, cleanup),
-   PRD links, client review. Journeys 4, 8, 9, 11, 12.
-3. **Everywhere**: cloud boxes where allowed, handoff to the cloud, limit
-   failover, phone channels, iOS and Android builds and device sessions.
-   Journeys 3, 5, 6, 7.
-4. **Desktop and teams**: macOS and Windows builds, roles, Sync to GitHub,
-   project export, [full filtered Activity export](../identity/),
-   suspending an organization from the Staff console. Journeys 10, 13.
+1. **Web MVP.** Complete the [browser journey](#web-mvp) and verify
+   its recovery paths. Include existing paid features, client review,
+   [activity exports](../identity/), access management, operations and
+   support. Journeys 2, 4, 8, 9, 11 and 12 and the web parts of 1, 10 and 13.
+2. **After MVP.** Expand unattended work, cloud handoff and failover,
+   external reply channels, advanced logs and self-service database
+   replacement once each can recover from interruption. Keep a way to
+   restore data throughout. Journeys 3, 5 and 7 where applicable.
+3. **Additional platforms.** Verify each installable app, native store,
+   tester invitation, device session and desktop updater on its target
+   before promoting it. Include journey 6 and the remaining platform
+   cases. Existing sessions still need Stop and accurate metering.
+
+The design-first workspace has separate release criteria. Its features
+do not count toward the root browser MVP. Preserve its own checks and
+data until a separate migration decision.
 
 ### Later
 
-Wanted, but in no story or rule yet. Each gets its story and rules in its
-spec before the release named here, and nothing ships for it until then; the
-prototype may already show it.
+The original release numbers below record the roadmap. A safeguard for a
+live feature applies as soon as the feature is available. A prototype
+alone does not establish that the corresponding service is ready.
 
 | What | Spec it goes in | Release |
 |---|---|---|

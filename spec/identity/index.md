@@ -724,8 +724,11 @@ pure def stepLastOwnerStays(before: Org, via: str, after: Org): bool =
 
 ### An organization is named by its maker, and only an Owner renames it
 
-The first organization a person makes is named after them, so
-theo.park@example.com makes "Theo Park". A later one asks for its name in the
+The first organization starts with an editable name based on its creator.
+For theo.park@example.com the suggestion is "Theo Park". If two workspaces
+share a name, include their unique identifiers in the chooser and show
+which workspace a payment or settings change affects. Use the workspace
+ID for the action and the original name for typed confirmation. A later one asks for its name in the
 New organization dialog, one field prefilled "<First>'s organization". An
 Owner renames it from Team, beside its name, and the new name shows in the
 organization switcher, the top bar and Activity. Renaming changes nothing

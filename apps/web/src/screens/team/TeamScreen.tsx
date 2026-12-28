@@ -40,7 +40,7 @@ import { attempt } from "../../run.ts"
 import { changeTeam, roster } from "../../session.vibe"
 import { may, type Role } from "../../shell/may.ts"
 import { orgStatus, refreshFrame, useFrame, valueOf } from "../../shell/watches.ts"
-import { to, workspaceName, type Where } from "../../shell/where.ts"
+import { activeWorkspace, to, workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { builderApproval } from "../public/catalog.ts"
@@ -317,7 +317,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
   const activeTab = canAudit && where.route.params.section === "activity" ? "activity" : "members"
   const status = useFrame(where.runtime, canManage ? orgStatus(where.org) : undefined, "missing")
   const org = valueOf(status)
-  const orgName = workspaceName(where)
+  const orgName = activeWorkspace(where).name.trim()
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState("")
   const [inviteRole, setInviteRole] = useState<Role>("Developer")
@@ -364,7 +364,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <h2 className="break-words text-lg font-semibold">{orgName}</h2>
+        <h2 className="break-words text-lg font-semibold">{workspaceName(where)}</h2>
         {may(role, "billing") ? <p className="max-w-prose text-sm text-muted-foreground">
           Owners, Admins and Developers are builders and share workspace points. Billing members can manage payments; they cannot generate apps.
         </p> : null}

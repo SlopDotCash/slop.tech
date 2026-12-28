@@ -93,6 +93,7 @@ export const MessageSchema = Schema.Struct({
 
 export const TurnSchema = Schema.Struct({
   seq: Schema.Number,
+  clientId: Schema.optional(Schema.String),
   action: Schema.Literals(["startThread", "steer", "answer", "addToGoal", "applyCheckpoint"]),
   mode: Schema.Literals(["Plan", "Build", "plan", "build"]),
   tier: Schema.optional(SurplusTier),
@@ -366,6 +367,7 @@ export const messagesFromThread = (thread: Thread): ReadonlyArray<ChatMessage> =
   if (!thread.turns || thread.turns.length === 0) return []
   return thread.turns.map((turn) => ({
     id: `turn-${turn.seq}`,
+    clientId: turn.clientId,
     from: "user" as const,
     tier: turn.tier,
     text: turn.text ?? "",
@@ -381,26 +383,12 @@ export const reconcileMessages = (
 ): ReadonlyArray<ChatMessage> => {
   const serverMessages = messagesFromThread(thread)
   const serverUserMessages = serverMessages.filter((msg) => msg.from === "user")
-  const serverClientIds = new Set(serverMessages.map((msg) => msg.clientId).filter((id): id is string => typeof id === "string"))
-  const remainingServerTexts = serverUserMessages.map((msg) => msg.text.trim())
-
+  const serverClientIds = new Set(serverUserMessages.map((msg) => msg.clientId))
+  const pendingLocal = localMessages.filter((msg) => !msg.clientId || !serverClientIds.has(msg.clientId))
   const keptList: ReadonlyArray<ChatMessage> =
     keptSentTurn && serverUserMessages.length === 0
       ? [{ id: "kept-initial", from: "user", text: keptSentTurn.text, tier: keptSentTurn.tier, mode: "build", attachments: keptSentTurn.attachments }]
       : []
-
-  const pendingLocal: Array<ChatMessage> = []
-  for (const msg of localMessages) {
-    if (msg.clientId && serverClientIds.has(msg.clientId)) continue
-    if (msg.from === "user") {
-      const idx = remainingServerTexts.indexOf(msg.text.trim())
-      if (idx >= 0) {
-        remainingServerTexts.splice(idx, 1)
-        continue
-      }
-    }
-    pendingLocal.push(msg)
-  }
 
   const transcript = serverMessages.filter((msg) => msg.kind !== "error" || !msg.text.includes(legacySetupFailure))
   return [...keptList, ...transcript, ...pendingLocal]

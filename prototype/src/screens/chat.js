@@ -636,10 +636,10 @@
     VC.go("design");
   });
 
-  const message = (s, m, t, at) => {
+  const message = (s, m, t, at, previousTier) => {
     if (m.from === "me") {
       const atts = ui.attachmentsList(m.attachments);
-      const model = m.tier ? `<span class="tiny quiet">${esc(m.tier)} · ${esc(ui.modelName(m.tier))}</span>` : "";
+      const model = m.tier && m.tier !== previousTier ? `<span class="tiny quiet">${esc(m.tier)} · ${esc(ui.modelName(m.tier))}</span>` : "";
       return `<div class="msg me"><div class="body">${m.text ? `<span>${esc(m.text)}</span>` : ""}${atts}${model}</div></div>`;
     }
     if (m.needs) {
@@ -1010,6 +1010,12 @@
       const at = viewing(s);
       const t = at && at !== "root" ? thread(s, at) : null;
       const msgs = chat(s).messages[t ? t.id : "root"] || [];
+      let previousTier;
+      const history = msgs.map((m, i) => {
+        const item = message(s, m, t, i, previousTier);
+        if (m.from === "me") previousTier = m.tier;
+        return item;
+      }).join("");
       const run = t && runOf(s, t);
       const checks = t && VC.route().params.panel === "checks"
         ? `<section class="row wrap small" aria-label="Checks"><strong>Checks</strong>${run ? runDot(run) + buildLink(run, WORD[run.state]) : "No checks yet"}</section>` : "";
@@ -1024,7 +1030,7 @@
         <div class="chat-list">${list(s, at || "root")}</div>
         <section class="chat-main" aria-label="${t ? esc(t.title) : "Project chat"}">
           <div class="chat-head${t || chat(s).goal ? "" : " bare"}">${t ? threadHead(s, t) : goalHead(s)}</div>
-          <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) + goalSummary(chat(s), t) : ""}</div>
+          <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${history}${t ? extras(s, t) + goalSummary(chat(s), t) : ""}</div>
           <div class="chat-foot">${checks}${pinned}${VC.canGenerate(s) ? "" : ui.generation(s)}${spot}${composer}</div>
         </section>
       </div>`;

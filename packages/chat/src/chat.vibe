@@ -2649,7 +2649,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   if (event.type === "startThread") {
     const prompt = turns.find((turn) => turn.role === "user" && turn.action === "startThread")?.text
     const title = prompt?.trim() ? deriveThreadTitle(prompt) : undefined
-    try writeRowJson("meta", key, { title, starter: origin?.person })
+    try writeRowJson("meta", key, { title, starter: origin?.person, owner: origin?.owner })
   }
   const previousFiles = try readFiles(key)
   try discardSource(key)
@@ -3430,7 +3430,7 @@ const chatTools = bindTools(
         const detail = baseDetail(acting, input)
         if (!detail.person) throw { kind: "Rejected" as const, event: "continueThread" }
         const { after } = try send(key, { type: "continueThread" }, actorFor(acting), detail)
-        try writeRowJson("meta", key, { ...(try readHeading(key)), starter: detail.person })
+        try writeRowJson("meta", key, { ...(try readHeading(key)), starter: detail.person, owner: detail.owner })
         return try snapshotFor(key, after as Thread, acting)
       },
     },
@@ -3727,10 +3727,17 @@ const chatAccepts = [
     (msg) => ({ event: { type: "halt" as const, why: msg.why as Halt }, detail: undefined }),
     () => Effect.succeed("VibeCloud" as Actor),
   ),
+  // spec/chat/index.md, "A thread whose starter left waits for a builder to continue it on their own account"
   accept(
     Chat.acceptIdentityMemberLeftChat.instance,
-    EmptyMsg,
-    () => ({ event: { type: "loseStarter" as const }, detail: undefined }),
+    BuildRequester,
+    ({ owner }, cause, key, target) => effect {
+      const meta = try readRowJson<{ readonly owner?: BuildOwner }>("meta", key)
+      if (owner?.person !== meta?.owner?.person || owner?.tenure !== meta?.owner?.tenure) return []
+      if (owner && (cause.area !== "identity" || cause.cell.kind !== "org" || target.kind !== "thread" ||
+          cause.cell.org !== target.org || String(key) !== target.thread || cause.key !== owner.person)) return []
+      return [{ event: { type: "loseStarter" as const }, detail: undefined }]
+    },
     () => Effect.succeed("Person" as Actor),
   ),
   accept(

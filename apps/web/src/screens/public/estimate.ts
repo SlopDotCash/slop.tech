@@ -20,7 +20,7 @@ interface Uses {
 export const dials: Readonly<Record<Dial, Uses>> = {
   machineHours: { label: "Machine hours", max: 500, step: 5, line: "Machines", of: [[defaultMachine.item, 1]] },
   checkRuns: { label: "Check runs (8 min each)", max: 500, step: 10, line: "Checks", of: [[defaultMachine.item, 8 / 60]] },
-  appleMinutes: { label: "Apple build minutes", max: 300, step: 5, line: "Apple builds", of: [["Apple build", 1]] },
+  appleMinutes: { label: "Apple build minutes (estimated)", max: 300, step: 5, line: "Apple builds", of: [["Apple build", 1]] },
   requestsM: {
     label: "Visits (millions of requests)", max: 100, step: 1, line: "Hosting",
     of: [["Requests", 1], ["Compute", 5], ["Database requests", 1], ["Database active time", 2.56], ["Database reads", 20], ["Database writes", 1], ["File writes", 0.1], ["File reads", 1], ["Logs", 1.5], ["Log storage", 0.35], ["App", 1, true]],
@@ -44,7 +44,7 @@ const postgres: Uses["of"] = [["CPU", 0.025], ["Memory", 0.5], ["Disk", 1], ["Eg
 export const none: Usage = { machineHours: 0, checkRuns: 0, appleMinutes: 0, requestsM: 0, dbGb: 0, cacheGb: 0, filesGb: 0, domains: 0, postgres: false }
 
 export const presets: ReadonlyArray<readonly [name: string, per: string, usage: Usage]> = [
-  ["First version", "to build", { ...none, machineHours: 60, checkRuns: 40, appleMinutes: 20, cacheGb: 5 }],
+  ["First version", "web build", { ...none, machineHours: 60, checkRuns: 40, cacheGb: 5 }],
   ["Small app", "a month", { ...none, requestsM: 1, dbGb: 1, filesGb: 10, domains: 1 }],
   ["Busy app", "a month", { ...none, requestsM: 50, dbGb: 8, filesGb: 200, domains: 1 }],
 ]

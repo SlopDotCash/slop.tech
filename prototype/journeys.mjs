@@ -363,12 +363,23 @@ const JOURNEYS = [
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
     const planTiers = await page.evaluate(() => VC.state.messages.root.filter((m) => m.from === "me").map((m) => m.tier));
     if (planTiers[0] !== "High" || planTiers.at(-1) !== "Normal") throw new Error("changing the model changed an accepted request or missed the next one");
+    deepStrictEqual(await page.locator(".chat-msgs .msg.me .body > .tiny.quiet").allTextContents(), ["High · GPT-6.3 Astra", "Normal · GPT-6.2 Sol"]);
     if (!await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("the trial lost access after sending a prompt");
     if (await has('.chat-foot [role="status"]:has-text("Free includes")')) throw new Error("The trial meter is visible in Chat");
     at("the trial is on the meter");
     await expect('[data-go="usage"][aria-label*="monthly cap 166.67 points, 16.67 points left in trial"]', "the meter must distinguish trial points from the monthly cap");
     await nav("usage"); await see("Trial points", "Free prompts left", "Free build time left", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
+    at("an owner can go straight to spending caps without setting a personal preference");
+    await avatar("Your account");
+    await see("Production deploys, database restores and store submissions always need approval.");
+    if (await has("#prefs-spend")) throw new Error("A demo preference looks like a spending cap");
+    await tap('[data-disclosure="prefs-advisory"] summary');
+    await expect(`[data-story='spec/approvals/index.md, "Story: Step up for anything risky"'][data-quint="setSpendLimit"] #prefs-spend`);
+    await tap('[data-disclosure="prefs-advisory"] summary');
+    await press("Manage spending caps in Billing");
+    await route("usage");
+    await expect('[data-act="open-cap"]');
     at("account deletion is explicitly a simulation requiring the account email");
     await avatar("Your account");
     await see("Account deletion is unavailable.", "revoke agent access");
@@ -462,6 +473,7 @@ const JOURNEYS = [
     for (const edit of ["Reserve by date", "Add a waitlist", "Show open seats", "Offer a cancellation link"]) {
       await fill("#chat-input", edit); await press("Send"); await see(edit);
     }
+    deepStrictEqual(await page.locator(".chat-msgs .msg.me .body > .tiny.quiet").allTextContents(), ["Normal · GPT-6.2 Sol"]);
     await see("All 10 free prompts used.");
     await fill("#chat-input", "Add another room"); await press("Send"); await toast("All 10 free prompts used.");
     if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.state.messages.root.some((m) => m.text === "Add another room"))) throw new Error("An eleventh free prompt started work");
@@ -479,7 +491,8 @@ const JOURNEYS = [
     await expect('section[aria-label="Get the Android app ready for Play testing"] section[aria-label="Checks"]');
     for (const [device, target] of [["ios", "ios"], ["android", "android"], ["desktop", "macos"], ["browser", "web"], ["constructor", "web"]]) {
       await open("runs?device=" + device); await route(`ship/${target}?session=${device}`);
-      await expect(`.ship-dest [data-go="ship/${target}"][aria-current="page"]`);
+      await expect("#ship-target");
+      deepStrictEqual(await page.locator("#ship-target").inputValue(), target);
     }
     await open("chat");
     at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="thread-computer"]');
@@ -788,7 +801,16 @@ const JOURNEYS = [
       }
       throw new Error(`the header never offers ${until}`);
     };
-    at("open macOS"); await tap('.ship-dest a[href="#ship/macos"]'); await route("ship/macos"); await see("Your part");
+    at("open macOS");
+    const destination = page.getByLabel("Destination", { exact: true });
+    const selected = async (target) => {
+      await destination.locator(`option[value="${target}"][selected]`).waitFor({ state: "attached", timeout: 3000 });
+      deepStrictEqual(await destination.inputValue(), target);
+    };
+    await selected("web");
+    await destination.selectOption("macos"); await selected("macos"); await route("ship/macos"); await see("Your part");
+    await page.goBack(); await selected("web"); await route("ship");
+    await page.goForward(); await selected("macos"); await route("ship/macos");
     at("follow the checklist"); await walk("Build");
     at("build it"); await press("Build", page.locator(".ship-head")); await toast("Build 1 started"); await wait(14);
     at("try it on a Mac"); await press("Try on Mac"); await route("ship/macos"); await expect('[data-act="ship-try-stop"]', "no Try panel");
@@ -798,7 +820,7 @@ const JOURNEYS = [
     at("release the download"); await press("Release download"); if (await dialog().count()) await passkey(); await toast("public download"); await see("HarborBooking-1.dmg");
     at("start a new project"); await reach('.rail [data-act="new-project"]'); await fill("#np-prompt", "A booking page for my yoga studio with class passes"); await fill("#np-name", "Yoga Studio"); await press("Start", dialog()); await route("chat");
     at("approve the plan for this project"); await press("Review plan"); await press("Approve plan & build"); await route("design");
-    at("open iOS"); await nav("ship"); await tap('.ship-dest a[href="#ship/ios"]'); await route("ship/ios");
+    at("open iOS"); await nav("ship"); await destination.selectOption("ios"); await selected("ios"); await route("ship/ios");
     at("walk the Apple checklist"); await walk("Build");
     at("build for TestFlight"); await press("Build", page.locator(".ship-head")); await wait(14); await see("In TestFlight");
     at("try on an iPhone"); await press("Try on iPhone"); await route("ship/ios"); await expect('[data-act="ship-try-stop"]', "no Try panel");
@@ -1041,10 +1063,22 @@ const JOURNEYS = [
     deepStrictEqual(await cards.allTextContents(), ["Tide clock"]);
     if (await has("#find-project")) throw new Error("The single-project workspace inherited a search");
 
+    at("open settings from the project card without entering chat");
+    await press("Settings for Tide clock");
+    await route("settings");
+    await see("Project settings", "Tide clock");
+    await nav("projects");
+    at("open the naming option directly, then return to the brief");
+    await press("Start with a name");
+    if (!await has("#np-name:focus")) throw new Error("Naming a project did not focus its name");
+    await press("Cancel", dialog());
     at("write a multiline project brief and attach files from the workspace");
     const prompt = page.locator("textarea#projects-prompt");
-    await prompt.fill("A tide clock");
     await prompt.press("Enter");
+    if (!await has("#projects-prompt:focus")) throw new Error("Empty start lost the brief");
+    await prompt.fill("A tide clock");
+    await prompt.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await prompt.press("Shift+Enter");
     await prompt.pressSequentially("Show sunrise");
     await page.locator("#projects-prompt-files").setInputFiles({ name: "tide.txt", mimeType: "text/plain", buffer: Buffer.from("Morning") });
     await page.getByRole("button", { name: "Remove tide.txt" }).waitFor({ timeout: 4000 });
@@ -1054,7 +1088,9 @@ const JOURNEYS = [
     at("start a project directly from a file");
     await prompt.fill("");
     await page.locator("#projects-prompt-files").setInputFiles({ name: "sunrise.txt", mimeType: "text/plain", buffer: Buffer.from("Show sunrise") });
-    await press("Start");
+    await page.getByRole("button", { name: "Remove sunrise.txt" }).waitFor({ timeout: 4000 });
+    await prompt.press("Enter");
+    await page.waitForURL(/#chat$/, { timeout: 4000 });
     await route("chat");
     await see("sunrise.txt", "Review plan");
     at("require the same approval for closing a workspace by keyboard or button");
@@ -1206,7 +1242,7 @@ const JOURNEYS = [
     await press("Merge"); await toast("Merged"); await see("Checking v42", "Goal running · 7 tasks · 3 merged · 0 dropped");
     at("main is checked"); await wait(50); await see("Production is behind");
     at("then deploy it"); await press("Deploy to production"); await see("SQLite and private files", "Preview data stays separate"); await passkey(); await toast("Deployed v42 to production");
-    at("roll back on Ship"); await nav("ship"); await route("ship"); await see("v42 uses SQLite and private files."); await tap('[data-act="ship-rollback"][data-v="v40"]'); if (await dialog().count()) await passkey(); await toast("Rolled back to v40. Data kept.");
+    at("roll back on Ship"); await nav("ship"); await route("ship"); await see("v42 uses SQLite and private files.", "Switching versions changes only the code. Data and migrations stay in place."); await tap('[data-act="ship-rollback"][data-v="v40"][data-quint="rollBack"]'); if (await dialog().count()) await passkey(); await toast("Rolled back to v40. Data kept.");
     await see("v40 uses SQLite.", "Preview data stays separate");
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     await tap("#toasts .toast-undo"); await see("v42 uses SQLite and private files.");
@@ -1353,6 +1389,7 @@ const JOURNEYS = [
     await press("New organization", dialog());
     await press("Create", dialog());
     await route("projects");
+    await see("Start your first project");
     if (await page.locator("#projects-prompt").inputValue() !== brief) throw new Error("creating the organization lost the Home draft");
     await reach('[data-act="open-dialog"][data-name="orgs"]');
     await press("Tidewater Studio", dialog());
@@ -2029,17 +2066,26 @@ const JOURNEYS = [
     at("compare three plans from the home footer without showing billing units");
     await avatar("Sign out");
     await open("home");
+    const projectBrief = "Private draft for an appointment calendar";
+    await page.locator("#home-prompt").fill(projectBrief);
     await press("Pricing");
     await route("pricing");
     deepStrictEqual(await page.evaluate(() => window.scrollY), 0);
     await compare("$25", "$100");
     await press("Start free"); await route("signin?mode=join");
-    await see("$5 of extra usage", "No card required");
+    await see(projectBrief, "$5 of extra usage", "No card required");
     if (/\b(?:points?|credits?)\b/i.test(await page.locator(".signin").innerText())) throw new Error("sign-up shows internal units");
+    await open("pricing");
+    await press("Get started", page.getByLabel("Pro plan"));
+    await see("Continue with Pro", "$25 / month");
+    if ((await page.locator(".signin").innerText()).includes(projectBrief)) throw new Error("paid sign-up displayed a project draft");
+    deepStrictEqual(await page.evaluate(() => VC.state.ui.prompt), projectBrief);
     await open("pricing");
     await press("Estimate usage");
     await route("pricing/usage");
     deepStrictEqual(await page.evaluate(() => window.scrollY), 0);
+    await tap('[aria-label="Examples"] button:has-text("First version")');
+    deepStrictEqual(await page.getByLabel("Monthly total").innerText(), "$4.70");
     await page.getByLabel("Estimate for").selectOption("Business");
     await press("Annual · 2 months free");
     deepStrictEqual(await page.getByLabel("Annual plan").locator("option:checked").innerText(), "$1,000 / year");

@@ -305,6 +305,7 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
       actor,
       via: acceptance?.via,
       requestedBy: actor,
+      starterLeft: state?.starterLeft === true,
       eventKind: name,
       summary: `${chat} · ${title}`,
       data: buildState,

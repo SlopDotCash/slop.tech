@@ -1741,7 +1741,10 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   const channel = `org:${org}/billing/`
   const requested = "plan=Business&points=400&cadence=year"
   const page = await mountLoopback(`/start?${requested}`, { checkoutOrg: org, needsPasskey: true, signedIn: false, anotherWorkspace: true,
-    billingOrgs: [{ id: ids.make("OrgId"), slug: "dock", name: "Dock Works" }] })
+    billingOrgs: [
+      { id: ids.make("OrgId"), slug: "dock", name: "Dock Works" },
+      { id: ids.make("OrgId"), slug: "inlet", name: "Tidewater Studio" },
+    ] })
   const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   const now = Date.now()
   const end = now + 365 * 86400000
@@ -1775,9 +1778,9 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   try {
     await page.throughProvider("GitHub")
     await page.shows("Choose a workspace for Business")
-    assert.deepStrictEqual([...document.querySelectorAll("a[href*=billing]")].map((link) => link.textContent), ["Dock Works", "Tidewater Studio"])
+    assert.deepStrictEqual([...document.querySelectorAll("a[href*=billing]")].map((link) => link.textContent), ["Dock Works", "Tidewater Studio · inlet", "Tidewater Studio · tidewater"])
     assert.deepStrictEqual(page.srv.signInReturns, [`/start?${requested}`])
-    clickLink("Tidewater Studio")
+    clickLink("Tidewater Studio · tidewater")
     await page.lands(`/${org}/billing?${requested}`)
     await page.shows("Add domain funds")
     publish(plan)
@@ -1951,7 +1954,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     act(() => page.srv.publish(channel, base, [{ ...upgraded, nextOffer: monthly }, reports], page.srv.position()))
     await page.shows("Scheduled: Pro · 100 points/month at $25.00/month")
     await clickButton("Turn off renewal")
-    await page.shows("Turn off renewal for Tidewater Studio?")
+    await page.shows("Turn off renewal for Tidewater Studio · tidewater?")
     await page.shows("This stops the $25.00 monthly Pro workspace renewal")
     await clickButton("Keep renewal on")
     const reviewRenewal = async (action: "Keep current plan" | "Restore renewal") => {
@@ -2312,9 +2315,11 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await setup.shows("Name your organization")
   assert.isNull(document.querySelector('a[href="/start"]'))
   assert.notInclude(setup.text(), "Create organization")
+  const orgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input")
+  assert.strictEqual(orgInput.value, "Mara Okafor")
+  setInput(orgInput, "")
   await clickButton("Continue")
   await setup.shows("Enter a name for your organization.")
-  const orgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input")
   setInput(orgInput, "Kayak Studio")
   await clickButton("Continue")
   await setup.lands("/start?step=project")
@@ -2361,7 +2366,8 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await autoStart.shows("Name your organization")
   await autoStart.shows("Build a todo app with reminders")
   const draftOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for kept draft")
-  setInput(draftOrgInput, "Reminder Labs")
+  assert.strictEqual(draftOrgInput.value, "Mara Okafor")
+  assert.notInclude(autoStart.text(), "Step 1 of 2")
   const newProject = document.querySelector(`button[data-story='spec/projects/index.md, "Story: Start a project from a prompt"'][data-quint="create"]`) ?? assert.fail("missing project action")
   assert.strictEqual(newProject.textContent, "Create workspace and start project")
   await clickButton("Create workspace and start project")
@@ -2609,6 +2615,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   assert.notInclude(payer.text(), "Start in browser")
   clickLink("Create organization")
   await payer.shows("Name your organization")
+  assert.strictEqual(document.querySelector<HTMLInputElement>("#org-name")?.value, "Mara's organization")
   await payer.shows(payerPrompt)
   act(() => navigate("/"))
   await openWorkspace(payer)
@@ -2729,7 +2736,12 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
     act(() => imported.srv.publish(watch, { ...state, provisioned: 1 }, [copied]))
     await imported.shows("Setting up · 1 of 4")
     assert.notInclude(imported.text(), "Copy delayed.")
+    act(() => imported.srv.publish(watch, { ...state, provisioned: 3 }, [{ ...copied, retryAt: Date.UTC(2030, 1, 1, 12) }]))
+    await imported.shows("Waiting for Slop to confirm build capacity. Next attempt")
+    await imported.shows("Slop retries automatically.")
+    assert.notInclude(imported.text(), "Drafting your plan")
     act(() => imported.srv.publish(watch, { ...state, phase: "Active", provisioned: 4 }, [copied]))
+    await waitForUi(() => assert.notInclude(imported.text(), "Waiting for Slop"))
     await imported.shows(goal ? "Drafting your plan" : "Checking imported revision")
     assert.notInclude(imported.text(), goal ? "Import verified" : "Drafting your plan")
     if (goal) {
@@ -2753,7 +2765,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
 
   const failing = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
   await failing.shows("Harbor Booking")
-  await clickButton("New project")
+  await clickButton("Start with a name")
   const dialogName = await waitForUi(() => document.querySelector<HTMLInputElement>("#project-name") ?? assert.fail("no dialog project name"))
   setInput(dialogName, "Todo App")
   act(() => failing.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 4200, balance: 4200, buildsPaused: true }))
@@ -2839,9 +2851,62 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   await page.shows("Cloud handoff queued")
 
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
-  setInput(composer, "Show the berth length too")
+  const followUp = "Show the berth length too"
+  setInput(composer, followUp)
+  const beforeRetry = page.srv.toolCalls.length
+  const composing = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true })
+  act(() => { composer.dispatchEvent(composing) })
+  assert.isFalse(composing.defaultPrevented)
+  const channel = "thread:tidewater/harbor/t1/chat/"
+  act(() => page.srv.publish(channel, null))
+  await page.shows("Retry chat")
+  assert.isNull(document.querySelector('textarea[aria-label="Message coordinator"]'))
+  delete page.srv.scenes[channel]
+  await clickButton("Retry chat")
+  await page.shows("This chat is unavailable.")
+  assert.isNull(document.querySelector('textarea[aria-label="Message coordinator"]'))
+  assert.strictEqual(page.srv.toolCalls.length, beforeRetry)
+  const messages = [
+    { id: "m1", from: "user", text: "Add 24-hour refund grace period", tier: "Normal" },
+    { id: "m2", from: "agent", text: "Updated deposit policy and tests." },
+    { id: "m3", from: "user", text: followUp, tier: "Normal", clientId: ids.make("IdemKey") },
+    { id: "m4", from: "user", text: "Check the refund deadline", tier: "High" },
+  ]
+  const updateChat = (turns: ReadonlyArray<unknown>) => act(() => page.srv.publish(channel, {
+    ...currentChat,
+    threads: currentChat.threads.map((t) => t.id === "t1" ? { ...t, messages: turns } : t),
+  }))
+  updateChat(messages)
+  await clickButton("Retry chat")
+  await page.shows("Check the refund deadline")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, followUp)
+  assert.strictEqual(page.srv.toolCalls.length, beforeRetry)
+  const history = () => document.querySelector('[aria-label="Conversation history"]')?.textContent ?? ""
+  const labels = () => history().match(/Normal · GPT-6\.2 Sol|High · GPT-6\.3 Astra/g)
+  assert.deepStrictEqual(labels(), ["Normal · GPT-6.2 Sol", "High · GPT-6.3 Astra"])
   await clickButton("Send")
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "chat_steer")))
+  const bothRequests = () => assert.lengthOf(history().split(followUp), 3)
+  await waitForUi(bothRequests)
+  assert.deepStrictEqual(labels(), ["Normal · GPT-6.2 Sol", "High · GPT-6.3 Astra"])
+  assert.deepStrictEqual(page.srv.toolCalls.slice(beforeRetry).map(({ tool, input }) => [tool, input.thread, input.message, input.tier]),
+    [["chat_steer", "t1", followUp, "High"]])
+  const clientId = ids.parse("IdemKey", page.srv.toolCalls[beforeRetry]?.input.clientId) ?? assert.fail("No request ID")
+  updateChat([...messages, { id: "m5", from: "user", text: followUp, tier: "High", clientId },
+    { id: "m6", from: "agent", text: "Added berth dimensions." }])
+  await page.shows("Added berth dimensions.")
+  bothRequests()
+  act(() => page.srv.publish(channel, {
+    ...currentChat,
+    threads: currentChat.threads.map((t) => t.id === "t1" ? { ...t, starterLeft: true, conflict: true } : t),
+  }))
+  await page.shows("The original builder no longer has access to this thread.")
+  await page.shows("Continue on my account")
+  assert.notInclude(page.text(), "Rebase")
+  assert.isNull(document.querySelector('textarea[aria-label="Message coordinator"]'))
+  await clickButton("New thread")
+  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, ""))
+  assert.strictEqual(page.srv.toolCalls.length, beforeRetry + 1)
   await page.close()
 }, journeyTimeout)
 
@@ -3144,6 +3209,8 @@ it(`Journey 5 — Manage authorized agents across tabs and see setup steps for e
   await billingRole.close()
 }, journeyTimeout)
 
+const shipDestination = () => document.querySelector<HTMLSelectElement>("#ship-target") ?? assert.fail("Missing destination")
+
 it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA targets, checklists, TestFlight, hosted device session idle timer, and desktop release (spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
   const page = await mountLoopback("/tidewater/harbor/ship/ios", {
     stepUpTools: new Set(["builds_submitForReview", "builds_publishDownload"]), interruptFirstBuild: true,
@@ -3157,6 +3224,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
     assert.deepStrictEqual(page.stepUps, [])
   }
   await page.shows("Reused from your organization")
+  assert.strictEqual(shipDestination().value, "ios")
   await page.shows("Demo account missing (Guideline 2.1)")
   await page.shows("Idle 8m of 10m")
   await page.shows("Watch saved recording")
@@ -3191,7 +3259,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   assert.notInclude(page.text(), "Watch saved recording")
   assert.notInclude(page.text(), "No recording confirmed for this session.")
 
-  await clickButton("Android")
+  setSelect(shipDestination(), "android")
   await page.shows("Submit to Google Play")
   await page.shows("Build this target before starting a device test")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on Android"))
@@ -3203,7 +3271,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   const stale = "b".repeat(40)
   act(() => navigate("/tidewater/harbor/ship/android?revision=" + stale))
   await page.shows("Review current Android build")
-  await clickButton("macOS")
+  setSelect(shipDestination(), "macos")
   await page.shows("Review current macOS build")
   assert.strictEqual(new URLSearchParams(window.location.search).get("revision"), stale)
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Release download"))
@@ -3214,7 +3282,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_publishDownload")))
   await approve("builds_publishDownload")
 
-  await clickButton("Linux")
+  setSelect(shipDestination(), "linux")
   await page.shows("Submit to Snap Store")
   await clickButton("Build")
   await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "builds_startBuild" && c.input.key === "linux")?.input,
@@ -3224,7 +3292,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
     { ...project, key: "linux", platform: "Linux", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "c".repeat(64), track: "SnapCandidate" }))
   await approve("builds_submitForReview")
 
-  await clickButton("Windows")
+  setSelect(shipDestination(), "windows")
   await page.shows("https://releases.slop.example/harbor/windows/latest.json")
   await page.shows("Build 3 · com.tidewater.harbor · SHA-256 dddddddddddd")
   await clickButton("Try on PC")
@@ -3239,7 +3307,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await waitForUi(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
 
   page.srv.publish("project:tidewater/harbor/hosting/ship", { paused: false })
-  await clickButton("Web")
+  setSelect(shipDestination(), "web")
   await page.shows("Remote testing is not configured for this target.")
   const local = document.querySelector<HTMLAnchorElement>('section[aria-label="Try it"] a') ?? assert.fail("Missing local browser link")
   assert.strictEqual(local.textContent, "Open in this browser")
@@ -3247,7 +3315,15 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try in browser"))
   assert.notInclude(page.text(), "Publish a live release before testing in a browser.")
   assert.lengthOf(launches(), 1)
-  await clickButton("PWA")
+  setSelect(shipDestination(), "pwa")
+  await page.shows("Start PWA build")
+  page.srv.publish("project:tidewater/harbor/hosting/ship", {
+    web: { previews: [], deploys: [], restorePoints: [], health: { requests: 14202, errors: 0, costCents: 840, logs: [] } },
+  })
+  setSelect(shipDestination(), "web")
+  await page.shows("14,202")
+  assert.isNull(document.querySelector('[aria-label="Release history"], [aria-label="Restore points"]'))
+  setSelect(shipDestination(), "pwa")
   await page.shows("Start PWA build")
   await page.shows("Live release 12 · 99999999")
   await clickButton("Try PWA in browser")
@@ -3269,8 +3345,8 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   assert.isString(prompt)
   assert.match(String(prompt), /manifest.*icons.*service worker/i)
   assert.deepStrictEqual(initial.input, { ...project, thread, mode: "build", tier: "Normal", prompt, message: prompt, attachments: [], clientId })
-  await clickButton("Windows")
-  await clickButton("PWA")
+  setSelect(shipDestination(), "windows")
+  setSelect(shipDestination(), "pwa")
   await clickButton("Start PWA build")
   await page.lands(`/tidewater/harbor/chat/${thread}`)
   assert.deepStrictEqual(starts(), [initial, initial])
@@ -3308,17 +3384,39 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     assert.lengthOf(guest.srv.toolCalls.filter(({ tool }) => tool === "approvals_presentPasskey"), 1)
     await guest.close()
 
-    const page = await mountLoopback("/account/notifications", { checkoutOrg: org, workspaceApproval: true, anotherWorkspace: true })
+    const other = { id: ids.make("OrgId"), slug: "inlet", name: "Tidewater Studio" }
+    const page = await mountLoopback("/account/notifications", {
+      checkoutOrg: org, workspaceApproval: true, anotherWorkspace: true, billingOrgs: [other],
+    })
     const organization = () => document.querySelector<HTMLSelectElement>("#prefs-org") ?? assert.fail("Missing organization selector")
     await page.shows("Open inbox")
     assert.include(page.text(), "can’t reply to approval requests by email, Telegram or push notification")
     assert.notInclude(page.text(), "Paired channels")
     assert.strictEqual(page.srv.waitingWatches(), 0)
     assert.strictEqual(organization().value, page.srv.joinedOrg.id)
+    assert.deepStrictEqual([...organization().options].map((option) => option.textContent),
+      ["Harbor Group", "Tidewater Studio · inlet", "Tidewater Studio · tidewater"])
     setSelect(organization(), org)
     await clickButton("Approvals")
     await waitForUi(() => assert.strictEqual(organization().value, org))
     await page.shows("Production deploys")
+    const manageCaps = "Manage spending caps in Billing"
+    const preferences = "Personal preferences · saved only"
+    await page.shows(manageCaps)
+    assert.isNull(document.querySelector("#prefs-spend"))
+    assert.notInclude(page.srv.watchConnections().flat(), `org:${org}/approvals/mara`)
+    setSelect(organization(), other.id)
+    await waitForUi(() => assert.strictEqual(document.querySelector('a[href$="/billing"]')?.getAttribute("href"), `/${other.id}/billing`))
+    setSelect(organization(), page.srv.joinedOrg.id)
+    await waitForUi(() => assert.notInclude(page.text(), manageCaps))
+    await page.shows(preferences)
+    assert.notInclude(page.text(), manageCaps)
+    setSelect(organization(), org)
+    await page.shows(manageCaps)
+    await clickButton(preferences)
+    await page.shows("don’t pause agent work")
+    const approvalStory = `spec/approvals/index.md, "Story: Step up for anything risky"`
+    assert.strictEqual(document.querySelector('button[data-quint="setSpendLimit"]')?.getAttribute("data-story"), approvalStory)
     const threshold = () => document.querySelector<HTMLInputElement>("#prefs-spend") ?? assert.fail("missing threshold")
     setInput(threshold(), "3.755")
     await page.shows("up to two decimal places")
@@ -3328,6 +3426,8 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     await page.shows("Threshold saved.")
     setInput(threshold(), "17.50")
     const routine = () => document.querySelector<HTMLButtonElement>("#prefs-rest") ?? assert.fail("missing routine work switch")
+    assert.strictEqual(routine().getAttribute("data-story"), approvalStory)
+    assert.strictEqual(routine().getAttribute("data-quint"), "requireApproval")
     act(() => routine().click())
     await waitForUi(() => assert.strictEqual(routine().getAttribute("aria-checked"), "true"))
     await page.shows("Routine work preference saved.")
@@ -3335,11 +3435,15 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     assert.notInclude(page.text(), "Threshold saved.")
     await clickButton("Notifications")
     await clickButton("Approvals")
+    await clickButton(preferences)
     await waitForUi(() => assert.strictEqual(threshold().value, "3.75"))
     assert.strictEqual(routine().getAttribute("aria-checked"), "true")
     assert.deepStrictEqual(page.srv.toolCalls.filter(({ tool }) => tool.startsWith("approvals_")).map(({ input }) => input), [
       { org, key: "mara", cents: 375 }, { org, key: "mara", change: "Routine", required: true },
     ])
+    clickLink(manageCaps)
+    await page.lands(`/${org}/billing`)
+    await page.shows("settled spending")
     act(() => navigate("/tidewater"))
     await page.shows("Review spending cap increase")
     await page.shows("Approve deposit refund grace period")
@@ -3349,6 +3453,11 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
       }
     })
     await bothQuestions()
+    for (const [project, name] of [[reviewedProject, "Harbor Booking"], [page.srv.domainProject, "Domain project"]]) {
+      const links = document.querySelectorAll(`section[aria-labelledby="projects-waiting-heading"] a[href="/${org}/${project}/chat/${page.srv.questionThread}"]`)
+      assert.lengthOf(links, 1)
+      assert.strictEqual(links[0]?.getAttribute("aria-label"), `Choose an address, ${name}`)
+    }
     await waitForUi(() => assert.strictEqual(page.srv.waitingWatches(), 1))
     const inboxBell = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="4 waiting on you"]') ?? assert.fail("missing workspace inbox"))
     const projectPrompt = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no project prompt")
@@ -3470,7 +3579,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.strictEqual(total(), "$262.47")
   assert.strictEqual(document.querySelector('output[aria-label="Beyond included usage"]')?.textContent, "$232.47")
   example("First version")
-  assert.strictEqual(total(), "$7.58")
+  assert.strictEqual(total(), "$4.70")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
   assert.include(receipt.textContent ?? "", "$0.35")
   expand("Every line")
@@ -3480,6 +3589,10 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
     setInput(label?.querySelector("input") ?? assert.fail(`no control for ${name}`), value)
   }
+  assert.notInclude(receipt.textContent ?? "", "Apple builds")
+  adjust("Apple build minutes", "20")
+  assert.strictEqual(total(), "$7.58")
+  assert.include(receipt.textContent ?? "", "Apple builds")
   adjust("Visits", "1")
   adjust("GB of database", "1")
   adjust("GB of files", "10")
@@ -3514,15 +3627,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await pub.close()
 
   const offer = "plan=Business&points=200&cadence=year"
+  const privateDraft = "Plan a surprise retirement party"
+  saveHomeDraft({ prompt: privateDraft, attachments: [] })
+  cleanups.push(clearHomeDraft)
   const returning = await mountLoopback(`/start?${offer}`, { signedIn: false, checkoutOrg: firstOrg, anotherWorkspace: true })
   await returning.shows("Continue with Business")
   await returning.shows("$1,000 / year")
   assert.notInclude(document.body.textContent ?? "", "Free includes")
+  assert.notInclude(returning.text(), privateDraft)
   clickLink("Sign in")
   await returning.lands(`/start?${offer}&mode=in`)
   await returning.shows("Continue with Business")
   await returning.shows("$1,000 / year")
   await returning.shows("Sign up")
+  assert.notInclude(returning.text(), privateDraft)
+  assert.strictEqual(loadHomeDraft().prompt, privateDraft)
   clickLink("Sign up")
   await returning.lands(`/start?${offer}`)
   await returning.shows("Continue with Business")
@@ -4579,7 +4698,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.close()
 }, journeyTimeout)
 
-it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and environment secret names (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
+it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey and wait for publication, rollback, custom domain, and environment secret names (spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
   const path = "/tidewater/harbor/ship/web"
   const sha = "b".repeat(40)
   const org = ids.make("OrgId")
@@ -4603,9 +4722,9 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   act(() => navigate(malformed))
   await guest.shows("Review current release")
   assert.notInclude(guest.text(), "Approve release")
-  await clickButton("PWA")
+  setSelect(shipDestination(), "pwa")
   await guest.lands(malformed.replace("/ship/web?", "/ship/pwa?"))
-  await clickButton("Web")
+  setSelect(shipDestination(), "web")
   await guest.lands(malformed)
   await guest.shows("Review current release")
   assert.notInclude(guest.text(), "Approve release")
@@ -4662,6 +4781,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Deploy to production")
   const publishingLink = `/${org}/${reviewedProject}/ship?revision=${sha}`
   await guest.lands(publishingLink)
+  assert.strictEqual(shipDestination().value, "web")
   await guest.shows("Publishing")
   assert.deepStrictEqual(guest.srv.toolCalls.filter(({ tool }) => tool === "hosting_promote").map(({ input }) => input.requestSeq), [19])
   act(() => navigate(reissued))
@@ -4676,7 +4796,16 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await guest.shows("v13 live")
   await guest.close()
 
-  const developer = await mountLoopback(path, { role: "Developer", publishRelease: true })
+  const duplicated = `${path}?revision=${sha}&revision=${"a".repeat(40)}`
+  const developer = await mountLoopback(duplicated, { role: "Developer", publishRelease: true })
+  await developer.shows("Review current release")
+  setSelect(shipDestination(), "pwa")
+  await developer.lands(duplicated.replace("/ship/web?", "/ship/pwa?"))
+  setSelect(shipDestination(), "web")
+  await developer.lands(duplicated)
+  await developer.shows("Review current release")
+  assert.notInclude(developer.text(), "Request production approval")
+  clickLink("Review current release")
   await clickButton("Request production approval")
   await developer.shows("Awaiting approval")
   assert.notInclude(developer.text(), "Approve release")
@@ -4751,6 +4880,9 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   page.srv.completeRelease()
   await page.shows("v13 live")
   await page.shows("v13 uses PostgreSQL and private files.")
+  await page.shows("Switching versions changes only the code. Data and migrations stay in place.")
+  assert.strictEqual(document.querySelector('[aria-label="Roll back to v11"]')?.getAttribute("data-quint"), "rollBack")
+  assert.strictEqual(document.querySelector('section[aria-label="Release history"], section[aria-label="Domains"]')?.getAttribute("aria-label"), "Release history")
   await page.shows("SQLite and private files")
   assert.notInclude(page.text(), "v12 uses SQLite.")
   assert.notInclude(page.text(), "Request production approval")

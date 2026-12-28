@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Try it on a device I don't own"
-import { EmptyState, Tabs, TabsContent, TabsList, TabsTrigger, useToast } from "@repo/ui"
+import { EmptyState, Label, Select, SelectOption, useToast } from "@repo/ui"
 import type { ProjectId } from "@vc/kit"
 import { useState } from "react"
 import { navigate } from "../../location.ts"
@@ -7,9 +7,9 @@ import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { href } from "../../routes.ts"
-import { studioFocus, studioThread, type Where } from "../../shell/where.ts"
+import type { Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
-import { isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
+import { shipOf, type ShipAct, targets } from "./frames.ts"
 import { DeviceSessions } from "./NativeTarget.tsx"
 import { PwaTarget, WebTarget } from "./WebTarget.tsx"
 
@@ -19,9 +19,7 @@ export function ShipScreen({ where }: { readonly where: Where }) {
   const role = where.orgFrame?.role
   const canBuild = may(role, "build")
   const canApprove = may(role, "approve")
-  const target: TargetId = isTarget(where.route.params.target) ? where.route.params.target : "web"
-  const { request, revision } = studioFocus(where)
-  const focus = request ?? { thread: studioThread(where), revision }
+  const [target, name] = targets.find(([id]) => id === where.route.params.target) ?? targets[0]
   const live = useFrame(where.runtime, projectId && target === "web" ? shipOf(where.org, projectId) : undefined, "missing")
   const frame = valueOf(live)
   const [busy, setBusy] = useState(false)
@@ -43,30 +41,22 @@ export function ShipScreen({ where }: { readonly where: Where }) {
     },
   }
 
-  const name = targets.find(([id]) => id === target)?.[1] ?? "Web"
-  const body = () => {
-    if (target === "web") return projectId
-      ? <WebTarget where={where} project={{ org: where.org, project: projectId }} web={frame?.web} act={act} canApprove={canApprove} canBuild={canBuild} />
-      : <EmptyState title="Shipping is not set up for this project yet." />
-    if (target !== "pwa") return canBuild ? null : <EmptyState title="Build access is required to manage this platform." />
-    return projectId
-      ? <PwaTarget key={JSON.stringify([where.viewer.id, where.org, projectId])} where={where} project={projectId} canBuild={canBuild} />
-      : <EmptyState title="Choose a project to build an installable web app." />
-  }
-
+  if (!projectId) return <EmptyState title="Choose a project to publish." />
+  const project = { org: where.org, project: projectId }
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <Tabs className="gap-8" value={target} onValueChange={(next) => navigate(href("/:org/:project/ship/:target?", { org: where.org, project: projectId, target: next }, focus))}>
-        <TabsList aria-label="Destinations">
-          {targets.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
-        </TabsList>
-        {targets.map(([id]) => (
-          <TabsContent key={id} value={id} className="flex flex-col gap-8">
-            {id === target ? body() : null}
-            {id === target && canBuild && projectId ? <DeviceSessions where={where} name={name} project={{ org: where.org, project: projectId }} target={target} act={act} /> : null}
-          </TabsContent>
-        ))}
-      </Tabs>
+      <div className="flex w-fit items-center gap-3" data-story='spec/hosting/index.md, "Story: Ship to production safely"'>
+        <Label htmlFor="ship-target">Destination</Label>
+        <Select id="ship-target" value={target} onValueChange={(next) => navigate(href("/:org/:project/ship/:target?", { ...project, target: next }, where.route.query))}>
+          {targets.map(([id, label]) => <SelectOption key={id} value={id}>{label}</SelectOption>)}
+        </Select>
+      </div>
+      <div key={JSON.stringify([where.viewer.id, where.org, projectId, target])} className="flex flex-col gap-8">
+        {target === "web" ? <WebTarget where={where} project={project} web={frame?.web} act={act} canApprove={canApprove} canBuild={canBuild} />
+          : target === "pwa" ? <PwaTarget where={where} project={projectId} canBuild={canBuild} />
+          : !canBuild ? <EmptyState title="Build access is required to manage this platform." /> : null}
+        {canBuild ? <DeviceSessions where={where} name={name} project={project} target={target} act={act} /> : null}
+      </div>
     </div>
   )
 }

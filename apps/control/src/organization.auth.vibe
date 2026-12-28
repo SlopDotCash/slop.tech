@@ -9,6 +9,7 @@ import type { Cells, MemberRole, MembershipCeiling } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
 import { digest } from "./edge.web.ts"
+import { threadStarterTable } from "./lists.vibe"
 import { wholeOrg } from "./policies.vibe"
 
 export interface OrganizationBootstrap {
@@ -123,6 +124,37 @@ export effect function drainPreviewRevocations(db: D1DatabaseLike, routes: D1Dat
   if (results.some(Result.isFailure)) throw { retryable: true }
 }
 
+// spec/identity/index.md, "Removing a member ends their sessions, containers, cloud boxes and cloud-box logins at once"
+// spec/chat/index.md, "A thread whose starter left waits for a builder to continue it on their own account"
+export effect function drainDepartedThreads(db: D1DatabaseLike, command: Cells.Shape["command"], organization?: OrgId) {
+  if (!organization && !(try Effect.tryPromise(() => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_thread_starter'").first()))) return
+  const pending = try Effect.tryPromise(() => db.prepare(`INSERT OR REPLACE INTO control_thread_starter
+    SELECT * FROM control_thread_starter WHERE revoked <> 0 AND (? IS NULL OR org_id = ?) ORDER BY rowid LIMIT 20
+    RETURNING org_id, project, thread, person, tenure, revoked`)
+    .bind(organization ?? null, organization ?? null)
+    .all<{ readonly org_id: string; readonly project: string; readonly thread: string; readonly person: string; readonly tenure: string; readonly revoked: number }>())
+  const results = try Effect.forEach(pending.results, (row) => Effect.result(effect {
+    const org = ids.parse("OrgId", row.org_id)
+    const project = ids.parse("ProjectId", row.project)
+    const thread = ids.parse("ThreadId", row.thread)
+    if (!org || !project || !thread) throw { retryable: false }
+    const from = { kind: "org" as const, org }
+    const to = { kind: "thread" as const, org, project, thread }
+    const owner = { person: row.person, tenure: row.tenure }
+    const wire = "identityMemberLeftChat"
+    const reply = try command(to, { kind: "signal", signal: {
+      id: `${wire}/${org}/${row.person}/${row.tenure}`, from, to, key: row.thread as InstanceKey,
+      cause: { cell: from, area: "identity", key: row.person as InstanceKey, seq: row.revoked },
+      body: { kind: "wire", wire, msg: { owner } },
+    } })
+    if (reply.kind !== "ack") throw { retryable: true }
+    try Effect.tryPromise(() => db.prepare(`DELETE FROM control_thread_starter
+      WHERE org_id = ? AND project = ? AND thread = ? AND person = ? AND tenure = ? AND revoked = ?`)
+      .bind(org, project, thread, row.person, row.tenure, row.revoked).run())
+  }), { concurrency: 4 })
+  if (results.some(Result.isFailure)) throw { retryable: true }
+}
+
 // spec/identity/index.md, "Only the control plane confirms a person's role from the verified roster"
 export effect function drainPendingRosters(db: D1DatabaseLike, project: OrganizationBootstrap["project"]) {
   const ready = try Effect.tryPromise(() => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_membership'").first())
@@ -174,6 +206,14 @@ export function organizationBootstrap(
       BEGIN
         INSERT INTO control_preview_revocation (org_id, revision) VALUES (NEW.org_id, NEW.revision)
           ON CONFLICT (org_id) DO UPDATE SET revision = excluded.revision;
+      END`),
+    db.prepare(threadStarterTable),
+    db.prepare("CREATE INDEX IF NOT EXISTS thread_starter_role ON control_thread_starter (org_id, person, tenure)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS thread_starter_pending ON control_thread_starter (org_id) WHERE revoked <> 0"),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS control_starter_left AFTER UPDATE OF tenure ON control_membership
+      WHEN OLD.tenure IS NOT NULL AND OLD.tenure IS NOT NEW.tenure BEGIN
+        UPDATE control_thread_starter SET revoked = NEW.revision
+          WHERE org_id = OLD.org_id AND person = OLD.person AND tenure = OLD.tenure;
       END`),
     ...activeBuildTables(db),
     ...surplusTables(db),
@@ -242,6 +282,7 @@ export function organizationBootstrap(
     await deliver("billing.rosterConfirmed", "", { revision, seats, billers: counts.Billing })
     await db.prepare("UPDATE control_membership SET pending = 0 WHERE org_id = ? AND pending = 1 AND revision <= ?")
       .bind(org, revision).run()
+    await Effect.runPromise(Effect.timeout(drainDepartedThreads(db, cells.command, org), "1 second")).catch(() => undefined)
   }
   return {
     initialize: ensureTables,

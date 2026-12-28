@@ -1049,6 +1049,9 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
 it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Linux), domains, Railway quote, keys upload, and device sessions (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own")`, async () => {
   const web = mountApp("/tidewater/harbor/ship/web", { refuseBuild: true })
   await web.shows("tenant.slop.tech")
+  const destination = () => document.querySelector<HTMLSelectElement>("#ship-target") ?? assert.fail("Missing destination")
+  assert.strictEqual(destination().value, "web")
+  assert.deepStrictEqual([...destination().options].map((option) => option.text), ["Web", "PWA", "iOS", "Android", "macOS", "Windows", "Linux"])
   assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, `https://tenant.slop.tech/_slop/preview/${"a".repeat(64)}/${"b".repeat(40)}/`)
   assert.notInclude(document.body.textContent ?? "", "a".repeat(64))
   await web.shows("book.tidewater.example")
@@ -1096,7 +1099,7 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
     { org: "tidewater", project: "harbor", version: 11, current: 12 }))
   await web.shows("Requested v11. Customer data stays unchanged.")
 
-  clickByText("PWA")
+  setSelect(destination(), "pwa")
   await web.shows("Start PWA build")
   const builds = () => web.server.toolCalls.filter((c) => c.tool === "chat_startThread")
   assert.isEmpty(builds())
@@ -1106,22 +1109,22 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   assert.strictEqual(window.location.pathname, "/tidewater/harbor/ship/pwa")
   assert.isFalse(web.server.toolCalls.some((c) => c.tool === "builds_addTarget"))
 
-  clickByText("iOS")
+  setSelect(destination(), "ios")
   await web.shows("Demo account missing (Guideline 2.1)")
   await web.shows("Reused from your organization")
   await web.shows("Idle 8m of 10m")
   assert.isNotNull(document.querySelector('a[href="https://r2.slop.example/rec-1.mp4"]'))
 
-  clickByText("Android")
+  setSelect(destination(), "android")
   await web.shows("Submit to Google Play")
   await web.shows("android-qa@tidewater.example")
 
-  clickByText("macOS")
+  setSelect(destination(), "macos")
   await web.shows("https://releases.slop.example/harbor/macos/latest.json")
   clickByText("Release download")
   await waitForUi(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "builds_publishDownload")))
 
-  clickByText("Linux")
+  setSelect(destination(), "linux")
   await web.shows("Submit to Snap Store")
   await web.shows("Try on Linux")
   const launch = document.querySelector<HTMLButtonElement>('button[data-quint="openDevice"]') ?? assert.fail("Missing device launch")
@@ -1133,7 +1136,7 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
     previewFile: { platform: "Linux", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "d".repeat(64) },
   }))
 
-  clickByText("Windows")
+  setSelect(destination(), "windows")
   await web.shows("Could not verify this device session")
   assert.isFalse(document.body.textContent.includes("https://releases.slop.example/harbor/windows/latest.json"))
   assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-2.mp4"]'))

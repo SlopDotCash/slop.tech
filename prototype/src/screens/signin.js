@@ -148,7 +148,7 @@
       const offer = VC.signinOffer?.();
       return `<div class="page signin"><h1>${offer ? "Continue with " + esc(offer.plan) : join ? "Start free" : "Sign in"}</h1>
         ${offer ? `<div class="stack tight"><strong>${ui.usd(Studio.offerPrice(offer), 0)} / ${offer.cadence}</strong><p class="quiet">Review your plan before any payment.</p></div>` : ""}
-        ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
+        ${!offer && (prompt || atts.length) ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
         ${join && !offer ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace includes ${ui.usd(TRIAL.cents, 0)} of extra usage. The trial ends after ${TRIAL.days} days or when that runs out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
         ${join ? joinDeal(s) : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}" data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signIn">Sign up</a></p>`}

@@ -19,7 +19,7 @@ import { Banner } from "./banner/Banner.tsx"
 import { BellDrawer, RunningDrawer } from "./Drawers.tsx"
 import { may, walletActive } from "./may.ts"
 import { Rail } from "./Rail.tsx"
-import { TabBar, TopBar } from "./TopBar.tsx"
+import { ProjectTabs, TopBar } from "./TopBar.tsx"
 import { useStudioProgress } from "./useBuildNotice.ts"
 import { type AppRuntime, meterOf, orgOf, projectsOf, useFrame, valueOf, waitingOf } from "./watches.ts"
 import { studioFocus, studioThread, to, workspaceName, type Where } from "./where.ts"
@@ -31,7 +31,7 @@ interface ShellProps {
   readonly org: OrgId
   readonly href: string
   readonly retry: () => void
-  readonly children: ReactNode | ((where: Where) => ReactNode)
+  readonly children: (where: Where) => ReactNode
 }
 
 type Open = { readonly drawer: "running" | "bell"; readonly at: string } | undefined
@@ -103,7 +103,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
             <Link to={to.account()}>Your account</Link>
             <Link to="/account/closed">Your organizations</Link>
           </nav>
-          {visible ? typeof children === "function" ? children(where) : children : null}
+          {visible ? children(where) : null}
           <Toaster />
         </main>
       </ToastProvider>
@@ -168,10 +168,10 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
                 <EmptyState title={`Could not load ${route.title}`}>
                   <Button onClick={retry}>Try again</Button>
                 </EmptyState>
-              ) : pending ? <PageLoading>{route.title}</PageLoading> : typeof children === "function" ? children(where) : children}
+              ) : pending ? <PageLoading>{route.title}</PageLoading> : children(where)}
             </main>
           </ProjectDrafts>
-          <TabBar where={where} progress={progress} />
+          <ProjectTabs where={where} progress={progress} mobile />
         </div>
         {canBuild ? <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} /> : null}
         {canReview ? <BellDrawer where={where} build={progress.notice} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} /> : null}

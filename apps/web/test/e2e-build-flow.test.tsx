@@ -410,6 +410,16 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.notInclude(document.body.textContent ?? "", "Not found")
 
   await page.shows("a simple todo app")
+  await page.shows("Setting up · 2 of 4")
+  const projectState = `project:${srv.orgId}/${projectId}/projects/${projectId}`
+  const delayed = { name: "Simple todo app", phase: "Provisioning", provisioned: 3, running: 1, waiting: 0, mirrored: false }
+  act(() => srv.publish(projectState, delayed, [{ kind: "project_meta", retryAt: Date.UTC(2030, 1, 1, 12) }]))
+  await page.shows("Setting up · 3 of 4")
+  await page.shows("Waiting for Slop to confirm build capacity.")
+  assert.notInclude(document.body.textContent ?? "", "Drafting your plan")
+  assert.lengthOf(srv.toolCalls.filter((c) => c.tool === "projects_create"), 1)
+  assert.lengthOf(srv.toolCalls.filter((c) => c.tool === "chat_startThread"), 1)
+  act(() => srv.publish(projectState, { ...delayed, phase: "Active", provisioned: 4 }))
   const progress = await clickButton("Setting up your workspace")
   assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
   assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))

@@ -58,14 +58,7 @@ function ScreenOf({ where }: { readonly where: Where }) {
   if (place === "agents") return <AgentsScreen where={where} />
   if (place === "billing") return <BillingScreen where={where} />
   if (place === "team") return <TeamScreen where={where} />
-  if (place === "account") return <AccountScreen self={where} />
   return <NotFound viewer={where.viewer} />
-}
-
-function PersonScreen({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route }) {
-  const self = { runtime, viewer, route }
-  if (route.place === "account") return <AccountScreen self={self} />
-  return <NotFound viewer={viewer} />
 }
 
 export default function Workspace({ runtime, viewer, route, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route; readonly here: Here }) {
@@ -77,7 +70,12 @@ export default function Workspace({ runtime, viewer, route, here }: { readonly r
   )
   const org = orgFor(route, viewer)
   if (org === undefined || route.shell === "person") {
-    return <PersonShell runtime={runtime} viewer={viewer} route={route}><PersonScreen runtime={runtime} viewer={viewer} route={route} /></PersonShell>
+    const self = { runtime, viewer, route }
+    return (
+      <PersonShell {...self}>
+        {route.place === "account" ? <AccountScreen self={self} /> : <NotFound viewer={viewer} />}
+      </PersonShell>
+    )
   }
   const waits = awaited(route, here.hash)
   return (

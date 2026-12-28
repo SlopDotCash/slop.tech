@@ -43,8 +43,8 @@ export const defaultMachine = hourly("Machine, 4 vCPU and 8 GB", defaultHourlyMi
 export const prices = [
   defaultMachine,
   hourly("Machine, 8 vCPU and 16 GB (when available)", largeHourlyMillicents),
-  { group: "Build", item: "Apple build", unit: "a minute", millicents: 8000 },
-  { group: "Build", item: "Windows build", unit: "a minute", millicents: 800 },
+  { group: "Build", item: "Apple build", unit: "per minute (estimated)", millicents: 8000 },
+  { group: "Build", item: "Windows build", unit: "per minute (estimated)", millicents: 800 },
   { group: "Build", item: "Device test", unit: "a minute", millicents: nativeMinuteCents * milliPerCent },
   hourly("Browser test", smallHourlyMillicents),
   { group: "Build", item: "Cache", unit: "per GB a month", millicents: 1500 },

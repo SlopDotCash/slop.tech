@@ -857,6 +857,7 @@ const VC = (() => {
     if (!may("build")) return;
     if (current() === "projects" && !el.dataset.from) { state.ui.focus = "projects-prompt"; return; }
     state.ui.newProject.from = el.dataset.from || "prompt";
+    if (el.dataset.from === "prompt") state.ui.focus = "np-name";
     state.ui.dialog = "new-project";
   });
   const clearViewer = () => Object.assign(state.ui, {
@@ -1188,7 +1189,7 @@ const VC = (() => {
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape" && (state.ui.dialog || state.ui.drawer || state.ui.rail || state.ui.menu)) { Object.assign(state.ui, { dialog: null, drawer: null, rail: false, menu: null }); render(); }
-      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+      if (ev.key === "Enter" && !ev.isComposing && (ev.target.id === "projects-prompt" ? !ev.shiftKey : ev.metaKey || ev.ctrlKey)) {
         const form = ev.target.closest("form[data-submit]");
         if (form) { ev.preventDefault(); form.requestSubmit(); }
       }

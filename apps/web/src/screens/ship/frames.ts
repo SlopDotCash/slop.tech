@@ -24,8 +24,6 @@ export const targets = [
 export type TargetId = (typeof targets)[number][0]
 export type NativeId = Exclude<TargetId, "web" | "pwa">
 
-export const isTarget = (value: string | undefined): value is TargetId => targets.some(([id]) => id === value)
-
 export const State = Schema.Literals(["ok", "run", "wait", "fail", "off"])
 export type StateKind = Schema.Schema.Type<typeof State>
 

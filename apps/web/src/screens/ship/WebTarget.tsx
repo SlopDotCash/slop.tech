@@ -56,7 +56,7 @@ function ReleaseHistory({ web, release, act, canApprove }: {
   const switchLabel = (version: number) => version > current ? "Roll forward" : "Roll back"
   const rollback = release?.rollback
   const switching = releasePending(release)
-  if (!web && !rollback && earlier.length === 0) return null
+  if (!web?.previews.length && !rollback && earlier.length === 0) return null
   return (
     <section aria-label="Release history" className="flex flex-col gap-4">
       <Card className="gap-0 p-0">
@@ -64,8 +64,7 @@ function ReleaseHistory({ web, release, act, canApprove }: {
           {rollback.status === "failed" ? "Could not confirm the switch to" : "Switching traffic to"} v{rollback.release.version} · {rollback.release.sha.slice(0, 12)}
           {rollback.release.storage ? ` · ${storageNames[rollback.release.storage]}` : null}
         </Alert> : null}
-        {web ? <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div> : null}
-        {web?.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">Checked thread previews appear here.</p> : null}
+        {web?.previews.length ? <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div> : null}
         {web?.previews.map((p) => {
           const previewHref = p.state === "ok" ? normalizePreviewUrl(p.url, undefined, window.location.hostname) : undefined
           return (
@@ -76,7 +75,10 @@ function ReleaseHistory({ web, release, act, canApprove }: {
             </div>
           )
         })}
-        {earlier.length > 0 ? <div className="border-t border-border px-4 pt-3 pb-2 text-sm font-medium text-muted-foreground">Earlier</div> : null}
+        {earlier.length > 0 ? <div className="border-t border-border px-4 pt-3 pb-2 text-sm text-muted-foreground first:border-t-0">
+          <span className="font-medium">Earlier versions</span>
+          {canApprove ? <p>Switching versions changes only the code. Data and migrations stay in place.</p> : null}
+        </div> : null}
         {earlier.toSorted((a, b) => b.version - a.version).map((d) => (
           <div key={d.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
             <span className="font-mono text-xs">v{d.version}</span>
@@ -84,7 +86,8 @@ function ReleaseHistory({ web, release, act, canApprove }: {
             {d.storage ? <span className="text-xs text-muted-foreground">{storageNames[d.storage]}</span> : null}
             {d.minutesAgo !== undefined ? <span className="text-xs text-muted-foreground">{agoText(d.minutesAgo)} ago</span> : null}
             {canApprove ? (
-              <Button size="sm" variant="ghost" aria-label={`${switchLabel(d.version)} to v${d.version}`} disabled={act.busy || switching || !Number.isSafeInteger(current) || release?.production?.status === "stopped" || web?.production?.state === "stopped"}
+              <Button data-story='spec/hosting/index.md, "Story: Take it back"' data-quint="rollBack"
+                size="sm" variant="ghost" aria-label={`${switchLabel(d.version)} to v${d.version}`} disabled={act.busy || switching || !Number.isSafeInteger(current) || release?.production?.status === "stopped" || web?.production?.state === "stopped"}
                 onClick={() => void act.run("hosting_rollBack", { version: d.version, current }, `Requested v${d.version}. Customer data stays unchanged.`)}>
                 {switchLabel(d.version)}
               </Button>
@@ -224,7 +227,6 @@ function RestorePoints({ web, act, canApprove }: { readonly web: WebFrame; reado
     <section aria-label="Restore points" className="flex flex-col gap-3">
       <CardTitle>Restore points</CardTitle>
       <Card className="gap-0 p-0">
-        {web.restorePoints.length === 0 ? <p className="p-4 text-sm text-muted-foreground">No restore points yet.</p> : null}
         {web.restorePoints.map((r) => (
           <div key={r.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
             <span>{r.label}</span>
@@ -240,7 +242,7 @@ function RestorePoints({ web, act, canApprove }: { readonly web: WebFrame; reado
 function Health({ web }: { readonly web: WebFrame }) {
   const h = web.health
   return (
-    <section aria-label="Health" className="flex flex-col gap-3">
+    <section aria-label="Health" className="flex flex-col gap-3 only:col-span-full">
       <CardTitle>Last 7 days</CardTitle>
       <div className="grid grid-cols-3 gap-3">
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Requests</span><strong className="text-xl tabular-nums">{h.requests.toLocaleString("en-US")}</strong></Card>
@@ -287,15 +289,15 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   return (
     <div className="flex flex-col gap-8">
       <ProductionRelease
-        key={JSON.stringify([scope, where.viewer.id, where.route.query.toString(), candidate])}
+        key={JSON.stringify([where.route.query.toString(), candidate])}
         where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release}
         previews={hosting?.previews ?? []} loading={live.kind === "waiting"} awaitingMain={awaitingMain}
       />
-      <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
-      <Domains key={`domain/${scope}/${where.viewer.id}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
-        managedDomains={hosting?.publication === "platformAndCustom"} />
       {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
+      <DomainRegistration where={where} project={project} />
+      <Domains where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
+        managedDomains={hosting?.publication === "platformAndCustom"} />
       {canBuild ? (
         <Disclosure data-story='spec/hosting/index.md, "Story: Run a long-lived backend"' summary="Database and service fees">
           {services ? (
@@ -334,7 +336,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       {web ? (
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
           <Health web={web} />
-          <RestorePoints web={web} act={act} canApprove={canApprove} />
+          {web.restorePoints.length ? <RestorePoints web={web} act={act} canApprove={canApprove} /> : null}
         </div>
       ) : null}
     </div>

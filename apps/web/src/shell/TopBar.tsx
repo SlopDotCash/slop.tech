@@ -107,43 +107,36 @@ export function TopBar(props: TopBarProps) {
           {may(where.orgFrame?.role, "build") ? <MenuLink to={to.settings(org, project.id, "history")}>Version History</MenuLink> : null}
         </Menu>
       </div>
-      <nav aria-label="Project" className="hidden min-w-fit flex-1 justify-center gap-1 md:flex">
-        {spine.map(([place, label]) => (
-          <Link
-            key={place}
-            to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
-            aria-current={route.place === place ? "page" : undefined}
-            data-blocked={progress.blocked[place] ? true : undefined}
-            aria-description={progress.blocked[place]}
-            title={progress.blocked[place]}
-            className="relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground data-blocked:decoration-dotted data-blocked:underline data-blocked:underline-offset-4 lg:px-4 lg:text-base"
-          >
-            {label}
-            {place === "build" ? <BuildSignal notice={progress.notice} /> : null}
-          </Link>
-        ))}
-      </nav>
+      <ProjectTabs where={where} progress={progress} />
       <Right {...props} extra={running} />
     </header>
   )
 }
 
-export function TabBar({ where, progress }: Pick<TopBarProps, "where" | "progress">) {
+type TabProps = Pick<TopBarProps, "where" | "progress">
+
+export function ProjectTabs({ where, progress, mobile }: TabProps & { readonly mobile?: boolean }) {
   const { route, project, org } = where
   if (route.shell !== "project" || project === undefined) return null
+  const thread = studioThread(where)
+  const focus = studioFocus(where)
   return (
-    <nav aria-label="Project tabs" className="flex shrink-0 border-t border-border bg-card pb-safe-bottom md:hidden">
+    <nav aria-label={mobile ? "Project tabs" : "Project"} className={mobile
+      ? "flex shrink-0 border-t border-border bg-card pb-safe-bottom md:hidden"
+      : "hidden min-w-fit flex-1 justify-center gap-1 md:flex"}>
       {spine.map(([place, label, icon]) => (
         <Link
           key={place}
-          to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
+          to={to.spine(org, project.id, place, thread, focus)}
           aria-current={route.place === place ? "page" : undefined}
           data-blocked={progress.blocked[place] ? true : undefined}
           aria-description={progress.blocked[place]}
           title={progress.blocked[place]}
-          className="relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary data-blocked:decoration-dotted data-blocked:underline data-blocked:underline-offset-4"
+          className={mobile
+            ? "relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary data-blocked:decoration-dotted data-blocked:underline data-blocked:underline-offset-4"
+            : "relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground data-blocked:decoration-dotted data-blocked:underline data-blocked:underline-offset-4 lg:px-4 lg:text-base"}
         >
-          <Icon name={icon} className="size-5" />
+          {mobile ? <Icon name={icon} className="size-5" /> : null}
           {label}
           {place === "build" ? <BuildSignal notice={progress.notice} /> : null}
         </Link>

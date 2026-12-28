@@ -86,11 +86,13 @@
   const locked = (id) => ["deletes", "secrets"].includes(id) && !["Owner", "Admin"].includes(VC.role());
   const approvals = (s) => {
     const a = s.prefs.approve;
-    return `<div class="card flush list" aria-label="Ask me first">
-      <div><span class="grow">Production deploys, database restores and store submissions</span><span class="row tight small quiet nowrap prefs-always">${ui.icon("lock", 14)}Always</span></div>
-      ${ASK.map(([id, label]) => `<div><span class="grow">${label}</span>${locked(id) ? `<span class="row tight small quiet nowrap prefs-always">${ui.icon("lock", 14)}Always</span>` : `<input type="checkbox" class="switch" data-act="prefs-ask" data-id="${id}" aria-label="Ask first for ${label.toLowerCase()}"${a[id] === "auto" ? "" : " checked"}>`}</div>`).join("")}
-      <form data-submit="save-spend"><label class="grow" for="prefs-spend">Any spend over</label><span class="row tight"><span class="quiet">$</span><input class="input num prefs-spend" id="prefs-spend" inputmode="decimal" data-model="ui.spendDraft" value="${esc(s.ui.spendDraft)}"></span></form>
+    const choices = `<div class="card flush list" aria-label="Prototype preferences">
+      ${ASK.map(([id, label]) => `<div><span class="grow">${label}</span>${locked(id) ? `<span class="row tight small quiet nowrap prefs-always">${ui.icon("lock", 14)}Always</span>` : `<input type="checkbox" class="switch" data-story='spec/approvals/index.md, "Story: Step up for anything risky"' data-quint="requireApproval" data-act="prefs-ask" data-id="${id}" aria-label="Ask first for ${label.toLowerCase()}"${a[id] === "auto" ? "" : " checked"}>`}</div>`).join("")}
+      <form data-submit="save-spend" data-story='spec/approvals/index.md, "Story: Step up for anything risky"' data-quint="setSpendLimit"><label class="grow" for="prefs-spend">Preferred approval threshold (USD)</label><span class="row tight"><span class="quiet">$</span><input class="input num prefs-spend" id="prefs-spend" inputmode="decimal" data-model="ui.spendDraft" value="${esc(s.ui.spendDraft)}"></span></form>
     </div>`;
+    return `<p class="small">Production deploys, database restores and store submissions always need approval.</p>
+      ${!s.org.deleted && VC.may("caps") ? `<a class="link small" href="#usage" data-go="usage">Manage spending caps in Billing</a>` : ""}
+      ${ui.disclosure("prefs-advisory", "Personal preferences · demo only", choices)}`;
   };
 
   const signIn = (s) => `<div class="prefs-group"><span class="field-label">Passkeys</span><div class="card flush list" aria-label="Passkeys">
@@ -112,7 +114,7 @@
     shell: "app", title: "Your account",
     enter: (s, r) => { s.ui.reveal = BODY[r.seg] ? `prefs-${r.seg}` : null; },
     render: (s) => `<div class="page narrow prefs">
-        ${SECTIONS.map(([id, label]) => `<section id="prefs-${id}" aria-labelledby="prefs-${id}-h"><h2 id="prefs-${id}-h">${id === "approvals" ? "Ask me first" : label}</h2>${BODY[id](s)}</section>`).join("")}
+        ${SECTIONS.map(([id, label]) => `<section id="prefs-${id}" aria-labelledby="prefs-${id}-h"><h2 id="prefs-${id}-h">${label}</h2>${BODY[id](s)}</section>`).join("")}
         <section class="prefs-leave" aria-label="Leave or delete"><div class="row wrap">${leavable(s) ? ui.btn(`Leave ${s.org.name}`, "ask-remove", { kind: "ghost danger", data: { email: s.me.email } }) : ""}${ui.btn("Preview account deletion", "open-delete", { kind: "ghost danger", icon: "trash" })}</div><p class="small quiet">Account deletion is unavailable. You can sign out of other devices, revoke agent access and transfer sole ownership before leaving a workspace.</p></section>
       </div>`,
   });

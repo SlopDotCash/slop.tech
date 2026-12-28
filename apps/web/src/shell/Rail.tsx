@@ -11,7 +11,7 @@ import { Menu, MenuLink } from "./Menu.tsx"
 import { may } from "./may.ts"
 import { RailMeter } from "./meter/Meter.tsx"
 import { orgOf, useFrame, valueOf } from "./watches.ts"
-import { to, workspaceName, type Where } from "./where.ts"
+import { to, workspaceLabel, workspaceName, type Where } from "./where.ts"
 
 interface RailProps {
   readonly where: Where
@@ -34,7 +34,7 @@ function OrgChoice({ org, where, open }: { readonly org: OrgLink; readonly where
   const closed = state?.phase === "Deleted"
   return (
     <MenuLink to={closed ? href("/account/closed", {}, { org: org.id }) : to.org(org.id)} aria-current={current ? "true" : undefined}>
-      <span className="min-w-0 flex-1 truncate">{org.name}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">{workspaceLabel(where.viewer, org)}</span>
       {current ? <Icon name="check" className="size-3.5" /> : null}
       {closed ? <span className="text-xs">Closed · {Math.max(0, 30 - state.daysDeleted)} days left</span> : null}
       {closed && state.role === "Owner" && !state.suspended && state.daysDeleted < 30 ? <span>Restore</span> : null}

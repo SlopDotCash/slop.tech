@@ -459,6 +459,7 @@ const activity = ["startThread", "chatStartThread", "syncWorker", "steer", "answ
 const registerActivity = Schema.is(Schema.Struct({ type: Schema.Literals(activity) }))
 // spec/identity/index.md, "Story: Answer a support question"
 const refreshThread = Schema.is(Schema.Union([
+  Schema.Struct({ type: Schema.Literal("loseStarter") }),
   Schema.Struct({ type: Schema.Literal("halt"), why: Schema.Literal("Deleted") }),
   Schema.Struct({ type: Schema.Literal("recordChecks") }),
 ]))

@@ -66,7 +66,7 @@ export const ListProjectionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("threads"), ...upsert, orgId, projectId, source, threadId: Schema.String,
-    title: Schema.String, stage: Schema.String, need: Schema.String, mode: Schema.String, data,
+    title: Schema.String, stage: Schema.String, need: Schema.String, mode: Schema.String, data, owner: Schema.optional(BuildOwnerSchema),
   }),
   Schema.Struct({ kind: Schema.Literal("threads"), ...deleted, orgId, projectId, threadId: Schema.String }),
   Schema.Struct({
@@ -76,7 +76,7 @@ export const ListProjectionSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("running"), ...deleted, orgId, projectId, containerId: Schema.String, seq }),
   Schema.Struct({
     kind: Schema.Literal("waiting"), ...upsert, orgId, projectId, source, askId: Schema.String, askKind: Schema.String,
-    starter: Schema.optional(starter), requestedBy: Schema.optional(Schema.String), createdAt: Schema.Int, expiresAt: Schema.Int, data,
+    starter: Schema.optional(starter), starterLeft: Schema.optional(Schema.Boolean), requestedBy: Schema.optional(Schema.String), createdAt: Schema.Int, expiresAt: Schema.Int, data,
   }),
   Schema.Struct({ kind: Schema.Literal("waiting"), ...deleted, orgId, projectId, askId: Schema.String, seq }),
   Schema.Struct({
@@ -175,7 +175,10 @@ function activityStart(now: number) {
 }
 
 const activityOrder = "occurred_at DESC, json_extract(data_json, '$.identityOrder') DESC, event_id"
-const personalQuestion = "w.project_id <> '' AND w.requested_by = ?"
+export const threadStarterTable = `CREATE TABLE IF NOT EXISTS control_thread_starter (
+  org_id TEXT NOT NULL, project TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, tenure TEXT NOT NULL,
+  revoked INTEGER NOT NULL, PRIMARY KEY (org_id, project, thread)
+)`
 const pendingApproval = "w.project_id = '' AND w.expires_at > ?"
 const productionApproval = "w.ask_kind = ? AND w.requested_by = ''"
 const activeRelease = "p.project_id = json_extract(w.data_json, '$.release.project') AND lower(p.status) = 'active'"
@@ -194,6 +197,7 @@ const purgeProjections = (event: "INSERT" | "UPDATE") => `CREATE TRIGGER IF NOT 
     UPDATE lists_activity SET summary = '', data_json = '{}' WHERE org_id = NEW.org_id AND project_id = NEW.project_id;
   END`
 const schemaStatements: ReadonlyArray<string> = [
+  threadStarterTable,
   "CREATE TABLE IF NOT EXISTS lists_projects (org_id TEXT NOT NULL, project_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id))",
   "CREATE TABLE IF NOT EXISTS lists_threads (org_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, need TEXT NOT NULL, mode TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, thread_id))",
   "CREATE TABLE IF NOT EXISTS lists_running (org_id TEXT NOT NULL, project_id TEXT NOT NULL, container_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, container_id))",
@@ -227,6 +231,10 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS lists_recent_cells ON lists_cells (updated_at DESC, cell_name)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_keys (code TEXT PRIMARY KEY, key_kind TEXT NOT NULL, percent INTEGER NOT NULL DEFAULT 0, allowance INTEGER NOT NULL DEFAULT 0, uses_left INTEGER NOT NULL DEFAULT 0, days_left INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', org_id TEXT, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  `CREATE TRIGGER IF NOT EXISTS lists_release_starter AFTER UPDATE OF stage ON lists_threads
+   WHEN NEW.stage IN ('Done', '') BEGIN
+     DELETE FROM control_thread_starter WHERE org_id = NEW.org_id AND project = NEW.project_id AND thread = NEW.thread_id;
+   END`,
   purgeProjections("INSERT"),
   purgeProjections("UPDATE"),
   ...["threads", "running", "waiting", "sections", "activity"].map((kind) =>
@@ -306,13 +314,19 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       await db.prepare("DELETE FROM lists_threads WHERE org_id = ? AND project_id = ? AND thread_id = ?").bind(update.orgId, update.projectId, update.threadId).run()
       return
     }
-    await db.prepare(
+    const write = db.prepare(
       `INSERT INTO lists_threads (org_id, project_id, thread_id, title, stage, need, mode, seq, updated_at, data_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (org_id, project_id, thread_id) DO UPDATE SET title = excluded.title, stage = excluded.stage, need = excluded.need,
          mode = excluded.mode, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
        WHERE excluded.seq ${sequenceComparison(update.source)} lists_threads.seq`,
-    ).bind(update.orgId, update.projectId, update.threadId, update.title, update.stage, update.need, update.mode, update.seq, update.updatedAt, jsonOf(update.data)).run()
+    ).bind(update.orgId, update.projectId, update.threadId, update.title, update.stage, update.need, update.mode, update.seq, update.updatedAt, jsonOf(update.data))
+    if (!update.owner) await write.run()
+    else await db.batch([write, db.prepare(`INSERT OR REPLACE INTO control_thread_starter (org_id, project, thread, person, tenure, revoked)
+      SELECT t.org_id, t.project_id, t.thread_id, h.person, ?, CASE WHEN h.tenure = ? THEN 0 ELSE h.revision END
+      FROM lists_threads t JOIN control_membership h ON h.org_id = t.org_id AND h.person = ?
+      WHERE t.org_id = ? AND t.project_id = ? AND t.thread_id = ? AND t.seq = ? AND t.stage NOT IN ('Done', '')`)
+      .bind(update.owner.tenure, update.owner.tenure, update.owner.person, update.orgId, update.projectId, update.threadId, update.seq)])
     return
   }
   if (update.kind === "running") {
@@ -385,7 +399,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
          expires_at = excluded.expires_at, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json
        WHERE lists_waiting.project_id = excluded.project_id AND excluded.seq ${sequenceComparison(update.source)} lists_waiting.seq
        RETURNING requested_by`,
-    ).bind(orgId, projectId, scoped, askId, scoped, orgId, projectId, scoped, update.askKind, update.starter ?? null,
+    ).bind(orgId, projectId, scoped, askId, scoped, orgId, projectId, scoped, update.askKind, update.starterLeft ? "*" : update.starter ?? null,
       orgId, projectId, askId, update.requestedBy ?? null, update.createdAt, update.expiresAt, update.seq, update.updatedAt,
       jsonOf(update.data), orgId, projectId, askId, update.seq, scoped).first()
     return typeof row?.requested_by === "string" ? row.requested_by : undefined
@@ -574,6 +588,7 @@ async function queryListRows(
     })
   }
   const personal = waiting?.questions ? waiting.person : null
+  const personalQuestion = waiting?.questions && (orgId || waiting.managed) ? "w.project_id <> '' AND w.requested_by IN (?, '*')" : "w.project_id <> '' AND w.requested_by = ?"
   const production = waiting?.production ? "ApproveProduction" : null
   if (kind === "waiting") {
     if (!waiting?.person) return []
@@ -588,8 +603,9 @@ async function queryListRows(
     const stmt = orgId === undefined
       ? db.prepare(
         `SELECT * FROM lists_waiting w WHERE ${question}
+         ${waiting.managed ? "AND (w.requested_by <> '*' OR EXISTS (SELECT 1 FROM control_membership h WHERE h.org_id = w.org_id AND h.person = ? AND h.tenure IS NOT NULL))" : ""}
          ORDER BY updated_at DESC, org_id, ask_id LIMIT ? OFFSET ?`,
-      ).bind(personal, projectId ?? null, projectId ?? null, limit, offset)
+      ).bind(personal, projectId ?? null, projectId ?? null, ...(waiting.managed ? [personal] : []), limit, offset)
       : db.prepare(
         `SELECT * FROM lists_waiting w WHERE org_id = ? AND (
            (${question}) OR
@@ -848,14 +864,16 @@ export interface ThreadListProjection {
   readonly via?: ActivityChannel
   readonly summary?: string
   readonly starter?: PersonId
+  readonly starterLeft?: boolean
+  readonly owner?: typeof BuildOwnerSchema.Type
   readonly requestedBy?: string
   readonly data?: Record<string, unknown>
 }
 
 export schema ProjectMeta { name: string; prompt?: string }
 schema ProjectTimer { deleted: number }
-schema ThreadMetadata { title?: string; starter?: string; workerGoal?: string }
-schema ThreadStatus { stage: string; need: string; mode: string; agents: number }
+schema ThreadMetadata { title?: string; starter?: string; workerGoal?: string; owner?: BuildOwnerSchema }
+schema ThreadStatus { stage: string; need: string; mode: string; agents: number; starterLeft?: boolean }
 export schema ThreadBuild { phase?: string; previewUrl?: string; currentStep?: string; setupFailure?: RevisionSetupFailure }
 
 export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {
@@ -1169,6 +1187,7 @@ export effect function registerThread(lists: ListsStore, store: SqlDriver, ref: 
     threadId: ref.thread,
     title: meta?.title?.trim() ? meta.title : ref.thread,
     starter: parsePersonId(meta?.starter ?? null),
+    owner: state.starterLeft ? undefined : meta?.owner,
     ...state,
     seq: row.seq,
     updatedAt: now,
@@ -1185,6 +1204,7 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
     orgId: input.orgId,
     projectId: input.projectId,
     threadId: input.threadId,
+    owner: input.owner,
     title: input.title,
     stage: input.stage,
     need: input.need,
@@ -1240,6 +1260,7 @@ export async function projectThreadState(store: ListsStore, input: ThreadListPro
       projectId: input.projectId,
       askId: input.threadId,
       askKind: input.need || "Question",
+      starterLeft: input.starterLeft,
       starter: input.starter ?? (input.eventKind === "chat_continueThread" ? parsePersonId(input.actor ?? null) : undefined),
       requestedBy: input.eventKind === undefined || input.eventKind === "chat_startThread" ? input.requestedBy ?? input.actor : undefined,
       createdAt: input.updatedAt,
@@ -1325,7 +1346,7 @@ effect function listAccess(evidence: Evidence, kind: ListKind, org?: OrgId, pers
   if (kind === "waiting" || kind === "projects") {
     const current = personOfEvidence(evidence)
     if (!current || (person !== undefined && person !== current)) return false
-    if (org === undefined) return kind === "waiting" && person === current && { person, questions: true, caps: false, production: false }
+    if (org === undefined) return kind === "waiting" && person === current && { person, questions: true, caps: false, production: false, managed: !!(try Cells).membershipCeiling }
     const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
     if (Option.isNone(who)) return false
     const session = who.value.principal.kind === "person" && who.value.principal.via === "web"

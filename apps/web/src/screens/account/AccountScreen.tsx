@@ -39,7 +39,7 @@ import { BellDrawer } from "../../shell/Drawers.tsx"
 import { may } from "../../shell/may.ts"
 import { orgOf, refreshFrame, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
-import { to, useSignOut } from "../../shell/where.ts"
+import { to, useSignOut, workspaceLabel } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { AuthorizedAgents } from "../agents/AgentsScreen.tsx"
 import type { AccessChange, AccountAccess, DeviceChange } from "./access.vibe"
@@ -181,26 +181,35 @@ function SignInSection({ self }: { readonly self: Self }) {
   )
 }
 
-function NotificationsSection({ self, org }: { readonly self: Self; readonly org: OrgId }) {
+function WorkspaceSettings({ self, org, approvals }: { readonly self: Self; readonly org: OrgId; readonly approvals: boolean }) {
   const [open, setOpen] = useState(false)
   const membership = useFrame(self.runtime, orgOf(org, self.viewer.id), "missing")
   const orgFrame = valueOf(membership)
   const canReview = orgFrame?.phase === "Active" && !orgFrame.suspended && (may(orgFrame.role, "build") || may(orgFrame.role, "caps"))
-  const waiting = useFrame(self.runtime, open && canReview ? waitingOf(org, self.viewer.id) : undefined)
+  const waiting = useFrame(self.runtime, open && canReview && !approvals ? waitingOf(org, self.viewer.id) : undefined)
+  if (membership.kind === "waiting") return <Spinner aria-label="Checking workspace access" />
+  if (membership.kind === "failed") return (
+    <Alert variant="destructive">
+      Couldn’t check workspace access.
+      <Button size="sm" variant="outline" onClick={() => refreshFrame(self.runtime, orgOf(org, self.viewer.id))}>Try again</Button>
+    </Alert>
+  )
+  if (!canReview) return <Alert variant="info">{approvals ? "Approval settings are unavailable for this organization." : "The inbox is unavailable for this organization."}</Alert>
+  if (approvals) return (
+    <Card className="gap-3 p-4">
+      <p className="text-sm">Production deploys, database restores and store submissions always need approval.</p>
+      {may(orgFrame.role, "caps") ? <Link className="self-start text-sm underline" to={to.orgPlace(org, "billing")}>Manage spending caps in Billing</Link> : null}
+      <Disclosure summary="Personal preferences · saved only">
+        <ApprovalPreferences self={self} org={org} />
+      </Disclosure>
+    </Card>
+  )
   return (
     <Card className="gap-3 p-4">
       <CardTitle>Questions and approvals</CardTitle>
       <p className="text-sm">Review requests in your Studio inbox. You can’t reply to approval requests by email, Telegram or push notification.</p>
-      {membership.kind === "waiting" ? <Spinner aria-label="Checking inbox access" />
-        : membership.kind === "failed" ? <Alert variant="destructive">
-          Couldn’t check inbox access.
-          <Button size="sm" variant="outline" onClick={() => refreshFrame(self.runtime, orgOf(org, self.viewer.id))}>Try again</Button>
-        </Alert>
-        : !canReview ? <Alert variant="info">The inbox is unavailable for this organization.</Alert>
-        : <>
-          <Button className="self-start" onClick={() => setOpen(true)}>Open inbox</Button>
-          <BellDrawer where={{ ...self, org, orgFrame, projects: undefined, project: undefined }} waiting={waiting} open={open} onOpenChange={setOpen} />
-        </>}
+      <Button className="self-start" onClick={() => setOpen(true)}>Open inbox</Button>
+      <BellDrawer where={{ ...self, org, orgFrame, projects: undefined, project: undefined }} waiting={waiting} open={open} onOpenChange={setOpen} />
     </Card>
   )
 }
@@ -214,10 +223,19 @@ const parseCents = (amount: string) => {
 
 type PolicyChange = { readonly cents: number } | { readonly change: "Routine"; readonly required: boolean }
 
-function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly org: OrgId; readonly prefs: PrefsFrame }) {
+function ApprovalPreferences({ self, org }: { readonly self: Self; readonly org: OrgId }) {
+  const live = useFrame(self.runtime, prefsOf(org, self.viewer.id), "missing")
   const [draft, setDraft] = useState<string>()
   const [status, setStatus] = useState<"saving" | "limit" | "routine" | "failed">()
   const busy = status === "saving"
+  if (live.kind === "waiting") return <Spinner aria-label="Loading preferences" />
+  if (live.kind === "failed") return (
+    <Alert variant="destructive">
+      Couldn’t load your preferences.
+      <Button size="sm" variant="outline" onClick={() => refreshFrame(self.runtime, prefsOf(org, self.viewer.id))}>Try again</Button>
+    </Alert>
+  )
+  const prefs = live.value
   const digits = String(prefs.limit).padStart(3, "0")
   const threshold = draft ?? `${digits.slice(0, -2)}.${digits.slice(-2)}`
   const cents = parseCents(threshold)
@@ -235,11 +253,7 @@ function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly 
 
   return (
     <div className="flex flex-col gap-4">
-      <section className="flex flex-col gap-2">
-        <CardTitle>Always needs approval</CardTitle>
-        <ul className="flex flex-wrap gap-2">{["Production deploys", "Database restores", "Store submissions"].map((item) => <li key={item}><Badge variant="warning">{item}</Badge></li>)}</ul>
-        <p className="text-sm text-muted-foreground">Slop saves these preferences for your workspace. They don’t yet pause agent work or block spending. Use Billing to set spending caps.</p>
-      </section>
+      <p className="text-sm text-muted-foreground">These preferences don’t pause agent work, block spending or change passkey requirements.</p>
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
@@ -254,12 +268,12 @@ function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly 
             setDraft(e.target.value)
           }} />
         </div>
-        <Button type="submit" variant="outline" disabled={busy || cents === undefined}>Save</Button>
-        <p className="w-full text-sm text-muted-foreground">{cents === undefined ? "Enter a nonnegative dollar amount with up to two decimal places." : "Passkey requirements stay the same."}</p>
+        <Button type="submit" data-story='spec/approvals/index.md, "Story: Step up for anything risky"' data-quint="setSpendLimit" variant="outline" disabled={busy || cents === undefined}>Save</Button>
+        {cents === undefined ? <p className="w-full text-sm text-muted-foreground">Enter a nonnegative dollar amount with up to two decimal places.</p> : null}
       </form>
       <div className="flex items-center justify-between gap-3">
         <Label htmlFor="prefs-rest">Prefer approval for routine work</Label>
-        <Switch id="prefs-rest" checked={prefs.needing.includes("Routine")} disabled={busy} onCheckedChange={(required) => void save({ change: "Routine", required })} />
+        <Switch id="prefs-rest" data-story='spec/approvals/index.md, "Story: Step up for anything risky"' data-quint="requireApproval" checked={prefs.needing.includes("Routine")} disabled={busy} onCheckedChange={(required) => void save({ change: "Routine", required })} />
       </div>
       {status === "failed" ? <Alert variant="destructive">Couldn’t confirm the approval settings. Check your settings and try again.</Alert> : null}
       {status === "limit" || status === "routine" ? <span role="status" className="text-sm">{status === "limit" ? "Threshold saved." : "Routine work preference saved."}</span> : null}
@@ -277,6 +291,7 @@ function Organizations({ self }: { readonly self: Self }) {
   const live = useLive(runtime, key, () => workspaceMemberships(viewer.id, ids))
   const states = live.kind === "value" ? live.value : undefined
   const targetIndex = target ? ids.indexOf(target.id) : -1
+  const targetName = target && workspaceLabel(viewer, target)
   const left = target !== undefined && targetIndex < 0
   const current = states?.frames[targetIndex]
   const canLeave = current?.kind === "value" && current.value.phase === "Active" && !viewer.orgs[targetIndex]?.soleOwner
@@ -330,11 +345,12 @@ function Organizations({ self }: { readonly self: Self }) {
       {error && !target ? <Alert variant="destructive">{error}</Alert> : null}
       <Card className="gap-0 p-0">
         {viewer.orgs.map((org, index) => {
+          const label = workspaceLabel(viewer, org)
           const member = states?.frames[index]
           const status = member?.kind === "value" ? member.value : undefined
           return <div key={org.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
             <div className="min-w-0 break-words">
-              {org.name}
+              {label}
               {org.soleOwner && status?.phase === "Active" ? <p className="text-muted-foreground">
                 You’re the only verified Owner. {status.suspended
                   ? "Ask support to reinstate the organization before transferring ownership or closing it."
@@ -346,14 +362,14 @@ function Organizations({ self }: { readonly self: Self }) {
               : !status ? <span className="text-muted-foreground">Status unavailable</span>
               : status.phase !== "Active" ? <Link className="shrink-0 underline" to={href("/account/closed", {}, { org: org.id })}>Closed · Review</Link>
               : org.soleOwner && status.suspended ? <span className="text-muted-foreground">Suspended</span>
-              : org.soleOwner ? <Link className="shrink-0 underline" aria-label={`Open Team for ${org.name}`} to={to.orgPlace(org.id, "team")}>Open Team</Link>
-              : <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${org.name}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>}
+              : org.soleOwner ? <Link className="shrink-0 underline" aria-label={`Open Team for ${label}`} to={to.orgPlace(org.id, "team")}>Open Team</Link>
+              : <Button size="sm" variant="outline" disabled={busy} aria-label={`Leave ${label}`} onClick={() => { setError(undefined); setTarget(org) }}>Leave</Button>}
           </div>
         })}
       </Card>
       <Dialog open={target !== undefined} onOpenChange={(open) => { if (!open && !busy) { setTarget(undefined); setError(undefined) } }}>
         <DialogContent>
-          <DialogTitle>{left ? `You left ${target?.name}` : `Leave ${target?.name}?`}</DialogTitle>
+          <DialogTitle>{left ? `You left ${targetName}` : `Leave ${targetName}?`}</DialogTitle>
           {left ? null : <p className="text-sm text-muted-foreground">You’ll lose access to its projects and need a new invitation to rejoin. If this is your last open organization, you’ll be signed out.</p>}
           {error ? <Alert variant="destructive">{error}</Alert>
             : !left && !canLeave && !busy ? <Alert variant="warn">Check the organization’s status before leaving.</Alert> : null}
@@ -377,7 +393,6 @@ export function AccountScreen({ self }: { readonly self: Self }) {
   const section = sections.some(([id]) => id === raw) ? raw ?? "sign-in" : "sign-in"
   const org = self.viewer.orgs.find((o) => o.id === selection) ?? self.viewer.orgs[0]
   const preferences = section === "notifications" || section === "approvals"
-  const live = useFrame(self.runtime, org && section === "approvals" ? prefsOf(org.id, self.viewer.id) : undefined, "missing")
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -402,18 +417,12 @@ export function AccountScreen({ self }: { readonly self: Self }) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <Label htmlFor="prefs-org">Organization</Label>
                 <Select id="prefs-org" value={org?.id} onValueChange={setSelection}>
-                  {self.viewer.orgs.map((o) => <SelectOption key={o.id} value={o.id}>{o.name}</SelectOption>)}
+                  {self.viewer.orgs.map((o) => <SelectOption key={o.id} value={o.id}>{workspaceLabel(self.viewer, o)}</SelectOption>)}
                 </Select>
               </div>
             ) : org ? <CardTitle>{org.name}</CardTitle> : null}
             {!org ? <Alert variant="info">Join an organization to view these settings.</Alert>
-              : section === "notifications" ? <NotificationsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} />
-              : live.kind === "waiting" ? <Spinner aria-label="Loading settings" />
-              : live.kind === "failed" ? <Alert variant="destructive">
-                Couldn’t load these settings.
-                <Button size="sm" variant="outline" onClick={() => refreshFrame(self.runtime, prefsOf(org.id, self.viewer.id))}>Try again</Button>
-              </Alert>
-              : <ApprovalsSection key={`${org.id}/${self.viewer.id}`} self={self} org={org.id} prefs={live.value} />}
+              : <WorkspaceSettings key={`${section}/${org.id}/${self.viewer.id}`} self={self} org={org.id} approvals={section === "approvals"} />}
           </TabsContent>
         ) : null}
         <TabsContent value="appearance" className="pt-4">

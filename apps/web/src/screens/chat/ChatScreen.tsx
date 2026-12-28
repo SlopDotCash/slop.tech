@@ -60,6 +60,7 @@ import {
   revisionSource,
   retryFor,
   modelName,
+  messagesFromThread,
   projectThreads,
   backendStatus,
   backendWatch,
@@ -163,12 +164,15 @@ function Conversation({ messages, active, undo, verified }: {
   const history = failedChecksByReply(messages)
   const retried = (active.checksPassed || active.merged) && messages.some((msg, index) =>
     msg.kind === "error" && !currentErrors.includes(msg.text) && index > lastRequest && index < lastReply)
+  let previousTier: SurplusTier | undefined
   return messages.map((msg, index) => {
     if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
     if (msg.kind === "error" && currentErrors.includes(msg.text)) return null
     const repaired = index < lastRequest || active.checksPassed || active.merged ? history.get(msg) : undefined
     const earlierFailure = msg.kind === "error" && (index < lastRequest || (retried && index < lastReply))
     const user = msg.from === "user"
+    const showTier = user && msg.tier !== previousTier
+    if (user) previousTier = msg.tier
     const plan = !user && msg.mode === "plan" && msg.text === active.buildState?.requirements
     return (
       <div key={msg.id} className="flex min-w-0 flex-col gap-1">
@@ -178,7 +182,7 @@ function Conversation({ messages, active, undo, verified }: {
             : earlierFailure ? "text-sm text-muted-foreground" : msg.kind === "error" ? "text-destructive" : "text-foreground",
         )}>
           {earlierFailure ? <span className="font-medium">Earlier attempt failed</span> : null}
-          {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
+          {msg.tier && showTier ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
           {plan ? <DocumentText body={msg.text} /> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
           {repaired ? (
             <details className="mt-1 text-sm text-muted-foreground">
@@ -291,7 +295,7 @@ function ChatComposer({
           onChange={(e) => onDraftChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
               event.preventDefault()
               onSend()
             }
@@ -348,7 +352,6 @@ interface ChatBannersProps {
   readonly where: Where
   readonly active: Thread
   readonly threadError: string | undefined
-  readonly watchTrouble: "missing" | "refused" | "broken" | undefined
   readonly goal: { readonly id: string; readonly title: string; readonly done: number; readonly total: number; readonly running: boolean } | undefined
   readonly goalStopped: boolean
   readonly asleepDevice: string | undefined
@@ -366,7 +369,6 @@ function ChatBanners({
   where,
   active,
   threadError,
-  watchTrouble,
   goal,
   goalStopped,
   asleepDevice,
@@ -393,21 +395,6 @@ function ChatBanners({
         </Alert>
       ) : null}
 
-      {watchTrouble === "broken" || watchTrouble === "refused" ? (
-        <Alert variant="destructive">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              {watchTrouble === "refused"
-                ? "You do not have permission to view this thread."
-                : "Live updates for this thread could not connect."}
-            </span>
-            <Button type="button" size="sm" variant="outline" onClick={() => window.location.reload()}>
-              Reload
-            </Button>
-          </div>
-        </Alert>
-      ) : null}
-
       {active.paused ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -424,7 +411,7 @@ function ChatBanners({
       {active.starterLeft ? (
         <Alert variant="info">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>The teammate who started this thread left the organization.</span>
+            <span>The original builder no longer has access to this thread.</span>
             {canBuild && active.workerGoal === undefined ? (
               <Button type="button" size="sm" disabled={busy} onClick={onContinueThread}>
                 Continue on my account
@@ -466,7 +453,7 @@ function ChatBanners({
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>This branch has a merge conflict with main.</span>
-            {canBuild && (active.workerGoal === undefined || !active.paused) ? (
+            {canBuild && !active.starterLeft && (active.workerGoal === undefined || !active.paused) ? (
               <Button size="sm" variant="outline" disabled={busy} onClick={onRebase}>
                 Rebase
               </Button>
@@ -537,7 +524,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   const [drafts, setDrafts] = context
   const currentDraft = (stored: ChatDraft | undefined): ChatDraft => {
     const pending = stored?.retry
-    if (pending && active.messages?.some((message) => message.from === "user" && message.clientId === pending.clientId)) {
+    if (pending && messagesFromThread(active).some((message) => message.from === "user" && message.clientId === pending.clientId)) {
       return { text: "", dismissed: true }
     }
     return stored ?? { text: kept.prompt ?? "", tier: kept.tier, attachments: kept.attachments }
@@ -786,17 +773,20 @@ function useThreadWorkspace(where: Where) {
   const threadId = (selectedThread ?? (ids.parse("ProjectId", projectId) ? rootThreadId(projectId) : "main")) as ThreadId
   const defaultThreadId = selectedThread ?? (ids.parse("ThreadId", threadId) ? threadId : "root")
 
-  const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
+  const chatWatch = projectId ? chatOf(where.org, projectId, threadId) : undefined
+  const chatLive = useFrame(where.runtime, chatWatch, "missing")
   const live = valueOf(chatLive)
   const awaitingSource = !selectedThread && !live?.threads[0]?.buildState?.sha && live?.threads[0]?.state === "working"
   const needsDetails = build || awaitingSource || project?.settingUp !== undefined || canShowImport(live?.threads[0], selectedThread)
   const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild && needsDetails ? projectStateOf(where.org, projectId) : undefined, "missing"))
   const projectActive = needsDetails ? projectLive?.phase === "Active" : project !== undefined
-  const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
+  const threadList = useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing")
+  const listedThreads = valueOf(threadList)?.threads
+  const listed = listedThreads?.find((row) => row.project === projectId && row.id === defaultThreadId)
 
   const fallbackThread: Thread = {
     id: defaultThreadId,
-    workerGoal: listedThreads?.find((row) => row.id === defaultThreadId)?.workerGoal,
+    workerGoal: listed?.workerGoal,
     title: project?.name ?? projectLive?.name ?? "New thread",
     state: here.kept.sentTurn ? "working" : "unstarted",
     unstarted: here.kept.sentTurn === undefined,
@@ -839,12 +829,15 @@ function useThreadWorkspace(where: Where) {
       (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
     ))
   const setup = projectLive?.phase === "Provisioning" ? projectLive : undefined
-  const preparing = setup?.importRepo && (!setup.importRevision
+  const preparing = setup && (setup.importRepo && !setup.importRevision
     ? `Importing ${setup.importRepo.replace("https://github.com/", "")}`
     : `Setting up · ${setup.provisioned} of 4`)
   const retryAt = setup?.retryAt ? new Date(setup.retryAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
-  const setupIssue = setup?.importError ?? (retryAt ? "Setup is delayed." : undefined)
-  const setupProblem = setupIssue && retryAt ? `${setupIssue} Next attempt ${retryAt}.` : setupIssue
+  const setupIssue = setup?.importError ?? (setup && retryAt ? [
+    "Waiting for repository setup.", "Waiting for the build cache.",
+    "Waiting for preview hosting.", "Waiting for Slop to confirm build capacity.",
+  ][setup.provisioned] : undefined)
+  const setupProblem = setupIssue && retryAt ? `${setupIssue} Next attempt ${retryAt}. Slop retries automatically.` : setupIssue
   const progress = active.paused || active.stopped || active.setAside ? undefined
     : preparing ? preparing
     : active.merging ? "Merging for release"
@@ -856,11 +849,17 @@ function useThreadWorkspace(where: Where) {
   const focus = studioFocus(where)
   const stale = !!focus.revision && focus.revision !== revision && (!followBranch || !!revision)
   const canMerge = !stale && preview.state === "Live" && !active.buildState?.developing && !active.merging && !active.conflict && !active.starterLeft
-  const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
-  const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
+  const [opened, setOpened] = useState<string>()
+  const chatKey = `${where.viewer.id}/${where.org}/${projectId}/${threadId}`
+  const known = opened === chatKey || listed !== undefined || active !== fallbackThread || here.kept.sentTurn !== undefined
+  if (known && opened !== chatKey) setOpened(chatKey)
+  const watchTrouble = chatLive.kind !== "failed" ? undefined
+    : known && chatLive.trouble === "missing" ? "refused" : chatLive.trouble
+  const showLoadingSkeleton = (chatLive.kind === "waiting" && here.kept.sentTurn === undefined) ||
+    (watchTrouble === "missing" && threadList.kind === "waiting")
 
   const resumeThread = !design && !selectedThread && !where.route.query.size && !here.hash && !here.kept.sentTurn &&
-    !here.kept.threadError && !live?.goal?.running && !showLoadingSkeleton && watchTrouble !== "broken" &&
+    !here.kept.threadError && !live?.goal?.running && !showLoadingSkeleton && (!watchTrouble || watchTrouble === "missing") &&
     active.state === "unstarted" && !active.draftAttachments?.length && projectLive && !projectLive.importRepo
     ? listedThreads?.filter((row) => row.project === projectId && row.workerGoal === undefined && row.id !== active.id &&
         (row.state === "working" || row.state === "waiting" || row.state === "review"))
@@ -874,7 +873,7 @@ function useThreadWorkspace(where: Where) {
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
     here, projectId, canBuild, design, build, active, threads, live, workerGoal, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
-    checks, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
+    checks, chatWatch, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
     refreshChecks: checksWatch && checkFrame.kind === "failed" && checkFrame.trouble === "broken"
       ? () => refreshFrame(where.runtime, checksWatch) : undefined,
     previewUnavailable: checks.result === "Passed" && hostingFrame.kind === "failed" && hostingFrame.trouble === "broken",
@@ -1015,6 +1014,19 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   )
 }
 
+function planContext({ focus, active, go }: ReturnType<typeof useThreadWorkspace>) {
+  const selection = focus.section && active.buildState?.requirements
+    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
+    : undefined
+  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
+  return focus.section ? (
+    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
+      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
+      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
+    </aside>
+  ) : null
+}
+
 export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const workspace = useThreadWorkspace(where)
@@ -1060,7 +1072,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   })
 
   const taskFiles = taskOnly && draftFiles.attachments.length > 0
-  const showComposer = canBuild && (!taskOnly || steerable || draftFiles.text || taskFiles) &&
+  const showComposer = canBuild && !active.starterLeft && !showLoadingSkeleton && workspace.chatLive.kind !== "waiting" &&
+    (!taskOnly || steerable || draftFiles.text || taskFiles) &&
     (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id))
   const taskActions = task && canBuild ? (
     <>
@@ -1076,20 +1089,19 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const settled = !pending && !progress && !showLoadingSkeleton && !watchTrouble && !busy
   const undo = settled && canBuild && latest && messages.slice(messages.indexOf(latest) + 1).some((msg) => msg.from === "agent" && msg.kind === "summary")
     ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
-  const selection = focus.section && active.buildState?.requirements
-    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
-    : undefined
-  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
-  const context = focus.section ? (
-    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
-      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
-      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
-    </aside>
-  ) : null
+  const context = planContext(workspace)
   const next = workspace.resumeThread
   if (next && !busy && !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry && !messages.length) {
     return <Settle runtime={where.runtime} id={`conversation/${where.viewer.id}/${here.href}/${next}`}
       facts={() => Stream.succeed({ conversation: { from: here.href, thread: next } })} />
+  }
+  const { chatWatch } = workspace
+  if (chatWatch && (watchTrouble === "broken" || watchTrouble === "refused")) {
+    return (
+      <EmptyState title={watchTrouble === "refused" ? "This chat is unavailable." : "Could not load this chat."}>
+        <Button variant="outline" onClick={() => refreshFrame(where.runtime, chatWatch)}>Retry chat</Button>
+      </EmptyState>
+    )
   }
   if (stale && !showLoadingSkeleton) {
     return (
@@ -1135,7 +1147,6 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           where={where}
           active={active}
           threadError={draftFiles.dismissed ? undefined : here.kept.threadError}
-          watchTrouble={watchTrouble}
           goal={managed ? undefined : live?.goal}
           goalStopped={goalStopped}
           asleepDevice={asleepDevice}

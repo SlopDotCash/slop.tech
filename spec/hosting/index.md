@@ -413,6 +413,14 @@ pure val eval_witness_sometimesTwoPreviewsLive = (
 > and that an Owner or Admin approved, so that nothing reaches my users by
 > accident.
 
+Publish opens on Web unless a link selects another destination. The
+destination picker keeps the thread, revision and approval request.
+An ambiguous link stays invalid when switching destinations. Put release
+history and rollback next to the release decision, before domain setup.
+Before switching versions, explain that only code changes and the current
+data and database migrations stay in place. Omit empty history and restore
+panels.
+
 In the general branch model a production request names the checked version
 of one thread or main. Each thread and main can have one request open, so requests for
 several threads can wait at once, and each is approved, declined or
