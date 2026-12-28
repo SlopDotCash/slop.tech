@@ -1898,8 +1898,19 @@ VC.model = (() => {
   const mine = (t) => t.owner === S().meId || t.members.some((m) => m.email === me().email && !m.pending);
   const dayMs = 86400000;
   const daysLeft = (t) => Math.ceil((t.purgeAt - Date.now()) / dayMs);
+  const distinguish = (items) => {
+    const choices = items.map((item) => {
+      const name = item.name.trim().replace(/\s+/g, " ");
+      return { item, name, brief: `${name} · ${item.id.slice(-6)}`, full: `${name} · ${item.id}` };
+    });
+    return choices.map(({ item, name, brief, full }) => {
+      const others = choices.filter((choice) => choice.item.id !== item.id);
+      if (!others.some((x) => x.name === name || x.full === name)) return item;
+      return { ...item, name: others.some((x) => x.brief === brief || x.name === brief) ? full : brief };
+    });
+  };
   const teams = () => S().teams.filter((t) => !t.purgeAt && mine(t));
-  const deletedTeams = () => S().teams.filter((t) => t.owner === S().meId && daysLeft(t) > 0);
+  const deletedTeams = () => S().teams.filter((t) => S().signedIn && t.owner === S().meId && daysLeft(t) > 0);
   const team = (id) => S().teams.find((t) => t.id === id && !t.purgeAt);
   const record = (t, what, about) => (t.record ??= []).unshift({ at: Date.now(), who: me().name, what, about });
   const teamPeople = (t) => [{ ...person(t.owner), owner: true }, ...t.members.map((m) => ({ ...(byEmail(m.email) || { name: m.email.split("@")[0], email: m.email }), pending: !!m.pending }))];
@@ -1918,7 +1929,7 @@ VC.model = (() => {
   };
   const deleteTeam = (id, name) => {
     const t = team(id);
-    if (!t || t.owner !== S().meId || me().suspended || name !== t.name) return false;
+    if (!t || !S().signedIn || t.owner !== S().meId || me().suspended || name !== t.name) return false;
     t.members = t.members.filter((m) => !m.pending);
     t.purgeAt = Date.now() + 30 * dayMs;
     if (S().ui.team === id) S().ui.team = null;
@@ -3108,7 +3119,7 @@ VC.model = (() => {
     PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, freshUI, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
-    teams, deletedTeams, daysLeft, team, teamPeople, createTeam, renameTeam, deleteTeam, restoreTeam, addMember, removeMember, leaveTeam, transferTeam,
+    teams, distinguish, deletedTeams, daysLeft, team, teamPeople, createTeam, renameTeam, deleteTeam, restoreTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, setupText, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
@@ -3362,8 +3373,8 @@ const VC_SEED = VC.model.seed();
     shell: "app", title: "People",
     render: (s) => {
       view();
-      const teams = [...model.teams()].sort((x, y) => (y.owner === s.meId) - (x.owner === s.meId));
-      const deleted = model.deletedTeams();
+      const teams = model.distinguish(model.teams()).sort((x, y) => (y.owner === s.meId) - (x.owner === s.meId));
+      const deleted = model.distinguish(model.deletedTeams());
       const add = ui.btn("New team", "team-new", { kind: "primary", icon: "plus" });
       return `<div class="page narrow"><div class="stack"><div class="row between"><h1>People</h1>${teams.length ? add : ""}</div>
           <p class="quiet">A team is a group of people you share a project with all at once. Adding people is always free.</p></div>
@@ -3382,7 +3393,7 @@ const VC_SEED = VC.model.seed();
   const teamName = (but) => {
     const a = view();
     const name = a.teamName.trim();
-    a.teamError = !name ? "Give the team a name." : [...model.teams(), ...model.deletedTeams()].some((t) => t.id !== but && t.name.toLowerCase() === name.toLowerCase()) ? `You already have a team called ${name}.` : "";
+    a.teamError = !name ? "Give the team a name." : model.teams().some((t) => t.id !== but && t.name.toLowerCase() === name.toLowerCase()) ? `You already have a team called ${name}.` : "";
     if (a.teamError) VC.state.ui.focus = "team-name";
     return a.teamError ? null : name;
   };
@@ -3502,10 +3513,13 @@ const VC_SEED = VC.model.seed();
   const activityDownload = (s) => {
     const owned = recordTeams(s);
     if (!owned.length) return ui.btn("Download activity", "activity-download", { size: "sm", icon: "download" });
-    return ui.menu("activity", { kind: "btn sm", button: `${ui.icon("download")}Download activity`, items: [
-      { label: "Personal account", act: "activity-download" },
-      ...owned.map((t) => ({ label: t.name + (t.purgeAt ? " (deleted)" : ""), act: "activity-download", data: { id: t.id } })),
-    ] });
+    const spaces = model.distinguish([
+      { id: s.meId, name: "Personal account" },
+      ...owned.map((t) => ({ id: t.id, name: t.name + (t.purgeAt ? " (deleted)" : "") })),
+    ]);
+    return ui.menu("activity", { kind: "btn sm", button: `${ui.icon("download")}Download activity`,
+      items: spaces.map(({ id, name }) => ({ label: name, act: "activity-download", data: id === s.meId ? {} : { id } })),
+    });
   };
   VC.on("activity-download", (el) => {
     const s = VC.state;
@@ -3516,7 +3530,7 @@ const VC_SEED = VC.model.seed();
     const entries = t ? t.record || [] : s.ui.staff.log
       .filter((e) => e.person === s.meId && ["read", "suspend", "reinstate"].includes(e.kind))
       .map((e) => ({ at: e.at ?? Date.now() - e.minutesAgo * 60000, who: e.by, what: e.kind, about: e.view || "account", why: e.why }));
-    const record = { demo: true, space: t ? t.name : "Personal account", entries: entries.filter((e) => Date.now() - e.at < 365 * 86400000) };
+    const record = { demo: true, space: t ? t.name : "Personal account", spaceId: t ? t.id : s.meId, entries: entries.filter((e) => Date.now() - e.at < 365 * 86400000) };
     save("slop-tech-demo-activity.json", JSON.stringify(record, null, 2), "application/json");
     VC.toast(`Downloaded activity for ${record.space}`);
   });

@@ -239,8 +239,8 @@
     shell: "app", title: "People",
     render: (s) => {
       view();
-      const teams = [...model.teams()].sort((x, y) => (y.owner === s.meId) - (x.owner === s.meId));
-      const deleted = model.deletedTeams();
+      const teams = model.distinguish(model.teams()).sort((x, y) => (y.owner === s.meId) - (x.owner === s.meId));
+      const deleted = model.distinguish(model.deletedTeams());
       const add = ui.btn("New team", "team-new", { kind: "primary", icon: "plus" });
       return `<div class="page narrow"><div class="stack"><div class="row between"><h1>People</h1>${teams.length ? add : ""}</div>
           <p class="quiet">A team is a group of people you share a project with all at once. Adding people is always free.</p></div>
@@ -259,7 +259,7 @@
   const teamName = (but) => {
     const a = view();
     const name = a.teamName.trim();
-    a.teamError = !name ? "Give the team a name." : [...model.teams(), ...model.deletedTeams()].some((t) => t.id !== but && t.name.toLowerCase() === name.toLowerCase()) ? `You already have a team called ${name}.` : "";
+    a.teamError = !name ? "Give the team a name." : model.teams().some((t) => t.id !== but && t.name.toLowerCase() === name.toLowerCase()) ? `You already have a team called ${name}.` : "";
     if (a.teamError) VC.state.ui.focus = "team-name";
     return a.teamError ? null : name;
   };
@@ -379,10 +379,13 @@
   const activityDownload = (s) => {
     const owned = recordTeams(s);
     if (!owned.length) return ui.btn("Download activity", "activity-download", { size: "sm", icon: "download" });
-    return ui.menu("activity", { kind: "btn sm", button: `${ui.icon("download")}Download activity`, items: [
-      { label: "Personal account", act: "activity-download" },
-      ...owned.map((t) => ({ label: t.name + (t.purgeAt ? " (deleted)" : ""), act: "activity-download", data: { id: t.id } })),
-    ] });
+    const spaces = model.distinguish([
+      { id: s.meId, name: "Personal account" },
+      ...owned.map((t) => ({ id: t.id, name: t.name + (t.purgeAt ? " (deleted)" : "") })),
+    ]);
+    return ui.menu("activity", { kind: "btn sm", button: `${ui.icon("download")}Download activity`,
+      items: spaces.map(({ id, name }) => ({ label: name, act: "activity-download", data: id === s.meId ? {} : { id } })),
+    });
   };
   VC.on("activity-download", (el) => {
     const s = VC.state;
@@ -393,7 +396,7 @@
     const entries = t ? t.record || [] : s.ui.staff.log
       .filter((e) => e.person === s.meId && ["read", "suspend", "reinstate"].includes(e.kind))
       .map((e) => ({ at: e.at ?? Date.now() - e.minutesAgo * 60000, who: e.by, what: e.kind, about: e.view || "account", why: e.why }));
-    const record = { demo: true, space: t ? t.name : "Personal account", entries: entries.filter((e) => Date.now() - e.at < 365 * 86400000) };
+    const record = { demo: true, space: t ? t.name : "Personal account", spaceId: t ? t.id : s.meId, entries: entries.filter((e) => Date.now() - e.at < 365 * 86400000) };
     save("slop-tech-demo-activity.json", JSON.stringify(record, null, 2), "application/json");
     VC.toast(`Downloaded activity for ${record.space}`);
   });

@@ -1064,7 +1064,10 @@ const JOURNEYS = [
     const activity = async (scope) => {
       await w.press("Download activity");
       await w.gone("Studio Friday");
-      const [file] = await Promise.all([w.page.waitForEvent("download"), w.tap(`.menu-pop button:has-text("${scope}")`)]);
+      const item = w.page.getByRole("menuitem", { name: scope, exact: true });
+      if (await item.count() !== 1) throw new Error(`No unique activity choice for ${scope}`);
+      const [file] = await Promise.all([w.page.waitForEvent("download"), item.click()]);
+      await w.settle();
       return JSON.parse(await readFile(await file.path(), "utf8"));
     };
     const teamRecord = await activity("Regulars (deleted)");
@@ -1073,11 +1076,36 @@ const JOURNEYS = [
     const personal = await activity("Personal account");
     if (personal.entries.length !== 1 || personal.entries[0].what !== "read" || personal.entries[0].who !== "Ines Okoro"
       || personal.entries[0].staff || personal.entries[0].go) throw new Error("Personal activity included another account or private staff data");
+    w.at("a duplicate name cannot select the wrong activity record or restore the wrong team");
     await w.account("People");
-    await w.press("Restore Regulars");
+    for (const name of ["Personal account", "Regulars (deleted)", "Regulars (deleted) · gulars", "Regulars"]) {
+      await w.press("New team");
+      await w.fill("#team-name", name);
+      await w.press("Make team");
+      await w.toast(`Made ${name}. Add people by email`);
+    }
+    await w.press("Regulars, team menu");
+    await w.tap('[data-act="team-delete-start"]');
+    await w.fill("#confirm-team", "Regulars");
+    await w.press("Delete team");
+    await w.see("Regulars · gulars", "Regulars · lars-2");
+    await w.account("Settings");
+    for (const [label, id] of [
+      ["Personal account · u-mara", "u-mara"],
+      ["Personal account · ccount", "t-personal-account"],
+      ["Regulars (deleted) · t-regulars", "t-regulars"],
+      ["Regulars (deleted) · eleted", "t-regulars-deleted"],
+      ["Regulars (deleted) · lars-2", "t-regulars-2"],
+      ["Regulars (deleted) · gulars", "t-regulars-deleted-gulars"],
+    ]) {
+      const copy = await activity(label);
+      if (copy.spaceId !== id) throw new Error(`Downloaded ${copy.spaceId} in place of ${id}`);
+    }
+    await w.account("People");
+    await w.press("Restore Regulars · gulars");
     await w.toast("Restored Regulars");
     await w.text('section[aria-label="Regulars"]', /2 people/);
-    await w.gone("new@friend.example", "Deleted teams");
+    await w.gone("new@friend.example", "Regulars · lars-2");
     w.at("expired teams cannot be restored");
     await w.press("Harbour crew, team menu");
     await w.tap('[data-act="team-delete-start"]');

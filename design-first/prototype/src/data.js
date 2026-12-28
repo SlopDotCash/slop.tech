@@ -269,8 +269,19 @@ VC.model = (() => {
   const mine = (t) => t.owner === S().meId || t.members.some((m) => m.email === me().email && !m.pending);
   const dayMs = 86400000;
   const daysLeft = (t) => Math.ceil((t.purgeAt - Date.now()) / dayMs);
+  const distinguish = (items) => {
+    const choices = items.map((item) => {
+      const name = item.name.trim().replace(/\s+/g, " ");
+      return { item, name, brief: `${name} · ${item.id.slice(-6)}`, full: `${name} · ${item.id}` };
+    });
+    return choices.map(({ item, name, brief, full }) => {
+      const others = choices.filter((choice) => choice.item.id !== item.id);
+      if (!others.some((x) => x.name === name || x.full === name)) return item;
+      return { ...item, name: others.some((x) => x.brief === brief || x.name === brief) ? full : brief };
+    });
+  };
   const teams = () => S().teams.filter((t) => !t.purgeAt && mine(t));
-  const deletedTeams = () => S().teams.filter((t) => t.owner === S().meId && daysLeft(t) > 0);
+  const deletedTeams = () => S().teams.filter((t) => S().signedIn && t.owner === S().meId && daysLeft(t) > 0);
   const team = (id) => S().teams.find((t) => t.id === id && !t.purgeAt);
   const record = (t, what, about) => (t.record ??= []).unshift({ at: Date.now(), who: me().name, what, about });
   const teamPeople = (t) => [{ ...person(t.owner), owner: true }, ...t.members.map((m) => ({ ...(byEmail(m.email) || { name: m.email.split("@")[0], email: m.email }), pending: !!m.pending }))];
@@ -289,7 +300,7 @@ VC.model = (() => {
   };
   const deleteTeam = (id, name) => {
     const t = team(id);
-    if (!t || t.owner !== S().meId || me().suspended || name !== t.name) return false;
+    if (!t || !S().signedIn || t.owner !== S().meId || me().suspended || name !== t.name) return false;
     t.members = t.members.filter((m) => !m.pending);
     t.purgeAt = Date.now() + 30 * dayMs;
     if (S().ui.team === id) S().ui.team = null;
@@ -1479,7 +1490,7 @@ VC.model = (() => {
     PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, freshUI, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
-    teams, deletedTeams, daysLeft, team, teamPeople, createTeam, renameTeam, deleteTeam, restoreTeam, addMember, removeMember, leaveTeam, transferTeam,
+    teams, distinguish, deletedTeams, daysLeft, team, teamPeople, createTeam, renameTeam, deleteTeam, restoreTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, setupText, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,
     tpl, wordsIn, screens, screenNow, elements, element, shortName, stories, story, storiesOf, sentence, rules, unreached, strandedBy,
     rev, undoable, redoable, undo, redo, revText, undoWords, revisions, restore,
