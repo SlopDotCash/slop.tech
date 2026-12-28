@@ -328,7 +328,7 @@
         "e538e0f17314"
       ],
       "Story: Work as a team / Only the control plane confirms a person's role from the verified roster": [
-        "3f2e299e00d4",
+        "3a3612ce1002",
         "485695d660ae",
         "269f6c0e70e4"
       ],
@@ -766,7 +766,7 @@
         "1dfb166c02eb"
       ],
       "## Story: Never be surprised by a bill": [
-        "f6cac83ec0af"
+        "6780adce6594"
       ],
       "Story: Never be surprised by a bill / Only an Owner or a Billing member tops up, refunds or changes a cap": [
         "ed40e104e7d7",
@@ -1440,7 +1440,7 @@
         "ebf9c9b05a23"
       ],
       "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
-        "52b115bcd57c",
+        "e00f5cb356d2",
         "7faa2c19b777",
         "08a75e89b8d0"
       ],
@@ -2759,7 +2759,7 @@
         "ddd3710b45d9"
       ],
       "Story: Watch logs, requests, errors and cost / Logs are kept for 7 days and then deleted, while requests, errors and cost per resource appear on one page": [
-        "06a91ad3d34a",
+        "665e3a908892",
         "8c7b29c13304",
         "ffb75541d4b6"
       ],
@@ -3147,7 +3147,7 @@
         "d47c90958230"
       ],
       "Story: Keep my work mine / A builder can export an active project whenever they ask": [
-        "44289ac407d0",
+        "030250a586d7",
         "d36df5727ff5",
         "9baa2856be02"
       ],
