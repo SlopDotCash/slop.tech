@@ -1023,11 +1023,13 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const failedRun = await execCli(["run", "false"], { cwd, configDir });
       expect(failedRun.code).toBe(1);
       const noLease = await execCli(["run", "unavailable"], { cwd, configDir });
-      expect(noLease).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("spending limits in Billing") });
+      expect(noLease).toMatchObject({ code: 1, stdout: "" });
+      expect(noLease.stderr).toContain("spending limits in Billing");
       const refused = await runInContainer({
         mode: "run", org, project, threadId: ids.make("ThreadId"), container: "test-box", command: ["disconnected"], configDir,
       });
-      expect(refused).toMatchObject({ exitCode: 1, error: expect.stringContaining("controls the thread") });
+      expect(refused.exitCode).toBe(1);
+      expect(refused).toHaveProperty("error", expect.stringContaining("controls the thread"));
       expect(await execCli(["run", "unknown"], { cwd, configDir })).toMatchObject({ code: 1, stdout: "", stderr: "Request rejected\n" });
 
       for (const command of failures.keys()) {
