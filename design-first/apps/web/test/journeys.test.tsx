@@ -2776,14 +2776,15 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   await close()
   const resumed: Array<string> = []
   let roleReads = 0
-  let interruptDomain = false
+  let interruptAfter: number | undefined
+  let interruptedReads = 0
   let blockedResume = ""
-  const finish = open({ ...twin, fetch: (input, init) => {
+  const leaveForPayment = open({ ...twin, fetch: (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url, "http://slop.localhost")
     if (url.pathname === "/api/v1/lists/mine" && url.searchParams.get("project") === project) roleReads += 1
-    if (interruptDomain && url.pathname === "/api/v1/tools/hosting_readDomain") {
-      interruptDomain = false
-      twin.failNextRead()
+    if (interruptAfter !== undefined && roleReads > interruptAfter && url.pathname === "/api/v1/tools/hosting_readDomain") {
+      interruptedReads += 1
+      return Promise.reject(new TypeError("Failed to fetch"))
     }
     return twin.fetch(input, init)
   } }, domain, (url) => {
@@ -2802,16 +2803,18 @@ it(`Connect or buy a domain (spec/web/index.md, "Story: Give the app a domain"; 
   assert.isAbove(roleReads, beforeContinue)
   assert.strictEqual(blockedResume, blockedDomain)
   const beforeRetry = roleReads
-  interruptDomain = true
+  interruptAfter = beforeRetry
   await click("button", "Retry Stripe")
   await shows("Could not check this payment. Try again.")
-  assert.isFalse(interruptDomain)
+  interruptAfter = undefined
+  assert.isAbove(interruptedReads, 0)
   assert.isAbove(roleReads, beforeRetry)
   assert.lengthOf(resumed, 0)
   await click("button", "Retry Stripe")
   await vi.waitFor(() => assert.deepStrictEqual(resumed, [blockedDomain]), wait)
   assert.lengthOf(twin.tools().filter((tool) => tool === "hosting_buyDomain"), 1)
-  act(() => navigate(twin.stripe(resumed[0] ?? "")))
+  await leaveForPayment()
+  const finish = open(twin, twin.stripe(resumed[0] ?? ""), (url) => left.push(url))
   await lands(domain)
   await hides("Continue checkout")
   await hides("Waiting for payment.")
