@@ -40,6 +40,18 @@ function studioShell(page: string) {
   if (/<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell)) return shell;
 }
 
+function builtShells(dist: string) {
+  return new Map(["/", ...Object.keys(guestBuilds).map((project) => `/examples/${project}`)].map((page) => {
+    const shell = studioShell(fs.readFileSync(path.join(dist, page === "/" ? "index.html" : `${page}.html`), "utf8"));
+    if (!shell) throw new Error(`Invalid Studio shell for ${page} in the web build.`);
+    return [page, shell] as const;
+  }));
+}
+
+function application(page: string) {
+  return page.replace(/\s*<(?:title>[^<]*<\/title|meta\b[^>]*|link rel="canonical"[^>]*)>/g, "");
+}
+
 const GuestManifest = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 
 function guestPacks(dist?: string) {
@@ -161,8 +173,7 @@ async function verifyStudioAssets(url: string, shell: string, dist?: string) {
 async function verifyRelease(url: string, dist?: string): Promise<DeploymentReceipt> {
   const revision = process.env.DEPLOY_SHA;
   if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
-  const built = dist ? studioShell(fs.readFileSync(path.join(dist, "index.html"), "utf8")) : undefined;
-  if (dist && !built) throw new Error("Invalid Studio shell in the web build.");
+  const built = dist ? builtShells(dist) : undefined;
   const stale = "Studio page differs from the web build";
   const html = /^text\/html(?:;|$)/i;
   const document = { redirect: "manual", headers: { accept: "text/html" }, expectedHeaders: { "content-type": html } } as const;
@@ -192,14 +203,15 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
       if (pack) return verifyDownload(response, pack);
       if (!response.ok || !html.test(response.headers.get("content-type") ?? "")) return response;
       const page = await response.text();
-      if (built && response.status === 200 && new URL(response.url).pathname !== "/api/v1/health" && !page.startsWith(built) && studioShell(page)) {
+      const expected = built?.get(new URL(response.url).pathname);
+      if (expected && response.status === 200 && !page.startsWith(expected) && studioShell(page)) {
         throw new Error(stale);
       }
       pages.set(response.url, page);
       return new Response(null, { status: response.status, headers: response.headers });
     },
   });
-  const shell = built ?? studioShell(pages.get(receipt.probes[0].url) ?? "");
+  const shell = built?.get("/") ?? studioShell(pages.get(receipt.probes[0].url) ?? "");
   const assets = receipt.probes.filter((probe) => packs.has(new URL(probe.url).pathname));
   const startup = shell && receipt.probes[0].ok ? await verifyStudioAssets(url, shell, dist) : [];
   const probes = receipt.probes.filter((probe) => !assets.includes(probe)).map((probe) => {
@@ -214,7 +226,9 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
     }
     if (path === "/api/v1/health") return probe;
     const page = pages.get(probe.url);
-    if (!shell || !page?.startsWith(shell) || !page.includes("</body>")) {
+    const expected = built?.get(path);
+    const matches = page && shell && (expected ? page.startsWith(expected) : application(page).startsWith(application(shell)));
+    if (!matches || !page.includes("</body>")) {
       const reason = !shell && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
       return { ...probe, ok: false, error: `${reason} at ${path}` };
     }

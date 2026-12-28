@@ -27,7 +27,14 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
   const linked = paths.filter((file) => entry.includes(file));
   if (!linked.some((file) => file.endsWith(".js"))) throw new Error("The web build has no application entry.");
   const examples = ["cash", "feed", "operator"];
-  const browserDocuments = ["/signin", ...examples.map((project) => `/examples/${project}`)];
+  const browserDocuments = ["/signin", "/pricing", ...examples.map((project) => `/examples/${project}`)];
+  const documents = new Map(["/", ...browserDocuments].map((address) => {
+    const file = address === "/" ? "index.html" : address === "/signin" ? "app.shell.html" : `${address}.html`;
+    const html = readFileSync(path.join(root, file), "utf8");
+    const shell = html.slice(0, html.lastIndexOf("</body>"));
+    if (!shell || !html.includes("</body>")) throw new Error(`The web build has no complete application shell in ${file}.`);
+    return [address, { html, shell }] as const;
+  }));
   const walkthrough = ["chat", "plan", "build", "design", "publish"];
   const packs = examples.flatMap((project) => ["workspace", "app", "prototype", "components"].map((kind) => `${project}/${kind}.pack`));
   packs.push("cash/states.pack");
@@ -50,16 +57,18 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     { path: "/manifest.webmanifest", mime: /application\/(?:manifest\+)?json/ },
     { path: "/icon.svg", mime: /image\/svg\+xml/ },
     { path: "/sw.js", mime: /javascript/ },
+    { path: "/robots.txt", mime: /text\/plain/ },
+    { path: "/sitemap.xml", mime: /application\/xml|text\/xml/ },
+    { path: "/share.png", mime: /image\/png/ },
   ];
   const resources = new Set(assetsToCheck.map((file) => file.path));
-  const shell = entry.slice(0, entry.lastIndexOf("</body>"));
-  if (!shell || !entry.includes("</body>")) throw new Error("The web build has no complete application shell.");
   return verifyDeploymentEndpoints(url, [
     { path: "/api/v1/health", expectedCommitSha: revision, expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
     { path: "/", bodyIncludes: ['id="root"', ...linked] },
     { path: "/signin", expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
+    { path: "/examples/unknown", expectedStatus: 404, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
     ...browserDocuments.map((path) => ({
-      path, headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"],
+      path, headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [documents.get(path)?.shell ?? "", "</body>"],
     })),
     { path: "/auth/get-session", expectedHeaders: { "cache-control": "no-store" }, expectJson: (session) => session === null },
     { path: "/auth/ok", expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
@@ -70,7 +79,7 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     fetch: async (input, init) => {
       const response = await fetch(input, { ...init, redirect: "error" });
       const pathname = new URL(response.url).pathname;
-      const document = pathname === "/" || browserDocuments.includes(pathname);
+      const document = documents.get(pathname);
       if (!document && !resources.has(pathname)) return response;
       if (response.status === 404) {
         await response.body?.cancel();
@@ -79,7 +88,7 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
       if (!response.ok) return response;
       const bytes = await response.arrayBuffer();
       const browser = document && new Headers(init?.headers).get("accept") === "text/html";
-      const expected = document ? Buffer.from(browser ? shell : entry) : readFileSync(path.join(root, pathname));
+      const expected = document ? Buffer.from(browser ? document.shell : document.html) : readFileSync(path.join(root, pathname));
       const actual = Buffer.from(bytes);
       if (!(browser ? actual.subarray(0, expected.length) : actual).equals(expected)) {
         throw new Error(`Deployed bundle does not match the build at ${pathname}`);
@@ -109,8 +118,7 @@ export const control = (assets?: HashedAssetDirectory, options?: ControlDeployOp
               assets: {
                 directory: assets.directory,
                 hash: assets.hash,
-                notFoundHandling: "single-page-application",
-                runWorkerFirst: ["/api/*", "/mcp", "/auth/*", "/hooks/*", "/.well-known/*", "/git/*"],
+                runWorkerFirst: ["/api/*", "/mcp", "/auth/*", "/hooks/*", "/.well-known/*", "/git/*", "/app.shell"],
               },
             }
           : {}),

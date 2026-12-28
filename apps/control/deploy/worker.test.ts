@@ -1250,6 +1250,85 @@ test("Work as a team: in workerd a member's web session and their agent watch th
   expect([seen?.event, seen?.frame, projectCells()]).toEqual(["frame", { seq: 0, state: { notes: [] } }, projectsBefore]);
 }));
 
+test("Work as a team: a public page names itself when its link is shared, every other page stays out of search and names nobody, and an address that matches no page answers 404 with the app's Not found (spec/identity/index.md, \"Story: Work as a team\")", Effect.gen(function* () {
+  const { control: origin } = yield* urls;
+  yield* Effect.promise(async () => {
+    const site = "https://slop.tech";
+    const served = async (address: string) => {
+      const response = await fetch(origin + address, { redirect: "error" });
+      const html = await response.text();
+      const meta = (name: string) => new RegExp(`<meta (?:name|property)="${name}" content="([^"]*)"`).exec(html)?.[1];
+      return {
+        address, html, status: response.status, type: response.headers.get("content-type"), cache: response.headers.get("cache-control"),
+        title: /<title>([^<]*)<\/title>/.exec(html)?.[1], canonical: /<link rel="canonical" href="([^"]*)"/.exec(html)?.[1],
+        description: meta("description"), robots: meta("robots"), image: meta("og:image"), card: meta("twitter:card"),
+        shared: [meta("og:title"), meta("og:description"), meta("og:url")],
+      };
+    };
+
+    const robots = await served("/robots.txt");
+    expect([robots.status, robots.type]).toEqual([200, expect.stringContaining("text/plain")]);
+    expect(robots.html).toBe(`User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n`);
+    const sitemap = await served("/sitemap.xml");
+    expect([sitemap.status, sitemap.type]).toEqual([200, expect.stringContaining("xml")]);
+    const listed = [...sitemap.html.matchAll(/<loc>([^<]*)<\/loc>/g)].map(([, address]) => address.replace(site, ""));
+    expect(listed).toEqual(["/", "/pricing", "/pricing/usage", "/connect", "/examples", "/examples/feed", "/examples/cash", "/examples/operator"]);
+
+    const pages = await Promise.all(listed.map(served));
+    for (const page of pages) {
+      expect(page).toMatchObject({ status: 200, canonical: site + page.address, image: `${site}/share.png`, card: "summary_large_image", robots: undefined });
+      expect(page.shared).toEqual([page.title, page.description, page.canonical]);
+    }
+    expect(pages.slice(0, 2).map(({ title }) => title)).toEqual(["slop.tech", "Pricing · slop.tech"]);
+    expect(new Set(pages.map(({ description }) => description)).size).toBe(pages.length);
+    const image = await fetch(`${origin}/share.png`);
+    const picture = Buffer.from(await image.arrayBuffer());
+    expect([image.status, image.headers.get("content-type"), picture.readUInt32BE(16), picture.readUInt32BE(20)]).toEqual([200, "image/png", 1200, 630]);
+
+    const workspace = "/acme/secret-project";
+    const hidden = await Promise.all([
+      "/signin?invite=secret-invitation", "/start", `/r/${"a".repeat(64)}`, `/approve/${ids.make("AskId")}`,
+      "/acme", `/${ids.make("OrgId")}/billing`, workspace, `${workspace}/chat/${ids.make("ThreadId")}`, "/account/closed", "/staff",
+    ].map(served));
+    const missing = await Promise.all([
+      `${workspace}/nothing/here`, "/pricing/unknown", "/examples/unknown", "/signin/unknown", "/favicon.ico", "/assets/missing.js", "/api", "/app.shell",
+    ].map(served));
+    for (const [status, answers] of [[200, hidden], [404, missing]] as const) {
+      for (const page of answers) {
+        expect(page).toMatchObject({ status, type: expect.stringContaining("text/html"), title: "slop.tech", robots: "noindex", canonical: undefined, image: undefined, cache: "public, max-age=0, must-revalidate" });
+        expect(page.html).toBe(hidden[0].html);
+      }
+    }
+    const refused = await fetch(`${origin}/acme`, { method: "POST" });
+    expect([refused.status, await refused.json()]).toEqual([404, { error: "not found" }]);
+    const heads = await Promise.all(["/pricing", workspace, "/pricing/unknown"].map((address) => fetch(origin + address, { method: "HEAD" })));
+    expect(heads.map(({ status }) => status)).toEqual([200, 200, 404]);
+
+    await using browser = await chromium.launch();
+    const page = await browser.newPage();
+    for (const { address, title } of pages) {
+      await page.goto(origin + address);
+      await page.locator("#root > *").first().waitFor();
+      expect([address, await page.title()]).toEqual([address, title]);
+    }
+    for (const { address } of [missing[0], missing[4]]) {
+      expect((await page.goto(origin + address))?.status()).toBe(404);
+      await page.getByRole("heading", { name: "Not found", level: 1 }).waitFor();
+    }
+    await page.goto(`${origin}${workspace}/chat`);
+    await page.getByRole("heading", { name: "Sign in", level: 1 }).waitFor();
+    expect((await page.reload())?.status()).toBe(200);
+    await page.getByRole("heading", { name: "Sign in", level: 1 }).waitFor();
+    expect(page.url()).toBe(`${origin}${workspace}/chat`);
+    const canonical = page.locator('link[rel="canonical"]');
+    await page.goto(origin);
+    expect(await canonical.getAttribute("href")).toBe(`${site}/`);
+    await page.getByRole("link", { name: "Pricing", exact: true }).click();
+    await page.getByRole("heading", { name: "Pricing", level: 1 }).waitFor();
+    expect(await canonical.count()).toBe(0);
+  });
+}));
+
 test("Work runs only while the organization may pay for it: in workerd every cell keeps time by the endpoints' clock, so a clock twin moved a day ahead wakes a cell at that time, whether its alarm was set before or after the move (spec/system/index.md, \"Time passes a minute at a time, never past a lease a box is still awake on\")", Effect.gen(function* () {
   const { stub: url } = yield* urls;
   const day = 24 * 60 * 60 * 1000;

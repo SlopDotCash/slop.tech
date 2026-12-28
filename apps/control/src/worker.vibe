@@ -20,6 +20,7 @@ import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp, gatewayC
 import { ListsService, ThreadBuild, activityLabel, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, supportProjectName, suspensionOf, type ListSubscription } from "./lists.vibe"
 import { reviewRequest, stopReviewEmail } from "./review.web.vibe"
 import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool, githubSetup } from "./source.vibe"
+import { appPage } from "./pages.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
 
 export service AuthService {
@@ -1219,6 +1220,7 @@ function served(tools: ReadonlyArray<BoundTool>, hooks: ReadonlyMap<string, Webh
       allowed.push(route.method)
     }
     if (allowed.length > 0) return json({ error: "method not allowed" }, 405, { allow: allowed.join(", ") })
-    return json({ error: "not found" }, 404)
+    const page = rest === "" || !routes.some(({ under }) => under === first) ? try appPage(request.method, url) : undefined
+    return page ?? json({ error: "not found" }, 404)
   }
 }
