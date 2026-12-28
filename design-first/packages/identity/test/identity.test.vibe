@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, SignIns, ids, spaceOf, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProviderInputsShape, jsonText } from "@vc/kit"
-import { inCells, scratchDir } from "@vc/harness"
+import { Clock, ProviderInputs, SignIns, cellName, ids, spaceOf, type Acting, type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProviderInputsShape, jsonText } from "@vc/kit"
+import { inCells, openDatabase, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { makeHeaders } from "../src/codec.ts"
 import { fetchTwinAppleS2sJwt } from "./helpers.ts"
@@ -22,9 +22,8 @@ function personActing(role: Acting["role"], org: OrgId, person: PersonId): Actin
 it.live(`Sign in, work as a team, delete a team, suspend and support: invite/accept/role/export/suspend/reinstate work end-to-end, the owner deletes the team, and Apple S2S webhook delivers (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete a team"; spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "oauth"]) {
     const twins = try Twins
-    const env = try inCells([identity], {
-      dir: scratchDir(),
-    })
+    const dir = scratchDir()
+    const env = try inCells([identity], { dir })
     const org = ids.make("OrgId")
     const ownerPerson = ids.make("PersonId")
     const staffPerson = ids.make("PersonId")
@@ -215,6 +214,13 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
     for (let n = 1; n < 30; n++) {
       try env.advance(day)
       try sweep()
+      if (n === 11) {
+        const saved = openDatabase(`${dir}/${cellName(teamCell).replace(/[^A-Za-z0-9]/g, "_")}.db`)
+        saved.run("update machine set state = json_remove(state, '$.daysDeleted') where area = 'identity' and key = '~shared'")
+        saved.run("update machine set state = json_set(state, '$.daysDeleted', case when key = ? then 22 else 3 end) where area = 'identity' and key != '~shared'", ownerPerson)
+        saved.close()
+        try env.crash(teamCell)
+      }
       try checkRetention("Deleted", n)
     }
     const restored = try teamAction("identity_restore", coOwner, other)

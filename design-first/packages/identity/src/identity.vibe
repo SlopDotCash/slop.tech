@@ -292,14 +292,26 @@ export const identityHost = host(identityMachine, {
   lens: {
     ...sharedByTheTeam,
     load: (key: InstanceKey) => effect {
-      const state = try sharedByTheTeam.load(key)
+      let state = try sharedByTheTeam.load(key)
       if (state.phase === "Deleted") {
         const store = try CellStore
-        const [closed] = store.rows<{ readonly at: number }>(
-          "select at from log where area = 'identity' and json_extract(event, '$.type') in (?, ?) order by rowid desc limit 1",
+        const [closed] = store.rows<{ readonly at: number | null; readonly age: number | null }>(
+          `select json_extract(state, '$.daysDeleted') as age,
+             (select at from log where area = 'identity' and json_extract(event, '$.type') in (?, ?) order by rowid desc limit 1) as at
+           from machine where area = 'identity' and key = '~shared'`,
           state.space === "Own" ? "deleteAccount" : "closeOrganization", "closeDormant",
         )
-        if (closed) deletionTimes.set(state, closed.at)
+        if (closed?.age === null) {
+          const [saved] = store.rows<{ readonly age: number | null; readonly at: number | null }>(
+            `select json_extract(state, '$.daysDeleted') as age,
+               (select at from log where area = 'identity' order by rowid desc limit 1) as at
+             from machine where area = 'identity' and key = ?`, key,
+          )
+          const now = Math.max(try nowMs(), saved?.at ?? 0)
+          const daysDeleted = closed.at === null ? saved?.age ?? 0 : Math.min(retentionDays, Math.max(0, Math.floor((now - closed.at) / dayMs)))
+          state = { ...state, daysDeleted }
+        }
+        if (closed && closed.at !== null) deletionTimes.set(state, closed.at)
       }
       return state
     },
