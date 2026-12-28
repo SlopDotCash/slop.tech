@@ -10,6 +10,7 @@ import { navigate, useOnPricing } from "../location.ts"
 import { type Place, to } from "../routes.ts"
 import { attempt } from "../run.ts"
 import type { AppRuntime } from "../runtime.vibe"
+import { spaceChoices } from "../screens/account/words.ts"
 import { leftSaid } from "../screens/project/words.ts"
 import { signOut, type Viewer } from "../session.vibe"
 import { connectionState, subscribeConnection } from "../transport.vibe"
@@ -44,7 +45,7 @@ function CallsLeft({ runtime, viewer }: { readonly runtime: AppRuntime; readonly
 function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const spaces = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
   const memberships = spaces.kind === "value" ? spaces.value : []
-  const teams = teamsOf([...memberships])
+  const choices = spaceChoices([...memberships.filter((space) => !space.team), ...teamsOf([...memberships])], (space) => space.team ? space.name : "Just me")
   const switcher = switcherOf([...memberships])
   const { toast, clear } = useToast()
   const leave = async () => {
@@ -69,7 +70,9 @@ function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readon
             <DropdownMenuLabel>Show the projects of</DropdownMenuLabel>
             {switcher.map((org) => (
               <DropdownMenuItem key={org} onSelect={() => navigate(to.team(org))}>
-                {org === "" ? "Just me" : teams.find((team) => team.org === org)?.name}
+                <span className="max-w-64 break-all whitespace-normal">
+                  {choices.find(({ space }) => space.team ? space.org === org : org === "")?.label ?? "Just me"}
+                </span>
               </DropdownMenuItem>
             ))}
             <DropdownMenuSeparator />

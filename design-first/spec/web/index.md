@@ -1322,7 +1322,19 @@ deleted team. The recovery section uses the owner's current Identity state
 to show the remaining days. Restore is unavailable once the window ends
 or the owner loses access, and during an account suspension.
 
+The recovery and activity menus compare the text people see, including
+the personal account label and any deletion marker. When two choices
+read the same, show the last six characters of each space ID. Use the
+whole ID if the shorter label would still be ambiguous.
+
 ```quint
+type SpaceLabel = { org: str, caption: str, brief: str, fullLabel: str }
+
+pure def spaceMenuLabel(labels: List[SpaceLabel], chosen: SpaceLabel): str =
+  if (not(labels.some(row => row.org != chosen.org and (row.caption == chosen.caption or row.fullLabel == chosen.caption)))) chosen.caption
+  else if (labels.some(row => row.org != chosen.org and (row.brief == chosen.brief or row.caption == chosen.brief))) chosen.fullLabel
+  else chosen.brief
+
 pure def recoveryTeams(ms: List[Membership]): List[Membership] =
   ms.select(m => m.team and m.phase == I::Deleted and m.watched == I::Owner)
 
@@ -2351,6 +2363,8 @@ across all six areas of the [record](../identity/). Each page is authorized
 for the same owner and space. The first page sets the time limit and count.
 A changed session, failed page, repeated entry or incomplete count stops
 the download. Confirm the export with Identity before saving any file.
+Each request saves at most one file. Refreshing or retrying the list of
+spaces never downloads a previous record again.
 
 ```quint
 pure def recordSpaces(ms: List[Membership]): List[Membership] =

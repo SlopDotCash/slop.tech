@@ -14,10 +14,10 @@ import type { AppRuntime } from "../../runtime.vibe"
 import { addPasskey, removePasskey, type SignInRefused, signOutDevice, signOutOthers, type Viewer } from "../../session.vibe"
 import { AdvancedFailed, LoadFailed } from "../../shell/Notices.tsx"
 import { type Copy, jsonCopy } from "../../shell/copies.ts"
-import { SavedCopy } from "../../shell/SavedCopy.tsx"
+import { SaveBlob, SavedCopy } from "../../shell/SavedCopy.tsx"
 import { chooseTheme, readTheme, type Theme, themes } from "../../shell/theme.ts"
 import { FormDialog } from "../projects/ProjectDialogs.tsx"
-import { dayText } from "./words.ts"
+import { dayText, spaceChoices } from "./words.ts"
 
 function Row({ label, note, children }: { readonly label: ReactNode; readonly note?: ReactNode; readonly children?: ReactNode }) {
   return (
@@ -158,21 +158,24 @@ function DownloadCopy({ runtime, viewer }: { readonly runtime: AppRuntime; reado
 }
 
 function DownloadActivity({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
-  const { toast } = useToast()
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
+  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Activity record" />
+  if (live.kind === "waiting") return <Skeleton className="h-8 w-36" />
+  const spaces = recordSpaces([...live.value])
+  return spaces.length ? <ActivityActions runtime={runtime} viewer={viewer} spaces={spaces} /> : null
+}
+
+function ActivityActions({ runtime, viewer, spaces }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly spaces: ReadonlyArray<Membership> }) {
+  const { toast } = useToast()
   const [busy, setBusy] = useState(false)
   const [copy, setCopy] = useState<Copy>()
   const download = async (space: Membership) => {
     setBusy(true)
-    setCopy(undefined)
     const outcome = await attempt(runtime, activityOf(viewer.id, space.org))
     setBusy(false)
     if (outcome.kind === "failed") return toast({ title: outcome.error?.kind === "Forbidden" ? "Sign in as the owner to download activity." : "Couldn’t get the complete activity record. Try again.", variant: "danger" })
     setCopy(jsonCopy(outcome.value, `slop.tech activity ${space.org}`))
   }
-  if (live.kind === "failed") return <LoadFailed why={live.error} retry={live.retry} subject="Activity record" />
-  if (live.kind === "waiting") return <Skeleton className="h-8 w-36" />
-  const spaces = recordSpaces([...live.value])
   const first = spaces[0]
   if (!first) return null
   const button = <><Icon name="download" />Download activity</>
@@ -183,16 +186,16 @@ function DownloadActivity({ runtime, viewer }: { readonly runtime: AppRuntime; r
       ) : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button size="sm" variant="outline" loading={busy} disabled={busy}>{button}</Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {spaces.map((space) => (
+          <DropdownMenuContent align="end" className="max-h-64 overflow-auto">
+            {spaceChoices(spaces, (space) => space.team ? `${space.name}${space.phase === "Deleted" ? " (deleted)" : ""}` : "Personal account").map(({ space, label }) => (
               <DropdownMenuItem key={space.org} onSelect={() => void download(space)}>
-                {space.team ? `${space.name}${space.phase === "Deleted" ? " (deleted)" : ""}` : "Personal account"}
+                <span className="max-w-64 break-all whitespace-normal">{label}</span>
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {copy === undefined ? null : <SavedCopy copy={copy} />}
+      {copy === undefined ? null : <SaveBlob file={copy.blob} name={copy.name} onSaved={() => setCopy(undefined)} />}
     </>
   )
 }

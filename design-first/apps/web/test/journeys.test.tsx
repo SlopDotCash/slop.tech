@@ -1027,6 +1027,69 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   await enter(twin, "mara@example.com")
   elapsed += 30 * 86_400_000
   await cannotRestore(key)
+
+  const first = "org_00000000000000000000ABCDEF"
+  const second = "org_11111111111111111111ABCDEF"
+  for (const id of [first, second]) {
+    await change("makeSpace", { org: id, space: "Team", name: "Archive" })
+    await change("closeOrganization", { org: id, key })
+  }
+  const personalTeam = `org_22222222222222222222${key.slice(-6)}`
+  await change("makeSpace", { org: personalTeam, space: "Team", name: "Personal account" })
+  await change("makeSpace", { org: "org_33333333333333333333777777", space: "Team", name: "Archive (deleted)" })
+  const loadingRecord = Promise.withResolvers<void>()
+  const continueRecord = Promise.withResolvers<void>()
+  const records = open({ ...twin, fetch: async (input, init) => {
+    if (typeof input === "string" && input.includes("recordThrough=latest")) {
+      loadingRecord.resolve()
+      await continueRecord.promise
+    }
+    return twin.fetch(input, init)
+  } }, "/settings")
+  await click("button", "Download activity")
+  await find('[role="menuitem"]', `Personal account · ${key.replace("per_", "org_")}`)
+  await find('[role="menuitem"]', `Personal account · ${personalTeam}`)
+  await find('[role="menuitem"]', "Archive (deleted) · 777777")
+  await find('[role="menuitem"]', `Archive (deleted) · ${first}`)
+  await click('[role="menuitem"]', `Archive (deleted) · ${second}`)
+  await loadingRecord.promise
+  await change("makeSpace", { org: ids.make("OrgId"), space: "Team", name: "New teammates" })
+  window.dispatchEvent(new Event("focus"))
+  await click("button", "Mara, your account")
+  await find('[role="menuitem"]', "New teammates")
+  continueRecord.resolve()
+  await vi.waitFor(() => assert.lengthOf(activity, 2), wait)
+  assert.propertyVal(JSON.parse(await (activity[1] ?? new Blob()).text()), "org", second)
+  await records()
+
+  const recoveryPicker = open(twin, "/people")
+  await click("button", `Archive · ${first}`)
+  await click('[role="menuitem"]', `Archive · ${second}`)
+  await click("button", `Restore Archive · ${second}`)
+  await shows(`Restored Archive · ${second}`)
+  assert.strictEqual(twin.teams().find((team) => team.org === first)?.phase, "Deleted")
+  assert.strictEqual(twin.teams().find((team) => team.org === second)?.phase, "Active")
+  await click("button", "Restore Archive")
+  await find("h2", `Archive · ${first}`)
+  await find("h2", `Archive · ${second}`)
+  await click("button", "Mara, your account")
+  await find('[role="menuitem"]', `Archive · ${first}`)
+  await click('[role="menuitem"]', `Archive · ${second}`)
+  await shows(`Projects of Archive · ${second}`)
+  act(() => navigate("/people"))
+  await find("button", `Archive · ${second}, team menu`)
+  await click("button", `Archive · ${first}, team menu`)
+  await click('[role="menuitem"]', "Delete team")
+  await shows(`Delete Archive · ${first}?`)
+  await shows("Type Archive to confirm")
+  await type("#delete-team-name", "Archive")
+  await click('button[type="submit"]', "Delete team")
+  await shows(`Deleted Archive · ${first}`)
+  await find("button", "Archive, team menu")
+  assert.strictEqual(twin.teams().find((team) => team.org === first)?.phase, "Deleted")
+  assert.strictEqual(twin.teams().find((team) => team.org === second)?.phase, "Active")
+  await recoveryPicker()
+
   for (let n = twin.teams().length; n < 200; n++) {
     const old = ids.make("OrgId")
     await change("makeSpace", { org: old, space: "Team", name: `Archived ${n}` })
@@ -1152,7 +1215,9 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   await enter(twin, "mara@example.com")
   let rulesOffline = true
   let missingPage = true
+  let spacesOffline = false
   const mine = open({ ...twin, fetch: async (input, init) => {
+    if (spacesOffline && typeof input === "string" && input.includes("/api/v1/lists/spaces")) return new Response(null, { status: 503 })
     if (rulesOffline && typeof input === "string" && input.endsWith("/api/v1/tools/builds_readBuild")) throw new TypeError("Failed to fetch")
     if (missingPage && typeof input === "string" && input.includes("recordThrough=") && input.includes("offset=200")) {
       missingPage = false
@@ -1179,6 +1244,18 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   await vi.waitFor(() => assert.lengthOf(saved, 2), wait)
   const activity = JSON.parse(await (saved[1] ?? new Blob()).text()) as { readonly entries: ReadonlyArray<{ readonly entry: string; readonly area: string }> }
   assert.deepStrictEqual([new Set(activity.entries.map((row) => row.entry)).size, activity.entries.filter((row) => row.area === "Publishing").length, twin.tools().filter((tool) => tool === "identity_exportRecord").length], [266, 60, 1])
+  assert.isNull(document.querySelector('a[download][href^="blob:"]'))
+  spacesOffline = true
+  window.dispatchEvent(new Event("focus"))
+  await shows("Activity record did not load")
+  spacesOffline = false
+  await click('section[aria-labelledby="your-work"] button', "Retry")
+  await find("button", "Download activity")
+  assert.lengthOf(saved, 2)
+  assert.lengthOf(twin.tools().filter((tool) => tool === "identity_exportRecord"), 1)
+  await click("button", "Download activity")
+  await vi.waitFor(() => assert.lengthOf(saved, 3), wait)
+  assert.lengthOf(twin.tools().filter((tool) => tool === "identity_exportRecord"), 2)
   await shows("Safari on iPhone")
   await click("button", "Sign out on Safari on iPhone")
   await shows("Signed out on Safari on iPhone")

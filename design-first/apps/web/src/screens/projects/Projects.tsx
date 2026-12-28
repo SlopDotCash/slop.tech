@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan"
 import { SetupProgress } from "./SetupProgress.tsx"
 import { Invitations } from "../account/People.tsx"
+import { listedTeams } from "../account/words.ts"
 import {
   Alert,
   Button,
@@ -222,12 +223,12 @@ const shelves: ReadonlyArray<readonly [Shelf, string, string]> = [
 
 function TeamProjects({ runtime, viewer, team }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly team: string }) {
   const live = useLive(runtime, `spaces/${viewer.id}`, () => spacesOf(viewer.id))
-  const name = live.kind === "value" ? teamsOf([...live.value]).find((space) => space.org === team)?.name : undefined
+  const name = live.kind === "value" ? listedTeams(teamsOf([...live.value])).find((space) => space.org === team)?.label : undefined
   const [open, setOpen] = useState<Open>(closed)
   const close = () => setOpen(closed)
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <h1 className="text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
+      <h1 className="break-all text-2xl font-semibold tracking-tight">{name === undefined ? "Projects" : `Projects of ${name}`}</h1>
       {live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your teams" /> : live.kind === "waiting" ? <Skeleton className="h-28 rounded-xl" /> : name === undefined ? (
         <EmptyState title="You are not in this team">
           <Button asChild variant="outline"><Link to={to.projects}>Show my projects</Link></Button>
