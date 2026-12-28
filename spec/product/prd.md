@@ -899,7 +899,8 @@ Spec: [builds](../builds/). Prototype: `#ship`.
 
 Stories: [Build for every screen](../builds/index.md#story-build-for-every-screen),
 [Reach the store](../builds/index.md#story-reach-the-store),
-[Try it on a device I don't own](../builds/index.md#story-try-it-on-a-device-i-dont-own).
+[Try it on a device I don't own](../builds/index.md#story-try-it-on-a-device-i-dont-own),
+[Manage store testers](../builds/index.md#story-manage-store-testers).
 
 ### Agents and subscriptions
 
@@ -1223,7 +1224,10 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 - Closing an organization stops everything it runs and keeps its data for 30
   days, in which an Owner can restore it from the organization switcher
   (Closed · N days left, Restore); then it is deleted, a final invoice is sent
-  and its paid balance is refunded to its card with that invoice.
+  and its paid balance is refunded to its card with that invoice. Closing a
+  dormant account likewise happens only after prior notice and refunds the
+  full paid balance:
+  [billing](../billing/index.md#closing-a-dormant-account-happens-only-after-prior-notice-and-refunds-the-full-paid-balance).
 
 Stories: [Sign in and stay signed in](../identity/index.md#story-sign-in-and-stay-signed-in),
 [Work as a team](../identity/index.md#story-work-as-a-team),
@@ -1328,7 +1332,9 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   is verified and their first organization is created. Later organizations
   start with no trial credit and need a card before anything runs.
   Trial containers reach only package
-  registries, GitHub and the agent vendors.
+  registries, GitHub and the agent vendors, and a refused request logs its
+  reason:
+  [containers](../containers/index.md#on-a-trial-a-containers-outbound-traffic-reaches-only-package-registries-github-and-the-agent-vendors-apis-and-a-refused-request-logs-its-reason).
 - **Monthly fees** that run whether or not anyone uses the app (a custom
   domain, a long-running service, a Postgres database) are quoted apart and
   accepted before they start, then charged the quoted amount and its markup
