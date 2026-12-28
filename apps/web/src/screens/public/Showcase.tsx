@@ -12,6 +12,7 @@ const projects = [
   ["Sloperator", "operator"],
 ] as const
 const sites = [
+  ["Vibestack", links.counted.vibestack, "vibestack"],
   ["elizaOS/eliza", links.eliza, "eliza"],
   ["AlphaPhone", links.alpha, "alpha"],
 ] as const
