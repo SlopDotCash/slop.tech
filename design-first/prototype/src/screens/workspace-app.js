@@ -146,7 +146,7 @@
     const rows = [
       p.app ? ["Version", `${p.app.n}${from ? `, built from "${esc(m.revText(from))}"` : ""}`] : null,
       b ? ["Trace", `<code>${esc(b.trace)}</code>`] : null,
-      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}`] : null,
+      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}${rules.some((r) => r.state !== "unchecked") ? '<p class="small quiet">Status inferred from build scripts</p>' : ""}`] : null,
       ["Models", "Chosen by each stage, through the slop.tech gateway. Every call is recorded under the trace."],
     ].filter(Boolean);
     const stage = (name, i) => {

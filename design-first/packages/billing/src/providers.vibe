@@ -131,6 +131,11 @@ const checkoutOf = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.NonEmpt
 const gone = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.NonEmptyString, status: Schema.Literals(["canceled", "incomplete_expired"]) }))
 const stripeError = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ code: Schema.String }) }))
 
+function missingResource(read: { readonly status: number; readonly json: unknown }) {
+  const error = stripeError(read.json)
+  return read.status === 404 && Option.isSome(error) && error.value.error.code === "resource_missing"
+}
+
 function incomplete(path: string) {
   return new BillingProviderError({ message: `stripe did not confirm ${path}`, retryable: true })
 }
@@ -334,10 +339,10 @@ export function billingProvidersLayer(
       }
 
       effect function checkoutStatus(session: string) {
-        const read = try found<unknown>(`/v1/checkout/sessions/${uriPart(session)}`)
-        if (read === undefined) return undefined
-        const checked = checkoutOf(read)
-        if (Option.isNone(checked) || checked.value.id !== session) throw incomplete("checkout status")
+        const read = try answered("GET", `/v1/checkout/sessions/${uriPart(session)}`, {})
+        if (missingResource(read)) return undefined
+        const checked = checkoutOf(read.json)
+        if (read.status !== 200 || Option.isNone(checked) || checked.value.id !== session) throw incomplete("checkout status")
         return checked.value.status
       }
 
@@ -420,8 +425,7 @@ export function billingProvidersLayer(
           const { status, json } = try answered("DELETE", path, {}, `cancel-${subscription}`)
           if (status >= 500 || status === 429) throw failed("subscription cancel", status)
           const read = status >= 400 ? try answered("GET", path, {}) : { status, json }
-          const error = stripeError(read.json)
-          if (read.status === 404 && Option.isSome(error) && error.value.error.code === "resource_missing") return
+          if (missingResource(read)) return
           const ended = gone(read.json)
           if (read.status !== 200 || Option.isNone(ended) || ended.value.id !== subscription) throw incomplete("subscription cancel")
         },

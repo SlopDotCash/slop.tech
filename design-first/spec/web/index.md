@@ -158,7 +158,11 @@ pure def lawANewProjectIsPrompted(prompt: str): bool = enoughToStart(prompt) imp
 
 ### A prompt typed on Home is kept until it makes a project or the person lets it go
 
-Typing another prompt before it starts a project replaces it.
+Typing another prompt before it starts a project replaces it. Sign-in moves
+a submitted prompt to that account. If an earlier project is still starting,
+Projects shows both prompts. Retry keeps the earlier project’s address and
+saves the new prompt for the next visit to Projects. Discarding the earlier
+prompt starts the new one immediately. Neither appears for another account.
 
 ```quint
 pure val promptValues = Set("", "A booking page for my yoga studio")
@@ -2317,7 +2321,10 @@ pure def lawEachStoryShowsItsRulesWithTheSwitchOn(p: Page): bool =
 
 ### With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so
 
-A rule is proved, tested, failing or not checked yet, as the checks found.
+The build infers proved, tested or failing from the result of a script.
+Both Stories and Technical detail label this inference because a successful
+script alone cannot establish which individual rules it covered. A rule
+with no result stays marked as not checked yet.
 Advanced mode shows them and changes none. While a build runs, a story it
 has written rules for shows those as they are checked; otherwise each story
 shows the rules the app was last built with, which an update of other

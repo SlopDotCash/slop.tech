@@ -407,6 +407,8 @@ function Details({ place, view, canEdit, onOpen }: { readonly place: Place; read
 
 const checkSaid: Readonly<Record<Rule["state"], string>> = { NotChecked: "not checked yet", Proved: "proved", Tested: "tested", Failing: "failing" }
 
+const ruleSource = "Status inferred from build scripts"
+
 const countedSaid = (states: ReadonlyArray<Rule["state"]>) => {
   const counted = (["Proved", "Tested", "Failing", "NotChecked"] as const).flatMap((state) => {
     const n = states.filter((s) => s === state).length
@@ -450,6 +452,7 @@ function Technical({ builds, stories, canEdit, exportable, onExport }: { readonl
             <section key={name} aria-label={`${name} detail`} className="flex flex-col gap-1">
               <h3 className="text-xs font-medium text-muted-foreground">{`${name} · ${build.number === 0 ? "Not started" : seenSaid[stageSeen(build, at)]}`}</h3>
               <Facts facts={facts} />
+              {name === "Checking" && build.rules.some((r) => r.state !== "NotChecked") ? <p className="text-xs text-muted-foreground">{ruleSource}</p> : null}
             </section>
           ))}
           {canEdit && exportable && codeOffered(builds) ? <div className="flex"><Button size="sm" variant="outline" onClick={onExport}><Icon name="download" />Download app code</Button></div> : null}
@@ -755,7 +758,7 @@ export function StoryRules({ builds, story }: { readonly builds: Builds | undefi
   const said = rulesSaid(builds, story.id)
   return (
     <section data-advanced aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2 border-t border-border pt-3">
-      <h3 className="text-xs font-medium text-muted-foreground">Rules</h3>
+      <h3 className="text-xs font-medium text-muted-foreground">Rules{rules.some((r) => r.state !== "NotChecked") ? ` · ${ruleSource}` : ""}</h3>
       {said === "WrittenWhenCreated" ? <p className="text-sm text-muted-foreground">No rules yet. They are written when the app is created.</p> : said === "NoneInTheLastBuild" ? <p className="text-sm text-muted-foreground">The last build wrote no rules for this story.</p> : (
         <ul className="flex flex-col gap-2">
           {rules.map((rule) => (

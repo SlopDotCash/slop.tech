@@ -75,7 +75,7 @@
       const mark = `<span class="st-mark ${tone}" aria-hidden="true">${icon ? ui.icon(icon, 14) : `<span class="dot ${r.state === "tested" ? "ok" : r.state === "failing" ? "fail" : "off"}"></span>`}</span>`;
       return `<li>${ui.disclosure(`rule-${p.id}-${r.id}`, `${mark}<span class="grow">${esc(r.text)}</span><span class="small nowrap ${tone}">${word}</span>`, `<pre class="code" tabindex="0" aria-label="Formal model, in Quint">${esc(r.quint)}</pre>`)}</li>`;
     };
-    return `<section class="st-rules" aria-label="Rules of ${esc(st.title)}"><h3 class="small quiet">Rules</h3>${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="small quiet">No rules yet. They are written when the app is ${p.app ? "updated" : "created"}.</p>`}</section>`;
+    return `<section class="st-rules" aria-label="Rules of ${esc(st.title)}"><h3 class="small quiet">Rules${list.some((r) => r.state !== "unchecked") ? " · Status inferred from build scripts" : ""}</h3>${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="small quiet">No rules yet. They are written when the app is ${p.app ? "updated" : "created"}.</p>`}</section>`;
   };
 
   const card = (s, p, st, o) => {

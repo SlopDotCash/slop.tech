@@ -20,9 +20,15 @@ schema Kept {
   readonly kept: string
   readonly making: string
   readonly switched?: boolean
+  readonly waiting?: ReadonlyArray<string>
 }
 
 const keptOf = Schema.decodeUnknownOption(Schema.fromJsonString(Kept))
+
+effect function readPrompt(store: KeyValueStore.KeyValueStore, key: string) {
+  const raw = store.get(key) catch () => undefined
+  return raw === undefined ? undefined : Option.getOrUndefined(keptOf(raw))
+}
 
 export const workspaceMachine = Layer.effect(Machine, effect {
   const store = try KeyValueStore.KeyValueStore
@@ -30,19 +36,23 @@ export const workspaceMachine = Layer.effect(Machine, effect {
   let tab: Web = initial
   let scope = ""
   let visiting: { readonly link: string; readonly name: string } | undefined
-  const read = (key: string) => effect {
-    const raw = store.get(key) catch () => undefined
-    return raw === undefined ? undefined : Option.getOrUndefined(keptOf(raw))
-  }
   const load = () => effect {
     const owner = session ? try session.promptScope() : ""
+    const shared = try readPrompt(store, machineKey)
+    const key = `${machineKey}.${owner}`
+    let kept = owner === "" ? (session && shared?.making ? undefined : shared) : try readPrompt(store, key)
     if (owner !== scope) {
+      if (owner !== "" && shared?.kept && !shared.making) {
+        if (!kept?.kept) kept = { kept: shared.kept, making: "" }
+        else if (shared.kept !== kept.kept && !kept.waiting?.includes(shared.kept)) {
+          kept = { ...kept, waiting: [...(kept.waiting ?? []), shared.kept] }
+        }
+        try orDie(store.set(key, jsonText(kept)))
+        try orDie(store.set(machineKey, jsonText({ kept: "", making: "", switched: shared.switched ?? false })))
+      }
       scope = owner
       tab = initial
     }
-    const shared = try read(machineKey)
-    const own = scope === "" ? undefined : try read(`${machineKey}.${scope}`)
-    const kept = own ?? (session && shared?.making ? undefined : shared)
     const link = session ? try sync(linkVisited) : undefined
     const visitor = link === undefined ? undefined : store.get(`slop.visitor.${link}`) catch () => undefined
     visiting = link === undefined ? undefined : { link, name: visitor ?? "" }
@@ -55,10 +65,12 @@ export const workspaceMachine = Layer.effect(Machine, effect {
     const prompt = { kept: next.kept, making: next.making }
     if (scope !== "") {
       const key = `${machineKey}.${scope}`
-      if (next.kept === "") try orDie(store.remove(key))
-      else try orDie(store.set(key, jsonText(prompt)))
+      const waiting = (try readPrompt(store, key))?.waiting ?? []
+      const saved = next.kept === "" ? { kept: waiting[0] ?? "", making: "", waiting: waiting.slice(1) } : { ...prompt, waiting }
+      if (saved.kept === "") try orDie(store.remove(key))
+      else try orDie(store.set(key, jsonText(saved)))
     }
-    const common = scope === "" ? prompt : { kept: "", making: "" }
+    const common = scope === "" ? prompt : (try readPrompt(store, machineKey)) ?? { kept: "", making: "" }
     try orDie(store.set(machineKey, jsonText({ ...common, switched: next.switched })))
     if (visit && next.visitor !== "" && next.visitor !== visit.name && visit.link === (try sync(linkVisited))) {
       try orDie(store.set(`slop.visitor.${visit.link}`, next.visitor))
@@ -72,6 +84,13 @@ const currentPage = Stream.unwrap(Machine.use((machine) => succeed(
 )))
 
 export const keptPrompt = currentPage |> Stream.map(%, (state) => state.kept) |> Stream.changes(%)
+export const projectPrompts = (org: string) => currentPage
+  |> Stream.mapEffect(%, (state) => effect {
+    const session = try Session
+    if ((try session.promptScope()) !== org) return undefined
+    const saved = try readPrompt(try KeyValueStore.KeyValueStore, `${machineKey}.${org}`)
+    return { earlier: state.kept, next: saved?.waiting?.[0] }
+  })
 export const visitorName = currentPage |> Stream.map(%, (state) => state.visitor) |> Stream.changes(%)
 export const nameVisitor = (link: string, name: string) => Machine.use((machine) =>
   machine.send({ type: "giveName", name }, () => linkVisited() === link)
@@ -103,8 +122,10 @@ const visitingTransport = (options: AppOptions) => Layer.effect(Transport, effec
 
 export function appLayer(options: AppOptions) {
   const session = makeHttpSession(options)
-  const machine = Layer.provide(workspaceMachine, Layer.merge(session, KeyValueStore.layerStorage(options.storage)))
+  const storage = KeyValueStore.layerStorage(options.storage)
+  const machine = Layer.provide(workspaceMachine, Layer.merge(session, storage))
   return Layer.mergeAll(
+    storage,
     Layer.provideMerge(makeHttpLists({ ...options, supporting: sync(supportHere) }), session),
     nativeTransport(options),
     sourceTransport(options),

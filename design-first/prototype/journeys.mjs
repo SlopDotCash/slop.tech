@@ -1008,12 +1008,13 @@ const JOURNEYS = [
     await openProject(w, "Pocket Plants");
     await w.tab("stories");
     await w.see("Rules", "Every step of 'Place an order' can be reached in order", "Proved", "Tested");
+    await w.see("Status inferred from build scripts");
     await w.tap(".st-rules summary");
     await w.see("module PlaceAnOrder", "var step: int");
     w.at("App shows technical detail and the code download");
     await w.tab("app");
     await w.tap('[data-disclosure="app-technical"] > summary');
-    await w.see("Technical detail", "Version", "Rules", "proved", "Download app code");
+    await w.see("Technical detail", "Version", "Rules", "proved", "Download app code", "Status inferred from build scripts");
     await w.press("Download app code");
     await w.toast("Downloading pocket-plants.zip");
     w.at("switch it off and it is all gone");
@@ -1354,6 +1355,7 @@ const JOURNEYS = [
   ["Keep a support question through a failed send", "help", async (w) => {
     await w.tap('[data-disclosure="help-call"] summary');
     await w.see("One point covers $0.30 in usage", "actual Surplus buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Slop supplies the models through Surplus.");
+    await w.gone("Business at $50");
     const message = "How do I move my domain?";
     await w.fill("#help-text", message);
     await w.demo("offline");

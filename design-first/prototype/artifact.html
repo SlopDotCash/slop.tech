@@ -3484,7 +3484,7 @@ const VC_SEED = VC.model.seed();
 
   /* Help. */
   const ANSWERS = [
-    ["call", "What is a point?", () => "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 monthly points. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions have no Slop charge. Slop supplies the models through Surplus. This prototype shows illustrative usage receipts."],
+    ["call", "What is a point?", () => "One point covers $0.30 in usage. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions have no Slop charge. Slop supplies the models through Surplus. This prototype shows illustrative usage receipts."],
     ["out", "What happens when my points run out?", () => `Paid work stops until points renew on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and existing artifacts remain available. Monthly points last two cycles; annual points last until one month after the term; top-ups last 12 months.`],
     ["change", "How do I change one part of my design?", () => "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
     ["story", "What is a story?", () => "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],
@@ -5169,7 +5169,7 @@ const VC_SEED = VC.model.seed();
     const rows = [
       p.app ? ["Version", `${p.app.n}${from ? `, built from "${esc(m.revText(from))}"` : ""}`] : null,
       b ? ["Trace", `<code>${esc(b.trace)}</code>`] : null,
-      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}`] : null,
+      rules.length ? ["Rules", `${rules.length}: ${ui.list([["proved", "proved"], ["tested", "tested"], ["failing", "failing"], ["unchecked", "not checked yet"]].filter(([k]) => count(k)).map(([k, word]) => `${count(k)} ${word}`))}${rules.some((r) => r.state !== "unchecked") ? '<p class="small quiet">Status inferred from build scripts</p>' : ""}`] : null,
       ["Models", "Chosen by each stage, through the slop.tech gateway. Every call is recorded under the trace."],
     ].filter(Boolean);
     const stage = (name, i) => {
@@ -6164,7 +6164,7 @@ const VC_SEED = VC.model.seed();
       const mark = `<span class="st-mark ${tone}" aria-hidden="true">${icon ? ui.icon(icon, 14) : `<span class="dot ${r.state === "tested" ? "ok" : r.state === "failing" ? "fail" : "off"}"></span>`}</span>`;
       return `<li>${ui.disclosure(`rule-${p.id}-${r.id}`, `${mark}<span class="grow">${esc(r.text)}</span><span class="small nowrap ${tone}">${word}</span>`, `<pre class="code" tabindex="0" aria-label="Formal model, in Quint">${esc(r.quint)}</pre>`)}</li>`;
     };
-    return `<section class="st-rules" aria-label="Rules of ${esc(st.title)}"><h3 class="small quiet">Rules</h3>${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="small quiet">No rules yet. They are written when the app is ${p.app ? "updated" : "created"}.</p>`}</section>`;
+    return `<section class="st-rules" aria-label="Rules of ${esc(st.title)}"><h3 class="small quiet">Rules${list.some((r) => r.state !== "unchecked") ? " · Status inferred from build scripts" : ""}</h3>${list.length ? `<ul>${list.map(row).join("")}</ul>` : `<p class="small quiet">No rules yet. They are written when the app is ${p.app ? "updated" : "created"}.</p>`}</section>`;
   };
 
   const card = (s, p, st, o) => {

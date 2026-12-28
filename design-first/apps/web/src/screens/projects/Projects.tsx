@@ -31,7 +31,7 @@ import { firstScreenOf } from "../../design.vibe"
 import { createProject, startKept } from "../../projects.vibe"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
-import { type AppRuntime, keptPrompt } from "../../runtime.vibe"
+import { type AppRuntime, projectPrompts } from "../../runtime.vibe"
 import type { Viewer } from "../../session.vibe"
 import { sharedWithMe } from "../../sharing.vibe"
 import { LoadFailed, Notice } from "../../shell/Notices.tsx"
@@ -163,7 +163,33 @@ function AppStatus({ runtime, card }: { readonly runtime: AppRuntime; readonly c
   )
 }
 
-function KeptStart({ runtime, org, kept }: { readonly runtime: AppRuntime; readonly org: OrgId; readonly kept: string }) {
+interface KeptProps {
+  readonly runtime: AppRuntime
+  readonly org: OrgId
+  readonly kept: string
+}
+
+function PendingPrompt({ runtime, org, kept, next }: KeptProps & { readonly next: string | undefined }) {
+  const [resume, setResume] = useState(false)
+  const { send } = useMachine(runtime)
+  if (!next || resume) return <KeptStart runtime={runtime} org={org} kept={kept} />
+  return (
+    <Alert variant="warn">
+      <div className="flex flex-col gap-3">
+        <span>Your earlier project hasn’t finished starting.</span>
+        <Said text={kept} />
+        <span>If you retry it, this prompt will start next time you open Projects.</span>
+        <Said text={next} />
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => setResume(true)}>Retry earlier project</Button>
+          <Button size="sm" variant="outline" onClick={() => void send({ type: "dropKept" })}>Discard earlier prompt and start new</Button>
+        </div>
+      </div>
+    </Alert>
+  )
+}
+
+function KeptStart({ runtime, org, kept }: KeptProps) {
   const { send } = useMachine(runtime)
   const started = useLive(runtime, `kept/${org}`, () => Stream.fromEffect(startKept(org, (project) => navigate(to.tab(project, "design"), { replace: true }))))
   if (started.kind !== "failed") {
@@ -270,8 +296,8 @@ function SharedShelf({ runtime, viewer, team, label, empty, onOpen }: { readonly
 
 function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly shelf: Shelf }) {
   const org = spaceOf(viewer.id)
-  const saved = useLive(runtime, `prompt/${viewer.id}`, () => keptPrompt)
-  const kept = saved.kind === "value" ? saved.value : ""
+  const saved = useLive(runtime, `pending/${viewer.id}`, () => projectPrompts(org))
+  const prompts = saved.kind === "value" ? saved.value : undefined
   const live = useLive(runtime, `mine/${viewer.id}`, () => mine(viewer.id))
   const [open, setOpen] = useState<Open>(closed)
   const close = () => setOpen(closed)
@@ -284,7 +310,7 @@ function MyProjects({ runtime, viewer, shelf }: { readonly runtime: AppRuntime; 
         <Button className="ml-auto" onClick={() => setOpen({ kind: "new" })}><Icon name="plus" />New project</Button>
       </div>
       <Notice />
-      {kept !== "" ? <KeptStart runtime={runtime} org={org} kept={kept} /> : null}
+      {prompts?.earlier ? <PendingPrompt key={prompts.earlier} runtime={runtime} org={org} kept={prompts.earlier} next={prompts.next} /> : null}
       <nav aria-label="Shelves" className="flex gap-1 overflow-x-auto border-b border-border whitespace-nowrap">
         {shelves.map(([id, label, path]) => (
           <Link key={id} to={path} aria-current={shelf === id ? "page" : undefined} className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground no-underline hover:text-foreground aria-[current=page]:border-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground">

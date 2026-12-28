@@ -34,12 +34,13 @@ function problem(error: NotLoaded | undefined) {
 }
 
 type Submission =
-  | { readonly kind: "ready" | "empty" | "sending" | "sent" | "queued" }
+  | { readonly kind: "ready" | "sending" | "sent" | "queued" }
   | { readonly kind: "failed"; readonly question: string; readonly idem: IdemKey; readonly reason: string }
 
 export function Help({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const [question, setQuestion] = useState("")
   const [submission, setSubmission] = useState<Submission>({ kind: "ready" })
+  const [empty, setEmpty] = useState(false)
   const busy = submission.kind === "sending"
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const submit = async (event: FormEvent) => {
@@ -47,7 +48,7 @@ export function Help({ runtime, viewer }: { readonly runtime: AppRuntime; readon
     if (busy) return
     const text = question.trim()
     if (text === "") {
-      setSubmission({ kind: "empty" })
+      setEmpty(true)
       inputRef.current?.focus()
       return
     }
@@ -87,16 +88,16 @@ export function Help({ runtime, viewer }: { readonly runtime: AppRuntime; readon
               value={question}
               maxLength={4000}
               readOnly={busy}
-              aria-invalid={submission.kind === "empty" || undefined}
-              aria-describedby={submission.kind === "empty" ? "help-error help-note" : "help-note"}
+              aria-invalid={empty || undefined}
+              aria-describedby={empty ? "help-error help-note" : "help-note"}
               placeholder="What are you trying to do?"
               onChange={(event) => {
                 setQuestion(event.target.value)
-                if (submission.kind === "empty") setSubmission({ kind: "ready" })
+                setEmpty(false)
               }}
             />
-            {submission.kind === "empty" ? <p id="help-error" role="alert" className="text-sm text-destructive">Write a few words first.</p> : null}
-            {submission.kind === "failed" ? (
+            {empty ? <p id="help-error" role="alert" className="text-sm text-destructive">Write a few words first.</p> : null}
+            {submission.kind === "failed" && submission.question === question.trim() ? (
               <p role="alert" className="text-sm">{submission.reason} You can also email <a href="mailto:help@slop.tech">help@slop.tech</a>.</p>
             ) : null}
             <p id="help-note" className="text-sm text-muted-foreground">Please leave out passwords and payment details.</p>

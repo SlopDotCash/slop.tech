@@ -1458,7 +1458,7 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
 
       const abandoned = try opened("Pro100")
       const replaced = try opened("Pro100")
-      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, times: 1 } }), 200, "j11 Stripe no longer finds the open Checkout")
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${(try account()).account.session}`, status: 404, code: "resource_missing", times: 1 } }), 200, "j11 Stripe confirms the open Checkout is missing")
       for (const [asked, plan] of (["Pro400", "Pro100"] as const).entries()) try expectStatus(try env.apiTool("billing_startCheckout", `session:${owner}`, { person: owner, plan }, `j11-at-once-${asked}`), 200, "j11 startCheckout at once")
       try env.stack.cells.settle()
       const checkoutUrl = (try account()).account.checkout
@@ -1792,6 +1792,28 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
         return intent !== "" && env.stack.cells.webhookDeliveries().some((d) => d.vendor === "stripe" && d.body.includes("refund.created") && d.body.includes(intent))
       })
       const lateAccount = try env.readMachineState<Account>({ kind: "person", person: late }, "billing", "" as InstanceKey)
+      const buyer = ids.make("PersonId")
+      const buyerOrg = try env.signUp(buyer)
+      try subscribe(buyer)
+      const order = ids.make("IdemKey")
+      try expectStatus(try env.apiTool("billing_topUp", `session:${buyer}`, { person: buyer, order }), 200, "j13 open one top-up")
+      try env.stack.cells.settle()
+      const buyerAccount = () => env.readMachineState<Account>({ kind: "person", person: buyer }, "billing", "" as InstanceKey)
+      const before = try buyerAccount()
+      const pack = before?.orders[0]
+      if (!pack || pack.stage !== "Open") return try die(new Error("Missing top-up Checkout before deletion"))
+      try same([before?.session, before?.orders.length, pack.id], ["", 1, order])
+      try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${pack.session}`, status: 404, times: 1 } }), 200, "j13 one temporary Checkout lookup failure")
+      try expectStatus(try env.apiTool("identity_deleteAccount", `session:${buyer}`, { org: buyerOrg, key: buyer }), 200, "j13 delete with one open top-up")
+      try env.stack.cells.settle()
+      const closing = try buyerAccount()
+      try same([closing?.closed, closing?.orders[0]?.stage], [true, "Open"])
+      try env.stack.advanceClock(1000)
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      try same((try buyerAccount())?.orders[0]?.stage, "Ended")
+      try expectStatus(try env.stack.http.post(pack.checkout, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } }), 409, "j13 deleted account's top-up link can no longer charge")
       const phaseOf = effect {
         const kept = try env.readMachineState<{ readonly phase: string }>({ kind: "project", org, project }, "projects", project as unknown as InstanceKey)
         return kept?.phase
