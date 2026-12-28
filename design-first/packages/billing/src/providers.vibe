@@ -178,6 +178,18 @@ function trimmed(url: string): string {
   return url.replace(/\/+$/, "")
 }
 
+function portalProducts(plan: PaidPlan, price: string) {
+  return {
+    "features[subscription_update][enabled]": "true",
+    "features[subscription_update][default_allowed_updates][0]": "price",
+    "features[subscription_update][proration_behavior]": "always_invoice",
+    "features[subscription_update][schedule_at_period_end][conditions][0][type]": "decreasing_item_amount",
+    "features[subscription_update][schedule_at_period_end][conditions][1][type]": "shortening_interval",
+    "features[subscription_update][products][0][prices][0]": price,
+    "features[subscription_update][products][0][product]": lookupKeyOf(plan),
+  }
+}
+
 function orderFields(input: OrderCheckout, origin: string) {
   return {
     mode: "payment",
@@ -350,16 +362,7 @@ export function billingProvidersLayer(
         const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly metadata?: { readonly slop?: string } }> }>("GET", "/v1/billing_portal/configurations?active=true&limit=100")
         const existing = listed.data?.find((each) => each.metadata?.slop === portalSettings)?.id
         if (existing !== undefined) return existing
-        const products: Record<string, string> = {}
-        if (isPaid(plan)) {
-          products["features[subscription_update][enabled]"] = "true"
-          products["features[subscription_update][default_allowed_updates][0]"] = "price"
-          products["features[subscription_update][proration_behavior]"] = "always_invoice"
-          products["features[subscription_update][schedule_at_period_end][conditions][0][type]"] = "decreasing_item_amount"
-          products["features[subscription_update][schedule_at_period_end][conditions][1][type]"] = "shortening_interval"
-          products["features[subscription_update][products][0][prices][0]"] = try planPrice(plan)
-          products["features[subscription_update][products][0][product]"] = lookupKeyOf(plan)
-        }
+        const products = isPaid(plan) ? portalProducts(plan, try planPrice(plan)) : {}
         const made = try stripe<{ readonly id: string }>("POST", "/v1/billing_portal/configurations", {
           "features[invoice_history][enabled]": "true",
           "features[payment_method_update][enabled]": "true",

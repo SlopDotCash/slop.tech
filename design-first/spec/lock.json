@@ -13,7 +13,7 @@
         "e7fa58c647cf"
       ],
       "Story: Ask for a size, not a model / Each size is one model of the gateway": [
-        "ef78e727cdfa",
+        "9b059e761cf2",
         "8ba5f4ee8342",
         "5fd70f883488"
       ],
@@ -218,15 +218,15 @@
       "Story: Choose a plan / A Stripe event is taken once": [
         "e8683a8d91df",
         "81b229c3de53",
-        "ce5e6dc409d7"
+        "403d7ec5af11"
       ],
       "Story: Choose a plan / Only Stripe changes the paid plan and confirmed payments carry forward until their expiry": [
         "e3b0c44298fc",
         "343649f9a014",
-        "af3897f16a9b"
+        "56f2e243f266"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
-        "6ad41caa68ce",
+        "ff4142190ad9",
         "50a8982eab2d",
         "1cc71c33f4cd"
       ],
@@ -318,8 +318,8 @@
         "2dfc9d420598"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
-        "0cb923fac94a",
-        "211b4a3b04ac",
+        "3bae2efb1ce6",
+        "5cf303b53753",
         "84238438645e"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
@@ -348,7 +348,7 @@
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "d1977bbb429b",
+        "4c1224b9efeb",
         "a15a689da579"
       ],
       "Story: Wire and tool bindings for billing / Internal billing tools accept only authenticated runtime operations": [
@@ -1497,9 +1497,9 @@
         "5315c1d1bde3"
       ],
       "Story: Reach the design from the web / The design offers its reads and direct edits as tools": [
-        "fee0b70e50ab",
-        "d250cc504ff0",
-        "a15a689da579"
+        "2a87aa54bd50",
+        "2da8fdefb4ee",
+        "dc2b445166e2"
       ]
     },
     "spec/identity/index.md": {
@@ -1811,7 +1811,7 @@
         "e58e7ee9f1ea"
       ],
       "Story: Buy a domain / A bought domain is registered only after its payment clears, in its buyer's name": [
-        "b2ed8f223524",
+        "f4d6bff389eb",
         "7c4d15f2048c",
         "72ada27b8b3b"
       ],
@@ -1855,7 +1855,7 @@
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund, for each reminder and to tell the buyer when a renewal fails, and hears back when a payment clears or does not": [
         "63971360d30a",
-        "d72fdec99923",
+        "b34d8cac66a7",
         "fc966a5e5039"
       ],
       "Story: Wire and tool bindings for domains / Domains tells the app that holds a domain each time the domain moves": [
@@ -2735,50 +2735,50 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
         "d5ac6b6bfcb5",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "## Story: Work on the design on its canvas": [
-        "8352befdded5"
+        "9ba058f48271"
       ],
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
-        "8da3528c0521",
-        "61bb6ccb99e0",
+        "f87f4f4bc465",
+        "b3c669ad1674",
         "00bc377c4e53"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
         "e771a14360f5",
         "9eab1d7aee2f",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
         "7d5c1f96449b",
         "7ab87da93f51",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
         "d899b9eb3e97",
         "0f062f8dc5e8",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "3a829e0c8381",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
         "893f48693b1a",
         "37983841bfe2",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
         "2b2d232e8203",
-        "54faff60423e"
+        "1f83d9256ef6"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
@@ -2787,7 +2787,7 @@
       ],
       "Story: Work on the design on its canvas / The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so": [
         "83b6fd1bea55",
-        "cc778ec24c0c",
+        "f3b83e40b599",
         "b82b24e31a95"
       ],
       "Story: Work on the design on its canvas / A delete says which steps and stories went with it": [
@@ -2799,39 +2799,39 @@
         "5c56e8c1b7a4"
       ],
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
-        "ddc375764f40",
-        "7a99376ae35f",
-        "7cb4899fd503"
+        "d5c2d75e532d",
+        "24522075f994",
+        "f516d1034de9"
       ],
       "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
-        "ac94f5d45122",
-        "cf71fee0f4ae",
-        "40ba6a90889a"
+        "0274d88a3f9d",
+        "385a1a67734a",
+        "b01ec87b7257"
       ],
       "Story: Write the stories and link them to the design / A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project": [
-        "b6adb9df2112",
-        "739ff7317b8a",
-        "530e4f8638fb"
+        "ca1e79ad2f1e",
+        "eda964dcdc70",
+        "960ce318204a"
       ],
       "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
         "66a276e0d3b6",
         "9e1532efc072",
-        "ed05f0c781ae"
+        "7e3741d9c113"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
         "d84db459ed5b",
         "e8312a62e137",
-        "988cf01815a9"
+        "93b9e9843474"
       ],
       "Story: Write the stories and link them to the design / Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
-        "ed0af8c5712c",
+        "acda89ac99a8",
         "7cb67a03fa6d",
-        "8f6f5d0ce5eb"
+        "a56ccd651bbb"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
         "3e30f2e0f3b3",
-        "e71a5c82e26f"
+        "67b0a472dc42"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",
@@ -2872,12 +2872,12 @@
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",
         "2615a7d322e2",
-        "ed05f0c781ae"
+        "7e3741d9c113"
       ],
       "Story: Send from the workspace / A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer": [
         "9c762e24e609",
         "3f29aecb6ba1",
-        "2327306ec74b"
+        "4560e25596ae"
       ],
       "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal": [
         "0e32be16233c",
@@ -2941,19 +2941,19 @@
         "7dfe0c88fe3d"
       ],
       "Story: Share a project and open what is shared / A visitor of a link gives a name before their first comment, and the page keeps it": [
-        "e3b0c44298fc",
+        "931247cc3f4e",
         "7921d9d37f34",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Share a project and open what is shared / A visitor sees only their own comments, each waiting on the owner until the change it asked for lands, then done": [
-        "fabc4772b645",
-        "b146b900bba5",
-        "b91182abf932"
+        "20083a1ff91b",
+        "61deeead656a",
+        "59302fee4d9b"
       ],
       "Story: Share a project and open what is shared / The owner can connect source and inspect external CI from Export": [
         "298b76223da6",
         "ab4e2c8e90f4",
-        "3874c2ac9bbc"
+        "16fc225b071b"
       ],
       "## Story: Create the app, follow its build and publish it": [
         "42dc5b552e96"
@@ -3012,7 +3012,7 @@
         "2d63be4aa43c"
       ],
       "## Story: Give the app a domain": [
-        "4b85919ffe1e"
+        "e0d9cb40fdbf"
       ],
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
@@ -3037,7 +3037,7 @@
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "1219411eacdc",
-        "02795a474528"
+        "191fa4543dfe"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
@@ -3050,15 +3050,15 @@
       "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
         "fbeee63b16df",
         "a1aa008d5164",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
         "699011d330f9",
         "a3d3875b2151",
-        "7cb4899fd503"
+        "f516d1034de9"
       ],
       "Story: Choose what I see / With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so": [
-        "32cb9e441e59",
+        "d91a9ef26b47",
         "a43db618d9e1",
         "a9a17d41196d"
       ],
