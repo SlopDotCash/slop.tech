@@ -852,8 +852,8 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   operator. It contains no values and gives no permission. Keep it out
   of the source repository. A configuration check can confirm that each
   grant matches before deployment.
-- Logs, requests, errors and cost per resource on one page are
-  [Later](#later).
+- Logs, requests, errors and cost per resource on one page:
+  [Watch logs, requests, errors and cost](../hosting/index.md#story-watch-logs-requests-errors-and-cost).
 
 Stories: [Preview every change](../hosting/index.md#story-preview-every-change),
 [Ship to production safely](../hosting/index.md#story-ship-to-production-safely),
@@ -1068,7 +1068,7 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   lists what is running and what waits on the person, filtered as Waiting on
   you is, with dollars only for those who may see usage; it is answered only
   on the channel that asked and changes nothing.
-  Starting and stopping a thread from a channel is [Later](#later).
+  Starting and stopping a thread from a channel: [a builder can start or stop a thread from a paired channel](../approvals/index.md#a-builder-can-start-or-stop-a-thread-from-a-paired-channel).
 - Production deploys, database restores and store submissions always need
   approval: production deploys and database restores from an Owner or Admin,
   a store submission from the user every time. The user's setting covers the
@@ -1340,8 +1340,9 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   builds and previews pause, and each waiting thread shows one
   action, add points or raise the cap. A ready thread can still be merged by
   hand, since merging spends nothing; Merge when checks pass and Merge all
-  ready wait until builds resume. How long a stage already running may finish is
-  [Later](#later). Production stays up until the wallet is empty
+  ready wait until builds resume. A stage already running finishes within
+  10 minutes of a pause, charged nothing:
+  [containers](../containers/index.md#a-stage-still-running-when-its-project-pauses-finishes-within-10-minutes-or-is-ended-charged-nothing). Production stays up until the wallet is empty
   and for 72 hours after, with a warning each day. While
   production is stopping or stopped, every screen of the organization says
   so, with a link to Billing.
@@ -1406,12 +1407,12 @@ Stories: [Redeem a key](../keys/index.md#story-redeem-a-key),
 | Thing | Sleeps | Deleted | Rule |
 |---|---|---|---|
 | Container | 10 idle minutes | 7 days asleep | [containers](../containers/) |
-| Project snapshot | never | 14 days unused | [Later](#later) |
+| Project snapshot | never | 14 days unused | [containers](../containers/index.md#a-project-snapshot-goes-away-after-14-days-unused-and-never-sooner) |
 | Device or browser session | never | 10 idle minutes, or when its run ends | [builds](../builds/) |
-| Session recording | never | 30 days | [Playback](../builds/#every-session-that-ends-leaves-a-recording), [provider deletion](#later) |
-| Build that was not released | never | 30 days | [Later](#later) |
+| Session recording | never | 30 days | [Playback](../builds/#every-session-that-ends-leaves-a-recording), [deletion](../builds/index.md#session-recordings-and-unreleased-builds-are-deleted-after-30-days-and-released-builds-stay-kept) |
+| Build that was not released | never | 30 days | [builds](../builds/index.md#session-recordings-and-unreleased-builds-are-deleted-after-30-days-and-released-builds-stay-kept) |
 | Preview | never | 7 days after its last deploy | [hosting](../hosting/) |
-| Logs | never | 7 days | [Later](#later) |
+| Logs | never | 7 days | [hosting](../hosting/index.md#logs-are-kept-for-7-days-and-then-deleted-while-requests-errors-and-cost-per-resource-appear-on-one-page) |
 | Cache entry | never | 14 or 30 days unused, or over 20 GB | [cache](../cache/) |
 | Cloud box login | with its box | with its box; when the member stops building there (moved to Billing, leaves, is removed or deletes their account), after the running turn ends; or when the organization is purged | [agents](../agents/), [identity](../identity/) |
 | API key and provider-managed keys in an organization | never | when the member stops building there, after the running turn ends | [agents](../agents/) |
@@ -1467,8 +1468,7 @@ Stories: [Issue and revoke keys](../keys/index.md#story-issue-and-revoke-keys),
 [Answer a support question](../identity/index.md#story-answer-a-support-question).
 What cleanup stopped belongs to
 [Clean up after me](../containers/index.md#story-clean-up-after-me). Revenue
-against provider cost belongs to [billing](../billing/); its story is still
-to write ([Later](#later)).
+against provider cost: [Watch each organization's margin](../billing/index.md#story-watch-each-organizations-margin).
 
 ## Architecture
 
@@ -1681,17 +1681,8 @@ prototype may already show it.
 
 | What | Spec it goes in | Release |
 |---|---|---|
-| Project snapshots deleted after 14 days unused | [containers](../containers/) | 1 |
-| On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs; a refused request names the reason in the command's log | [containers](../containers/) | 1 |
-| At a pause, a stage already running finishes within 10 minutes, and nothing new starts; its seconds are counted on the container and charged nothing ([containers](../containers/index.md#nothing-is-charged-for-a-container-while-its-project-is-stopped)) | [billing](../billing/index.md#a-charge-is-never-more-than-the-providers-price-plus-its-markup-and-is-taken-from-trial-credit-first-then-included-usage-then-the-balance), [checks](../checks/), [containers](../containers/index.md#nothing-starts-for-a-stopped-project) | 2 |
-| Logs deleted after 7 days; logs, requests, errors and cost per resource on one page | [hosting](../hosting/) | 2 |
-| The story for the Staff console's revenue against provider cost per organization, lowest margin first | [billing](../billing/) | 2 |
-| Session recordings and unreleased builds deleted after 30 days | [builds](../builds/) | 3 |
-| Invite and manage TestFlight and Play testers | [builds](../builds/) | 3 |
-| Start and stop a thread from a channel | [approvals](../approvals/) | 3 |
-| Closing a dormant account after notice and refunding its paid balance | [billing](../billing/), [identity](../identity/) | 4 |
-| After Sync to GitHub, an Owner or Admin can make the repository public and list it on [Slop Cash](https://slop.cash/go/slop-tech): the whole history is checked for secrets while the repository is still private, a license is added when there is none, the person types the repository name to confirm what becomes public, and private vulnerability reporting is turned on. Slop Cash's listing form then opens with the repository filled in. Sync keeps working with the public repository. Nothing becomes public by default, and the page promises no contributors or money. Waits for new projects finishing setup (#166) and Sync to GitHub working in production | [projects](../projects/) | 4 |
-| One sign-in across Slop Tech, Slop Cash and Sloperator. Not designed yet | [identity](../identity/) | Not set |
+| After Sync to GitHub, an Owner or Admin can make the repository public and list it on [Slop Cash](https://slop.cash/go/slop-tech): the whole history is checked for secrets while the repository is still private, a license is added when there is none, the person types the repository name to confirm what becomes public, and private vulnerability reporting is turned on. Slop Cash's listing form then opens with the repository filled in. Sync keeps working with the public repository. Nothing becomes public by default, and the page promises no contributors or money. Missing: no story or rule in [projects](../projects/) yet, no implementation and no test; waits for new projects finishing setup (#166) and Sync to GitHub working in production | [projects](../projects/) | 4 |
+| One sign-in across Slop Tech, Slop Cash and Sloperator. Missing: not designed yet; no story or rule in [identity](../identity/), no implementation and no test | [identity](../identity/) | Not set |
 
 ### Recovery, export and native releases
 
