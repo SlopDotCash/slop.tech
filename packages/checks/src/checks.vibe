@@ -1215,10 +1215,21 @@ const checksAccepts = (managed: boolean) => [
     (msg) => ({ event: { type: "pauseRun", finished: msg.finished === true, seconds: msg.seconds ?? 0 }, detail: undefined }),
     () => checksSelf,
   ),
-  accept<ChecksEvent, unknown, void, StopPayload>(
+  accept(
     acceptProjectsStopChecks,
-    StopPayload,
-    (msg) => ({ event: { type: "stopWithItsWork", spent: Math.max(0, msg.spent ?? 0) }, detail: undefined }),
+    Schema.Struct({ project: Schema.NonEmptyString }),
+    ({ project }, cause, key, target) => effect {
+      const from = cause.cell
+      if (from.kind !== "project" || target.kind !== "project" || from.org !== target.org ||
+          from.project !== project || target.project !== project || cause.area !== "projects" || cause.key !== key || key !== project) return []
+      const store = try CellStore
+      const [removed] = store.rows(`SELECT 1 FROM machine WHERE area = 'projects' AND key = ? AND seq = ?
+        AND json_extract(state, '$.phase') = 'Deleted'`, key, cause.seq)
+      if (!removed) return []
+      const running = store.rows<{ readonly key: InstanceKey }>(`SELECT key FROM machine WHERE area = 'checks'
+        AND json_extract(state, '$.result') = 'Running' AND json_extract(state, '$.trigger') <> 'NotArrived'`)
+      return running.map(({ key }) => ({ key, event: { type: "stopWithItsWork", spent: 0 } satisfies ChecksEvent, detail: undefined }))
+    },
     () => checksSelf,
   ),
   accept<ChecksEvent, unknown, void, StopPayload>(

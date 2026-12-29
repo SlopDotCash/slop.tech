@@ -1370,10 +1370,15 @@ effect function deleteAndRestoreProject(
   ref: Extract<CellRef, { kind: "project" }>,
   person: PersonId,
   admit: ReturnType<typeof projectAdmission>,
+  cancelled: ReadonlyArray<InstanceKey> = [],
 ) {
   const { org, project } = ref
   const projectCell = try cells.at(ref)
   try deleteProject(cells, ref, person)
+  for (const key of cancelled) {
+    const frame = try firstFrame(projectCell.watch("checks", key, releaseOwner(org, person)))
+    try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Cancelled"), billed: Schema.Literal(0), opened: Schema.Literal(false) }))(frame?.state)
+  }
   const advance = () => Effect.promise(() => sendHttp("POST", cells.endpoints.clock.replace(/\/clock$/, "/__control/clock"), {
     namespace: cells.namespace, body: { advance: minuteMs },
   }))
@@ -1469,8 +1474,8 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/checks/index.md
       try ensuring(effect {
         const ref = { kind: "project" as const, org, project }
         const main = "refs/heads/main"
-        const status = (revision: string) => effect {
-          const frame = try read(ref, "checks", checksRunKey(main, revision), owner)
+        const status = (revision: string, branch = main) => effect {
+          const frame = try read(ref, "checks", checksRunKey(branch, revision), owner)
           return try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.String, billed: Schema.Int }))(frame?.state)
         }
         const push = (revision: string) => effect {
@@ -1508,24 +1513,33 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/checks/index.md
         }
         const beforeRemoval = try cells.clock.now
         const stale = repeatText("c", 40)
-        const id = pushId(ref, main, stale)
-        try (try cells.at(ref)).command({
-          kind: "outside", type: "repo.pushed", id,
-          body: { org, project, id, thread: "main", ref: main, sha: stale, via: "edge", owner: requester, queuedAt: Number.MAX_SAFE_INTEGER },
-        })
-        try same(try status(stale), { result: "Running", billed: 0 })
-        try deleteAndRestoreProject(cells, ref, founder, admit)
+        const side = "refs/heads/side"
+        for (const branch of [main, side]) {
+          const id = pushId(ref, branch, stale)
+          try (try cells.at(ref)).command({
+            kind: "outside", type: "repo.pushed", id,
+            body: { org, project, id, thread: branch === main ? "main" : "side", ref: branch, sha: stale, via: "edge", owner: requester, queuedAt: Number.MAX_SAFE_INTEGER },
+          })
+          try same(try status(stale, branch), { result: "Running", billed: 0 })
+        }
+        const projectKey = project as unknown as InstanceKey
+        const deletionSeq = ((try read(ref, "projects", projectKey, owner))?.seq ?? 0) + 1
+        try deleteAndRestoreProject(cells, ref, founder, admit, [checksRunKey(main, stale), checksRunKey(side, stale)])
+        try same(try status(sha), { result: "Failed", billed: 0 })
         try cells.crash(ref)
         try cells.at(ref)
         try cells.settle()
         try cells.advance(2_000)
-        try same(try status(stale), { result: "Failed", billed: 0 })
+        for (const branch of [main, side]) try same(try status(stale, branch), { result: "Cancelled", billed: 0 })
         try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
         const next = repeatText("e", 40)
         const generations = observations.generations
         observations.generating = true
         observations.loseGenerationStart = true
         try same((try push(next)).result, "Running")
+        const oldStop = wireSignal(ref, ref, projectKey, "projectsStopChecks", { project }, deletionSeq)
+        try same((try deliver({ ...oldStop, cause: { ...oldStop.cause, area: "projects", at: beforeRemoval } })).kind, "ack")
+        try same(try status(next), { result: "Running", billed: 0 })
         try cells.advance(minuteMs)
         const box = boxes.at(-1)
         if (!box) return try Effect.die("Expected the active build machine")
@@ -1581,11 +1595,12 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/checks/index.md
         try same([observations.created, observations.disposed], [3, 3])
         const published = try tenants()
         let commandsAtDeletion = 0
+        const inFlight = repeatText("a", 40)
         observations.duringCheck = async (commandsSent) => {
-          await Effect.runPromise(deleteAndRestoreProject(cells, ref, founder, admit))
+          await Effect.runPromise(deleteAndRestoreProject(cells, ref, founder, admit, [checksRunKey(main, inFlight)]))
           commandsAtDeletion = commandsSent
         }
-        try same(try push(repeatText("a", 40)), { result: "Failed", billed: 0 })
+        try same(try push(inFlight), { result: "Cancelled", billed: 0 })
         try same(observations.commands.length, commandsAtDeletion)
         try same([observations.created, observations.disposed, try tenants()], [4, 4, published])
         try same((try push(repeatText("1", 40))).result, "Passed")
