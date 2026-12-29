@@ -29,6 +29,9 @@ export function activeBuildTables(db: D1DatabaseLike) {
       sandbox TEXT PRIMARY KEY, org TEXT NOT NULL, project TEXT NOT NULL, expires INTEGER NOT NULL,
       checked INTEGER NOT NULL DEFAULT 0, final INTEGER, owner TEXT UNIQUE, person TEXT
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_boat_trial (
+      sandbox TEXT PRIMARY KEY REFERENCES control_boat_meter(sandbox) ON DELETE CASCADE
+    )`),
     db.prepare("CREATE INDEX IF NOT EXISTS boat_meter_cleanup ON control_boat_meter(checked, expires)"),
     db.prepare("CREATE INDEX IF NOT EXISTS boat_meter_project ON control_boat_meter(org, project, expires) WHERE final IS NULL"),
     db.prepare(`CREATE TABLE IF NOT EXISTS control_editor_receipt (
@@ -78,6 +81,10 @@ const Meter = Schema.Struct({
   owner: Schema.NullOr(Schema.String), person: Schema.NullOr(Schema.NonEmptyString), expires: Schema.Int, expired: Schema.Literals([0, 1]), final: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 const meterFields = "sandbox, org, project, owner, person, expires, expires <= unixepoch() AS expired, final"
+const WakeClaim = Schema.Struct({
+  checked: Schema.Int, org: Schema.NonEmptyString, project: Schema.NonEmptyString, person: Schema.NonEmptyString,
+  owner: Schema.NullOr(Schema.String), managed: Schema.Literals([0, 1]),
+})
 const operationDeadline = "unixepoch() + 120"
 type Admission = ProviderInputsShape["admitUsage"]
 const offerPrefix = (org: string, project: string, thread: string) => `warm:${org}/${project}/${thread}/`
@@ -191,27 +198,45 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
   }
   const wake: BoatMeter["wake"] = (sandbox, ttl, trial) => effect {
     if (!Number.isSafeInteger(ttl) || ttl < 1) throw denied
-    const claim = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = ${operationDeadline}, expires = unixepoch() + ?
-      WHERE sandbox = ? AND person IS NOT NULL AND expires <> 0 AND final IS NULL AND checked <= unixepoch() RETURNING checked`)
-      .bind(ttl, sandbox).first<number>("checked"))
-    if (claim === null) {
+    const row = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = ${operationDeadline}, expires = unixepoch() + ?
+      WHERE sandbox = ? AND person IS NOT NULL AND expires <> 0 AND final IS NULL AND checked <= unixepoch()
+      RETURNING checked, org, project, person, owner,
+        EXISTS (SELECT 1 FROM control_boat_trial t WHERE t.sandbox = control_boat_meter.sandbox) AS managed`)
+      .bind(ttl, sandbox).first())
+    if (row === null) {
       const resumable = try query(() => db.prepare(`SELECT 1 FROM control_boat_meter WHERE sandbox = ? AND person IS NOT NULL
         AND expires <> 0 AND final IS NULL`).bind(sandbox).first())
       throw resumable ? retryLater : denied
     }
+    const claim = Schema.decodeUnknownEffect(WakeClaim)(row) catch effect () => { throw retryLater }
     provide provider {
       const boat = try BoatProvider
       const current = try boat.getSandbox(sandbox)
       if (!current || current.id !== sandbox) throw denied
       if (current.state === "archiving") throw retryLater
-      const apply = trial || (trial === false && current.labels?.slopTrial === "true")
-        ? boat.setNetworkPolicy(sandbox, trial) : undefined
+      const labels = current.labels
+      if (trial !== undefined && (labels?.kind !== "personal-cloud-box" || labels.org !== claim.org || labels.project !== claim.project ||
+          typeof labels.owner !== "string" || claim.owner !== "agent:" + labels.owner ||
+          !(labels.owner === claim.person || labels.owner.startsWith(claim.person + ":")))) throw denied
+      const marked = labels?.slopTrial === "true"
+      const apply = trial === undefined || (!trial && !marked && !claim.managed) ? undefined : effect {
+        const result = try boat.setNetworkPolicy(sandbox, trial)
+        const owned = "SELECT sandbox FROM control_boat_meter WHERE sandbox = ? AND checked = ? AND owner = ?"
+        if (trial && result.changed && !marked) {
+          const remember = query(() => db.prepare(`INSERT OR IGNORE INTO control_boat_trial (sandbox) ${owned}`)
+            .bind(sandbox, claim.checked, claim.owner).run())
+          remember catch effect () => { try remember }
+        }
+        if (!trial && claim.managed && result.ready) try query(() => db.prepare(`DELETE FROM control_boat_trial WHERE sandbox IN (${owned})`)
+          .bind(sandbox, claim.checked, claim.owner).run())
+        return result.ready
+      }
       const pending = apply && !(try apply)
       if (current.state === "archived") try boat.resumeSandbox(sandbox)
       if (pending && !(try apply)) throw retryLater
       try boat.extendSandbox(sandbox, ttl)
       const released = try query(() => db.prepare(`UPDATE control_boat_meter SET checked = unixepoch()
-        WHERE sandbox = ? AND checked = ? AND expires > unixepoch() RETURNING sandbox`).bind(sandbox, claim).first())
+        WHERE sandbox = ? AND checked = ? AND expires > unixepoch() RETURNING sandbox`).bind(sandbox, claim.checked).first())
       if (!released) throw retryLater
     }
   }

@@ -182,7 +182,8 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const [pin, setPin] = useState<{ x: number; y: number }>()
   const [pinning, setPinning] = useState(false)
   const commentFieldRef = useRef<HTMLTextAreaElement>(null)
-  const attemptsRef = useRef(new Map<string, { readonly signature: string; readonly key: IdemKey }>())
+  const attemptsRef = useRef(new Map<string, IdemKey>())
+  const sessionRef = useRef(0)
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const [draft, setDraft] = useState("")
   const [replies, setReplies] = useState<Readonly<Record<number, string>>>({})
@@ -190,9 +191,11 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const [busy, setBusy] = useState(false)
   const deadline = review?.fileGrantExpiresAt
   const expiry = useLive(runtime, `review-file/${deadline}`, () => deadline === undefined ? Stream.empty : quoteExpiredAt(deadline))
-  const expired = grantRejected || (!busy && expiry.kind === "value")
+  const expired = grantRejected || expiry.kind === "value"
   if (!review || expired) {
     return <ReviewPassword runtime={runtime} link={link} expired={expired} onOpen={(next) => {
+      sessionRef.current++
+      setBusy(false)
       if (!review?.reviewerKey || next.reviewerKey !== review.reviewerKey || !next.me ||
           review.versions[0]?.n !== next.versions[0]?.n) {
         setDraft("")
@@ -225,21 +228,17 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const nextN = Math.max(0, ...comments.map((c) => c.n)) + 1
 
   const send = async (tool: string, input: Record<string, unknown>, ok: string, subscribed?: boolean) => {
+    const opened = sessionRef.current
     setBusy(true)
-    const slot = tool === "review_comment" ? "comment"
-      : tool === "review_reply" && typeof input.comment === "number" ? `reply/${input.comment}` : undefined
-    let key: IdemKey | undefined
-    if (slot) {
-      const previous = attemptsRef.current.get(slot)
-      const signature = JSON.stringify(input)
-      key = previous?.signature === signature ? previous.key : ids.make("IdemKey")
-      attemptsRef.current.set(slot, { signature, key })
-    }
+    const slot = tool === "review_comment" || tool === "review_reply" ? JSON.stringify([tool, input]) : undefined
+    const key = slot ? attemptsRef.current.get(slot) ?? ids.make("IdemKey") : undefined
+    if (slot && key) attemptsRef.current.set(slot, key)
     const outcome = await attempt(runtime, callTool(tool, { link, ...(review.grant && { grant: review.grant }), ...input }, key))
+    if (opened !== sessionRef.current) return undefined
     setBusy(false)
     const rejection = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "Rejected"
       ? outcome.value.why.event : undefined
-    if (review.grant && rejection === "reviewGrantExpired") {
+    if (review.grant && (rejection === "reviewGrantExpired" || (deadline !== undefined && Date.now() >= deadline))) {
       setGrantRejected(true)
       return undefined
     }

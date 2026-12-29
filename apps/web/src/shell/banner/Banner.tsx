@@ -22,7 +22,8 @@ export function Banner({ meter, where }: BannerProps) {
   const role = where.orgFrame?.role
   const action = stop?.deleted
     ? may(role, "manage") && where.route.place !== "projects" && <Link to={to.org(where.org)}>Review deleted projects</Link>
-    : meter && walletActive(meter) && may(role, "topUp") && where.route.place !== "billing" && <Link to={to.orgPlace(where.org, "billing")}>Open billing</Link>
+    : meter && walletActive(meter) && may(role, "topUp") && where.route.place !== "billing" &&
+      (where.route.place !== "projects" || !stop) && <Link to={to.orgPlace(where.org, "billing")}>Open billing</Link>
   const message = stop?.deleted ? "Production stopped. An Owner or Admin can restore the project while it’s in Deleted."
     : stop?.stopped ? "Production stopped · data, domains and secrets kept 30 days"
     : stop ? productionStatus(stop)

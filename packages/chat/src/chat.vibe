@@ -2214,10 +2214,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   const changes = { ...plan, files, server: server || undefined, shared: job.shared, apiChecks, requirements,
     batched: job.draft?.files.length ? true as const : undefined }
   if (!job.owner) return { changes }
-  const input: CoordinateJobInput = {
-    ...job, draft: undefined, prepared: { ...changes, baseSha: base },
-    expectedSha: job.threadSha ? base ?? undefined : job.expectedSha,
-  }
+  const input: CoordinateJobInput = { ...job, draft: undefined, prepared: { ...changes, baseSha: base } }
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
@@ -2419,7 +2416,6 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (jobInput.repairs && seed.kind === "ready" && jobInput.threadSha !== sourceSha) {
       return stopped("The branch changed after the failed check. Review the current revision before retrying.", { retirePreview: true })
     }
-    if (draft && draft.base !== sourceSha) return stopped("The project changed while I was reading it. Retry on the current revision.")
     const stalePreview = () => stopped("The marked preview is no longer current. Review the latest version and send a new instruction.", { retirePreview: true })
     if (jobInput.expectedSha !== undefined && jobInput.expectedSha !== sourceSha) {
       return stalePreview()
@@ -2427,10 +2423,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (seed.kind === "blocked") return stopped(seed.message)
     const base = sourceSha ?? jobInput.threadSha ?? null
     const changed = jobInput.planBase !== undefined && jobInput.planBase !== base
-    if (changed && jobInput.mode !== "Plan") return {
+    const stalePlan = () => ({
       events: [{ type: "proposePlan" as const }],
       result: { kind: "error" as const, message: "The project changed after this plan was drafted. Retry to update the plan for review." },
-    }
+    })
+    if (changed && jobInput.mode !== "Plan") return stalePlan()
+    if (draft && draft.base !== sourceSha) return stopped("The project changed while I was reading it. Retry on the current revision.")
     const { previousFiles, paths, omitted, existing, requirements, listing, server, shared, apiChecks } = coordinatorSource(jobInput, seed, base, changed)
     let generated: PreparedChanges | undefined = jobInput.prepared
     if (!generated) {
@@ -2493,6 +2491,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       listing: generated.listing ?? listing,
       requirements: generated.requirements ?? requirements,
     }
+    const expectedSha = jobInput.expectedSha ?? (jobInput.threadSha ? jobInput.prepared?.baseSha ?? reviewedBase ?? undefined : undefined)
     const exec: WorkspaceExecResult = providers.executeWorkspace({
       operationId: publication,
       resumePublication: jobInput.publication ? true : undefined,
@@ -2511,7 +2510,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       baseSha: base,
       preferDevelop,
       importRevision,
-      expectedSha: jobInput.expectedSha,
+      expectedSha,
       createOnly: jobInput.threadSha === undefined,
       context: jobInput.prepared?.checkpoint ? undefined : context,
       commitMessage,
@@ -2521,7 +2520,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (jobInput.prepared?.checkpoint && exec.changed) return stopped("The thread changed after your local checkout. Keep your local files and review the new revision.", { retirePreview: true })
       if (exec.invalid) return stopped(exec.message)
       if (exec.changed && jobInput.publication) return stopped("The branch changed since this build was saved. Review the latest version and send a new instruction.", { retirePreview: true })
-      if (jobInput.expectedSha && exec.changed) return stalePreview()
+      if (exec.changed && reviewedBase !== undefined && !jobInput.expectedSha) return stalePlan()
+      if (expectedSha && exec.changed) return stalePreview()
       if (jobInput.prepared && !exec.changed) return try hold(exec.message)
       const result: CoordinateJobResult = { kind: "error", message: exec.message }
       return askForDirection(result)

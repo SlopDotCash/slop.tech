@@ -44,12 +44,14 @@ function ConnectionIndicator() {
 }
 
 function Right({ where, meter, waiting, openBell, extra }: Pick<TopBarProps, "where" | "meter" | "waiting" | "openBell"> & { readonly extra?: ReactNode }) {
-  const count = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting.length + (walletWarning(where.orgFrame?.role, meter) ? 1 : 0) : undefined
-  const failed = waiting.kind !== "waiting" && count === undefined
-  const words = count !== undefined ? `${count} waiting on you`
-    : !failed ? "Waiting on you"
+  const warning = walletWarning(where.orgFrame?.role, meter)
+  const known = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting.length : undefined
+  const count = (known ?? 0) + (warning ? 1 : 0)
+  const failed = waiting.kind !== "waiting" && known === undefined
+  const inbox = !failed ? "Waiting on you"
     : waiting.kind === "failed" && waiting.trouble !== "broken" ? "Waiting on you is not shown"
     : "Waiting on you could not load"
+  const words = known !== undefined ? `${count} waiting on you` : warning ? `1 billing reminder. ${inbox}` : inbox
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1.5">
       <ConnectionIndicator />

@@ -105,7 +105,10 @@ function makeServer(options: ServerOptions = {}) {
   const role = options.role ?? "Owner"
   const membership: { soleOwner?: boolean; soleMember: boolean } = { soleOwner: role === "Owner", soleMember: false }
   let reviewer: { name: string; subscribed: boolean; verdict?: "approved" } | undefined
-  const privateAccess = { grant: reviewGrant, visitor: "visitor:" + "b".repeat(64), fileGrantExpiresAt: Date.now() + 3_600_000 }
+  const privateAccess = {
+    grant: reviewGrant, visitor: "visitor:" + "b".repeat(64), fileGrantExpiresAt: Date.now() + 3_600_000,
+    replyDelays: new Array<Promise<void>>(),
+  }
   const staff = {
     invites: new Map<string, Record<string, unknown>>(),
     logs: new Array<Record<string, unknown>>(),
@@ -545,6 +548,7 @@ function makeServer(options: ServerOptions = {}) {
     if (typeof input === "string" && input.includes("/api/v1/lists/orgs?")) await options.directoryReady
     const response = handleFetch(input, init)
     if (typeof input === "string" && input.endsWith("/api/v1/tools/review_readReview")) await options.publication?.delay
+    if (typeof input === "string" && input.endsWith("/api/v1/tools/review_reply")) await privateAccess.replyDelays.shift()
     if (typeof input === "string" && input.endsWith("/api/v1/staff/access")) await staff.accessDelays.shift()
     if (typeof input === "string" && input.endsWith("/auth/list-sessions")) await devices.delays.shift()
     return response
@@ -1103,13 +1107,38 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   clickByText("Looks good")
   await privateReview.shows("Your session expired")
   assert.isNull(document.querySelector("iframe"))
-  privateReview.server.privateAccess.fileGrantExpiresAt = Date.now() + 3_600_000
+  privateReview.server.privateAccess.fileGrantExpiresAt = Date.now() + 1_500
   setInput(document.querySelector<HTMLInputElement>("#review-password") ?? assert.fail("no file renewal"), reviewPassword)
   clickByText("Open review")
   await privateReview.shows("You approved v2")
   assert.strictEqual(comment().value, "Check the desktop version")
   assert.strictEqual(reply().value, "Please keep the padding")
   assert.lengthOf(privateReview.server.toolCalls.filter((c) => c.tool === "review_approve"), 1)
+  const heldReply = Promise.withResolvers<void>()
+  const access = privateReview.server.privateAccess
+  access.replyDelays.push(heldReply.promise)
+  access.grant = "f".repeat(43)
+  clickByText("Reply")
+  await waitForUi(() => assert.isEmpty(access.replyDelays))
+  await privateReview.shows("Your session expired")
+  assert.isNull(document.querySelector("iframe"))
+  assert.isNull(document.querySelector("#review-comment"))
+  access.visitor = "visitor:" + "f".repeat(64)
+  access.fileGrantExpiresAt = Date.now() + 3_600_000
+  setInput(document.querySelector<HTMLInputElement>("#review-password") ?? assert.fail("missing renewal"), reviewPassword)
+  clickByText("Open review")
+  await privateReview.shows("You approved v2")
+  selectThread()
+  assert.strictEqual(reply().value, "")
+  setInput(reply(), "Check the heading")
+  assert.isFalse(reply().form?.querySelector("button")?.disabled)
+  await act(async () => {
+    heldReply.resolve()
+    await heldReply.promise
+  })
+  assert.strictEqual(reply().value, "Check the heading")
+  assert.isNull(document.querySelector("#review-password"))
+  assert.lengthOf(privateReview.server.toolCalls.filter((c) => c.tool === "review_reply"), 2)
   await privateReview.close()
 
   const invalid = mountApp(`/r/${invalidPreviewLink}`, { signedIn: false })
