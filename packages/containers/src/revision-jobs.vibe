@@ -1,5 +1,5 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, RuleEvidenceList, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds, jsonText, uriPart } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, RuleEvidenceList, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, ruleEvidenceBytes, stageSeconds, jsonText, uriPart } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
 import { activeRevisionStep } from "../gen/containers.ts"
@@ -110,7 +110,8 @@ export function revisionCommand(request: BoatRequest) {
         processId = start.processId
       }
     }
-    const current = try request("GET", `${route}/commands/${processId}?tailBytes=65536`)
+    const tailBytes = 65536 + (seconds.length === 2 ? ruleEvidenceBytes : 0)
+    const current = try request("GET", `${route}/commands/${processId}?tailBytes=${tailBytes}`)
     const status = Option.getOrUndefined(Schema.decodeUnknownOption(CommandStatus)(current.data))
     if (!status || status.known === false || status.processId !== processId || !status.command.startsWith(prefix) ||
         status.running !== (status.status === "running")) throw invalid

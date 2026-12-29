@@ -1609,6 +1609,10 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/checks/index.md
         const next = repeatText("e", 40)
         const generations = observations.generations
         observations.generating = true
+        observations.rules = Array.from({ length: 8 }, (_, index) => ({
+          file: "spec/index.md", story: "Story " + index, body: repeatText("界", 10_000),
+          rules: [{ id: "alwaysSaved", title: "A post stays saved", hash: repeatText("b", 64), state: "tested" as const }],
+        }))
         observations.loseGenerationStart = true
         try same((try push(next)).result, "Running")
         const oldStop = wireSignal(ref, ref, projectKey, "projectsStopChecks", { project }, deletionSeq)
@@ -1641,6 +1645,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/checks/index.md
         try cells.advance(minuteMs)
         const resumed = try status(next)
         try same(resumed.result, "Passed")
+        observations.rules = undefined
         try check(resumed.billed >= 46 * 60, "A long generation retains its duration after a restart")
         try same(observations.generations - generations, 1)
         observations.generating = undefined

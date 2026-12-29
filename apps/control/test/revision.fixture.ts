@@ -10,7 +10,7 @@ import { nativeWorkflow } from "@vc/builds";
 import { applicationVerificationSource, checksWorkflow } from "@vc/checks";
 import type { DispatchNamespaceBinding } from "@vc/dispatch";
 import { deleteDispatchWorker, uploadDispatchWorker, type DispatchConfig } from "@vc/hosting";
-import { ApiChecks, AppResources, describeProbe, ServerProbe, type CompilerFinding } from "@vc/kit";
+import { ApiChecks, AppResources, describeProbe, ServerProbe, type CompilerFinding, type RuleEvidenceList } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -1152,6 +1152,7 @@ export function stubBoatRevision(
     networkFailure?: "denied" | "pending" | "mismatch";
     generating?: boolean;
     verifying?: string | undefined;
+    rules?: typeof RuleEvidenceList.Type | undefined;
     loseGenerationStart?: boolean;
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
@@ -1367,6 +1368,8 @@ export function stubBoatRevision(
     if (box && processId) {
       const current = processes.get(processId);
       if (!current || current.sandboxId !== id) return Response.json({}, { status: 404 });
+      const tail = Number(new URL(request.url).searchParams.get("tailBytes"));
+      assert.isTrue(Number.isSafeInteger(tail) && tail > 0);
       const verify = current.command.includes("check --frozen --json --timings");
       const running = Boolean(current.generation && observations.generating) || (verify && observations.verifying !== undefined);
       const started = Date.now() - (current.generation && observations.generating === false ? 46 * 60_000 : 500);
@@ -1374,7 +1377,10 @@ export function stubBoatRevision(
         type: "command.status", known: true, processId, command: current.command, startedAt: new Date(started).toISOString(),
         status: running ? "running" : "exited", running, success: true, stdout: "",
         stderr: running ? (verify ? observations.verifying : "SLOP_PHASE Browser\n") : "",
-        ...running ? { exitCode: null } : { exitCode: 0, finishedAt: new Date().toISOString(), ...current.output },
+        ...running ? { exitCode: null } : {
+          exitCode: 0, finishedAt: new Date().toISOString(), ...current.output,
+          stdout: typeof current.output.stdout === "string" ? Buffer.from(current.output.stdout).subarray(-tail).toString() : "",
+        },
       });
     }
     if (box && path.endsWith("/commands")) {
@@ -1488,7 +1494,7 @@ export function stubBoatRevision(
         if (observations.failure === "invalidReport") {
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }
-        return respond({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }) });
+        return respond({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results, rules: observations.rules }) });
       }
       if (command.command.includes("SLOP_PACK") && observations.serverFailure) {
         return respond({ success: false, exitCode: 65, stderr: observations.serverFailure });
