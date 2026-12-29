@@ -298,23 +298,23 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
 function ProjectInbox({ where, warning }: { readonly where: Where; readonly warning: Stop | undefined }) {
   const watch = waitingOf(where.org, where.viewer.id)
   const inbox = useFrame(where.runtime, watch)
-  if (inbox.kind === "waiting") return null
-  if (inbox.kind === "failed" && inbox.trouble !== "broken") return <Alert variant="warn">You don’t have access to this inbox.</Alert>
-  if (inbox.kind === "failed" || "unavailable" in inbox.value) {
-    const retry = () => inbox.kind === "failed" ? refreshFrame(where.runtime, watch) : notifyInvalidation(`list:${where.org}:waiting`)
-    return (
-      <Alert variant="warn">
-        We couldn’t load your questions and approvals.{" "}
-        <Button size="sm" variant="outline" onClick={retry}>Retry inbox</Button>
-      </Alert>
-    )
-  }
+  const retry = () => inbox.kind === "failed" ? refreshFrame(where.runtime, watch) : notifyInvalidation(`list:${where.org}:waiting`)
+  const error = inbox.kind === "failed" && inbox.trouble !== "broken"
+    ? <Alert variant="warn">You don’t have access to this inbox.</Alert>
+    : inbox.kind === "failed" || (inbox.kind === "value" && "unavailable" in inbox.value)
+      ? <Alert variant="warn">
+          We couldn’t load your questions and approvals.{" "}
+          <Button size="sm" variant="outline" onClick={retry}>Retry inbox</Button>
+        </Alert>
+      : null
   const projectNames = new Map((where.projects ?? []).map((p) => [p.id, p.name]))
-  const orgWaits = inbox.value.waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
-  if (!orgWaits.length && !warning) return null
+  const orgWaits = inbox.kind === "value" && "waiting" in inbox.value
+    ? inbox.value.waiting.filter((item) => item.project === undefined || projectNames.has(item.project)) : []
+  if (!orgWaits.length && !warning) return error
   return (
     <section aria-labelledby="projects-waiting-heading" className="flex flex-col gap-3">
       <h2 id="projects-waiting-heading" className="text-base font-semibold tracking-tight">Waiting on you</h2>
+      {error}
       <Card className="divide-y divide-border p-0">
         {warning ? <WalletReminder where={where} warning={warning} /> : null}
         {orgWaits.map((item) => {
@@ -356,6 +356,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const [restoring, setRestoring] = useState<string>()
 
   const projects = where.projects ?? []
+  const warning = walletWarning(role, meter)
   const stopped = meter?.stop?.stopped === true
   const capReached = meter !== undefined && meter.capCents > 0 && committedCents(meter) >= meter.capCents
   const pauseReason = meter && !walletActive(meter) ? "The wallet is inactive. Check Billing before starting a new project."
@@ -417,7 +418,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
-      {blocked ? (
+      {blocked && !warning ? (
         <Alert variant="warn">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{pauseReason}</span>
@@ -506,7 +507,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         </section>
       ) : null}
 
-      <ProjectInbox where={where} warning={walletWarning(role, meter)} />
+      <ProjectInbox where={where} warning={warning} />
 
       {projects.length ? (
         <ProjectGrid key={where.org} projects={projects} stopped={stopped} org={where.org} />

@@ -82,7 +82,7 @@ export function makeLeasedRevisionWork(
           const access = try managed.admitUsage(org, project)
           if (access.onTrial) {
             const applied = try Effect.result(boat.setNetworkPolicy(sandboxId, true))
-            if (Result.isFailure(applied) || !applied.success) {
+            if (Result.isFailure(applied) || !applied.success.ready) {
               throw { retryable: Result.isFailure(applied) && applied.failure.retryable, setupFailure: "network" as const }
             }
             try requester

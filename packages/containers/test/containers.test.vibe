@@ -273,6 +273,66 @@ effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCe
   try Effect.try(() => {
     assert.strictEqual(trial.outboundRefused, 1)
     assert.strictEqual(trial.outboundAllowed, 0)
+  })
+  // spec/containers/index.md, "On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason"
+  const setTrial = (onTrial: boolean, seq: number) => effect {
+    const ack = try (try cells.at(ref)).command({
+      kind: "signal",
+      signal: {
+        id: ids.make("IdemKey"), from: organization, to: ref, key: container as unknown as InstanceKey,
+        body: { kind: "wire", wire: "billingTrialContainers", msg: { onTrial } },
+        cause: { cell: organization, area: "billing", key: "" as InstanceKey, seq },
+      },
+    })
+    try cells.settle()
+    const state = try readContainer(cells, ref, container)
+    try Effect.try(() => {
+      assert.strictEqual(ack.kind, "ack")
+      assert.strictEqual(state.onTrial, onTrial)
+    })
+  }
+  provide layer {
+    const boat = try BoatProvider
+    const outside = () => boat.checkEgress(box.id, "outside.example")
+    try setTrial(false, 1)
+    try setTrial(true, 2)
+    try setTrial(false, 3)
+    const unmanaged = try outside()
+    try Effect.try(() => assert.isFalse(unmanaged.allowed))
+    try boat.setNetworkPolicy(box.id, false)
+    try setTrial(true, 4)
+    const restricted = try outside()
+    try Effect.try(() => assert.isFalse(restricted.allowed))
+    try cells.crash(ref)
+    try setTrial(false, 5)
+    const paid = try outside()
+    try Effect.try(() => assert.isTrue(paid.allowed))
+    try setTrial(true, 6)
+    const dev = cells.transport(memberActing(org, "Developer"))
+    try dev.tool("containers_hibernate", labels, ids.make("IdemKey"))
+    try cells.settle()
+    for (let attempt = 0; attempt < 20 && (try boat.getSandbox(box.id))?.state === "archiving"; attempt++) try sleep("25 millis")
+    const sleeping = try readContainer(cells, ref, container)
+    const stopped = try boat.getSandbox(box.id)
+    const asleep = try outside()
+    try Effect.try(() => {
+      assert.isTrue(sleeping.onTrial)
+      assert.strictEqual(stopped?.state, "archived")
+      assert.isFalse(asleep.allowed)
+    })
+    try dev.tool("containers_wake", labels, ids.make("IdemKey"))
+    try cells.settle()
+    const resumed = try boat.getSandbox(box.id)
+    const awake = try outside()
+    try Effect.try(() => {
+      assert.isDefined(resumed)
+      assert.notStrictEqual(resumed?.state, "archived")
+      assert.isTrue(awake.allowed)
+    })
+    try setTrial(false, 7)
+    try setTrial(true, 8)
+  }
+  try Effect.try(() => {
     const source = { org, project, id: "build", ref: "refs/heads/main", sha: "1".repeat(40) }
     stores.get(storage)!.run("insert into row (area, kind, id, body) values ('containers', 'leasedRevision', ?, ?)",
       container, JSON.stringify({ source, sandbox: { sandboxId: box.id } }))
@@ -288,6 +348,7 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
     const stores = new Map<string, SqlDriver>()
     const cells = try inCells([containers], {
       schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" },
+      admitUsage: () => Effect.succeed({ onTrial: false }),
       bindHosts: (ref, db, hosts) => {
         if (ref.kind === "container") stores.set(cellName(ref), db)
         return hosts

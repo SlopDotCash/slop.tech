@@ -113,7 +113,9 @@ export interface BoatProviderShape {
   readonly deleteSavedSnapshot: (name: string, sourceSandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly checkEgress: (sandboxId: string, host: string) => Effect.Effect<BoatEgressDecision, { readonly retryable: boolean }>;
   readonly getEgressLogs: (sandboxId: string) => Effect.Effect<ReadonlyArray<BoatEgressLogEntry>, { readonly retryable: boolean }>;
-  readonly setNetworkPolicy: (sandboxId: string, onTrial: boolean) => Effect.Effect<boolean, { readonly retryable: boolean }>;
+  readonly setNetworkPolicy: (sandboxId: string, onTrial: boolean) => Effect.Effect<
+    { readonly ready: boolean; readonly changed: boolean }, { readonly retryable: boolean }
+  >;
 }
 
 export class BoatProvider extends Context.Service<BoatProvider, BoatProviderShape>()("@vc/containers/BoatProvider") {}
@@ -510,14 +512,14 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       const invalid = { retryable: false };
       if (!current || current.type !== "network.info") return yield* Effect.fail(invalid);
       const restricted = trialNetwork(current.network);
-      if (!onTrial && !restricted) return current.network.status !== "pending";
+      if (!onTrial && !restricted) return { ready: current.network.status !== "pending", changed: false };
       if (onTrial && !restricted && current.network.mode !== "open") return yield* Effect.fail(invalid);
-      if (restricted === onTrial) return current.network.status === "enforced";
+      if (restricted === onTrial) return { ready: current.network.status === "enforced", changed: false };
       const response = yield* requestJson("PUT", path, networkPolicyForTrial(onTrial));
       const next = Option.getOrUndefined(decodeNetwork(response.data));
       if (!next || next.type !== "network.updated" ||
           (onTrial ? !trialNetwork(next.network) : next.network.mode !== "open")) return yield* Effect.fail(invalid);
-      return onTrial ? next.network.status === "enforced" : next.network.status !== "pending";
+      return { ready: onTrial ? next.network.status === "enforced" : next.network.status !== "pending", changed: true };
     }),
   };
 

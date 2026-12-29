@@ -245,6 +245,64 @@ const containerLens: Lens<Container, Container, unknown> = {
   },
 }
 
+// spec/containers/index.md, "On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason"
+schema TrialNetwork {
+  sandboxId: string
+  onTrial: boolean
+  managed?: boolean
+}
+
+schema TrialNetworkResult {
+  onTrial: boolean
+  observedOnTrial: boolean
+  ready: boolean
+}
+
+function networkJob(event: "setTrial" | "wake"): Job<Event, Container, BoatProvider | Permits> {
+  const wake = event === "wake"
+  return {
+    name: wake ? "boat_resume" : "boat_set_trial_network",
+    when: (accepted, action) => action.type === event && gen.awake(accepted),
+    readForDelivery: (key) => effect {
+      const state = try containerLens.load(key)
+      const sandboxId = (try readContainerDetail(key))?.sandboxId
+      if (!sandboxId || !gen.awake(state)) return undefined
+      const [row] = (try CellStore).rows<{ readonly body: string }>(
+        "SELECT body FROM row WHERE area = 'containers' AND kind = 'trialNetwork' AND id = ?", sandboxId)
+      return { sandboxId, onTrial: state.onTrial, ...(row && { managed: row.body === "managed" }) }
+    },
+    perform: (key, _accepted, _idem, { cell, input, currentState, admitUsage }) => effect {
+      if (cell.kind !== "container" || String(cell.container) !== key || typeof input !== "string") throw { retryable: false }
+      if (wake) try (try Permits).take("boatStart")
+      const boat = try BoatProvider
+      const box = try boat.getSandbox(input)
+      const current = try currentState
+      if (!Schema.is(TrialNetwork)(current) || current.sandboxId !== input) return []
+      if (box?.id !== input || box.labels?.org !== cell.org || box.labels.project !== cell.project ||
+          box.labels.container !== cell.container || box.labels.role || box.labels.slop) throw { retryable: false }
+      if (box.state === "archiving") throw { retryable: true }
+      const onTrial = wake && admitUsage ? (try admitUsage(cell.org, cell.project)).onTrial : current.onTrial
+      const managed = current.managed ?? box.labels.slopTrial === "true"
+      const policy = onTrial || managed ? try boat.setNetworkPolicy(input, onTrial) : undefined
+      if (wake && box.state === "archived") try boat.resumeSandbox(input)
+      if (!policy) return []
+      if (!policy.ready && !policy.changed) throw { retryable: true }
+      if (onTrial && !policy.changed) return []
+      return { events: [], result: { onTrial, observedOnTrial: current.onTrial, ready: policy.ready } }
+    },
+    complete: (key, input, result) => effect {
+      if (typeof input !== "string" || !Schema.is(TrialNetworkResult)(result) ||
+          (try readContainerDetail(key))?.sandboxId !== input) return { kind: "stale" as const }
+      const store = try CellStore
+      store.run("INSERT OR REPLACE INTO row (area, kind, id, body) VALUES ('containers', 'trialNetwork', ?, ?)",
+        input, result.onTrial || !result.ready ? "managed" : "restored")
+      if (!result.ready || (try containerLens.load(key)).onTrial !== result.observedOnTrial) {
+        return { kind: "accepted" as const, detail: undefined, next: { afterMs: SECOND_MS, input } }
+      }
+    },
+  }
+}
+
 const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>> = [
   {
     name: "boat_provision",
@@ -292,16 +350,7 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
       return []
     },
   },
-  {
-    name: "boat_resume",
-    when: (_accepted, event) => event.type === "wake",
-    perform: (key, _accepted, _idem, { input }) => effect {
-      try (try Permits).take("boatStart")
-      const boat = try BoatProvider
-      try boat.resumeSandbox(typeof input === "string" ? input : key)
-      return []
-    },
-  },
+  networkJob("wake"),
   {
     name: "boat_destroy",
     when: (_accepted, event) => event.type === "destroy" || event.type === "sweep",
@@ -330,17 +379,7 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
       return []
     },
   },
-  {
-    name: "boat_set_trial_network",
-    when: (accepted, event) => event.type === "setTrial" && (accepted.phase === "Ready" || accepted.phase === "Busy"),
-    perform: (key, accepted, _idem, { input }) => effect {
-      const boat = try BoatProvider
-      const id = typeof input === "string" ? input : key
-      if (!accepted.onTrial && (try boat.getSandbox(id))?.labels?.slopTrial !== "true") return []
-      if (!(try boat.setNetworkPolicy(id, accepted.onTrial))) throw { retryable: true }
-      return []
-    },
-  },
+  networkJob("setTrial"),
 ]
 
 schema SparePlan {

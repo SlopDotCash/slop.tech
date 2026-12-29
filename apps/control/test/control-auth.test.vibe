@@ -505,7 +505,12 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
     let interrupt = false
     let offline = false
     let holdReceipts = false
+    let interruptTrial = false
     const mem = memoryD1(({ sql }) => {
+      if (interruptTrial && sql.startsWith("INSERT OR IGNORE INTO control_boat_trial")) {
+        interruptTrial = false
+        return true
+      }
       if (offline || (holdReceipts && sql.startsWith("DELETE FROM control_boat_meter"))) return true
       if (!interrupt || !(sql.startsWith("DELETE FROM control_boat_meter") || sql.startsWith("UPDATE control_surplus_usage SET retryAt=NULL"))) return false
       interrupt = false
@@ -622,9 +627,10 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try dispatchScheduled(usageCron, try clock.now, {}, reopen())
         try isNull(try pendingEditor())
 
-        const personal = try boat.createSandbox({ name: "personal", noEnv: true, ttlSeconds: 600, labels: { slopTrial: "true" } })
-        const other = try boat.createSandbox({ name: "other", noEnv: true, ttlSeconds: 600 })
         const person = ids.make("PersonId")
+        const labels = { owner: person, org, project, kind: "personal-cloud-box" }
+        const personal = try boat.createSandbox({ name: "personal", noEnv: true, ttlSeconds: 600, labels: { ...labels, slopTrial: "true" } })
+        const other = try boat.createSandbox({ name: "other", noEnv: true, ttlSeconds: 600 })
         try meter.open({ ...register, sandbox: personal.id, person, owner: "agent:" + person })
         offline = true
         try isTrue(Result.isFailure(try Effect.result(meter.close(other.id))))
@@ -671,6 +677,39 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try isTrue((try boat.getUsage(personal.id)).running)
         try meter.close(personal.id)
         try isUndefined(try boat.getSandbox(personal.id))
+
+        const restored = reopen().boatMeter
+        if (!restored) return try Effect.die("Missing restored usage meter")
+        for (const restricted of [false, true]) {
+          const legacy = try boat.createSandbox({
+            name: "legacy-personal", noEnv: true, trial: restricted, labels,
+          })
+          const owner = "agent:" + person
+          const managed = () => promise(() => mem.db.prepare("SELECT 1 AS found FROM control_boat_trial WHERE sandbox = ?")
+            .bind(legacy.id).first<number>("found"))
+          try meter.open({ ...register, sandbox: legacy.id, person, owner })
+          try cells.advance(601_000)
+          interruptTrial = !restricted
+          try meter.wake(legacy.id, 600, true)
+          try isFalse(interruptTrial)
+          try strictEqual(try managed(), restricted ? null : 1)
+          try isFalse((try boat.checkEgress(legacy.id, "outside.example")).allowed)
+          if (!restricted) {
+            const reassign = (to: string) => promise(() => mem.db.prepare("UPDATE control_boat_meter SET owner = ?, checked = 0 WHERE sandbox = ?")
+              .bind(to, legacy.id).run())
+            try reassign("agent:" + ids.make("PersonId"))
+            try isTrue(Result.isFailure(try Effect.result(restored.wake(legacy.id, 600, false))))
+            try isFalse((try boat.checkEgress(legacy.id, "outside.example")).allowed)
+            try reassign(owner)
+          }
+          try restored.wake(legacy.id, 600, false)
+          try strictEqual((try boat.checkEgress(legacy.id, "outside.example")).allowed, !restricted)
+          try isNull(try managed())
+          try restored.wake(legacy.id, 600, true)
+          try strictEqual(try managed(), restricted ? null : 1)
+          try restored.close(legacy.id)
+          try isNull(try managed())
+        }
 
         const fleet = { kind: "org" as const, org: ids.make("OrgId") }
         const overdue = ids.make("ProjectId")

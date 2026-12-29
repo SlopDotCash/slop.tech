@@ -37,8 +37,8 @@
         "packages/twins/src/boat.vibe"
       ],
       "status": "verified",
-      "contractHash": "7900fe5d3a046bad4488403c30f0557f51e1ecf1112c214bbbfd96b92e322383",
-      "verifiedAt": "2026-12-23T07:27:26.429Z",
+      "contractHash": "9c143bee265c2f8d0a09a56beb399721b09e284e2e1cd5051fc3593239883ab0",
+      "verifiedAt": "2026-12-29T06:27:54.035Z",
       "verifiedEndpoints": [
         "GET /api/v1/sandboxes"
       ],
