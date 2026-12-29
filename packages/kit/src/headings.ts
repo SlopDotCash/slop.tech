@@ -36,6 +36,13 @@ export function storyIndex(sections: readonly PlanSection[]) {
   }
 }
 
+export function storyForChecks(requirements: string | undefined, checks: readonly { readonly story: string }[]) {
+  if (!requirements || !checks.length) return undefined
+  const resolve = storyIndex(outline(requirements))
+  const first = resolve(checks[0].story)
+  return first && checks.every(check => resolve(check.story) === first) ? first : undefined
+}
+
 export function outline(text: string) {
   const sections: PlanSection[] = []
   const headings = new Set<string>()

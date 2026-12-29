@@ -1,5 +1,5 @@
 export * from "./kit.ts";
-export { outline, slug, storyIndex } from "./headings.ts";
+export { outline, slug, storyForChecks, storyIndex } from "./headings.ts";
 export { fetchWithoutRedirect } from "./fetch.ts";
 export { AppAccessRequest, cleanStoryTitle, connectionLabel, matchesCheckRun, revisionChecksKey } from "./source-revision.ts";
 export { CurrentArea } from "./services.ts";
