@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CodeBlock,
+  CopyButton,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -172,6 +173,15 @@ interface Writing {
   readonly target: { readonly kind: "section" } | { readonly kind: "story"; readonly sectionTitle: string; readonly story?: StoryRow }
 }
 
+function StaleDraft({ draft, children }: { readonly draft: string; readonly children: string }) {
+  return (
+    <Alert variant="warn" className="flex flex-wrap items-center justify-between gap-2">
+      {children}
+      <CopyButton showLabel label="Copy your draft" value={draft} />
+    </Alert>
+  )
+}
+
 function WordingEditor({ where, writing, plan, close }: {
   readonly where: Where
   readonly writing: Writing
@@ -218,7 +228,7 @@ function WordingEditor({ where, writing, plan, close }: {
           <Label htmlFor="prd-body">{label} text</Label>
           <Textarea id="prd-body" required maxLength={12000} className="min-h-48" value={body} disabled={busy} onChange={(event) => setBody(event.target.value)} />
           {currentStory?.thread ? <Alert>Saving this edit will prevent the open Chat thread from updating this story.</Alert> : null}
-          {stale ? <Alert variant="warn">The saved version changed or is unavailable. Copy your draft before reopening it.</Alert>
+          {stale ? <StaleDraft draft={`${title}\n\n${body}`}>The saved version changed or is unavailable.</StaleDraft>
             : error ? <Alert variant="destructive">{error}</Alert> : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
@@ -346,7 +356,7 @@ function SectionCard(props: SectionProps) {
       const result = await attempt(where.runtime, launchTool(where.viewer.id, answering ? "chat_answer" : "chat_steer", {
         org: where.org, project: projectId, thread: conversation.id, tier: props.tier,
         expectedPlan: openedPlan?.requirements, expectedChecks: openedPlan?.apiChecks, attachments: [],
-        ...(answering ? { answer: message } : { note: message, mode: conversation.mode ?? "build" }),
+        ...(answering ? { answer: message } : { note: message, mode: "plan" }),
       }, ids.make("IdemKey")))
       setBusy(false)
       if (result.kind !== "ok" || result.value.kind !== "done") {
@@ -400,7 +410,7 @@ function SectionCard(props: SectionProps) {
       {editing ? (
         <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void save() }}>
           {syncStory ? <p className="text-sm">Revise this section for “{syncStory.title}” or confirm it already describes the story.</p> : null}
-          {changed && !conversation?.savedBuild ? <Alert variant="warn">This section changed while you were editing. Copy your draft before reopening it.</Alert> : null}
+          {changed && !conversation?.savedBuild ? <StaleDraft draft={draft}>This section changed while you were editing.</StaleDraft> : null}
           <Label htmlFor={`prd-edit-${key}`} className="sr-only">{section.title}</Label>
           <Textarea className="min-h-48" id={`prd-edit-${key}`} readOnly={busy} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <div className="flex justify-end gap-2">

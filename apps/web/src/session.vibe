@@ -44,7 +44,7 @@ export type Entry =
   | { readonly kind: "linkSent"; readonly email: string }
   | { readonly kind: "redirecting"; readonly provider: Provider }
 
-export error SignInRefused { reason: string; draft?: boolean }
+export error SignInRefused { reason: string; draft?: boolean; accountChanged?: boolean }
 
 interface StepUp {
   readonly ask: AskId
@@ -68,6 +68,11 @@ interface StreamActor {
   readonly recheck: () => void!never
 }
 
+interface AccountReads extends Pick<AccountAccess, "current" | "freshUntil"> {
+  readonly passkeys: Stream.Stream<AccountAccess["passkeys"], SignInRefused>
+  readonly sessions: Stream.Stream<AccountAccess["sessions"], SignInRefused>
+}
+
 export service Session {
   readonly staff?: ReturnType<typeof staffDirectory>
   readonly streamActor?: () => StreamActor!never
@@ -83,7 +88,7 @@ export service Session {
   readonly generation?: (person: PersonId, org: OrgId) => GenerationAccess!SignInRefused
   readonly agentConnections?: (person: PersonId) => ReadonlyArray<AgentConnection>!SignInRefused
   readonly disconnectAgent?: (person: PersonId, id: AgentConnection["id"]) => void!SignInRefused
-  readonly accountAccess?: (person: PersonId) => AccountAccess!SignInRefused
+  readonly accountAccess?: (person: PersonId) => AccountReads!SignInRefused
   readonly changeAccess?: (person: PersonId, change: AccessChange) => void!SignInRefused
   readonly createOrganization?: (draft: OrganizationDraft) => OrgLink!SignInRefused
   signOut(person?: PersonId): void!SignInRefused
@@ -439,7 +444,7 @@ export type AuthRequests = ReturnType<typeof authRequests>
 effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthRequests) {
   const ref = try SubscriptionRef.make<Identity | Viewer | undefined | null>(null)
   const refreshViewer = SubscriptionRef.modifyEffect(ref, () => Effect.map(fetchViewer, (next) => [next, next] as const))
-  const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
+  const changed = new SignInRefused({ reason: "Your account changed. Reload and try again.", accountChanged: true })
   const people = Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
     (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
   const recheck = (workspace: boolean, expected?: PersonId) => SubscriptionRef.updateSomeEffect(ref, (current) => effect {
@@ -677,16 +682,16 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
   }
 }
 
+const passkeyBytes = (encoded: string) => Effect.try({
+  try: () => fromBase64Url(encoded),
+  catch: () => new SignInRefused({ reason: "Passkey verification is unavailable." }),
+})
+
 export function makeHttpSession(options: HttpSessionOptions = {}) {
   const requests = authRequests(options)
   const { jsonReq, fetchViewer, redirect } = requests
   const getAssertion = options.getAssertion ?? requestPasskeyAssertion
   const createPasskey = options.createPasskey ?? requestPasskeyRegistration
-
-  const passkeyBytes = (encoded: string) => Effect.try({
-    try: () => fromBase64Url(encoded),
-    catch: () => new SignInRefused({ reason: "Passkey verification is unavailable." }),
-  })
 
   const verifyPasskey = (stepUp?: StepUp | Pick<StepUp, "person">) => effect {
     const headers = actorHeaders(stepUp?.person)
@@ -859,17 +864,21 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       },
       effect accountAccess(person: PersonId) {
         const { id, passkeyAt } = try currentSession(person)
-        const keys = decodePasskeys(try accountRequest(person, "passkey/list-user-passkeys"))
-        if (Option.isNone(keys) || keys.value.some((key) => key.userId !== person)) throw changed
-        const sessions = try devices(person)
-        if (!sessions.some((session) => session.id === id)) throw changed
         const now = try Clock.currentTimeMillis
         return {
-          passkeys: keys.value,
           freshUntil: passkeyAt != null && passkeyAt <= now && now - passkeyAt <= 5 * 60_000 ? passkeyAt + 5 * 60_000 + 1 : 0,
           current: id,
-          sessions: sessions.map((device) => ({ id: device.id, userAgent: device.userAgent, updatedAt: device.updatedAt })),
-        } satisfies AccountAccess
+          passkeys: Stream.fromEffect(effect {
+            const keys = decodePasskeys(try accountRequest(person, "passkey/list-user-passkeys"))
+            if (Option.isNone(keys) || keys.value.some((key) => key.userId !== person)) throw changed
+            return keys.value
+          }),
+          sessions: Stream.fromEffect(effect {
+            const sessions = try devices(person)
+            if (!sessions.some((session) => session.id === id)) throw changed
+            return sessions.map(({ id, userAgent, updatedAt }) => ({ id, userAgent, updatedAt }))
+          }),
+        } satisfies AccountReads
       },
       effect changeAccess(person: PersonId, change: AccessChange) {
         if (change.kind === "verify") {

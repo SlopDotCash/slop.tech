@@ -152,6 +152,7 @@ function makeServer(options: ServerOptions = {}) {
   }))
   const devices = {
     current: "s0", switchOnWrite: "", passkeyAt: Date.now() - 12 * 60_000,
+    passkeyStatus: 200, reads: new Array<string>(),
     unchanged: false, status: 200, revocations: new Array<string>(), delays: new Array<Promise<void>>(),
   }
   const tablet = { id: "tablet", token: "sam-tablet", userId: "sam", userAgent: "Sam’s tablet", updatedAt: createdAt }
@@ -338,7 +339,8 @@ function makeServer(options: ServerOptions = {}) {
     if (path.startsWith("/auth/")) {
       if (!signedIn || new Headers(init?.headers).get("x-slop-person") !== userId) return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
-      if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys.filter((key) => key.userId === userId))
+      if (path === "/auth/passkey/list-user-passkeys" || path === "/auth/list-sessions") devices.reads.push(path)
+      if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys.filter((key) => key.userId === userId), devices.passkeyStatus)
       if (path === "/auth/agent-connections") return jsonResponse({ connections: agents.connections })
       if (path === "/auth/agent-connections/disconnect" && init?.method === "POST") {
         const index = agents.connections.findIndex((connection) => connection.id === body.id)
@@ -799,6 +801,10 @@ it(`Builders write linked stories, retain stale edits, and reconnect orphan stor
   assert.isTrue(edit.save.disabled)
   assert.equal(edit.title.value, revision.title)
   assert.equal(edit.body.value, revision.body)
+  clickByText("Copy your draft")
+  await page.shows("Copied")
+  assert.equal(await navigator.clipboard.readText(), `${revision.title}\n\n${revision.body}`)
+  assert.isTrue(edit.save.disabled)
   clickByText("Cancel")
   assert.isFalse(page.server.toolCalls.some(({ tool }) => tool === "prd_editSpec"))
   const current = await open("Edit story")
@@ -1495,10 +1501,21 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     assert.notInclude(account.text(), "Device signed out")
     assert.deepStrictEqual(sessions.map((session) => session.id), ["s0", "s1", "s2"])
     devices.unchanged = false
+    devices.passkeyStatus = 503
+    resume("pageshow")
+    await account.shows("Could not load your passkeys.")
+    assert.notInclude(account.text(), "No passkeys yet.")
+    assert.notInclude(account.text(), "Add a passkey")
     await clickAction("Sign out iPhone · slop.tech", "signOut")
     await waitForUi(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0", "s2"]))
     await account.shows("That sign-in is no longer listed.")
     await account.shows("Sign out other devices")
+    devices.passkeyStatus = 200
+    devices.reads.length = 0
+    clickByText("Try again")
+    await account.shows("MacBook Touch ID")
+    assert.deepStrictEqual(devices.reads, ["/auth/passkey/list-user-passkeys"])
+    assert.include(account.text(), "That sign-in is no longer listed.")
     devices.switchOnWrite = "s2"
     await clickAction("Sign out other devices", "signOutOthers")
     await account.shows("Your sign-in changed.")
@@ -1518,11 +1535,15 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await waitForUi(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
     await account.shows("Could not verify device sign-out.")
     assert.notInclude(account.text(), "Only this device is signed in.")
+    await account.shows("MacBook Touch ID")
+    devices.reads.length = 0
     devices.status = 200
     const delayed = Promise.withResolvers<void>()
     devices.delays.push(delayed.promise)
     clickByText("Try again")
     await waitForUi(() => assert.isEmpty(devices.delays))
+    assert.deepStrictEqual(devices.reads, ["/auth/list-sessions"])
+    assert.include(account.text(), "MacBook Touch ID")
     resume("offline")
     await account.shows("Reconnect to check your signed-in devices.")
     sessions.push({ id: "s3", token: "device-3", userAgent: "Travel laptop", userId: "mara", updatedAt: new Date().toISOString() })
@@ -1560,6 +1581,12 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.close()
 
     const switched = mountApp("/account/sign-in")
+    switched.server.devices.current = "missing"
+    await switched.shows("Your account changed. Reload and try again.")
+    assert.notInclude(switched.text(), "MacBook Touch ID")
+    assert.notInclude(switched.text(), "Sign out other devices")
+    switched.server.devices.current = "s0"
+    clickByText("Try again")
     await switched.shows("iPhone · slop.tech")
     switched.server.switchAccount()
     await clickAction("Sign out other devices", "signOutOthers")

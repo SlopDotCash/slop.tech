@@ -948,6 +948,7 @@ const JOURNEYS = [
     await raise.click(); await passkey(); await toast(`cap ${raised.toFixed(2)} points`);
     if (await has(".chat-foot .strip.warn")) throw new Error("the thread is still paused");
     at("the wallet runs out"); await demo("run-out"); await see("Production stops in 7");
+    await expect('.banner:has-text("Builds paused · Production stops in")');
     at("one wallet reminder in Waiting on you"); await tap('[data-name="inbox"]');
     const reminder = page.locator('.drawer [data-quint="warningsDue"]');
     deepStrictEqual(await reminder.count(), 1);
@@ -1323,6 +1324,7 @@ const JOURNEYS = [
     await expect('.dialog [role="alert"]:has-text("Copy your draft")');
     await expect('.dialog button[type="submit"]:disabled');
     deepStrictEqual(await page.locator("#prd-entry-body").inputValue(), "Skip the next two reminders.");
+    deepStrictEqual(await page.locator('.dialog [data-act="copy"]').getAttribute("data-text"), "Pause reminders\n\nSkip the next two reminders.");
     await press("Cancel", page.locator(".dialog"));
     await expect('#prd-notify:has-text("Deliver reminders to the booking address.") .prd-story:has-text("Let me skip a reminder.")');
     at("open a replacement request in a new Chat thread");

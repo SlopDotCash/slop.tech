@@ -924,8 +924,8 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
     : waiting ? "Waiting for the latest plan details…"
     : phase === "quoting" ? "Getting the price from Stripe…"
     : phase === "starting" ? "Waiting for Stripe to confirm the plan change."
-    : phase === "pending" && declined ? payment ? "Generation and paid points resume when Stripe confirms payment." : "The renewal invoice is unavailable. Refresh billing or contact support."
-    : phase === "pending" ? payment ? "Complete payment on Stripe to resume paid access." : "Waiting for Stripe to confirm payment. Paid access hasn’t changed."
+    : phase === "pending" && declined && !quote ? payment ? "Generation and paid points resume when Stripe confirms payment." : "The renewal invoice is unavailable. Refresh billing or contact support."
+    : phase === "pending" ? payment ? "Complete payment on Stripe to apply this upgrade." : "Waiting for Stripe to confirm payment."
     : phase === "updating" ? "Updating the subscription with Stripe…"
     : phase === "review" ? "This subscription needs a support review. Contact support before paying again."
     : phase === "failed" && firstTerm && code ? "Check the invite code. Limited-duration discounts require a monthly plan. The discounted price must be $0 or at least $0.50."
@@ -955,7 +955,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
       </dl>
       {canPay && offer && (paidThrough || plan.endingAt) ? <WorkspaceTopUp key={JSON.stringify([offer, paidThrough, plan.endingAt])}
         where={where} offer={offer} through={paidThrough ?? plan.endingAt ?? 0} /> : null}
-      {plan.frozen ? <p role="status" className="text-sm">Resubscribe to a paid plan before expiry to reactivate these suspended points. Their expiry dates do not change.</p> : null}
+      {!offer && review && mutable && plan.frozen ? <p role="status" className="text-sm">Resubscribe to a paid plan before expiry to reactivate these suspended points. Their expiry dates do not change.</p> : null}
       {choosing ? <div className="flex flex-wrap gap-4">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="workspace-plan">Plan</Label>

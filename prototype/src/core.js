@@ -594,7 +594,7 @@ const VC = (() => {
     if (state.org.suspended) return `<div class="banner" role="status">${ui.dot("fail", "suspended")}<span class="grow">Suspended by slop.tech. <a href="mailto:${SUPPORT}">Contact support</a></span></div>`;
     if (!b.stop) return "";
     const text = b.stop.stopped ? "Production stopped · data, domains and secrets kept 30 days" : stopsIn(b);
-    return `<div class="banner" role="status">${ui.dot("fail", "production")}<span class="grow" data-tick="${b.stop.stopped ? "stop-banner-done" : "stop"}">${esc(text)}</span>${!may("topUp") ? `<span class="small">An Owner or Billing member tops up</span>` : name === "usage" || name === "projects" ? "" : ui.topUp(state, "sm", "danger")}</div>`;
+    return `<div class="banner" role="status">${ui.dot("fail", "production")}<span class="grow">${!b.stop.stopped && wallet(state).funds <= 0 ? "Builds paused · " : ""}<span data-tick="${b.stop.stopped ? "stop-banner-done" : "stop"}">${esc(text)}</span></span>${!may("topUp") ? `<span class="small">An Owner or Billing member tops up</span>` : name === "usage" || name === "projects" ? "" : ui.topUp(state, "sm", "danger")}</div>`;
   };
 
   const tabbar = (name, screen) => {
