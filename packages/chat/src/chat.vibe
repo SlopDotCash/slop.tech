@@ -2286,6 +2286,11 @@ function coordinatorSource(jobInput: CoordinateJobInput, seed: WorkspaceSeed, ba
   return { previousFiles, paths, omitted, existing, requirements, listing, server, shared, apiChecks }
 }
 
+const stalePlan = () => ({
+  events: [{ type: "proposePlan" as const }],
+  result: { kind: "error" as const, message: "The project changed after this plan was drafted. Retry to update the plan for review." },
+})
+
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
   (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
@@ -2423,10 +2428,6 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (seed.kind === "blocked") return stopped(seed.message)
     const base = sourceSha ?? jobInput.threadSha ?? null
     const changed = jobInput.planBase !== undefined && jobInput.planBase !== base
-    const stalePlan = () => ({
-      events: [{ type: "proposePlan" as const }],
-      result: { kind: "error" as const, message: "The project changed after this plan was drafted. Retry to update the plan for review." },
-    })
     if (changed && jobInput.mode !== "Plan") return stalePlan()
     if (draft && draft.base !== sourceSha) return stopped("The project changed while I was reading it. Retry on the current revision.")
     const { previousFiles, paths, omitted, existing, requirements, listing, server, shared, apiChecks } = coordinatorSource(jobInput, seed, base, changed)
