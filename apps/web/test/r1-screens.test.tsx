@@ -883,6 +883,8 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
       assert.equal(document.getElementById("view")?.inert, path !== "chat")
       if (path === "ship") {
         assert.include(document.body.textContent, "Publish opens when checks pass on main.")
+        assert.include(document.querySelector("main [role=status]")?.textContent ?? "", "Publish opens when checks pass on main.")
+        assert.equal(document.querySelector("main h1")?.textContent, "Publish")
         assert.isNull(document.querySelector("#ship-target"))
         const next = [...document.querySelectorAll("a")].find((a) => a.textContent === "Go to Chat")
         assert.strictEqual(next?.pathname, "/tidewater/harbor/chat")

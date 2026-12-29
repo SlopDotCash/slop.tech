@@ -848,7 +848,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.strictEqual(srv.toolCalls.length, beforeStatusRefresh)
   const canRefreshStatus = (reason: string) => {
     assert.strictEqual(publishTab().title, reason)
-    assert.isNull(document.querySelector("main[inert]"))
+    assert.isNull(document.querySelector("main[inert], main #view[inert]"))
     assert.notInclude(document.querySelector("main")?.textContent ?? "", "Merge for release")
     assert.isNull(document.querySelector('main a[href*="/design?"]'))
   }
@@ -1775,7 +1775,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const branch = `thread/${threadId}`
   const retryProgress = (title: string) => waitForUi(() => {
     assert.strictEqual(document.querySelector("main h2")?.textContent, title)
-    assert.isNull(document.querySelector("main[inert]"))
+    assert.isNull(document.querySelector("main[inert], main #view[inert]"))
     assert.notInclude(document.body.textContent ?? "", "Build opens when your design is ready.")
     assert.isNotNull(document.querySelector('nav[aria-label="Project"] a[aria-current="page"] [aria-label="Build in progress"]'))
     assert.isNull(document.querySelector('main a[href*="/design?"], main a[href*="/ship?"]'))
@@ -1851,14 +1851,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   ] as const) {
     act(() => srv.publish(chatSub, state, [frame]))
     await page.shows("Build opens when your design is ready.")
-    assert.isNotNull(document.querySelector("main[inert]"))
+    assert.isNotNull(document.querySelector("main:not([inert]) #view[inert]"))
     act(() => srv.publish(chatSub, repairing, [{ ...repairFrame, buildState: { ...repair, currentStep: "Reading project files" } }]))
     await retryProgress("Reading project files")
   }
   assert.strictEqual(srv.toolCalls.length, beforeRetry + 1)
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [] }]))
   await page.shows("Build opens when your design is ready.")
-  assert.isNotNull(document.querySelector("main[inert]"))
+  assert.isNotNull(document.querySelector("main:not([inert]) #view[inert]"))
   const backToChat = [...document.querySelectorAll<HTMLAnchorElement>("a")].find(a => a.textContent?.trim() === "Go to Chat") ?? assert.fail("Missing Chat link")
   assert.isNull(backToChat.closest("[inert]"))
   assert.strictEqual(backToChat.pathname, window.location.pathname.replace("/build", "/chat"))

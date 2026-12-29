@@ -11,7 +11,7 @@ import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import type { Route } from "../routes.ts"
 import { ProjectDrafts } from "../screens/chat/ChatScreen.tsx"
-import { PageLoading } from "../screens/public/PublicLayout.tsx"
+import { Bare, PageLoading } from "../screens/public/PublicLayout.tsx"
 import { Closed } from "../screens/public/Closed.tsx"
 import { refreshViewer, type Viewer } from "../session.vibe"
 import { YourAccount } from "./Account.tsx"
@@ -95,7 +95,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
     return (
       <ToastProvider>
         <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
-          <h1 className="break-words text-2xl font-semibold">{workspaceName(where)}</h1>
+          <header><h1 className="break-words text-2xl font-semibold">{workspaceName(where)}</h1></header>
           <Alert variant="warn">Read only while suspended. Contact support to restore full access.</Alert>
           <nav aria-label="Available while suspended" className="flex flex-wrap gap-4">
             {billing ? <Link to={to.orgPlace(org, "billing")}>Usage and billing</Link> : null}
@@ -109,13 +109,13 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
       </ToastProvider>
     )
   }
-  if (inactive) return <main className="px-4 py-8"><Closed runtime={runtime} viewer={viewer} closedOrg={org} /></main>
+  if (inactive) return <Bare><Closed runtime={runtime} viewer={viewer} closedOrg={org} /></Bare>
   const needsProjects = canBuild && (route.place === "projects" || route.params.project !== undefined)
   const broken = orgLive.kind === "failed" || (needsProjects && projectsLive.kind === "failed")
-  const pending = !orgFrame || (canBuild && route.place === "projects" && !projects)
+  const pending = !orgFrame || (needsProjects && !projects)
   const missing = projectsLive.kind === "value" && route.params.project !== undefined && where.project === undefined
   const destination = route.place === "ship" && (route.params.target !== undefined || route.query.has("revision"))
-  const blocked = studio && canBuild && !broken && !missing && !destination ? progress.blocked[route.place] : undefined
+  const blocked = studio && canBuild && !pending && !broken && !missing && !destination ? progress.blocked[route.place] : undefined
   const waitingToPublish = blocked && route.place === "ship"
   const viewBuild = (route.place === "design" || route.place === "ship") && !progress.blocked.build
   const refreshStatus = route.place === "design" || route.place === "ship" ? progress.retryHosting : undefined
@@ -139,44 +139,46 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
           <Banner meter={meter} where={where} />
-          {blocked && where.project ? (
-            <div className={cn("flex flex-wrap items-center justify-center gap-3 px-4 pt-5", waitingToPublish && "flex-col pt-16")}>
-              {waitingToPublish ? <h1 className="text-lg font-semibold">Publish</h1> : null}
-              <p role="status" className="text-center text-sm text-muted-foreground">{blocked}</p>
-              {refreshStatus ? (
-                <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
-              ) : (
-                <Button asChild size="sm">
-                  <Link to={to.spine(org, where.project.id, viewBuild ? "build" : "chat", studioThread(where), studioFocus(where))}>
-                    {viewBuild ? "View build" : "Go to Chat"}
-                  </Link>
-                </Button>
-              )}
-              {waitingToPublish ? (
-                <Link className="text-sm underline" to={to.web(org, where.project.id, route.query)}>Manage hosting and devices</Link>
-              ) : null}
-            </div>
-          ) : null}
-          <ProjectDrafts>
-            <main key={studio ? `${route.params.project}/${route.place}/${route.place === "prd" ? "" : route.params.section ?? ""}` : route.params.project} id="view" inert={Boolean(blocked)}
-              className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
-                route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
-              {!broken && missing ? (
-                <EmptyState title="Not found">
-                  <Button
-                    variant="outline"
-                    onClick={() => navigate(`${to.org(org)}?missing=project`, { replace: true })}
-                  >
-                    Your projects
+          <main className="flex min-h-0 flex-1 flex-col">
+            {blocked && where.project ? (
+              <div className={cn("flex flex-wrap items-center justify-center gap-3 px-4 pt-5", waitingToPublish && "flex-col pt-16")}>
+                {waitingToPublish ? <h1 className="text-lg font-semibold">Publish</h1> : null}
+                <p role="status" className="text-center text-sm text-muted-foreground">{blocked}</p>
+                {refreshStatus ? (
+                  <Button size="sm" onClick={refreshStatus}>Refresh status</Button>
+                ) : (
+                  <Button asChild size="sm">
+                    <Link to={to.spine(org, where.project.id, viewBuild ? "build" : "chat", studioThread(where), studioFocus(where))}>
+                      {viewBuild ? "View build" : "Go to Chat"}
+                    </Link>
                   </Button>
-                </EmptyState>
-              ) : broken ? (
-                <EmptyState title={`Could not load ${route.title}`}>
-                  <Button onClick={retry}>Try again</Button>
-                </EmptyState>
-              ) : pending ? <PageLoading>{route.title}</PageLoading> : waitingToPublish ? null : children(where)}
-            </main>
-          </ProjectDrafts>
+                )}
+                {waitingToPublish ? (
+                  <Link className="text-sm underline" to={to.web(org, where.project.id, route.query)}>Manage hosting and devices</Link>
+                ) : null}
+              </div>
+            ) : null}
+            <ProjectDrafts>
+              <div key={studio ? `${route.params.project}/${route.place}/${route.place === "prd" ? "" : route.params.section ?? ""}` : route.params.project} id="view" inert={Boolean(blocked)}
+                className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
+                  route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
+                {!broken && missing ? (
+                  <EmptyState title="Not found">
+                    <Button
+                      variant="outline"
+                      onClick={() => navigate(`${to.org(org)}?missing=project`, { replace: true })}
+                    >
+                      Your projects
+                    </Button>
+                  </EmptyState>
+                ) : broken ? (
+                  <EmptyState title={`Could not load ${route.title}`}>
+                    <Button onClick={retry}>Try again</Button>
+                  </EmptyState>
+                ) : pending ? <PageLoading>{route.title}</PageLoading> : waitingToPublish ? null : children(where)}
+              </div>
+            </ProjectDrafts>
+          </main>
           <ProjectTabs where={where} progress={progress} mobile />
         </div>
         {canBuild ? <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} /> : null}
