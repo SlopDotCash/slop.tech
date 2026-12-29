@@ -305,7 +305,7 @@
     const same = sameWording(d, sec);
     return `<form class="stack" data-submit="prd-save" data-id="${sec.id}">
       ${d.key ? `<p>Revise this section for “${esc(d.story)}” or confirm it already describes the story.</p>` : ""}
-      ${changed ? staleMessage : ""}
+      ${changed ? staleMessage(d) : ""}
       <label class="sr" for="prd-title">Section title</label><input class="input" id="prd-title" data-model="ui.prdDraft.title" data-model-live value="${esc(d.title)}" placeholder="Title" style="font-weight:600;font-size:1rem">
       <label class="sr" for="prd-body">Section text</label><textarea class="textarea" id="prd-body" rows="5" data-model="ui.prdDraft.body" data-model-live>${esc(d.body)}</textarea>
       <div class="row wrap"><button type="submit" class="btn primary sm" data-story='spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"' data-quint="${d.key ? "catchUpPrd" : "editPrd"}"${changed || (!d.key && same) ? " disabled" : ""}><span>${d.key && same ? "Confirm wording" : "Save"}</span></button>${ui.btn("Cancel", "prd-cancel", { kind: "ghost", size: "sm" })}
@@ -371,7 +371,7 @@
   });
 
   const sectionOf = (s, id) => s.prd.find((x) => x.id === id);
-  const staleMessage = '<p class="small tone-wait" role="alert">The saved version changed or is unavailable. Copy your draft before reopening it.</p>';
+  const staleMessage = (d) => `<div class="row wrap small tone-wait" role="alert">The saved version changed or is unavailable. ${ui.btn("Copy your draft", "copy", { kind: "ghost", size: "sm", icon: "copy", data: { text: d.title + "\n\n" + d.body } })}</div>`;
   const stale = (s, d, sec) => {
     if (d.project !== s.here || !sec || d.version !== (sec.version || 0)) return true;
     if (!d.key) return false;
@@ -600,7 +600,7 @@
         <input required maxlength="160" id="prd-entry-title" class="input" data-model="ui.prdEntry.title" data-model-live value="${esc(d.title)}">
         <label for="prd-entry-body">${d.kind} text</label>
         <textarea required maxlength="12000" id="prd-entry-body" class="textarea" rows="6" data-model="ui.prdEntry.body" data-model-live>${esc(d.body)}</textarea>
-        ${outdated(s, d) ? staleMessage : d.kind === "Story" && d.key && threadOf(s, sectionOf(s, d.id), d.key) ? '<p role="status">Saving this edit will prevent the open Chat thread from updating this story.</p>' : ""}
+        ${outdated(s, d) ? staleMessage(d) : d.kind === "Story" && d.key && threadOf(s, sectionOf(s, d.id), d.key) ? '<p role="status">Saving this edit will prevent the open Chat thread from updating this story.</p>' : ""}
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}
           <button type="submit" class="btn primary"${canSave(s, d) ? "" : " disabled"}>Save ${d.kind.toLowerCase()}</button>
         </div>

@@ -256,15 +256,20 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         { kind: "secret_text", name: "APPLICATION_KEY" },
       ];
       fs.writeFileSync(request, JSON.stringify({ ...scope, sha: "5".repeat(40), requirements }));
+      const mode = { name: "MODE", type: "plain_text", text: "standard" };
       const grant = {
         ...scope, accountId: "private-account", namespace: "vibecloud-tenants-staging",
         bindings: [
           { name: "INDEX", type: "service", service: "private-service", entrypoint: "Publisher" },
           { name: "APPLICATION_KEY", type: "secret_text", text: "private-credential" },
+          mode,
         ],
       };
+      const main = { ...grant, ref: "refs/heads/main", bindings: [mode] };
+      const configure = (...grants: (typeof grant)[]) =>
+        vi.stubEnv("SLOP_CONTROL_CONFIG", JSON.stringify({ AUTH_SECRET: "private-root", APP_CONNECTIONS: JSON.stringify(grants) }));
       vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", grant.accountId);
-      vi.stubEnv("SLOP_CONTROL_CONFIG", JSON.stringify({ AUTH_SECRET: "private-root", APP_CONNECTIONS: JSON.stringify([grant]) }));
+      configure(grant, main);
       const run = (stage: string, ...extra: string[]) => execCli(["deploy", "--json", "--stage", stage, "--check-connections", request, ...extra]);
       expect((await run("staging", "--destroy")).code).toBe(2);
       const approved = await run("staging");
@@ -272,6 +277,18 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(approved.json).toEqual({ ok: true, command: "deploy", data: { stage: "staging", kind: "ready" } });
       expect(other.json).toMatchObject({ ok: false, data: { stage: "production", kind: "missing", missing: requirements } });
       expect([approved, other].map(item => item.out + item.err).join("")).not.toContain("private-");
+      const reused = { ...mode, text: "private-credential" };
+      for (const grants of [
+        [{ ...main, bindings: [reused] }, grant],
+        [grant, { ...main, bindings: [reused] }],
+        [grant, { ...grant, accountId: "private-other", bindings: [{ ...reused, type: "secret_text" }] }],
+      ]) {
+        configure(...grants);
+        const refused = await run("staging");
+        expect(refused.json).toMatchObject({ ok: false });
+        expect(refused.json).toHaveProperty("error", expect.stringContaining("Check the setup request"));
+        expect(refused.out + refused.err).not.toContain("private-");
+      }
     } finally {
       vi.unstubAllEnvs();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -968,8 +985,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     let secondPage: unknown;
     let unknownStatus = false;
     let suspendReply: unknown;
-    const orphan = { id: "sb_orphan_9", provider: "boat", kind: "sandbox", costCents: 340 };
-    let inventory: unknown = { orphans: [orphan] };
+    const resource = { id: "sb_orphan_9", provider: "boat", kind: "sandbox", costCents: 340 };
+    const orphan = {
+      ...resource, org: "org_01", project: "prj_01",
+      hours: 24, owned: false, running: false, listed: true,
+    };
+    let inventory: unknown = { orphans: [resource] };
     let inventoryStatus = 200;
     let cleanupReply: { status: number; body: unknown } | undefined;
     const server = await startServer((call, _req, res) => {
@@ -1195,17 +1216,25 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(refused.out).not.toContain(acme);
     }
 
+    const beforeCleanup = server.calls.length;
+    expect((await staff(...cleanup, ...scope)).code).toBe(1);
+    inventory = { orphans: [orphan] };
     const orphans = await execCli(["staff", "cleanup", "orphans", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(orphans.code).toBe(0);
     expect((orphans.json as { readonly data: { readonly orphans: readonly unknown[] } }).data.orphans).toHaveLength(1);
-    expect((await staff("cleanup")).out).toContain("sb_orphan_9  boat/sandbox  cost:$3.40");
+    expect(orphans.json).toMatchObject({ data: { orphans: [orphan] } });
+    expect((await staff("cleanup")).out).toContain("sb_orphan_9  boat/sandbox  cost:$3.40  unowned 24h");
 
     const hosted = { kind: "orphans", limit: 50, offset: 0, items: [{ orphan_id: orphan.id, resource_kind: "sandbox", resource_ref: orphan.id }] };
-    const beforeCleanup = server.calls.length;
     for (const invalid of [
       {}, { orphans: [] }, { ...hosted, items: [] }, hosted, { ...hosted, orphans: [orphan] },
-      { orphans: [orphan, orphan] }, { orphans: [{ ...orphan, costCents: -1 }] },
-      { orphans: [{ ...orphan, provider: "" }] }, { orphans: [{ ...orphan, owned: true }] },
+      { ...hosted, items: [orphan] }, { orphans: [resource] }, { orphans: [orphan, orphan] },
+      ...[
+        { costCents: -1 }, { provider: "" }, { owned: true }, { owned: undefined },
+        { running: true }, { running: undefined }, { listed: false }, { listed: undefined },
+        { hours: undefined }, { hours: 23 }, { hours: 24.5 }, { hours: "24" },
+        { hours: Number.MAX_SAFE_INTEGER + 1 }, { org: undefined }, { project: undefined },
+      ].map((change) => ({ orphans: [{ ...orphan, ...change }] })),
     ]) {
       inventory = invalid;
       const unavailable = await staff("cleanup", "orphans", "--json");
@@ -1213,7 +1242,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(unavailable.out).toContain("Provider inventory unavailable");
       expect((await staff(...cleanup, ...scope)).code).toBe(1);
     }
-    for (const change of [{ id: "sb_other" }, { provider: "other" }, { kind: "snapshot" }]) {
+    for (const change of [{ id: "sb_other" }, { provider: "other" }, { kind: "snapshot" }, { org: "org_02" }, { project: "prj_02" }]) {
       inventory = { orphans: [{ ...orphan, ...change }] };
       expect((await staff(...cleanup, ...scope)).code).toBe(1);
     }
@@ -1247,6 +1276,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
   it('contract parity: every Control tool called by packages/cli exists in generated domain specs (spec/identity/index.md, "Story: Suspend an organization")', () => {
     const repoRoot = path.resolve(import.meta.dirname, "../../..");
     const packagesDir = path.join(repoRoot, "packages");
+    // spec/containers/index.md, "Story: Clean up after me"
+    const containers = fs.readFileSync(path.join(packagesDir, "containers", "gen", "containers.ts"), "utf8");
+    expect(containers).toMatch(/^export const unownedSweepHours:\s*number\s*=\s*24;/m);
     const registered = new Set<string>();
     for (const pkg of fs.readdirSync(packagesDir)) {
       const genDir = path.join(packagesDir, pkg, "gen");

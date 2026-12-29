@@ -57,6 +57,10 @@ function grantIndex(connections: string | undefined) {
   if (Option.isNone(grants)) return undefined
   const scopes = new Map<string, Map<string, typeof Connection.Type>>()
   const owners = new Map<string, string>()
+  const credentials = new Set<string>()
+  for (const grant of grants.value) {
+    for (const binding of grant.bindings) if (binding.type === "secret_text") credentials.add(binding.text)
+  }
   for (const grant of grants.value) {
     const key = grantKey(grant.accountId, grant.namespace, grant)
     const bindings = new Map(grant.bindings.map(binding => [binding.name, binding]))
@@ -66,9 +70,9 @@ function grantIndex(connections: string | undefined) {
       const resources = binding.type === "send_email" ? binding.allowed_sender_addresses.map(address => address.toLowerCase())
         : binding.type === "service" ? [binding.service]
         : binding.type === "hyperdrive" ? [binding.id]
-        : binding.type === "secret_text" ? [binding.text] : []
+        : credentials.has(binding.text) ? [binding.text] : []
       for (const resource of resources) {
-        const id = jsonText([grant.accountId, binding.type, resource])
+        const id = "text" in binding ? jsonText(["credential", resource]) : jsonText([grant.accountId, binding.type, resource])
         if (owners.has(id) && owners.get(id) !== key) return undefined
         owners.set(id, key)
       }

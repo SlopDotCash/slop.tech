@@ -392,6 +392,8 @@ const resourceName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/));
 const orphanInventory = Schema.decodeUnknownOption(Schema.Struct({
   orphans: Schema.NonEmptyArray(Schema.Struct({
     id: resourceName, provider: resourceName, kind: resourceName, costCents: Schema.Natural,
+    org: resourceName, project: resourceName, hours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(24)),
+    owned: Schema.Literal(false), running: Schema.Literal(false), listed: Schema.Literal(true),
   })),
 }), { onExcessProperty: "error" });
 const orphanDeletion = Schema.is(Schema.Struct({
@@ -422,7 +424,7 @@ async function cleanupOrphans(
   }
   if (deleteId !== undefined) {
     const resource = orphans.find(({ id }) => id === deleteId);
-    if (resource?.provider !== "boat" || resource.kind !== "sandbox") {
+    if (resource?.provider !== "boat" || resource.kind !== "sandbox" || resource.org !== org || resource.project !== project) {
       return { ok: false, message: "No matching Boat sandbox in the provider inventory.", exitCode: 1 };
     }
     const target = { org, project, container: deleteId, id: deleteId };
@@ -451,7 +453,8 @@ async function cleanupOrphans(
 
   const lines = [
     `orphans (${String(orphans.length)})`,
-    ...orphans.map(({ id, provider, kind, costCents }) => `  ${id}  ${provider}/${kind}  cost:${formatCents(costCents)}`),
+    ...orphans.map(({ id, provider, kind, costCents, hours, org, project }) =>
+      `  ${id}  ${provider}/${kind}  cost:${formatCents(costCents)}  unowned ${String(hours)}h  ${org}/${project}`),
   ];
   return { ok: true, data: { orphans }, lines };
 }

@@ -25,7 +25,7 @@ import {
   useToast,
 } from "@repo/ui"
 import type { InstanceKey, OrgId, PersonId } from "@vc/kit"
-import { Result, Schema } from "effect"
+import { Result, Schema, Stream } from "effect"
 import { useReducer, useState, useSyncExternalStore } from "react"
 import { firstOpenWorkspace, type Watch, workspaceMemberships } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
@@ -73,7 +73,7 @@ function deviceName(agent: string | null | undefined) {
   return [platform, browser].filter(Boolean).join(" · ") || agent
 }
 
-function DeviceStatus({ change, access, refresh }: { readonly change: DeviceChange; readonly access: AccountAccess; readonly refresh: () => void }) {
+function DeviceStatus({ change, access, refresh }: { readonly change: DeviceChange; readonly access: Pick<AccountAccess, "current" | "sessions">; readonly refresh: () => void }) {
   if (access.current !== change.current) return <Alert variant="warn">Your sign-in changed. Review the devices below.</Alert>
   const remaining = change.kind === "others" ? access.sessions.length > 1 : access.sessions.some((device) => device.id === change.id)
   if (remaining) return (
@@ -90,7 +90,13 @@ function SignInSection({ self }: { readonly self: Self }) {
   const { busy: leaving, leave } = useSignOut(self)
   const person = self.viewer.id
   const [revision, refresh] = useReducer((prior: boolean) => !prior, false)
-  const access = useLive(self.runtime, `account/${person}/${revision}`, () => accountAccess(person))
+  const key = `account/${person}/${revision}`
+  const access = useLive(self.runtime, key, () => accountAccess(person))
+  const reads = access.kind === "value" && access.value && Result.isSuccess(access.value) ? access.value.success : undefined
+  const passkeyList = `${key}/${reads?.current}/passkeys`
+  const deviceList = `${key}/${reads?.current}/devices`
+  const keys = useLive(self.runtime, passkeyList, () => reads?.passkeys ?? Stream.empty)
+  const devices = useLive(self.runtime, deviceList, () => reads?.sessions ?? Stream.empty)
   const [selection, setSelection] = useState<Pick<AccountAccess, "current" | "freshUntil"> & Pick<Key, "id">>()
   const [checking, setChecking] = useState<DeviceChange>()
   const [changing, setChanging] = useState(false)
@@ -115,22 +121,27 @@ function SignInSection({ self }: { readonly self: Self }) {
     toast({ title: action.kind === "register" ? "Passkey added" : action.kind === "remove" ? "Passkey removed" : "Passkey verified", variant: "success" })
   }
 
-  const retry = (reason: string) => (
+  const retry = (reason: string, section?: string) => (
     <Alert variant="destructive">
-      {checking ? "Could not verify device sign-out." : reason}
-      <Button size="sm" variant="outline" onClick={refresh}>Try again</Button>
+      {checking && section !== passkeyList ? "Could not verify device sign-out." : reason}
+      <Button size="sm" variant="outline" onClick={section ? () => refreshLive(self.runtime, section) : refresh}>Try again</Button>
     </Alert>
   )
   if (access.kind === "failed") return retry("Could not load your sign-in details.")
   if (access.kind === "waiting" || access.value === undefined) return <Spinner aria-label="Loading sign-in details" />
   if (access.value === null) return <Alert>Reconnect to check your signed-in devices.</Alert>
   if (Result.isFailure(access.value)) return retry(access.value.failure.reason)
-  const { current, freshUntil, passkeys, sessions } = access.value.success
-  const verify = passkeys.length > 0 && !freshUntil
-  const removing = !verify && passkeys.length > 1 && selection?.current === current && selection.freshUntil === freshUntil ? passkeys.find((p) => p.id === selection.id) : undefined
+  if (keys.kind === "failed" && keys.error?.accountChanged) return retry(keys.error.reason)
+  if (devices.kind === "failed" && devices.error?.accountChanged) return retry(devices.error.reason)
+  const { current, freshUntil } = access.value.success
+  const passkeys = keys.kind === "value" ? keys.value : undefined
+  const sessions = devices.kind === "value" ? devices.value : undefined
+  const verify = passkeys && passkeys.length > 0 && !freshUntil
+  const removing = passkeys && !verify && passkeys.length > 1 && selection?.current === current && selection.freshUntil === freshUntil ? passkeys.find((p) => p.id === selection.id) : undefined
   return (
     <div className="flex flex-col gap-6">
-      <section aria-label="Passkeys" className="flex flex-col gap-2">
+      {keys.kind === "failed" ? retry("Could not load your passkeys.", passkeyList)
+        : !passkeys ? <Spinner aria-label="Loading passkeys" /> : <section aria-label="Passkeys" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Passkeys</CardTitle>
           {verify ? (
@@ -159,14 +170,15 @@ function SignInSection({ self }: { readonly self: Self }) {
             </CardFooter>
           </DialogContent>
         </Dialog>
-      </section>
-      <section aria-label="Signed-in devices" className="flex flex-col gap-2">
+      </section>}
+      {devices.kind === "failed" ? retry("Could not load your signed-in devices.", deviceList)
+        : !sessions ? <Spinner aria-label="Loading signed-in devices" /> : <section aria-label="Signed-in devices" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Signed-in devices</CardTitle>
           {sessions.length > 1 ? <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signOutOthers" size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "others", current })}>Sign out other devices</Button> : null}
         </div>
         <p className="text-sm text-muted-foreground">Signing out leaves running work, authorized agents and vendor logins unchanged.</p>
-        {checking ? <DeviceStatus change={checking} access={access.value.success} refresh={refresh} /> : null}
+        {checking ? <DeviceStatus change={checking} access={{ current, sessions }} refresh={refresh} /> : null}
         <Card className="gap-0 p-0">
           {sessions.map((s) => (
             <div key={s.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
@@ -176,7 +188,7 @@ function SignInSection({ self }: { readonly self: Self }) {
             </div>
           ))}
         </Card>
-      </section>
+      </section>}
     </div>
   )
 }

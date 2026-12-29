@@ -409,9 +409,11 @@ Spec: [prd](../prd/). Prototype: `#prd` (`#specs` opens it).
   distinct from the evidence for a checked specification.
 - A person can describe a change in Chat or edit a section in place. An
   unfinished edit blocks approval. If another person changes the document
-  first, the editor keeps their draft. A plan drafted against an older main
-  revision needs a fresh review before a build can proceed. Approving the
-  plan submits the reviewed wording and starts the build in one operation.
+  first, the editor keeps their draft and can copy it in one action before
+  reopening the saved version. Editing a proposal returns it to Plan. A
+  proposal drafted against an older revision needs a fresh review before a
+  build can proceed. Approval submits the reviewed wording and starts the
+  build in one operation.
 - A generated plan identifies remaining work. Only linked spec stories have
   rule results. A successful build alone says nothing about an unimplemented
   requirement. Each linked story points back to its section.

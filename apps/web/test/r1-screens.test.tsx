@@ -78,6 +78,7 @@ interface FakeServerOptions {
   readonly signedIn?: boolean
   readonly projectsResponse?: () => Response | undefined
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
+  readonly wallet?: typeof initialWallet
   readonly waitingWatch?: (attempt: number) => Response
   readonly dropFirstWatch?: boolean
   readonly malformedFirstSecrets?: boolean
@@ -129,7 +130,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     "org:tidewater/identity/mara": { ...(options.membership ?? { name: "Tidewater Studio", role }), ...status },
     "org:tidewater/identity/devon": { name: "Tidewater Studio", role: "Developer", ...status },
     "org:tidewater/keys/": { held: true, kind: "Unlimited", percent: 0, allowance: 9000, label: "Free hosting" },
-    "org:tidewater/billing/": {
+    "org:tidewater/billing/": options.wallet ?? {
       spentCents: 16500,
       capCents: 20000,
       balanceCents: 4200,
@@ -1612,6 +1613,14 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "99.99")
   assert.include(page.text(), "Cap 666.67 points")
   await page.close()
+
+  // spec/billing/index.md, "Production stays up until the wallet is empty and for 72 hours after, then stops"
+  const grace = mountApp("/tidewater", { wallet: { ...initialWallet, made: true, emptyHours: 24 } })
+  await grace.shows("Builds paused · Production stops in 2d 0h")
+  await grace.shows("Open billing")
+  assert.isTrue(document.querySelector<HTMLButtonElement>('[aria-label="Start a project"] button[type="submit"]')?.disabled)
+  assert.lengthOf([...document.links].filter((link) => link.getAttribute("href") === "/tidewater/billing" && link.textContent?.includes("Open billing")), 1)
+  await grace.close()
 
   const admin = mountApp("/tidewater/billing", { role: "Admin" })
   await admin.shows("November")

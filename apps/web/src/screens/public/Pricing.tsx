@@ -88,33 +88,19 @@ export function Pricing({ viewer, cadence, onCadence }: PricingPage) {
   )
 }
 
-const swatch = (tone: string) => <span aria-hidden className={cn("size-2.5 shrink-0 rounded-sm", tone)} />
-
 function Receipt({ usage, offer }: { readonly usage: Usage; readonly offer: WorkspaceOffer }) {
   const q = quote(usage, offer)
-  const usageCents = q.provider + q.markup + q.rounding
-  const paid = usageCents ? (usageCents - q.included) / usageCents : 0
-  const parts = [
-    { value: q.provider * paid, tone: "bg-foreground", label: "Base usage" },
-    { value: q.markup * paid, tone: "bg-info", label: "Markup" },
-    { value: q.rounding * paid, tone: "bg-warn", label: "Hourly rate rounding" },
-    { value: q.included, tone: "bg-card ring-1 ring-input ring-inset", label: "Included usage" },
-  ].filter((p) => p.value > 0)
-  const sum = parts.reduce((n, p) => n + p.value, 0) || 1
-  const line = (tone: string, label: string, value: ReactNode) => <div className="flex items-center gap-2">{swatch(tone)}<span>{label}</span><span className="ml-auto tabular-nums">{value}</span></div>
+  const line = (label: string, value: ReactNode) => <div className="flex items-center gap-2"><span>{label}</span><span className="ml-auto tabular-nums">{value}</span></div>
   return (
     <div aria-label="Receipt" className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5">
       <div className="flex items-baseline justify-between"><span className="text-muted-foreground">Monthly resource value</span><output className={big} aria-label="Monthly total">{usd(q.total)}</output></div>
-      <div role="img" aria-label="Monthly costs with included usage outlined" className="flex h-2.5 gap-px overflow-hidden rounded-full bg-muted">
-        {parts.map((p) => <span key={p.label} title={p.label} className={p.tone} style={{ width: `${((p.value / sum) * 100).toFixed(2)}%` }} />)}
-      </div>
       <div className="flex flex-col gap-1">
-        {line("bg-foreground", "Base usage", usd(q.provider))}
-        {line("bg-info", "Infrastructure adjustment 80%", usd(q.markup))}
-        {q.rounding > 0 ? line("bg-warn", "Hourly rate rounding", usd(q.rounding)) : null}
-        {line("bg-card ring-1 ring-input ring-inset", `Included usage (of ${usd(q.credit)})`, <output aria-label="Included usage applied">{usd(-q.included)}</output>)}
-        {line("bg-card", "Beyond included usage", <output aria-label="Beyond included usage">{usd(q.total - q.included)}</output>)}
-        {line("bg-input", `${offer.plan} workspace · ${offer.cadence === "year" ? "paid annually" : "paid monthly"}`, <output aria-label="Workspace payment">{usd(q.plan)}</output>)}
+        {line("Base usage", usd(q.provider))}
+        {line("Infrastructure adjustment 80%", usd(q.markup))}
+        {q.rounding > 0 ? line("Hourly rate rounding", usd(q.rounding)) : null}
+        {line(`Included usage (of ${usd(q.credit)})`, <output aria-label="Included usage applied">{usd(-q.included)}</output>)}
+        {line("Beyond included usage", <output aria-label="Beyond included usage">{usd(q.total - q.included)}</output>)}
+        {line(`${offer.plan} workspace · ${offer.cadence === "year" ? "paid annually" : "paid monthly"}`, <output aria-label="Workspace payment">{usd(q.plan)}</output>)}
       </div>
       <Disclosure summary="Every line">
         {q.lines.length === 0 ? <span className="text-sm text-muted-foreground">Nothing yet</span> : (

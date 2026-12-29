@@ -5144,20 +5144,17 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try done(try transport.tool("chat_answer", { ...approval, expectedPlan: reminder }, ids.make("IdemKey")), "build the newly reviewed plan")
     const built = try submit("chat_readThread", parallel)
     try same([built.state.stage, built.buildState.requirements, (try tip(repo, parallelBranch))?.parents], ["Review", reminder, [advanced]])
-    const person = builderPerson(acting)
-    if (!person) throw new UnexpectedReply({ label: "builder identity" })
-    const member = cells.transport({ ...acting, owner: { person, tenure: "current" } })
     const morning = "Send morning reminders before school."
     try scriptReplies(endpoints.llm, localPlan(morning), appReply("Morning reminders"), localPlan(reminder))
-    try done(try member.tool("chat_steer", { ...parallel, mode: "Plan", note: morning }, ids.make("IdemKey")), "plan another edit")
+    try done(try transport.tool("chat_steer", { ...parallel, mode: "Plan", note: morning }, ids.make("IdemKey")), "plan another edit")
     const armed = try Effect.tryPromise(() => sendHttp("POST", beforePush, {
       body: { ref: "refs/heads/" + parallelBranch, sha: built.buildState.sha, change: "rewind" },
     }))
     try same(armed.status, 200)
-    try done(try member.tool("chat_answer", { ...approval, expectedPlan: morning }, ids.make("IdemKey")), "approve before the branch moves during publication")
+    try done(try transport.tool("chat_answer", { ...approval, expectedPlan: morning }, ids.make("IdemKey")), "approve before the branch moves during publication")
     const interrupted = try submit("chat_readThread", parallel)
     try same([interrupted.state.mode, interrupted.buildState.phase, try head(repo, parallelBranch)], ["Plan", "failed", advanced])
-    try done(try member.tool("chat_answer", { ...parallel, answer: "Retry" }, ids.make("IdemKey")), "redraft after a competing push")
+    try done(try transport.tool("chat_answer", { ...parallel, answer: "Retry" }, ids.make("IdemKey")), "redraft after a competing push")
     const retryPlan = try submit("chat_readThread", parallel)
     try same([retryPlan.state.mode, retryPlan.buildState.phase, retryPlan.buildState.planBase, try head(repo, parallelBranch)], ["Plan", "waiting", advanced, advanced])
   }
