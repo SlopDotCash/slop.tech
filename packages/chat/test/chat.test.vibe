@@ -1499,8 +1499,10 @@ it.live(`Finish imported modules, review every batch and repair the submitted ca
     const catalog = { org: fresh.org, project: fresh.project, thread: ids.make("ThreadId") }
     try check(bareNames.every(name => serverBuiltin(false, name) && !serverBuiltin(true, name)),
       "only server and test modules can use Node built-ins without installing a package")
-    const brief = "Read the plant catalog."
-    const apiChecks = ["/api/plants", "/api/plants/latest"].map(path => ({ method: "GET", path, status: 200, story: brief }))
+    const brief = "## Plants\n### Read the plant catalog\nShow all plants and the latest entry."
+    const apiChecks = ["/api/plants", "/api/plants/latest"].map((path, index) => ({
+      method: "GET", path, status: 200, story: index === 0 ? "Story: Read the plant catalog" : "Read the plant catalog",
+    }))
     const catalogPage = (title: string) => ({
       path: "src/App.tsx",
       content: `import "./theme"
@@ -1676,9 +1678,11 @@ export default function App() {
       try same([before.buildState.repairs, before.buildState.phase], [seq - 33, "checking"])
       try same(before.buildState.failedExpectation, undefined)
       try same(before.messages.filter((message) => message.kind === "progress" && message.failedCheck).length, seq - 33)
+      if (seq === 34) try same(before.messages.find(message => message.failedCheck)?.text,
+        "“Read the plant catalog” needs attention. The last request was GET with HTTP 201.")
       const reason = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
         runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: seq === 35 ? "Types" : "Preview", repairable: true,
-        ...(seq === 34 ? { focus: "selector" as const } : seq === 36 ? { expectation: 1 } : {}),
+        ...(seq === 34 ? { focus: "selector" as const } : seq === 36 ? { focus: "backend" as const, expectation: 1, alsoMissing: [2] } : {}),
       }, seq)
       if (seq === 34) try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
         summary: "Match only the saved plant name.", edits: [
@@ -1697,6 +1701,7 @@ export default function App() {
         const last = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Stop on the repeated preview failure")
         try same([last.state.stage, last.buildState.phase, try head(fresh.repo, branch)], ["Waiting", "failed", before.buildState.sha])
         try same(last.buildState.failedExpectation, 1)
+        try same(last.messages.findLast(message => message.failedCheck)?.text, "“Read the plant catalog” needs attention.")
         try same([last.buildState.sha, last.buildState.runKey, last.buildState.repairable], [before.buildState.sha, attemptKey, true])
         try same([last.buildState.steps.find(step => step.id === "checks")?.status, last.previewReady, last.canMerge], ["failed", false, false])
         try check(last.buildState.error?.includes("three attempts") === true, "returning to the same check cannot restart automatic repairs")
@@ -4344,6 +4349,7 @@ it.live(`Edit an imported application across packages without replacing the fron
       !outcome.includes("GET /api/messages → HTTP 200"), "repair all unobserved outcomes together and exclude the successful result")
     try check((try read("server/check.mjs")).text.includes("limit=-1"), "the correction exercises a refused request")
     const second = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the second preview repair")
+    try same(second.messages.findLast(message => message.failedCheck)?.text, "Preview failed. The rejection was missing.")
     try same([second.buildState.repairs, second.buildState.furthestRepairStage], [2, 4])
     try same([second.buildState.failedExpectation, second.buildState.alsoMissing], [undefined, undefined])
     const latestKey = second.buildState.runKey as InstanceKey

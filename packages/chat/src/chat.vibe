@@ -4,7 +4,7 @@
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
   AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, cleanStoryTitle, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, rootThreadId, takeCheckpoint, threadNumberOf, wholeState,
-  jsonText,
+  jsonText, storyForChecks,
   decoded,
 } from "@vc/kit"
 import type {
@@ -3791,9 +3791,11 @@ const chatAccepts = [
         ? msg.expectation : undefined
       const alsoMissing = failedExpectation && msg.focus === "backend" && msg.alsoMissing?.every((position, index, list) =>
         Chat.nextMissingOutcome(index === 0 ? failedExpectation : list[index - 1], position, build.apiChecks?.length ?? 0)) ? msg.alsoMissing : undefined
-      const story = failedExpectation && !alsoMissing && build.apiChecks?.[failedExpectation - 1]?.story
+      const checks = build.apiChecks
+      const missed = failedExpectation && checks ? [failedExpectation, ...(alsoMissing ?? [])].map(position => checks[position - 1]) : []
+      const story = Effect.try(() => storyForChecks(build.requirements, missed)?.story.title) catch () => undefined
       const problem = msg.passed ? undefined : msg.setupFailure ? msg.diagnostic || "Setup stopped before checks ran." : [
-        story && build.requirements?.includes(story) ? `“${story}” needs attention.`
+        story ? `“${story}” needs attention.`
           : msg.failedStage ? `${msg.failedStage} failed.` : "Checks failed for this revision.",
         msg.diagnostic,
       ].filter(Boolean).join(" ")

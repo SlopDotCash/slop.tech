@@ -21,7 +21,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type IdemKey, ids, previewAddress, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, previewAddress, type ProjectId, storyForChecks, type SurplusTier, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
@@ -45,7 +45,7 @@ import { attempt } from "../../run.ts"
 import { Settle } from "../../Settle.tsx"
 import { may } from "../../shell/may.ts"
 import { refreshFrame, threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
-import { outline, storyIndex } from "../../headings.ts"
+import { outline } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
@@ -986,9 +986,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const { failed: unmet, verified, showFailure } = backendStatus(backend ? active : undefined, workspace.chatLive, active.merged ? headFrame : checkFrame, checkFrame)
   const staleFailure = backend && !showFailure && (active.checksFailed || active.buildState?.failedExpectation)
   const problem = branchChanged ? undefined : workspace.setupProblem ?? projectLive?.importError ?? (staleFailure ? undefined : failure)
-  const storyFor = unmet.length && active.buildState?.requirements ? storyIndex(outline(active.buildState.requirements)) : undefined
-  const first = unmet[0] && storyFor?.(unmet[0].story)
-  const linked = first && unmet.every(check => storyFor?.(check.story) === first) ? first : undefined
+  const linked = storyForChecks(active.buildState?.requirements, unmet)
   const failed = checks.stages.find(step => step.state === "fail")
   const head = valueOf(headFrame)
   const currentRun = failedRevision && head?.result === "Failed" && head.sha === failedRevision.sha &&
