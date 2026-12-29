@@ -1709,10 +1709,29 @@ export default function App() {
         try same(retry.kind, "NotAnInput")
       }
     }
+    // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"
+    const renameNote = "Rename the button to Browse plants."
+    const renamePlan = brief + "\n" + renameNote
+    const edit = { ...catalog, answer: renameNote, expectedPlan: brief, expectedChecks: apiChecks }
+    const exhausted = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Review the exhausted build")
+    try same([exhausted.state.mode, exhausted.state.stage], ["Build", "Waiting"])
+    for (const conflict of [{ answer: "Retry" }, { replaceBuild: "turn_1" }, { expectedChecks: apiChecks.slice(1) }]) {
+      const refused = fresh.transport.tool("chat_answer", { ...edit, ...conflict }, ids.make("IdemKey")) catch (error) => error
+      try same(refused.kind, "NotAnInput")
+    }
+    try same(try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Keep the failed revision"), exhausted)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: renamePlan, apiChecks } })
+    const revising = try done<ThreadSnapshot>(try fresh.transport.tool("chat_answer", edit, ids.make("IdemKey")), "Revise the plan after the last repair")
+    try same([revising.state.mode, revising.messages.slice(-2).map(turn => [turn.kind, turn.mode])],
+      ["Plan", [["message", "Plan"], ["ack", "Plan"]]])
+    try fresh.cells.deliverAll()
+    const review = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Review before rebuilding")
+    try same([review.state.mode, review.state.stage, review.buildState.phase, review.buildState.requirements, review.buildState.apiChecks,
+      review.buildState.runKey, try head(fresh.repo, branch)], ["Plan", "Waiting", "waiting", renamePlan, apiChecks, undefined, exhausted.buildState.sha])
     const rename = submitReview("Browse plants")
     const newline = { ...rename, input: { ...rename.input, files: [{ path: "src/App.tsx", content: catalogPage("Browse plants").content + "  \n" }] } }
     try scriptReplies(fresh.endpoints.llm, rename, rename, newline)
-    try done(try fresh.transport.tool("chat_answer", { ...catalog, answer: "Rename the button to Browse plants." }, ids.make("IdemKey")), "Change the catalog after the last repair")
+    try done(try fresh.transport.tool("chat_answer", { ...edit, approvePlan: true, expectedPlan: renamePlan }, ids.make("IdemKey")), "Change the catalog after the last repair")
     try fresh.cells.deliverAll()
     const renamed = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the renamed catalog")
     try same([renamed.buildState.phase, renamed.buildState.repairs], ["checking", undefined])

@@ -305,4 +305,5 @@ jobs:
         run: pnpm exec vibestack qa run --changed
       - name: Count current story records
         if: always()
-        run: pnpm exec vibestack qa trace --json | jq '.summary'
+        run: |
+          pnpm exec vibestack qa trace --json | jq '.summary, (.stories[] | select(.qa.status != "cached") | [.id, .qa.status, .qa.reason])'

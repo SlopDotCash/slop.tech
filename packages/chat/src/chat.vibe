@@ -3411,17 +3411,21 @@ const chatTools = bindTools(
           return try snapshotFor(key, after as Thread, acting)
         }
         const answer = input.answer ?? input.message
-        if (!current.draftAttachments && !input.attachments?.length && (!answer?.trim() || /^retry(?: build)?$/i.test(answer.trim())) &&
-            requiresFreshInstruction(try readTurns(key))) {
+        const fresh = freshRequest(answer, input.attachments ?? [])
+        if (input.expectedPlan !== undefined && (input.replaceBuild !== undefined || (!input.approvePlan && !fresh))) {
+          throw { kind: "NotAnInput" as const, issues: "Send a plan change separately from a build retry or replacement." }
+        }
+        if (!current.draftAttachments && !fresh && requiresFreshInstruction(try readTurns(key))) {
           throw { kind: "NotAnInput" as const, issues: "Send a new instruction for the latest version." }
         }
         const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
-        if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
         if (input.replaceBuild !== undefined && !freshRequest(answer, turnAttachments)) {
           throw { kind: "NotAnInput" as const, issues: "Send a new instruction to replace the saved build." }
         }
+        const mode = input.approvePlan ? "Build" : input.expectedPlan !== undefined ? "Plan" : current.mode
+        if (mode !== current.mode) try send(key, { type: "setMode", m: mode }, actor, detail)
         const text = input.approvePlan && !answer?.trim() ? "Build the approved plan." : answer
-        try recordUserAndAck(key, "answer", input.approvePlan ? "Build" : current.mode, text, turnAttachments, input.clientId, input.tier)
+        try recordUserAndAck(key, "answer", mode, text, turnAttachments, input.clientId, input.tier)
         const { after } = try send(key, { type: "answer" }, actor, { ...detail, replaceBuild: input.replaceBuild })
         return try snapshotFor(key, after as Thread, acting)
       },
