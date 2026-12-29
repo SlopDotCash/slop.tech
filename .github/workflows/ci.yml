@@ -93,6 +93,15 @@ jobs:
           pnpm all gen
           pnpm exec node prototype/build.mjs
           git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
+      - name: Generate the review record with the full checker on Linux
+        run: pnpm check
+      - name: Return the checker-generated review record
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-spec-record
+          path: spec/lock.json
+          if-no-files-found: error
+          retention-days: 1
       - run: pnpm verify --frozen --timings
       - run: test -s apps/web/dist/index.html
       - name: Run deployment tests against the verified build
