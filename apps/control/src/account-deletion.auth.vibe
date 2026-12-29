@@ -1,0 +1,192 @@
+// spec/identity/index.md, "Story: Delete my account"; spec/approvals/index.md, "An approval is for one action"
+import type { BetterAuthPlugin } from "better-auth"
+import { APIError, createAuthEndpoint, getSessionFromCtx } from "better-auth/api"
+import { deleteSessionCookie } from "better-auth/cookies"
+import { ids, jsonText, verifiedFrom, type AskId, type CellReply, type ClockShape, type IdemKey, type Instant, type OrgId, type PersonId } from "@vc/kit"
+import { parseState, toolCloseOrganization } from "../gen/identity.effect.vibe"
+import type { Cells } from "./cells.vibe"
+import type { PasskeyStepUpsShape } from "./credentials.auth.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { edgeViewer } from "./edge.auth.vibe"
+import { digest } from "./edge.web.ts"
+import { ensureListsSchema } from "./lists.vibe"
+import { membershipSnapshot, type OrganizationBootstrap } from "./organization.auth.vibe"
+import { wholeOrg } from "./policies.vibe"
+
+const route = "/account/deletion"
+const confirmation = Schema.toStandardSchemaV1(Schema.Struct({ email: Schema.NonEmptyString, close: Schema.Array(Schema.NonEmptyString) }))
+const conflict = (message = "Your workspaces changed. Review them and try again.") =>
+  new APIError("CONFLICT", { code: "DELETION_CONFLICT", message })
+
+type Runtime = Pick<Cells.Shape, "read" | "command">
+interface Closure { readonly org: OrgId; readonly idem: IdemKey; readonly ask: AskId }
+
+async function close(cells: Runtime, person: PersonId, org: OrgId, idem: IdemKey, passkey?: { readonly ask: AskId; readonly at: Instant }) {
+  if (toolCloseOrganization.instance.stepUp !== "Passkey") throw conflict()
+  const principal = verifiedFrom({ kind: "session", person, via: "web", ...(passkey ? { passkey } : {}) })
+  return Effect.runPromise(cells.command({ kind: "org", org }, {
+    kind: "tool", tool: toolCloseOrganization.instance.fullName, acting: { principal, org, role: "Owner" }, input: { org }, idem,
+  }))
+}
+
+async function review(cells: Runtime, teams: OrganizationBootstrap, person: PersonId, email: string) {
+  await teams.reconcile({ founder: person })
+  const { scope, memberships } = await teams.memberships(person)
+  const blocked: Array<{ id: string; name: string; suspended: boolean; billing?: boolean }> = []
+  const closing: Array<{ id: OrgId; name: string; seq: number }> = []
+  const closed: Array<{ id: OrgId; name: string }> = []
+  const sealed: Array<OrgId> = []
+  for (const { id, name, ready, soleOwner, soleMember } of memberships) {
+    if (!soleOwner || ready === 2) continue
+    const org = ids.parse("OrgId", id)
+    if (!org) throw conflict()
+    const frame = await Effect.runPromise(cells.read({ kind: "org", org }, "identity", wholeOrg, edgeViewer))
+    const state = parseState(frame?.state)
+    if (!state || !frame) throw conflict()
+    sealed.push(org)
+    if (state.phase === "Deleted") closed.push({ id: org, name })
+    if (state.phase !== "Active") continue
+    if (state.suspended || !soleMember) blocked.push({ id, name, suspended: state.suspended })
+    else {
+      const gate = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("organizationClosure"), blockedByBilling: Schema.Boolean }))(frame.rows?.[0])
+      if (Option.isNone(gate)) throw conflict()
+      if (gate.value.blockedByBilling) blocked.push({ id, name, suspended: false, billing: true })
+      else closing.push({ id: org, name, seq: frame.seq })
+    }
+  }
+  const closures: Array<Closure> = []
+  if (blocked.length === 0) {
+    for (const { id: org, seq } of closing) {
+      const idem = await digest("delete-account", jsonText([person, org, seq])) as IdemKey
+      const challenge = await close(cells, person, org, idem)
+      const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+        ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
+      if (!ask) throw conflict()
+      closures.push({ org, idem, ask })
+    }
+  }
+  const key = await digest("delete-account", jsonText([person, email, scope, sealed, blocked, closures]))
+  const ask = ids.parse("AskId", `ask_${key.slice(-26).toUpperCase()}`)
+  if (!ask) throw conflict()
+  return { ask, closed, close: closing.map(({ id, name }) => ({ id, name })), blocked, closures, sealed, scope, memberships }
+}
+
+async function current(context: Parameters<typeof getSessionFromCtx>[0], confirming: boolean) {
+  const active = await getSessionFromCtx(context, { disableCookieCache: true })
+  const expected = context.headers?.get("x-slop-session")
+  if (!active?.user.emailVerified || active.user.id !== context.headers?.get("x-slop-person")
+    || ((confirming || expected != null) && expected !== active.session.id)) {
+    throw new APIError("FORBIDDEN", { code: "ACCOUNT_CHANGED", message: "Your account changed. Reload and try again." })
+  }
+  return { person: active.user.id as PersonId, email: active.user.email, session: active.session.id }
+}
+
+async function reserve(db: D1DatabaseLike, person: string, sealed: string, condition: string, binds: ReadonlyArray<unknown>) {
+  const attempt = ids.make("IdemKey")
+  const acquired = await db.prepare(`INSERT INTO control_deleting_account (person, attempt, sealed, expires)
+    SELECT ?, ?, ?, unixepoch() + 180 WHERE ${condition}
+      AND NOT EXISTS (SELECT 1 FROM control_deleting_account d JOIN json_each(d.sealed) held
+        WHERE d.expires > unixepoch() AND held.value IN (SELECT value FROM json_each(?)))
+    ON CONFLICT(person) DO UPDATE SET attempt = excluded.attempt, sealed = excluded.sealed, expires = excluded.expires
+      WHERE expires <= unixepoch() RETURNING person`).bind(person, attempt, sealed, ...binds, sealed).first()
+  if (!acquired) return
+  return { attempt, release: db.prepare("DELETE FROM control_deleting_account WHERE person = ? AND attempt = ?").bind(person, attempt) }
+}
+
+// spec/identity/index.md, "Only an Owner closes or restores the organization"
+export async function restoreWorkspace(db: D1DatabaseLike, org: string, person: string, command: () => Promise<CellReply>) {
+  const reservation = await reserve(db, person, jsonText([org]), `EXISTS (
+    SELECT 1 FROM member m JOIN user u ON m.userId = u.id JOIN control_organization_bootstrap b ON b.org_id = m.organizationId
+    WHERE b.org_id = ? AND b.ready = 1 AND m.role = 'owner' AND m.userId = ? AND u.emailVerified = 1)`, [org, person])
+  if (!reservation) return
+  try {
+    return await command()
+  } finally {
+    await reservation.release.run()
+  }
+}
+
+export function accountDeletion(clock: ClockShape, db: D1DatabaseLike, cells: Runtime, teams: OrganizationBootstrap, proof: PasskeyStepUpsShape) {
+  return {
+    id: "control-account-deletion",
+    endpoints: {
+      reviewDeletion: createAuthEndpoint(route, { method: "GET" }, async (context) => {
+        context.setHeader("cache-control", "no-store")
+        const account = await current(context, false)
+        const { person, email, session } = account
+        const { ask, close, closed, blocked } = await review(cells, teams, person, email)
+        const now = await Effect.runPromise(clock.now)
+        const verified = await db.prepare(`SELECT 1 FROM passkey_step_ups WHERE session_id = ? AND person_id = ? AND ask_id = ?
+          AND consumed_at IS NULL AND approved_at BETWEEN ? AND ?`).bind(session, person, ask, now - 300_000, now).first()
+        return context.json({ ...account, ask, close, closed, blocked, passkey: !verified })
+      }),
+      confirmDeletion: createAuthEndpoint(route, { method: "POST", body: confirmation }, async (context) => {
+        context.setHeader("cache-control", "no-store")
+        const { person, email, session } = await current(context, true)
+        if (context.body.email.trim().toLowerCase() !== email.toLowerCase()) throw conflict("Enter your current email address.")
+        const plan = await review(cells, teams, person, email)
+        if (plan.blocked.length || jsonText(plan.close.map(({ id }) => id)) !== jsonText([...context.body.close].sort())) throw conflict()
+        const now = await Effect.runPromise(clock.now)
+        const at = await proof.consume({ sessionId: session, person, ask: plan.ask, now })
+        if (at === undefined) throw new APIError("FORBIDDEN", { code: "VERIFY_DELETION", message: "Confirm account deletion with your passkey." })
+        await ensureListsSchema(db)
+        const source = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='github_oauth'").first()
+        const sealed = jsonText(plan.sealed)
+        const unchanged = `EXISTS (SELECT 1 FROM user u JOIN session s ON s.userId = u.id
+          JOIN (${membershipSnapshot}) current ON current.scope = ?
+          WHERE u.id = ? AND u.email = ? AND u.emailVerified = 1 AND s.id = ?)`
+        const match = [person, plan.scope, person, email, session]
+        const reservation = await reserve(db, person, sealed, unchanged, match)
+        if (!reservation) throw conflict()
+        const { attempt, release } = reservation
+        try {
+          for (const { org, idem, ask } of plan.closures) {
+            const reply = await close(cells, person, org, idem, { ask, at })
+            if (reply.kind !== "done") {
+              throw conflict(reply.kind === "refused" && reply.why.kind === "NotAnInput" && typeof reply.why.issues === "string"
+                ? reply.why.issues : "Your account is still active. Review the remaining workspaces and try again.")
+            }
+          }
+          for (const org of plan.sealed) {
+            const frame = await Effect.runPromise(cells.read({ kind: "org", org }, "identity", wholeOrg, edgeViewer))
+            const state = parseState(frame?.state)
+            if (!state || state.phase === "Active") throw conflict()
+          }
+          await db.batch([
+            db.prepare(`INSERT OR REPLACE INTO control_deleting_account (person, attempt, sealed, expires, valid)
+              VALUES (?, ?, ?, unixepoch() + 180, EXISTS (SELECT 1 FROM control_deleting_account
+                WHERE person = ? AND attempt = ? AND expires > unixepoch()) AND ${unchanged})`)
+              .bind(person, attempt, sealed, person, attempt, ...match),
+            db.prepare("UPDATE control_organization_bootstrap SET ready = 2 WHERE org_id IN (SELECT value FROM json_each(?))").bind(sealed),
+            db.prepare(`INSERT INTO lists_activity (org_id, project_id, event_id, actor, event_kind, summary, occurred_at, data_json)
+              SELECT organizationId, '', 'account:' || userId, userId, 'accountDeleted', 'Deleted their account', ?, '{"via":"web"}'
+              FROM member WHERE userId = ?`).bind(now, person),
+            db.prepare("DELETE FROM deviceCode WHERE userId = ?").bind(person),
+            db.prepare("DELETE FROM invitation WHERE lower(email) = lower(?)").bind(email),
+            db.prepare(`DELETE FROM verification WHERE CASE WHEN json_valid(value) THEN
+              lower(json_extract(value, '$.email')) = lower(?) OR json_extract(value, '$.userId') = ?
+              OR json_extract(value, '$.userData.id') = ? OR json_extract(value, '$.link.userId') = ? END`).bind(email, person, person, person),
+            ...(source ? [db.prepare("DELETE FROM github_oauth WHERE person = ?").bind(person)] : []),
+            db.prepare("DELETE FROM passkey_step_ups WHERE person_id = ?").bind(person),
+            db.prepare("UPDATE control_boat_meter SET expires = 0 WHERE person = ?").bind(person),
+            db.prepare("DELETE FROM user WHERE id = ?").bind(person),
+            db.prepare(`UPDATE control_membership SET pending = 0 WHERE pending = 1
+              AND org_id IN (SELECT org_id FROM control_organization_bootstrap WHERE ready = 2)`),
+            release,
+          ])
+        } catch (error) {
+          await release.run().catch(() => Effect.runPromise(Effect.logWarning("Account deletion reservation will expire.")))
+          if (error instanceof APIError) throw error
+          throw new APIError("SERVICE_UNAVAILABLE", {
+            code: "DELETION_INTERRUPTED", message: "Could not confirm account deletion. Review your workspaces and try again.",
+          })
+        }
+        deleteSessionCookie(context)
+        for (const { id } of plan.memberships) {
+          await teams.project(id).catch(() => Effect.runPromise(Effect.logWarning("Pending team changes will retry on the next sweep.")))
+        }
+        return context.json({ deleted: true, person })
+      }),
+    },
+  } satisfies BetterAuthPlugin
+}

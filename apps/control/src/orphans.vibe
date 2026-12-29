@@ -1,0 +1,285 @@
+// spec/containers/index.md, "Story: Clean up after me"
+import { BoatProvider, makeBoatProviderLayer, sweepOrphanProviders, type BoatSandboxInfo } from "@vc/containers"
+import { ids, jsonText, OrphanDelete, type InstanceKey, type ProviderInputsShape } from "@vc/kit"
+import type { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { edgeViewer } from "./edge.auth.vibe"
+import { digest } from "./edge.web.ts"
+
+const retry = { retryable: true }
+const stale = { conflict: true }
+const unavailable = { status: 503, reply: {} }
+const conflict = { status: 409, reply: {} }
+
+function query<T>(run: () => Promise<T>) {
+  return Effect.tryPromise({ try: run, catch: () => retry })
+}
+
+interface Action {
+  readonly staff: string
+  readonly idem: string
+  readonly body: unknown
+}
+
+export effect function sweepOrphans(db: D1DatabaseLike, inputs: ProviderInputsShape, cells: Cells.Shape) {
+  if (!inputs.secrets.BOAT_API_KEY?.trim()) throw retry
+  const provider = makeBoatProviderLayer(inputs.secrets, inputs.endpoints)
+  provide provider {
+    try cleanup(db, cells).inventory(true)
+  }
+}
+
+export effect function staffOrphans(db: D1DatabaseLike, inputs: ProviderInputsShape, cells: Cells.Shape, action?: Action) {
+  const body = action && Option.getOrUndefined(Schema.decodeUnknownOption(OrphanDelete)(action.body, { onExcessProperty: "error" }))
+  if (action && (!body || !action.idem || !action.staff)) return { status: 400, reply: {} }
+  if (!inputs.secrets.BOAT_API_KEY?.trim()) return unavailable
+  const provider = makeBoatProviderLayer(inputs.secrets, inputs.endpoints)
+  provide provider {
+    const service = cleanup(db, cells)
+    const result = action && body ? try Effect.result(service.remove(action, body)) : try Effect.result(service.inventory(false))
+    if (result._tag === "Failure") return "conflict" in result.failure ? conflict : unavailable
+    return { status: 200, reply: result.success }
+  }
+}
+
+export function orphanTables(db: D1DatabaseLike) {
+  const releaseBuild = `INSERT OR IGNORE INTO control_boat_release (resource, org, project, name, sandbox, ended)
+    SELECT 'build:' || OLD.marker, OLD.org, project, OLD.name, OLD.sandbox, unixepoch('subsec')
+    FROM (SELECT marker, project FROM control_editor_project UNION ALL SELECT marker, project FROM control_revision_project)
+    WHERE marker = OLD.marker;`
+  const locked = `EXISTS (SELECT 1 FROM control_boat_orphan
+    WHERE sandbox = NEW.sandbox AND (lease > unixepoch() OR EXISTS (SELECT 1 FROM control_boat_removal WHERE sandbox = NEW.sandbox)))`
+  return [
+    db.prepare("CREATE TABLE IF NOT EXISTS control_boat_scope (singleton INTEGER PRIMARY KEY, scope TEXT NOT NULL)"),
+    db.prepare("INSERT OR IGNORE INTO control_boat_scope VALUES (1, lower(hex(randomblob(32))))"),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_boat_release (
+      resource TEXT PRIMARY KEY, org TEXT NOT NULL, project TEXT NOT NULL, name TEXT, sandbox TEXT, ended REAL NOT NULL)`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS meter_release AFTER DELETE ON control_boat_meter BEGIN
+      INSERT INTO control_boat_release (resource, org, project, sandbox, ended)
+        VALUES ('meter:' || OLD.sandbox, OLD.org, OLD.project, OLD.sandbox, unixepoch('subsec'))
+        ON CONFLICT(resource) DO UPDATE SET ended = excluded.ended, org = excluded.org, project = excluded.project;
+    END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS build_release BEFORE DELETE ON control_active_build BEGIN ${releaseBuild} END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS build_detach AFTER UPDATE OF deleted ON control_active_build
+      WHEN NEW.deleted = 1 AND OLD.deleted = 0 BEGIN ${releaseBuild} END`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_boat_orphan (
+      sandbox TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, org TEXT NOT NULL, project TEXT NOT NULL,
+      lease INTEGER NOT NULL DEFAULT 0, cents INTEGER)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_boat_removal (
+      sandbox TEXT NOT NULL, org TEXT NOT NULL, project TEXT NOT NULL, cents INTEGER NOT NULL,
+      staff TEXT NOT NULL, idem TEXT NOT NULL, reason TEXT, requested INTEGER NOT NULL, confirmed INTEGER,
+      PRIMARY KEY(staff, idem))`),
+    db.prepare("CREATE INDEX IF NOT EXISTS boat_pending_removals ON control_boat_removal(sandbox, confirmed)"),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS guard_orphan_meter BEFORE INSERT ON control_boat_meter
+      WHEN ${locked} BEGIN SELECT RAISE(ABORT, 'sandbox in cleanup'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS guard_orphan_build BEFORE INSERT ON control_active_build
+      WHEN ${locked} BEGIN SELECT RAISE(ABORT, 'sandbox in cleanup'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS guard_orphan_attach BEFORE UPDATE OF sandbox ON control_active_build
+      WHEN ${locked} BEGIN SELECT RAISE(ABORT, 'sandbox in cleanup'); END`),
+  ]
+}
+
+effect function deployment(db: D1DatabaseLike) {
+  const load = () => db.prepare("SELECT scope FROM control_boat_scope WHERE singleton = 1").first<string>("scope")
+  const key = query(load) catch effect () => {
+    try query(() => db.batch(orphanTables(db)))
+    return try query(load)
+  }
+  if (!key) throw retry
+  return key
+}
+
+function signature(key: string, org: string, project: string, name: string, container?: string) {
+  return query(() => digest("slop", jsonText([key, org, project, name, container ?? null])))
+}
+
+export effect function identifySandbox(db: D1DatabaseLike, org: string, project: string, name: string, container?: string) {
+  return try signature(try deployment(db), org, project, name, container)
+}
+
+const History = Schema.Struct({
+  org: Schema.NullOr(Schema.String), project: Schema.NullOr(Schema.String), ended: Schema.Number,
+  owned: Schema.Literals([0, 1]), blocked: Schema.Literals([0, 1]), now: Schema.Number,
+})
+const owned = `EXISTS (SELECT 1 FROM control_boat_meter WHERE sandbox = ?)
+  OR EXISTS (SELECT 1 FROM control_active_build WHERE deleted = 0 AND (sandbox = ? OR marker = ? OR name = ?))`
+const ownership = (box: BoatSandboxInfo) => [box.id, box.id, box.labels?.slop ?? null, box.name]
+const Release = Schema.Struct({ kind: Schema.Literal("container_detail"), releasedAt: Schema.Int })
+const destroyed = Schema.is(Schema.Struct({ phase: Schema.Literal("Destroyed") }))
+
+function cleanup(db: D1DatabaseLike, cells: Cells.Shape) {
+  const ambiguous = new Set<string>()
+  const identity = (box: BoatSandboxInfo) => jsonText([box.name, box.labels?.slop, box.labels?.slopControl])
+
+  effect function candidate(box: BoatSandboxInfo, key: string) {
+    const labels = box.labels
+    if (box.forkedFrom || (!labels?.slopControl && !labels?.slop)) return undefined
+    const row = try query(() => db.prepare(`SELECT unixepoch('subsec') AS now, ${owned} AS owned,
+      b.org, b.project, max(ifnull(b.ended, 0), ifnull(m.ended, 0)) AS ended,
+      ifnull(o.lease > unixepoch(), 0) AS blocked
+      FROM (SELECT 1) AS base
+      LEFT JOIN control_boat_release b ON b.resource = 'build:' || ? AND b.name = ? AND (b.sandbox IS NULL OR b.sandbox = ?)
+      LEFT JOIN control_boat_release m ON m.resource = 'meter:' || ?
+      LEFT JOIN control_boat_orphan o ON o.sandbox = ?`)
+      .bind(...ownership(box), labels.slop ?? null, box.name, box.id, box.id, box.id).first())
+    if (!Schema.is(History)(row)) throw retry
+    if (row.blocked) throw retry
+    if (row.owned) return undefined
+    const org = ids.parse("OrgId", row.org ?? labels.org)
+    const project = ids.parse("ProjectId", row.project ?? labels.project)
+    if (!org || !project) return undefined
+    if ((!row.org || labels.slopControl !== undefined) && labels.slopControl !== (try signature(key, org, project, box.name, labels.container))) return undefined
+    if ((labels.org && labels.org !== org) || (labels.project && labels.project !== project)) return undefined
+    const fingerprint = try query(() => digest("orphan", jsonText([
+      box.name, box.createdAt, labels.slopControl, labels.slop, labels.container, org, project,
+    ])))
+    let since = Math.max(Date.parse(box.createdAt) / 1000, row.ended)
+    if (labels.container !== undefined) {
+      const container = ids.parse("ContainerId", labels.container)
+      if (!container || box.name !== container) return undefined
+      const frame = try cells.read({ kind: "container", org, project, container }, "containers", container as unknown as InstanceKey, edgeViewer)
+      if (!frame || !destroyed(frame.state)) return undefined
+      const release = frame.rows?.find(Schema.is(Release))
+      if (!release || release.releasedAt <= 0) return undefined
+      since = Math.max(since, release.releasedAt / 1000)
+    }
+    const hours = Math.floor((row.now - since) / 3600)
+    const [after] = sweepOrphanProviders([{ provider: "boat", running: box.state !== "archived", owned: false, hours, cents: 0, listed: false }])
+    if (!after.listed) return undefined
+    if (ambiguous.has(identity(box))) throw retry
+    return { id: box.id, org, project, fingerprint, since, hours }
+  }
+
+  effect function finish(id: string) {
+    const saved = try query(() => db.prepare(`UPDATE control_boat_removal SET confirmed = coalesce(confirmed, unixepoch())
+      WHERE sandbox = ? RETURNING sandbox`).bind(id).first())
+    if (!saved) throw retry
+  }
+
+  effect function scan() {
+    const boat = try BoatProvider
+    const boxes = try boat.listSandboxes()
+    const live = new Set(boxes.map((box) => box.id))
+    const names = new Set<string>()
+    for (const box of boxes) {
+      if (box.forkedFrom || (!box.labels?.slop && !box.labels?.slopControl)) continue
+      const name = identity(box)
+      if (names.has(name)) ambiguous.add(name)
+      names.add(name)
+    }
+    const pending = try query(() => db.prepare("SELECT DISTINCT sandbox FROM control_boat_removal WHERE confirmed IS NULL").all<{sandbox: string}>())
+    for (const { sandbox } of pending.results) {
+      if (live.has(sandbox)) continue
+      if (try boat.getSandbox(sandbox)) throw retry
+      try finish(sandbox)
+    }
+    return boxes
+  }
+
+  effect function inventory(stop: boolean) {
+    const key = try deployment(db)
+    const boxes = try scan()
+    const rows = try Effect.forEach(boxes, (box) => Effect.result(inspect(box, key, stop)), { concurrency: 4 })
+    const orphans = []
+    for (const row of rows) {
+      if (Result.isFailure(row)) throw retry
+      if (row.success) orphans.push(row.success)
+    }
+    if (stop) {
+      const resources = boxes.flatMap((box) => box.labels?.slop ? ["meter:" + box.id, "build:" + box.labels.slop] : ["meter:" + box.id])
+      try query(() => db.batch([
+        db.prepare(`DELETE FROM control_boat_release WHERE ended < unixepoch() - 30 * 86400
+          AND resource NOT IN (SELECT value FROM json_each(?))`).bind(jsonText(resources)),
+        db.prepare(`DELETE FROM control_boat_orphan WHERE lease <= unixepoch()
+          AND sandbox NOT IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM control_boat_removal r WHERE r.sandbox = control_boat_orphan.sandbox)`)
+          .bind(jsonText(boxes.map((box) => box.id))),
+      ]))
+    }
+    return { complete: true, orphans }
+  }
+
+  effect function remove(action: Action, body: typeof OrphanDelete.Type) {
+    const { id, org, project, container } = body
+    const receipt = { deleted: true, id, org, project, container }
+    const key = try deployment(db)
+    const prior = try query(() => db.prepare("SELECT sandbox, org, project, confirmed, reason FROM control_boat_removal WHERE staff = ? AND idem = ?")
+      .bind(action.staff, action.idem).first())
+    if (prior && (prior.sandbox !== id || prior.org !== org || prior.project !== project || prior.reason !== (body.reason ?? null))) throw stale
+    if (prior && prior.confirmed !== null) return receipt
+    const boxes = try scan()
+    const box = boxes.find((entry) => entry.id === id)
+    if (!box) {
+      if (!prior) throw stale
+      return receipt
+    }
+    const target = try candidate(box, key)
+    if (!target || target.org !== org || target.project !== project || !(try inspect(box, key, false, action, body.reason))) throw stale
+    return receipt
+  }
+
+  effect function inspect(box: BoatSandboxInfo, key: string, stop: boolean, action?: Action, reason?: string) {
+    const target = try candidate(box, key)
+    if (!target) return undefined
+    const { id, org, project, fingerprint, since, hours } = target
+    const boat = try BoatProvider
+    const current = try boat.getSandbox(id)
+    if (!current || (try candidate(current, key))?.fingerprint !== fingerprint) throw retry
+    if (!stop && current.state !== "archived") {
+      if (action) return undefined
+      throw retry
+    }
+    const matches = (fresh: BoatSandboxInfo) => fresh.id === current.id && !fresh.forkedFrom &&
+      fresh.name === current.name && fresh.createdAt === current.createdAt &&
+      ["slopControl", "slop", "org", "project", "container"].every((name) => fresh.labels?.[name] === current.labels?.[name])
+    const display = (costCents: number) => ({ id, org, project, provider: "boat", kind: "sandbox", hours, costCents,
+      owned: false, running: false, listed: true })
+    if (!action && !stop) {
+      const usage = try boat.getUsage(id)
+      if (usage.running || (try candidate(current, key))?.fingerprint !== fingerprint) throw retry
+      return display(usage.cents)
+    }
+    const lock = try query(() => db.prepare(`INSERT INTO control_boat_orphan (sandbox, fingerprint, org, project, lease)
+      SELECT ?, ?, ?, ?, unixepoch() + 120
+      WHERE NOT (${owned}) AND NOT EXISTS (
+        SELECT 1 FROM control_boat_release WHERE resource IN ('meter:' || ?, 'build:' || ?) AND ended > ?)
+      ON CONFLICT(sandbox) DO UPDATE SET lease = excluded.lease
+        WHERE lease <= unixepoch() AND fingerprint = excluded.fingerprint AND NOT EXISTS (
+          SELECT 1 FROM control_boat_removal WHERE sandbox = excluded.sandbox AND confirmed IS NOT NULL)
+      RETURNING lease`).bind(id, fingerprint, org, project, ...ownership(current), id, current.labels?.slop ?? null, since).first<number>("lease"))
+    if (!lock) throw retry
+    return try ensuring(effect {
+      if (current.state !== "archived" && current.state !== "archiving") try boat.stopSandbox(id)
+      let stopped = current
+      for (let i = 0; stopped.state !== "archived" && i < 5; i++) {
+        try sleep("100 millis")
+        const fresh = try boat.getSandbox(id)
+        if (!fresh || !matches(fresh)) throw retry
+        stopped = fresh
+      }
+      if (stopped.state !== "archived") throw retry
+      const usage = try boat.getUsage(id)
+      if (usage.running) throw retry
+      const recorded = try query(() => db.prepare(`UPDATE control_boat_orphan SET cents = ?
+        WHERE sandbox = ? AND lease = ? AND lease > unixepoch() AND NOT (${owned}) RETURNING sandbox`)
+        .bind(usage.cents, id, lock, ...ownership(stopped)).first())
+      if (!recorded) throw retry
+      if (action) {
+        const final = try boat.getSandbox(id)
+        if (!final || !matches(final) || final.state !== "archived") throw stale
+        const audit = try query(() => db.prepare(`INSERT INTO control_boat_removal (sandbox, org, project, cents, staff, idem, reason, requested)
+          SELECT sandbox, org, project, cents, ?, ?, ?, unixepoch() FROM control_boat_orphan
+          WHERE sandbox = ? AND lease = ? AND lease > unixepoch()
+          ON CONFLICT(staff, idem) DO UPDATE SET cents = excluded.cents
+            WHERE sandbox = excluded.sandbox AND reason IS excluded.reason AND confirmed IS NULL
+          RETURNING sandbox`).bind(action.staff, action.idem, reason ?? null, id, lock).first())
+        if (!audit) throw retry
+        try boat.deleteSandbox(id)
+        if (try boat.getSandbox(id)) throw retry
+        try finish(id)
+      }
+      return display(usage.cents)
+    }, Effect.orDie(query(() => db.prepare("UPDATE control_boat_orphan SET lease = 0 WHERE sandbox = ? AND lease = ?").bind(id, lock).run())))
+  }
+  return { inventory, remove }
+}

@@ -66,6 +66,7 @@
   const signedIn = () => {
     const s = VC.state;
     if (s.ui.connectStage !== 1) return;
+    if (s.me.deleted) return VC.go("signin?mode=join");
     s.me.signedIn = true;
     VC.harnessOn(s, vendorOf(s), COMPUTER);
     s.ui.connectStage = 2;

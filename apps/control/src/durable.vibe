@@ -1,5 +1,6 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"
 // spec/delivery/index.md, "Story: A message between cells is applied once"
+// spec/containers/index.md, "Story: Clean up after me"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
@@ -13,6 +14,7 @@ import { swarmWithAdmission } from "@vc/swarm"
 import type { AreaModule, CellDef, CellKind, CellRef, CellReply, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Signal, SqlDriver } from "@vc/kit"
 import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell, jsonText } from "@vc/kit"
 import { activeBuilds } from "./active-builds.vibe"
+import { sweepOrphans } from "./orphans.vibe"
 import { drainSurplus } from "./surplus-meter.vibe"
 import { drainCache } from "./cache-meter.vibe"
 import { attachmentReader, stageAttachments } from "./attachments.vibe"
@@ -552,6 +554,7 @@ export function controlWorker(
     const builds = wired.inputs.secrets.BOAT_API_KEY?.trim()
       ? activeBuilds(db, makeBoatProviderLayer(wired.inputs.secrets, wired.inputs.endpoints), gitConfig, usage, admitUsage) : undefined
     const inputs = { ...wired.inputs, usage, admitUsage, boatMeter: builds?.boatMeter }
+    const orphans = builds ? sweepOrphans(db, inputs, runtimeCells) : Effect.void
     const routes = isD1Like(workerEnv?.DISPATCH_ROUTES_DB) ? workerEnv.DISPATCH_ROUTES_DB : undefined
     const authBundle = makeAuthBundle?.({ db, routes, builds, cells: runtimeCells, clock: wired.clock, endpoints: wired.inputs.endpoints, secrets: wired.inputs.secrets })
     const cells = authBundle?.membershipCeiling === undefined ? runtimeCells : { ...runtimeCells, membershipCeiling: authBundle.membershipCeiling }
@@ -592,7 +595,7 @@ export function controlWorker(
             : Effect.void
           return Effect.provideService(
             Effect.provideService(
-              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), Effect.andThen(previews, rosters), departures, applications, archives, cache], { concurrency: 5, discard: true }),
+              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus, orphans), Effect.andThen(previews, rosters), departures, applications, archives, cache], { concurrency: 5, discard: true }),
               Cells,
               cells,
             ),

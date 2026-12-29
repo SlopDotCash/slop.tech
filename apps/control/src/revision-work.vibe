@@ -157,11 +157,13 @@ export function makeLeasedRevisionWork(
       try requester
       provide provider {
         const boat = guarded(try BoatProvider, sandboxId, requester)
-        const checks = try Effect.provideService(checkRevisionInSandbox(sandboxId, revision.sha, progress), BoatProvider, boat)
-        if (checks.kind === "running") return { source: revision, outcome: checks }
+        const result = try Effect.provideService(checkRevisionInSandbox(sandboxId, revision.sha, progress), BoatProvider, boat)
+        if (result.kind === "running") return { source: revision, outcome: result }
+        const { rules, ...checks } = result
+        const report = { source: revision, ...(rules ? { rules } : {}) }
         if (checks.kind === "failed") {
           try syncMirror(revision, { state: "failure" }, requester)
-          return { source: revision, outcome: checks }
+          return { ...report, outcome: checks }
         }
         const bundle = try Effect.result(collectRevision(config, sandboxId, revision, checks.built))
         if (Result.isFailure(bundle)) {
@@ -169,7 +171,7 @@ export function makeLeasedRevisionWork(
           const issue = bundle.failure.stage === "artifact" ? "invalidArtifact" as const : bundle.failure.issue
           try syncMirror(revision, { state: "failure" }, requester)
           return {
-            source: revision,
+            ...report,
             outcome: {
               kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration,
               ...(issue ? { issue } : {}),
@@ -183,7 +185,7 @@ export function makeLeasedRevisionWork(
         if (Result.isFailure(uploaded)) {
           if (uploaded.failure.retryable && !lastAttempt) throw { retryable: true, setupFailure: "upload" as const }
           try syncMirror(revision, { state: "failure" }, requester)
-          return { source: revision, outcome: {
+          return { ...report, outcome: {
             kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: uploaded.failure.issue ?? "previewUpload" as const,
             ...(uploaded.failure.missing ? { missing: uploaded.failure.missing } : {}),
           } }
@@ -197,14 +199,14 @@ export function makeLeasedRevisionWork(
           if (!saved) {
             if (!lastAttempt) throw { retryable: true, setupFailure: "upload" as const }
             try syncMirror(revision, { state: "failure" }, requester)
-            return { source: revision, outcome: {
+            return { ...report, outcome: {
               kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: "previewUpload" as const,
             } }
           }
         }
         try syncMirror(revision, { state: "success" }, requester)
         return {
-          source: revision,
+          ...report,
           outcome: { kind: "passed" as const, seconds: [...checks.seconds, checks.duration], artifact },
         }
       }

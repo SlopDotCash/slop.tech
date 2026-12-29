@@ -2,6 +2,21 @@
 import { observePageResume, pageAvailable } from "../../shell/browser.ts"
 
 const SessionId = Schema.NonEmptyString.pipe(Schema.brand("SessionId"))
+// spec/identity/index.md, "Story: Delete my account"
+const organization = { id: Schema.NonEmptyString, name: Schema.NonEmptyString }
+const Deletion = Schema.Struct({
+  person: Schema.NonEmptyString,
+  session: SessionId,
+  email: Schema.NonEmptyString,
+  passkey: Schema.Boolean,
+  ask: Schema.NonEmptyString,
+  close: Schema.Array(Schema.Struct(organization)),
+  closed: Schema.Array(Schema.Struct(organization)),
+  blocked: Schema.Array(Schema.Struct({ ...organization, suspended: Schema.Boolean, billing: Schema.optional(Schema.Boolean) })),
+})
+export const decodeDeletion = Schema.decodeUnknownOption(Deletion)
+export type DeletionPlan = typeof Deletion.Type
+
 const Timestamp = Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value))))
 const Connection = Schema.Struct({
   id: Schema.NonEmptyString.pipe(Schema.brand("AgentGrantId")),

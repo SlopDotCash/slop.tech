@@ -115,7 +115,7 @@
     if (el) VC.act(el.dataset.emailAct, { how: "the emailed link" });
   });
   VC.on("demo-finish-pairing", () => finish("add"));
-  VC.on("demo-builder", () => { VC.state.me.signedIn = true; VC.state.ui.previewing = false; VC.go("design"); });
+  VC.on("demo-builder", () => { if (VC.state.me.deleted) return; VC.state.me.signedIn = true; VC.state.ui.previewing = false; VC.go("design"); });
   VC.on("demo-review-expire", () => { VC.state.ui.reviewAccess.expireOnSubmit = true; });
   VC.on("demo-review-visitor", () => VC.act("review-leave"));
   VC.on("demo-block-merge", () => { VC.state.repo.blockNext = true; VC.toast("The next merge will conflict with main"); });

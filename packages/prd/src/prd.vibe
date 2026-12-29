@@ -1,15 +1,23 @@
 // spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
   CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, outline, storyIndex, wholeState,
-  jsonText,
+  fingerprint, jsonText, matchesCheckRun, StoredRuleEvidence,
 } from "@vc/kit"
 import type {
   BuildOwner, CellRef, GenMachine, InstanceKey, Lens, OrgId, ProjectId, SqlDriver, ThreadId, ToolError,
 } from "@vc/kit"
 import * as Prd from "../gen/prd.effect.vibe"
-import type { Count, Event, Section, Shown, Standing } from "../gen/prd.effect.vibe"
+import type { Count, Event, RunFinding, Section, Shown, Standing } from "../gen/prd.effect.vibe"
 
-export interface StoryStanding {
+type ReportedStory = (typeof StoredRuleEvidence.Type)["rules"][number]
+type RuleRow = Omit<ReportedStory["rules"][number], "hash"> & { readonly checking: boolean }
+
+interface StoryEvidence {
+  readonly spec?: string
+  readonly rules?: ReadonlyArray<RuleRow>
+}
+
+export interface StoryStanding extends StoryEvidence {
   readonly id: number
   readonly title?: string
   readonly body?: string
@@ -29,7 +37,7 @@ export interface SectionSnapshot {
   readonly rules: Count
 }
 
-export function sectionSnapshotOf(state: Section, shownRules: ReadonlyArray<Shown> = [], stories: ReadonlyArray<StoryText> = []): SectionSnapshot {
+export function sectionSnapshotOf(state: Section, shownRules: ReadonlyArray<Shown> = [], stories: ReadonlyArray<StoryText & StoryEvidence> = []): SectionSnapshot {
   const wording = new Map(stories.map(item => [item.id, item]))
   const standings: Array<StoryStanding> = state.stories.map((id) => {
     const story = Prd.storyOf(id, state)
@@ -111,8 +119,60 @@ effect function readSection(key: InstanceKey) {
   return { state: row?.state ?? Prd.initial, text }
 }
 
-function snapshot(state: Section, text: SectionText): SectionSnapshot {
-  return { ...sectionSnapshotOf(state, [], text.stories), title: text.title, body: text.body }
+const parseEvidence = Schema.decodeUnknownOption(Schema.fromJsonString(StoredRuleEvidence))
+
+effect function mainEvidence() {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ body: string; latest: string }>(`
+    select e.body, l.body as latest from row e join row l on l.area = e.area
+    where e.area = 'checks' and e.kind = 'rules' and e.id = ''
+      and l.kind = 'latestRun' and l.id = 'refs/heads/main'`)
+  const report = row && Option.getOrUndefined(parseEvidence(row.body))
+  if (!report?.rules.length || report.runKey !== row.latest || /^0+$/.test(report.sha)) return undefined
+  return matchesCheckRun(report.runKey, "refs/heads/main", report.sha) ? report : undefined
+}
+
+effect function projectedSections(key: InstanceKey, all: boolean) {
+  const report = try mainEvidence()
+  const saved = try storedSections(key, all || report !== undefined)
+  const links = new Map<StoryText, StoryEvidence>()
+  const main = []
+  if (report) {
+    const authored = Map.groupBy(saved.flatMap(s => s.state.written ? s.stories ?? [] : []), s => jsonText([s.title, s.body]))
+    const checked = Map.groupBy(report.rules, s => jsonText([s.story, s.body]))
+    for (const [name, candidates] of checked) {
+      const matches = authored.get(name)
+      for (const candidate of candidates) {
+        const { file, story: title, body } = candidate
+        const rules = candidate.rules.map(({ id, title, state, quint }) =>
+          ({ id, title, state, checking: report.checking, ...(quint && { quint }) }))
+        if (matches?.length === 1 && candidates.length === 1) links.set(matches[0], { spec: file, rules })
+        else if (all) main.push({
+          story: "spec-" + fingerprint([file, title]), title, body, spec: file, drift: "ok", rules,
+        })
+      }
+    }
+  }
+  const sections = saved.filter(section => all || section.id === key).map(section => ({
+    ...section, stories: (section.stories ?? []).map(story => ({ ...story, ...links.get(story) })),
+  }))
+  return { sections, main }
+}
+
+const finding = {
+  proved: "ProvedByProofs", tested: "HeldNotProved", failing: "BrokenOnATrace", unchecked: "NotReached",
+} as const satisfies Record<RuleRow["state"], RunFinding>
+
+effect function snapshot(section: string) {
+  const { sections: [row] } = try projectedSections(section as InstanceKey, false)
+  const shown = row?.stories.flatMap(story => story.rules?.map(({ state, checking }) => ({
+    rule: Prd.afterRun({ edits: 1, checkedAt: 0, found: "HeldOnTraces" }, finding[state]), checking,
+  })) ?? [])
+  return {
+    ...sectionSnapshotOf(row?.state ?? Prd.initial, shown, row?.stories),
+    title: row?.title ?? section, body: row?.body ?? "",
+  }
 }
 
 function indexHandoffs(store: SqlDriver) {
@@ -128,6 +188,7 @@ function indexHandoffs(store: SqlDriver) {
 
 const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
   load: baseLens.load,
+  refreshOn: (area, key) => area === "checks" && key.startsWith("refs/heads/main:"),
   write: (key, accepted, detail) => effect {
     try baseLens.write(key, accepted, undefined)
     const store = try CellStore
@@ -145,9 +206,9 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
     )
   },
   rows: (key) => effect {
-    const sections = try storedSections(key, key === "")
-    return sections.map(({ id, title, body, state, handoffs, stories: texts }) => {
-      const wording = new Map(texts?.map(({ id, title, body }) => [id, { title, body }]))
+    const { sections, main } = try projectedSections(key, key === "")
+    const rows = sections.map(({ id, title, body, state, handoffs, stories: texts }) => {
+      const wording = new Map(texts.map(({ id, ...story }) => [id, story]))
       const requests = new Map(handoffs.map(sent => [sent.id, sent]))
       const versioned = (story: number) => ({ story: String(story), specVersion: Prd.storyOf(story, state).specVersion, ...wording.get(story) })
       if (!state.written) {
@@ -162,12 +223,13 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
           const sent = requests.get(story)
           const active = sent?.version === state.prdVersion && Prd.canCatchUpStory(state, story)
           return {
-            title: `Story ${story}`, ...versioned(story), drift: drift[Prd.standing(state, story)], rules: [],
+            title: `Story ${story}`, rules: [], ...versioned(story), drift: drift[Prd.standing(state, story)],
             ...(active ? { thread: sent.thread } : {}),
           }
         }),
       }
     }).filter((row) => row.kind === "section" || row.stories.length > 0)
+    return main.length ? [...rows, { kind: "mainSpecs", stories: main }] : rows
   },
 }
 
@@ -311,25 +373,22 @@ const prdTools = bindTools(
   {
     readPrd: {
       at: sectionAt,
-      run: (_acting, input) => effect {
-        const { state, text } = try readSection(input.section as InstanceKey)
-        return snapshot(state, text)
-      },
+      run: (_acting, input) => snapshot(input.section),
     },
     editPrd: {
       at: sectionAt,
       run: (_acting, input, send) => effect {
         const text = try checkedText(input)
-        const { after } = try send(input.section as InstanceKey, { type: "editPrd" }, undefined, { text } satisfies PrdDetail)
-        return snapshot(after as Section, text)
+        try send(input.section as InstanceKey, { type: "editPrd" }, undefined, { text } satisfies PrdDetail)
+        return try snapshot(input.section)
       },
     },
     editSpec: {
       at: sectionAt,
       run: (_acting, input, send) => effect {
         const { id, text } = try storyChange(input, true)
-        const { after } = try send(input.section as InstanceKey, { type: "editSpec", id }, undefined, { text } satisfies PrdDetail)
-        return snapshot(after as Section, text)
+        try send(input.section as InstanceKey, { type: "editSpec", id }, undefined, { text } satisfies PrdDetail)
+        return try snapshot(input.section)
       },
     },
     sendToAgent: {
@@ -359,8 +418,8 @@ const prdTools = bindTools(
           ...current.text,
           handoffs: [sent, ...current.text.handoffs.filter((prior) => prior.id !== input.id && current.state.stories.includes(prior.id))],
         }
-        const { after } = try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent, person: builderPerson(acting), owner: acting.owner } satisfies PrdDetail)
-        return { ...snapshot(after as Section, text), thread }
+        try send(key, { type: "sendToAgent", id: input.id }, undefined, { text, sent, person: builderPerson(acting), owner: acting.owner } satisfies PrdDetail)
+        return { ...(try snapshot(input.section)), thread }
       },
     },
     catchUpPrd: {
@@ -378,36 +437,38 @@ const prdTools = bindTools(
           throw { kind: "NotAnInput", issues: "Revise this section or confirm its wording still describes the story." } satisfies ToolError
         }
         const text = { ...current.text, body: input.body ?? current.text.body }
-        const { after } = try send(key, { type: "catchUpPrd", id: input.id }, undefined, { text } satisfies PrdDetail)
-        return snapshot(after as Section, text)
+        try send(key, { type: "catchUpPrd", id: input.id }, undefined, { text } satisfies PrdDetail)
+        return try snapshot(input.section)
       },
     },
     writeStory: {
       at: sectionAt,
       run: (_acting, input, send) => effect {
         const { id, text } = try storyChange(input, false)
-        const { after } = try send(input.section as InstanceKey, { type: "writeStory", id }, undefined, { text } satisfies PrdDetail)
-        return { ...snapshot(after as Section, text), id }
+        try send(input.section as InstanceKey, { type: "writeStory", id }, undefined, { text } satisfies PrdDetail)
+        return { ...(try snapshot(input.section)), id }
       },
     },
     removeStory: {
       at: sectionAt,
-      run: (_acting, input, send) =>
-        send(input.section as InstanceKey, { type: "removeStory", id: input.id }, undefined)
-          |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
+      run: (_acting, input, send) => effect {
+        try send(input.section as InstanceKey, { type: "removeStory", id: input.id }, undefined)
+        return try snapshot(input.section)
+      },
     },
     removeSection: {
       at: sectionAt,
-      run: (_acting, input, send) =>
-        send(input.section as InstanceKey, { type: "removeSection" }, undefined)
-          |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
+      run: (_acting, input, send) => effect {
+        try send(input.section as InstanceKey, { type: "removeSection" }, undefined)
+        return try snapshot(input.section)
+      },
     },
     writeSection: {
       at: sectionAt,
       run: (_acting, input, send) => effect {
         const text = try checkedText(input)
-        const { after } = try send(input.section as InstanceKey, { type: "writeSection" }, undefined, { text } satisfies PrdDetail)
-        return snapshot(after as Section, text)
+        try send(input.section as InstanceKey, { type: "writeSection" }, undefined, { text } satisfies PrdDetail)
+        return try snapshot(input.section)
       },
     },
   },

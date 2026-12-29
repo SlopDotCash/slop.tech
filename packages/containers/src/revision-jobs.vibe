@@ -1,5 +1,5 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds, jsonText, uriPart } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, RuleEvidenceList, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds, jsonText, uriPart } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
 import { activeRevisionStep } from "../gen/containers.ts"
@@ -39,6 +39,7 @@ const Progress = Schema.Struct({
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
   processId: ProcessId,
   phase: Schema.optional(VerificationPhase),
+  rules: Schema.optionalKey(RuleEvidenceList),
 })
 
 export type RevisionProgress = typeof Progress.Type
@@ -162,7 +163,7 @@ effect function storedRevision(key: InstanceKey) {
   return row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredRevision)(row.body)
 }
 
-export effect function readContainerDetail(key: InstanceKey) {
+export effect function readContainerDetail(key: InstanceKey): (ContainerDetail | undefined)!!CellStore {
   const store = try CellStore
   const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'detail' AND id = ?", key)
   const stored = row === undefined ? Option.none() : Schema.decodeUnknownOption(StoredContainerDetail)(row.body)
@@ -173,7 +174,7 @@ export effect function readContainerDetail(key: InstanceKey) {
       sandboxId: revision.value.sandbox.sandboxId,
       currentCommand: `build ${revision.value.source.sha.slice(0, 8)}`,
       updatedAt: 0,
-    } satisfies ContainerDetail
+    }
   }
   return undefined
 }

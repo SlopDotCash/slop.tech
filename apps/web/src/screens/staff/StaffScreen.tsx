@@ -21,7 +21,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@repo/ui"
-import { ids, type OrgId, StaffLogCategory, type StaffLogQuery } from "@vc/kit"
+import { ids, type OrgId, type Orphan, StaffLogCategory, type StaffLogQuery } from "@vc/kit"
 import { InviteAction } from "@vc/billing"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
@@ -29,7 +29,7 @@ import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { points, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
-import { openSupportView, staffInvites, staffLogs, staffOrganizations, staffSuspension } from "../../session.vibe"
+import { deleteOrphan, openSupportView, staffInvites, staffLogs, staffOrganizations, staffOrphans, staffSuspension } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
 import { PersonShell } from "../../shell/Shell.tsx"
 import { to, useStaffAccess } from "../../shell/where.ts"
@@ -38,7 +38,7 @@ import { FreeAllowance } from "../billing/FreeAllowance.tsx"
 import { ProjectGrid } from "../projects/ProjectsScreen.tsx"
 import { pageSize, supportProjectLimit, type InviteRequest, type SupportSummary, type Suspension, type Visit } from "./directory.vibe"
 
-const sections = [["organizations", "Organizations"], ["keys", "Discounts"], ["logs", "Logs"]] as const
+const sections = [["organizations", "Organizations"], ["keys", "Discounts"], ["logs", "Logs"], ["cleanup", "Cleanup"]] as const
 const amount = (cents?: number) => cents === undefined ? "Unavailable" : usd(cents)
 const suspensionStatus = (suspended?: boolean) => suspended === undefined ? "Status unavailable" : suspended ? "Suspended" : "Not suspended"
 
@@ -260,6 +260,65 @@ type Review =
   | { readonly kind: "denied" }
   | { readonly kind: "changed" }
 
+function Cleanup({ self }: { readonly self: Self }) {
+  const [revision, setRevision] = useState(0)
+  const [selected, setSelected] = useState<Orphan>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const person = self.viewer.id
+  const result = useLive(self.runtime, `staff/orphans/${person}/${revision}`, () => staffOrphans(person))
+  if (result.kind === "failed" && result.error?.reason === "denied") return <NotFound viewer={self.viewer} />
+  const refresh = (message?: string) => {
+    setSelected(undefined)
+    setError(message)
+    setRevision((value) => value + 1)
+  }
+  const remove = async () => {
+    if (busy || !selected || result.kind !== "value" || result.refreshing || !result.value.includes(selected)) return
+    setBusy(true)
+    const outcome = await attempt(self.runtime, deleteOrphan(person, selected))
+    setBusy(false)
+    refresh(outcome.kind === "ok" ? undefined : outcome.error?.reason === "changed"
+      ? "The sandbox changed. Review the latest inventory."
+      : "Could not confirm deletion. Check the latest inventory before trying again.")
+  }
+  return (
+    <section data-story='spec/containers/index.md, "Story: Clean up after me"' data-quint="sweepProvider" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">Stopped sandboxes</h2>
+          <p className="text-sm text-muted-foreground">Unowned for at least 24 hours.</p>
+        </div>
+        <Button size="sm" variant="outline" disabled={busy || result.kind === "waiting"} onClick={() => refresh()}>Refresh</Button>
+      </div>
+      {error ? <Alert variant="warn">{error}</Alert> : null}
+      {result.kind === "failed" ? <EmptyState title="Could not verify provider inventory" />
+        : result.kind === "waiting" || result.refreshing ? <div role="status" aria-label="Checking provider inventory"><Skeleton className="h-20" /></div>
+        : !result.value.length ? <EmptyState title="No sandboxes to clean up" /> : (
+          <ul className="divide-y divide-border text-sm">
+            {result.value.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-center gap-3 py-4">
+                <div className="min-w-0 grow wrap-anywhere">
+                  <p className="font-medium">Boat sandbox <code>{row.id}</code></p>
+                  <p className="text-xs text-muted-foreground">Organization <code>{row.org}</code> · Project <code>{row.project}</code></p>
+                </div>
+                <span className="tabular-nums">Unowned for {row.hours} hours · {usd(row.costCents)} spent</span>
+                {selected === row ? (
+                  <div className="flex w-full flex-wrap items-center gap-2" role="group" aria-label={`Confirm deletion of ${row.id} from ${row.org} / ${row.project}`}>
+                    <p className="grow">This permanently deletes the sandbox and its files.</p>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setSelected(undefined)}>Cancel</Button>
+                    <Button size="sm" variant="destructive" data-story='spec/containers/index.md, "Story: Clean up after me"' data-quint="sweepProvider"
+                      disabled={busy} loading={busy} onClick={() => void remove()}>Delete at provider</Button>
+                  </div>
+                ) : <Button size="sm" variant="outline" aria-label={`Delete sandbox ${row.id}`} disabled={busy} onClick={() => { setError(undefined); setSelected(row) }}>Delete…</Button>}
+              </li>
+            ))}
+          </ul>
+        )}
+    </section>
+  )
+}
+
 function Logs({ self }: { readonly self: Self }) {
   const [query, setQuery] = useState<typeof StaffLogQuery.Type>({})
   const [revision, setRevision] = useState(0)
@@ -456,7 +515,7 @@ export function StaffScreen({ self }: { readonly self: Self }) {
     <PersonShell {...self}>
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
         <Tabs value={current} onValueChange={(next) => navigate(`${to.staff()}/${next}`)}>
-          <TabsList aria-label="Staff console sections">
+          <TabsList aria-label="Staff console sections" className="flex-wrap">
             {sections.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
           </TabsList>
           <TabsContent value="organizations" className="pt-4">
@@ -467,6 +526,9 @@ export function StaffScreen({ self }: { readonly self: Self }) {
           </TabsContent>
           <TabsContent value="logs" className="pt-4">
             {current === "logs" ? <Logs self={self} /> : null}
+          </TabsContent>
+          <TabsContent value="cleanup" className="pt-4">
+            {current === "cleanup" ? <Cleanup key={self.viewer.id} self={self} /> : null}
           </TabsContent>
         </Tabs>
       </div>

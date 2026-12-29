@@ -232,11 +232,16 @@ const containerLens: Lens<Container, Container, unknown> = {
   },
   rows: (key: InstanceKey) => effect {
     const detail = try readContainerDetail(key)
-    if (detail && "activity" in detail && detail.activity) return [{ kind: "container_detail" as const, activity: detail.activity }]
     const state = try baseContainerLens.load(key)
     if (detail === undefined && state.phase === "Cold") return []
+    const releasedAt = state.phase === "Destroyed" ? (try CellStore).rows<{ readonly at: number }>(
+      `SELECT at FROM log WHERE area = 'containers' AND key = ? AND json_extract(event, '$.type') IN ('destroy', 'sweep')
+       ORDER BY seq DESC LIMIT 1`, key,
+    )[0]?.at : undefined
+    const row = { kind: "container_detail" as const, ...(releasedAt !== undefined && { releasedAt }) }
+    if (detail?.activity) return [{ ...row, activity: detail.activity }]
     return [{
-      kind: "container_detail" as const,
+      ...row,
       ...(detail?.sandboxId !== undefined ? { sandboxId: detail.sandboxId } : {}),
       ...(detail?.currentCommand !== undefined ? { currentCommand: detail.currentCommand } : {}),
       ...(detail?.lastOutput !== undefined ? { lastOutput: detail.lastOutput } : {}),
@@ -312,14 +317,16 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   {
     name: "boat_provision",
     when: (_accepted, event) => event.type === "provision",
-    perform: (key, accepted, idem, { cell, admitUsage }) => effect {
+    perform: (key, accepted, idem, { cell, boatMeter, admitUsage }) => effect {
       if (cell.kind !== "container" || String(cell.container) !== key) throw { retryable: false }
-      const trial = admitUsage ? (try admitUsage(cell.org, cell.project)).onTrial : accepted.onTrial
+      const { org, project, container } = cell
+      const trial = admitUsage ? (try admitUsage(org, project)).onTrial : accepted.onTrial
+      const slopControl = boatMeter ? try boatMeter.identify(org, project, container, container) : undefined
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
       const created = try boat.createSandbox({
-        name: key as string,
-        labels: { org: cell.org, project: cell.project, container: cell.container, ...(trial && { slopTrial: "true" }) },
+        name: container,
+        labels: { org, project, container, ...(slopControl && { slopControl }), ...(trial && { slopTrial: "true" }) },
         trial,
         ttlSeconds: gen.idleLimit,
         idempotencyKey: idem as string,
@@ -456,11 +463,12 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
       if (!id) {
         let sandbox = try findSpare(identity)
         if (!sandbox) {
+          const slopControl = boatMeter ? try boatMeter.identify(org, project, identity.name) : undefined
           try (try Permits).take("boatStart")
           if ((try currentState) !== marker) return []
           sandbox = try boat.createSandbox({
             name: identity.name, noEnv: true, ttlSeconds: gen.idleLimit,
-            labels: identity.labels, idempotencyKey: idem as string,
+            labels: { ...identity.labels, ...(slopControl && { slopControl, org }) }, idempotencyKey: idem as string,
           })
           if (!sandbox.id || !identity.matches(sandbox)) throw { retryable: false }
         }

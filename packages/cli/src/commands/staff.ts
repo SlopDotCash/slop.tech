@@ -338,9 +338,9 @@ async function revokeKey(
 }
 
 // spec/billing/index.md, "Story: Watch each organization's margin"
-const marginOrg = Schema.String.check(Schema.isPattern(/^org_[0-9A-HJKMNP-TV-Z]{26}$/));
+const orgId = Schema.String.check(Schema.isPattern(/^org_[0-9A-HJKMNP-TV-Z]{26}$/));
 const marginRow = Schema.Struct({
-  org_id: marginOrg,
+  org_id: orgId,
   period: Schema.String.check(Schema.isPattern(/^\d{4}-(?:0[1-9]|1[0-2])$/)),
   revenue_cents: Schema.Natural,
   cost_cents: Schema.Natural,
@@ -348,14 +348,14 @@ const marginRow = Schema.Struct({
 }).check(Schema.makeFilter((row) => row.margin_cents === row.revenue_cents - row.cost_cents));
 const marginPageSize = 200;
 const marginPage = Schema.decodeUnknownOption(Schema.Struct({
-  kind: Schema.Literal("margins"), org: Schema.optionalKey(marginOrg),
+  kind: Schema.Literal("margins"), org: Schema.optionalKey(orgId),
   offset: Schema.Natural, limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: marginPageSize })),
   items: Schema.Array(marginRow),
 }));
 
 async function showMargins(baseUrl: string, token: string | undefined, filter: string | undefined): Promise<CommandResult> {
   const org = filter?.trim();
-  if (org !== undefined && !Schema.is(marginOrg)(org)) return { ok: false, message: "Expected an organization ID for margins.", exitCode: 2 };
+  if (org !== undefined && !Schema.is(orgId)(org)) return { ok: false, message: "Expected an organization ID for margins.", exitCode: 2 };
   const query = new URLSearchParams({ limit: String(marginPageSize) });
   if (org !== undefined) query.set("org", org);
   const rows = new Map<string, typeof marginRow.Type>();
@@ -388,21 +388,22 @@ async function showMargins(baseUrl: string, token: string | undefined, filter: s
 }
 
 // spec/containers/index.md, "Story: Clean up after me"
-const resourceName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/));
+const orphanPath = "/api/v1/staff/orphans";
+const sandboxId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/));
+const orphanScope = Schema.Struct({
+  id: sandboxId, org: orgId, project: Schema.String.check(Schema.isPattern(/^prj_[0-9A-HJKMNP-TV-Z]{26}$/)),
+});
 const orphanInventory = Schema.decodeUnknownOption(Schema.Struct({
-  orphans: Schema.NonEmptyArray(Schema.Struct({
-    id: resourceName, provider: resourceName, kind: resourceName, costCents: Schema.Natural,
-    org: resourceName, project: resourceName, hours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(24)),
+  complete: Schema.Literal(true),
+  orphans: Schema.Array(Schema.Struct({
+    ...orphanScope.fields, provider: Schema.Literal("boat"), kind: Schema.Literal("sandbox"), costCents: Schema.Natural,
+    hours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(24)),
     owned: Schema.Literal(false), running: Schema.Literal(false), listed: Schema.Literal(true),
-  })),
+  })).check(Schema.makeFilter((rows) => new Set(rows.map((row) => row.id)).size === rows.length)),
 }), { onExcessProperty: "error" });
-const orphanDeletion = Schema.is(Schema.Struct({
-  deleted: Schema.Literal(true), org: Schema.String, project: Schema.String, container: Schema.String, id: Schema.String,
-  kind: Schema.optional(Schema.Literal("done")), status: Schema.optional(Schema.Literal("deleted")), ok: Schema.optional(Schema.Literal(true)),
-}));
-const destroyedContainer = Schema.is(Schema.Struct({
-  kind: Schema.Literal("done"), value: Schema.Struct({ phase: Schema.Literal("Destroyed") }),
-}));
+const orphanDeletion = Schema.decodeUnknownOption(Schema.Struct({
+  ...orphanScope.fields, deleted: Schema.Literal(true), container: sandboxId,
+}), { onExcessProperty: "error" });
 
 async function cleanupOrphans(
   baseUrl: string,
@@ -412,37 +413,39 @@ async function cleanupOrphans(
   project: string | undefined,
   reason: string | undefined,
 ): Promise<CommandResult> {
-  if (deleteId !== undefined && ![deleteId, org, project].every(Schema.is(resourceName))) {
+  if ([deleteId, org, project, reason].some((value) => value !== undefined) && !Schema.is(orphanScope)({ id: deleteId, org, project })) {
     return { ok: false, message: "Use staff cleanup orphans --delete <id> --org <org> --project <project>.", exitCode: 2 };
   }
-  const inventory = await requestControl(baseUrl, token, "/api/v1/lists/orphans");
+  const inventory = await requestControl(baseUrl, token, orphanPath);
   if (!inventory.ok) return { ok: false, message: inventory.message, exitCode: 1 };
   if (!inventory.res.ok) return { ok: false, message: formatHttpFailure(inventory.res.status, inventory.res.json, "List orphans"), exitCode: 1 };
-  const orphans = Option.getOrUndefined(orphanInventory(inventory.res.json))?.orphans;
-  if (inventory.res.status !== 200 || !orphans || new Set(orphans.map(({ id }) => id)).size !== orphans.length) {
+  const data = Option.getOrUndefined(orphanInventory(inventory.res.json));
+  if (inventory.res.status !== 200 || !data) {
     return { ok: false, message: "Provider inventory unavailable. Check ownership at the provider.", exitCode: 1 };
   }
+  const { orphans } = data;
   if (deleteId !== undefined) {
     const resource = orphans.find(({ id }) => id === deleteId);
-    if (resource?.provider !== "boat" || resource.kind !== "sandbox" || resource.org !== org || resource.project !== project) {
+    if (!resource || resource.org !== org || resource.project !== project) {
       return { ok: false, message: "No matching Boat sandbox in the provider inventory.", exitCode: 1 };
     }
     const target = { org, project, container: deleteId, id: deleteId };
-    const response = await requestControl(baseUrl, token, "/api/v1/tools/containers_destroy", {
+    const response = await requestControl(baseUrl, token, orphanPath, {
       method: "POST",
-      idempotencyKey: `cli-staff-cleanup-${randomUUID()}`,
-      body: {
-        ...target,
-        ...(reason !== undefined ? { reason } : {}),
-      },
+      idempotencyKey: randomUUID(),
+      body: { ...target, reason },
     });
-    if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-    if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, `Delete orphan ${deleteId}`), exitCode: 1, data: response.res.json };
-    const result = response.res.json;
-    if (response.res.status !== 200 || !orphanDeletion(result) || result.org !== target.org || result.project !== target.project ||
+    const unconfirmed = `Cleanup is unconfirmed. Check ${target.id} at the provider before trying again.`;
+    if (!response.ok) return { ok: false, message: `${response.message}. ${unconfirmed}`, exitCode: 1 };
+    if (!response.res.ok) {
+      const failure = formatHttpFailure(response.res.status, response.res.json, `Delete orphan ${deleteId}`);
+      if (response.res.status === 409) return { ok: false, message: `${failure}. Refresh the orphan list with staff cleanup.`, exitCode: 1 };
+      return { ok: false, message: response.res.status >= 500 ? `${failure}. ${unconfirmed}` : failure, exitCode: 1 };
+    }
+    const result = Option.getOrUndefined(orphanDeletion(response.res.json));
+    if (response.res.status !== 200 || !result || result.org !== target.org || result.project !== target.project ||
       result.container !== target.container || result.id !== target.id) {
-      const state = destroyedContainer(result) ? "Control marked the container destroyed." : "Cleanup is unconfirmed.";
-      return { ok: false, message: `${state} Check ${target.id} at the provider before trying again.`, exitCode: 1 };
+      return { ok: false, message: unconfirmed, exitCode: 1 };
     }
     return {
       ok: true,
@@ -456,7 +459,7 @@ async function cleanupOrphans(
     ...orphans.map(({ id, provider, kind, costCents, hours, org, project }) =>
       `  ${id}  ${provider}/${kind}  cost:${formatCents(costCents)}  unowned ${String(hours)}h  ${org}/${project}`),
   ];
-  return { ok: true, data: { orphans }, lines };
+  return { ok: true, data, lines };
 }
 
 export const staffCommand = defineCommand({

@@ -1,6 +1,7 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
 import { leasedHosting } from "@vc/hosting"
 import type { AreaModule } from "@vc/kit"
+import { accountDeletion, restoreWorkspace } from "./account-deletion.auth.vibe"
 import { makeJsonWebResponse } from "./auth.platform.ts"
 import { AuthMisconfigured, ensureAuthSchema, makeAuth, type Auth } from "./auth.vibe"
 import { handleBrowserAuth } from "./browser-auth-cookies.vibe"
@@ -49,7 +50,9 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
         endpoints: deps.endpoints,
         secrets: deps.secrets,
         passkeyStepUps,
-        organizationBootstrap: bootstrap,
+        organizationBootstrap: bootstrap && deps.cells ? {
+          ...bootstrap, deletion: accountDeletion(deps.clock, deps.db, deps.cells, bootstrap, passkeyStepUps),
+        } : undefined,
       }),
     ).then(async (instance) => {
       await instance.$context
@@ -79,6 +82,7 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
         name: Schema.NonEmptyString, clientId: Schema.NonEmptyString,
       }))(agent)
     },
+    restore: bootstrap && ((org, person, send) => restoreWorkspace(deps.db, org, person, send)),
     projectRoster: bootstrap && (async (org) => {
       await getAuth()
       await bootstrap.project(org)

@@ -82,7 +82,7 @@ export interface AuthSetup {
   readonly turnstile?: TurnstileConfig
   readonly social?: SocialOAuthSecrets
   readonly passkeyStepUps?: AuthPasskeyStepUps
-  readonly organizationBootstrap?: OrganizationBootstrap
+  readonly organizationBootstrap?: OrganizationBootstrap & { readonly deletion: BetterAuthPlugin }
 }
 
 export error AuthMisconfigured { cause: unknown }
@@ -663,7 +663,7 @@ function organizationChecks(bootstrap: OrganizationBootstrap | undefined) {
     }
   }
   const requireAnotherOwner = async (organizationId: string, person: string) => {
-    if (bootstrap && (await bootstrap.soleOwnership(person)).has(organizationId)) {
+    if (bootstrap && (await bootstrap.memberships(person)).memberships.some((team) => team.id === organizationId && team.soleOwner)) {
       throw new APIError("CONFLICT", {
         code: "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER",
         message: "The organization needs another Owner with a verified email address.",
@@ -685,7 +685,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
   const bootstrap = setup.organizationBootstrap
   const invitationMail = emailConfigFrom(setup.endpoints, setup.secrets)
   const { requireOpen, requireAnotherOwner, invitationWindow, requireInviter, mayOfferSeat } = organizationChecks(bootstrap)
-  if (bootstrap !== undefined) extraPlugins.push({
+  if (bootstrap !== undefined) extraPlugins.push(bootstrap.deletion, {
     id: "control-organization-bootstrap",
     hooks: {
       before: [{
@@ -741,10 +741,12 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           if (!Schema.is(Schema.Array(ListedOrganization))(listed) || !listed.length) return
           const session = await getSessionFromCtx(context)
           if (!session?.user.emailVerified) return
-          const ownership = await bootstrap.soleOwnership(session.user.id)
-          return context.json(listed.map((org) => ({
-            ...org, soleOwner: ownership.has(org.id), soleMember: ownership.get(org.id)?.soleMember ?? false,
-          })))
+          const { memberships } = await bootstrap.memberships(session.user.id)
+          const visible = new Map(memberships.filter((team) => team.ready === 1).map((team) => [team.id, team]))
+          return context.json(listed.flatMap((org) => {
+            const member = visible.get(org.id)
+            return member ? [{ ...org, soleOwner: member.soleOwner === 1, soleMember: member.soleMember === 1 }] : []
+          }))
         }),
       }, {
         matcher: (context) => context.path === "/organization/leave",

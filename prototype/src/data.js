@@ -226,7 +226,7 @@ const VC_SEED = {
       body: "Each berth has a length, a beam and a depth. A boat fits a berth only if it is no longer, wider or deeper than the berth allows. Berths can be taken out of service for repairs." },
     { id: "booking", title: "Booking a stay", stories: [["booking", "Book a berth"], ["booking", "Move a stay"]],
       body: "A stay has an arrival and a departure date. No two stays may occupy the same berth on the same night. Checkout day is free for the next arrival. The harbormaster can move a stay to another berth that fits.",
-      drafts: [{ title: "A stay can be extended by a night when its berth is free", kind: "sometimes" }] },
+      drafts: [{ title: "A stay is extended by one night only when its berth is free", kind: "always" }] },
     { id: "deposits", title: "Deposits and refunds", stories: [["payments", "Hold a deposit", "prd"]],
       body: "A booking is held for 15 minutes while the boater pays a deposit of one night. Deposits are refundable with reasonable notice. Refunds never exceed what was paid." },
     { id: "report", title: "Harbormaster daily report", stories: [["reports", "Run the day", "spec"]],
@@ -244,8 +244,8 @@ const VC_SEED = {
       ] },
       stories: [
       { title: "Fit a boat to a berth", as: "As a boater, I want only berths my boat fits, so that I never arrive to a slip I can't use.", rules: [
-        { title: "A boat fits a berth no shorter, narrower or shallower than it", kind: "law", state: "ok", quint: "pure def fits(boat: Boat, berth: Berth): bool =\n  boat.length <= berth.length and boat.beam <= berth.beam and boat.draft <= berth.depth" },
-        { title: "A berth out of service takes no new stay", kind: "always", state: "ok", quint: "pure def canReserve(b: Berth): bool = b.inService" },
+        { title: "A boat fits a berth no shorter, narrower or shallower than it", kind: "law", state: "ok", quint: "pure def lawFit(boat: Boat, berth: Berth): bool =\n  (boat.length <= berth.length and boat.beam <= berth.beam and boat.draft <= berth.depth) implies fits(boat, berth)" },
+        { title: "A berth out of service takes no new stay", kind: "always", state: "ok", quint: "pure def alwaysInService(b: Berth): bool = canReserve(b) implies b.inService" },
       ] },
     ] },
     { id: "booking", path: "spec/booking/index.md", title: "Booking", prd: ["booking"],
@@ -260,13 +260,13 @@ const VC_SEED = {
       stories: [
       { title: "Book a berth", as: "As a boater, I want to reserve a berth for my dates, so that a slip is waiting when I arrive.", rules: [
         { title: "No two stays share a berth on the same night", kind: "always", state: "ok", quint: "pure def alwaysNoOverlap(m: Marina): bool =\n  m.stays.every(a => m.stays.every(b => a.id == b.id or a.berth != b.berth or not(overlaps(a, b))))" },
-        { title: "Checkout day is free for the next arrival", kind: "law", state: "ok", quint: "pure def overlaps(a: Stay, b: Stay): bool = a.arrive < b.depart and b.arrive < a.depart" },
+        { title: "Checkout day is free for the next arrival", kind: "law", state: "ok", quint: "pure def lawCheckout(a: Stay, b: Stay): bool = a.depart == b.arrive implies not(overlaps(a, b))" },
         { title: "A stay is at least one night", kind: "always", state: "ok", quint: "pure def alwaysAtLeastOneNight(m: Marina): bool = m.stays.every(s => s.arrive < s.depart)" },
-        { title: "A berth can be fully booked", kind: "sometimes", state: "ok", quint: "pure def sometimesFull(m: Marina): bool = m.free == 0" },
+        { title: "A berth can be fully booked", kind: "sometimes", state: "sim", quint: "pure def sometimesFull(m: Marina): bool = m.free == 0" },
       ] },
       { title: "Move a stay", as: "As the harbormaster, I want to move a stay to another berth, so that I can clear a slip for repairs.", rules: [
-        { title: "A stay moves only to a berth the boat fits", kind: "transition", state: "ok", checking: true, quint: "pure def canMove(m: Marina, stay: int, to: int): bool =\n  fitsBerth(m, stay, to) and not(taken(m, to, stay))" },
-        { title: "Moving a stay never changes its dates", kind: "step", state: "off", checking: true, quint: "pure def stepMoveKeepsDates(before: Marina, after: Marina): bool = sameDates(before, after)" },
+        { title: "A stay moves only to a berth the boat fits", kind: "law", state: "ok", quint: "pure def lawMoveFits(m: Marina, stay: int, to: int): bool =\n  canMove(m, stay, to) implies fitsBerth(m, stay, to)" },
+        { title: "Moving a stay never changes its dates", kind: "step", state: "off", quint: "pure def stepMoveKeepsDates(before: Marina, after: Marina): bool = sameDates(before, after)" },
       ] },
     ] },
     { id: "payments", path: "spec/payments/index.md", title: "Payments", prd: ["deposits"],
@@ -277,7 +277,7 @@ const VC_SEED = {
       ] },
       stories: [
       { title: "Hold a deposit", as: "As a boater, I want my berth held while I pay, so that nobody takes it mid-checkout.", rules: [
-        { title: "An unpaid hold lapses after 15 minutes", kind: "transition", state: "ok", quint: "pure def canLapse(b: Booking, minutes: int): bool = b.status == Held and minutes >= 15" },
+        { title: "An unpaid hold lapses after 15 minutes", kind: "law", state: "ok", quint: "pure def lawLapse(b: Booking, minutes: int): bool =\n  (b.status == Held and minutes >= 15) implies canLapse(b, minutes)" },
         { title: "A refund never exceeds what was paid", kind: "always", state: "fail", quint: "pure def alwaysRefundWithinPaid(b: Booking): bool = 0 <= b.refunded and b.refunded <= b.paid" },
       ] },
     ] },
@@ -500,7 +500,7 @@ const VC_SEED = {
     { id: "org-104", name: "kite.dev", slug: "kite-dev", plan: "Trial", builders: 1, suspended: false, costCents: 417, containers: 0, flag: "stopped at zero" },
     { id: "org-105", name: "Brightwater Co-op", slug: "brightwater", plan: "Builder", key: "VC-FRIENDS-9Q2M", builders: 2, suspended: false, costCents: 6120, containers: 3, flag: "" },
   ],
-  platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000, sweptToday: 96 },
+  platform: { tenants: 412, activeContainers: 287, monthRevenueCents: 2184000, monthCostCents: 1702000 },
 };
 
 /* A service or Postgres is charged a monthly fee quoted from the price-list rows and accepted before it starts, with the markup apart. */
@@ -832,7 +832,7 @@ const VC_FIRST = (r, p, thread = null) => {
   r.specs.push({ id: "app", path: "spec/index.md", title: p.name, prd: [r.prd[0].id], ...(thread ? { thread } : {}),
     diagram: { states: ["Closed", "First screen"], start: 0, edges: [{ from: 0, to: 1, label: "open", guard: "anyone", rule: [0, 0] }, { from: 1, to: 1, label: "start", guard: "one way", rule: [0, 1] }] },
     stories: [{ title: "Open the app", as: `As a visitor, I want to open ${p.name}, so that I can start.`, rules: [
-      { title: "Anyone can reach the first screen", kind: "sometimes", state: thread ? "off" : "ok", quint: "pure def sometimesOpen(a: App): bool = a.screen == FirstScreen" },
+      { title: "Anyone can reach the first screen", kind: "sometimes", state: thread ? "off" : "sim", quint: "pure def sometimesOpen(a: App): bool = a.screen == FirstScreen" },
       { title: "The first screen offers exactly one way to start", kind: "always", state: thread ? "off" : "ok", quint: "pure def alwaysOneStart(a: App): bool = a.screen != FirstScreen or a.starts.length() == 1" },
     ] }] });
   r.repo.files[0] = ["spec/", "1 area, 1 story, 2 rules"];

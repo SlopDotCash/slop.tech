@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the frozen kit interfaces type hosts, rules and tool inputs existentially */
-import { Schema, type Context, type Effect, type Layer, type ManagedRuntime, type Stream } from "effect"
+import { Option, Schema, type Context, type Effect, type Layer, type ManagedRuntime, type Stream } from "effect"
 import type { NativeTrack } from "@repo/native"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
@@ -64,12 +64,41 @@ export interface EditorPublication extends BuildIdentity {
   readonly ref: string
   readonly request: string
 }
+// spec/containers/index.md, "Story: Clean up after me"
+export const BoatSandboxId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/))
+export const BoatSandbox = Schema.Struct({
+  id: BoatSandboxId,
+  labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  forkedFrom: Schema.optionalKey(BoatSandboxId),
+  name: Schema.NonEmptyString,
+  state: Schema.NonEmptyString,
+  type: Schema.NonEmptyString,
+  ttlSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  createdAt: Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT.*(Z|[+-]\d\d:\d\d)$/),
+    Schema.makeFilter((value) => Number.isFinite(Date.parse(value)))),
+})
+export const BoatSandboxReply = Schema.Struct({
+  ok: Schema.Literal(true),
+  type: Schema.Literals(["sandbox.created", "sandbox.info"]),
+  sandbox: BoatSandbox,
+})
+
+/** @throws {never} */
+export function createdBoatSandbox(raw: unknown, input: { readonly name: string; readonly labels?: Readonly<Record<string, string>> }) {
+  const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(BoatSandboxReply)(raw))
+  if (receipt?.type !== "sandbox.created") return undefined
+  const box = receipt.sandbox
+  if (box.name !== input.name || box.forkedFrom || Object.entries(input.labels ?? {}).some(([key, value]) => box.labels?.[key] !== value)) return undefined
+  return box
+}
+
 interface EditorReceipt {
   readonly sha: string
   readonly sandboxId: string
 }
 type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
 export interface BoatMeter {
+  readonly identify: (org: string, project: string, name: string, container?: string) => BuildEffect<string>
   readonly open: (box: { readonly org: string; readonly project: string; readonly sandbox: string; readonly ttlSeconds: number; readonly owner?: string; readonly person?: string }) => BuildEffect<void>
   readonly wake: (sandbox: string, ttlSeconds: number, onTrial?: boolean) => BuildEffect<void>
   readonly find: (owner: string) => BuildEffect<{ readonly org: string; readonly project: string; readonly sandbox: string } | undefined>
@@ -226,6 +255,7 @@ export interface LensStep {
 
 export interface Lens<S, Proof, Detail> {
   readonly sharedKey?: InstanceKey
+  /** @throws {never} */ readonly refreshOn?: (area: string, key: InstanceKey) => boolean
   readonly resolveKey?: (requested: InstanceKey) => Effect.Effect<InstanceKey, never, CellStore>
   /** @throws {never} */ readonly forPerson?: (person: PersonId, tenure?: string) => Pick<Lens<S, Proof, Detail>, "load" | "write" | "rows">
   /** @throws {never} */ readonly receipt?: (reply: Extract<Reply, { kind: "done" }>) => Extract<Reply, { kind: "done" }>

@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Only staff suspend or reinstate an organization"; spec/billing/index.md, "Story: Watch each organization's margin"
-import { type IdemKey, ids, type OrgId, type PersonId, StaffLogPage, type StaffLogQuery, jsonText, uriPart } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type Orphan, type OrphanDelete, OrphanDeletion, OrphanInventory, type PersonId, StaffLogPage, type StaffLogQuery, jsonText, uriPart } from "@vc/kit"
 import { type InviteAction, InvitePage, SupportUsage } from "@vc/billing"
 import type { AuthRequests } from "../../session.vibe"
 import { readCsrfCookie } from "../../shell/browser.ts"
@@ -71,6 +71,9 @@ export interface Suspension {
   readonly kind: "suspend" | "reinstate"
 }
 const receipt = Schema.is(Schema.Struct({ org: orgId, suspended: Schema.Boolean }))
+// spec/containers/index.md, "Story: Clean up after me"
+const decodeOrphans = Schema.decodeUnknownOption(OrphanInventory, { onExcessProperty: "error" })
+const decodeDeletion = Schema.decodeUnknownOption(OrphanDeletion, { onExcessProperty: "error" })
 export interface Visit {
   readonly org: OrgId
   readonly idem: IdemKey
@@ -82,7 +85,7 @@ export error StaffUnavailable { reason: "denied" | "changed" | "unavailable" | "
 
 export function staffDirectory({ jsonReq }: AuthRequests) {
   const unavailable = new StaffUnavailable({ reason: "unavailable" })
-  const post = (person: PersonId, path: "invites" | "suspension" | "logs", action: InviteRequest | Suspension | typeof StaffLogQuery.Type, idem: IdemKey) => effect {
+  const post = (person: PersonId, path: "invites" | "suspension" | "logs" | "orphans", action: InviteRequest | Suspension | typeof StaffLogQuery.Type | typeof OrphanDelete.Type, idem: IdemKey) => effect {
     const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
     const response = jsonReq(`/api/v1/staff/${path}`, {
       cache: "no-store", redirect: "error", method: "POST", body: jsonText(action),
@@ -91,7 +94,7 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
     if (response.status === 401 || response.status === 403) throw new StaffUnavailable({ reason: "denied" })
     if (response.status === 400) throw new StaffUnavailable({ reason: "invalid" })
     if (response.status === 409) throw new StaffUnavailable({ reason: "changed" })
-    if (!response.ok) throw unavailable
+    if (response.status !== 200) throw unavailable
     return response.body
   }
   const read = (person: PersonId, path: string, visit?: Visit) => effect {
@@ -108,7 +111,7 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
     }) catch effect () => { throw unavailable }
     if (result.status === 401 || result.status === 403) throw new StaffUnavailable({ reason: "denied" })
     if (visit && result.status === 409) throw new StaffUnavailable({ reason: "changed" })
-    if (!result.ok) throw unavailable
+    if (result.status !== 200) throw unavailable
     return result.body
   }
   return {
@@ -139,6 +142,16 @@ export function staffDirectory({ jsonReq }: AuthRequests) {
       const decoded = Schema.decodeUnknownOption(StaffLogPage)(try post(person, "logs", query, ids.make("IdemKey")))
       if (Option.isNone(decoded)) throw unavailable
       return decoded.value
+    },
+    effect orphans(person: PersonId) {
+      const decoded = decodeOrphans(try read(person, "/api/v1/staff/orphans"))
+      if (Option.isNone(decoded)) throw unavailable
+      return decoded.value.orphans
+    },
+    effect deleteOrphan(person: PersonId, { id, org, project }: Orphan) {
+      const decoded = decodeDeletion(try post(person, "orphans", { id, org, project, container: id }, ids.make("IdemKey")))
+      if (Option.isNone(decoded) || decoded.value.id !== id || decoded.value.container !== id ||
+        decoded.value.org !== org || decoded.value.project !== project) throw unavailable
     },
     effect suspension(person: PersonId, action: Suspension, idem: IdemKey) {
       const result = try post(person, "suspension", action, idem)

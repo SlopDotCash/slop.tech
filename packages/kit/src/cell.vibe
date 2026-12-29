@@ -1035,8 +1035,12 @@ function subscriptions(cell: Cell) {
     const all = new Map<string, { readonly area: string; readonly key: InstanceKey }>()
     for (const { area, key } of touched) {
       all.set(wakeKey(area, key), { area, key })
-      if (area === kitArea || !sharesState(hostOf(cell, area), key)) continue
-      for (const other of watchers.get(area)?.keys() ?? []) all.set(wakeKey(area, other), { area, key: other })
+      if (area === kitArea) continue
+      for (const [view, keys] of watchers) {
+        const host = hostOf(cell, view)
+        if (area === view ? !sharesState(host, key) : !host?.lens.refreshOn?.(area, key)) continue
+        for (const other of keys.keys()) all.set(wakeKey(view, other), { area: view, key: other })
+      }
     }
     return all.values()
   }

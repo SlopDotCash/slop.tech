@@ -86,7 +86,7 @@ import {
   type ChatMessage,
   type Thread,
 } from "./chatFrames.ts"
-import { CheckResults, ConnectionRequest, DesignPreview, StepIcon, StepList } from "./WorkProgress.tsx"
+import { BranchRules, CheckResults, ConnectionRequest, DesignPreview, StepIcon, StepList } from "./WorkProgress.tsx"
 import { ThreadComputer } from "./ThreadComputer.tsx"
 
 const groups = [
@@ -931,6 +931,8 @@ function useThreadWorkspace(where: Where) {
   return {
     here, projectId, canBuild, design, build, active, threads, live, workerGoal, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, chatWatch, chatLive, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle, refreshThread,
+    branchRules: !active.merged && !stale && checkFrame.kind === "value" && !checkFrame.refreshing &&
+      (source || (chatLive.kind === "value" && !chatLive.refreshing)) ? checksLive?.rules : undefined,
     refreshChecks: checksWatch && checkFrame.kind === "failed" && checkFrame.trouble === "broken"
       ? () => refreshFrame(where.runtime, checksWatch) : undefined,
     previewUnavailable: checks.result === "Passed" && hostingFrame.kind === "failed" && hostingFrame.trouble === "broken",
@@ -970,7 +972,8 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const original = !source && !active.buildState?.sha && canBuild && workspace.projectActive && !workspace.stale
     ? projectLive?.importRevision : undefined
   const originalFrame = useFrame(where.runtime, revisionChecks(where.org, projectId, original), "missing")
-  const originalChecks = resolveChecks(original && currentChecks(undefined, valueOf(originalFrame), original))
+  const originalRun = original && currentChecks(undefined, valueOf(originalFrame), original)
+  const originalChecks = resolveChecks(originalRun)
   const originalStatus = originalChecks.result === "Passed" ? "Original version passed checks"
     : originalChecks.result === "Failed" ? "Original version failed checks"
     : originalChecks.result === "Cancelled" ? "Checks cancelled for the original version"
@@ -1047,11 +1050,14 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {workspace.refreshThread ? <UnconfirmedChecks refresh={workspace.refreshThread} /> : null}
         {progress && !workspace.preparing && !branchChanged ? <StepList steps={buildSteps} /> : null}
         <CheckResults checks={checks} />
+        {workspace.branchRules ? <BranchRules key={revision} stories={workspace.branchRules} imported={!!source} /> : null}
         {original ? (
           <div className="space-y-2 border-t pt-4 text-sm">
             <p role="status">{originalStatus}</p>
             {originalChecks.failedStage ? <p>{originalChecks.stages.find(stage => stage.state === "fail")?.log || originalChecks.failedStage}</p> : null}
             <CheckResults checks={originalChecks} />
+            {originalRun?.rules && originalFrame.kind === "value" && !originalFrame.refreshing
+              ? <BranchRules key={originalRun.runKey} stories={originalRun.rules} imported /> : null}
           </div>
         ) : null}
         {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}

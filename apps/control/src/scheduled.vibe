@@ -1,4 +1,5 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Close the organization"
+// spec/containers/index.md, "Story: Clean up after me"
 import { cellName, ids, type ActiveBuilds, type CellRef, type ContainerId, type OrgId, type PersonId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import type { drainSurplus } from "./surplus-meter.vibe"
@@ -18,9 +19,10 @@ export interface CronScheduleSpec {
 }
 
 const cacheCron = "30 * * * *"
+const orphanCron = "0 3 * * *"
 
 export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
-  { cron: "0 3 * * *", sweep: "daily_orphan_sweep", eventType: "cron.orphan_sweep", bucketMs: 24 * 60 * 60 * 1000 },
+  { cron: orphanCron, sweep: "daily_orphan_sweep", eventType: "cron.orphan_sweep", bucketMs: 24 * 60 * 60 * 1000 },
   { cron: "15 3 * * *", sweep: "thirty_day_purge", eventType: "cron.purge_30d", bucketMs: 24 * 60 * 60 * 1000 },
   { cron: "0 * * * *", sweep: "preview_expiry_7d", eventType: "cron.preview_expiry_7d", bucketMs: 60 * 60 * 1000 },
   { cron: cacheCron, sweep: "cache_ttl_lru_sweep", eventType: "cron.cache_sweep", bucketMs: 60 * 60 * 1000 },
@@ -29,7 +31,7 @@ export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
 ]
 
 export const usageCron = "* * * * *"
-export const controlCrons: ReadonlyArray<string> = [usageCron, cacheCron]
+export const controlCrons: ReadonlyArray<string> = [usageCron, cacheCron, orphanCron]
 
 const Org = Schema.declare((value): value is OrgId => ids.parse("OrgId", value) !== undefined)
 const Project = Schema.declare((value): value is ProjectId => ids.parse("ProjectId", value) !== undefined)
@@ -97,7 +99,12 @@ export effect function dispatchScheduled(
   targets: ScheduledTargets = {},
   builds?: ActiveBuilds,
   surplus?: ReturnType<typeof drainSurplus>,
+  orphans?: void!{ readonly retryable: boolean },
 ) {
+  if (cron === orphanCron && orphans) {
+    try orphans
+    return undefined
+  }
   if (cron === usageCron) {
     if (surplus) try Effect.catchCause(surplus, () => Effect.logWarning("Pending Surplus charges will retry on the next sweep"))
     if (builds) try Effect.catchCause(builds.drain(), () => Effect.logWarning("Pending Boat usage or build cleanup will retry on the next sweep"))

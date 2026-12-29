@@ -987,9 +987,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     let suspendReply: unknown;
     const resource = { id: "sb_orphan_9", provider: "boat", kind: "sandbox", costCents: 340 };
     const orphan = {
-      ...resource, org: "org_01", project: "prj_01",
+      ...resource, org: acme, project: "prj_01JDW000000000000000000001",
       hours: 24, owned: false, running: false, listed: true,
     };
+    const otherProject = "prj_01JDW000000000000000000002";
+    const complete = { complete: true, orphans: [orphan] };
+    const receipt = { org: orphan.org, project: orphan.project, container: orphan.id, id: orphan.id, deleted: true };
     let inventory: unknown = { orphans: [resource] };
     let inventoryStatus = 200;
     let cleanupReply: { status: number; body: unknown } | undefined;
@@ -1051,12 +1054,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         sendJson(res, 200, offset === limit && secondPage ? secondPage : { kind: "margins", org, offset, limit, items });
         return;
       }
-      if (call.method === "GET" && call.path === "/api/v1/lists/orphans") {
+      if (call.method === "GET" && call.path === "/api/v1/staff/orphans") {
         sendJson(res, inventoryStatus, inventory);
         return;
       }
-      if (call.method === "POST" && call.path === "/api/v1/tools/containers_destroy") {
-        sendJson(res, cleanupReply?.status ?? 200, cleanupReply?.body ?? { deleted: true, ...(call.json as Record<string, unknown>) });
+      if (call.method === "POST" && call.path === "/api/v1/staff/orphans") {
+        sendJson(res, cleanupReply?.status ?? 200, cleanupReply?.body ?? receipt);
         return;
       }
       sendJson(res, 404, { error: "not found" });
@@ -1081,13 +1084,16 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(directory.out).toContain("AbuseCo  [unknown]");
     expect(directory.out).toContain("Acme  [active]");
     const cleanup = ["cleanup", "orphans", "--delete", "sb_orphan_9"];
-    const scope = ["--org", "org_01", "--project", "prj_01"];
+    const scope = ["--org", orphan.org, "--project", orphan.project];
     const beforeInvalid = server.calls.length;
     for (const args of [
       ["suspend", "org_01", "--org", "org_02"], ["reinstate", "org_02", "org_01"], ["suspend", "org_01", "--delete", "sb_orphan_9"],
-      [...cleanup, "--project", "prj_01"], [...cleanup, "--org", "org_01"], [...cleanup, ...scope, "other"],
+      [...cleanup, "--project", orphan.project], [...cleanup, "--org", orphan.org], [...cleanup, ...scope, "other"],
       ["cleanup", "orphans", "--delete", " ", ...scope], ["cleanup", "--delete", "sb_orphan_9", ...scope],
-      [...cleanup, "--org", "org_01", "--project", "prj_01 "],
+      ["cleanup", "orphans", ...scope], ["cleanup", "--reason", "unused"],
+      [...cleanup, "--org", "org_01", "--project", orphan.project],
+      [...cleanup, "--org", orphan.org, "--project", "prj_01"],
+      [...cleanup, "--org", orphan.org, "--project", `${orphan.project} `],
     ]) expect((await staff(...args)).code).toBe(2);
     expect((await staff(...cleanup, ...scope, "--project", "prj_02")).code).toBe(1);
     expect((await staff(...cleanup, ...scope, "--delete", "sb_orphan_8")).code).toBe(1);
@@ -1218,23 +1224,29 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
 
     const beforeCleanup = server.calls.length;
     expect((await staff(...cleanup, ...scope)).code).toBe(1);
-    inventory = { orphans: [orphan] };
+    inventory = { complete: true, orphans: [] };
+    expect((await staff("cleanup")).out).toContain("orphans (0)");
+    expect((await staff(...cleanup, ...scope)).code).toBe(1);
+    inventory = complete;
     const orphans = await execCli(["staff", "cleanup", "orphans", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(orphans.code).toBe(0);
     expect((orphans.json as { readonly data: { readonly orphans: readonly unknown[] } }).data.orphans).toHaveLength(1);
-    expect(orphans.json).toMatchObject({ data: { orphans: [orphan] } });
+    expect(orphans.json).toMatchObject({ data: complete });
     expect((await staff("cleanup")).out).toContain("sb_orphan_9  boat/sandbox  cost:$3.40  unowned 24h");
 
     const hosted = { kind: "orphans", limit: 50, offset: 0, items: [{ orphan_id: orphan.id, resource_kind: "sandbox", resource_ref: orphan.id }] };
     for (const invalid of [
       {}, { orphans: [] }, { ...hosted, items: [] }, hosted, { ...hosted, orphans: [orphan] },
       { ...hosted, items: [orphan] }, { orphans: [resource] }, { orphans: [orphan, orphan] },
+      { orphans: [orphan] }, { ...complete, complete: false }, { ...complete, offset: 0 },
+      { ...complete, orphans: [orphan, orphan] }, { ...complete, orphans: [resource] },
       ...[
         { costCents: -1 }, { provider: "" }, { owned: true }, { owned: undefined },
         { running: true }, { running: undefined }, { listed: false }, { listed: undefined },
         { hours: undefined }, { hours: 23 }, { hours: 24.5 }, { hours: "24" },
         { hours: Number.MAX_SAFE_INTEGER + 1 }, { org: undefined }, { project: undefined },
-      ].map((change) => ({ orphans: [{ ...orphan, ...change }] })),
+        { org: "org_01" }, { project: "prj_01" }, { id: "sb/9" }, { costCents: 0.5 },
+      ].map((change) => ({ ...complete, orphans: [{ ...orphan, ...change }] })),
     ]) {
       inventory = invalid;
       const unavailable = await staff("cleanup", "orphans", "--json");
@@ -1242,27 +1254,37 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(unavailable.out).toContain("Provider inventory unavailable");
       expect((await staff(...cleanup, ...scope)).code).toBe(1);
     }
-    for (const change of [{ id: "sb_other" }, { provider: "other" }, { kind: "snapshot" }, { org: "org_02" }, { project: "prj_02" }]) {
-      inventory = { orphans: [{ ...orphan, ...change }] };
+    for (const change of [{ id: "sb_other" }, { provider: "other" }, { kind: "snapshot" }, { org: other }, { project: otherProject }]) {
+      inventory = { ...complete, orphans: [{ ...orphan, ...change }] };
       expect((await staff(...cleanup, ...scope)).code).toBe(1);
     }
-    inventory = { orphans: [orphan] };
+    inventory = complete;
     inventoryStatus = 202;
     expect((await staff(...cleanup, ...scope)).code).toBe(1);
     inventoryStatus = 200;
     expect(server.calls.slice(beforeCleanup).every((call) => call.method === "GET")).toBe(true);
 
-    const deleted = await execCli(["staff", "cleanup", "orphans", "--delete", "sb_orphan_9", "--org", "org_01", "--project", "prj_01", "--url", server.url, "--token", "staff_secret", "--json"]);
+    const deleted = await staff(...cleanup, ...scope, "--json");
     expect(deleted.code).toBe(0);
-    expect(server.calls.slice(-2).map((call) => call.path)).toEqual(["/api/v1/lists/orphans", "/api/v1/tools/containers_destroy"]);
-    const delCall = server.calls.find((c) => c.path === "/api/v1/tools/containers_destroy");
-    expect(delCall?.json).toEqual({ org: "org_01", project: "prj_01", container: "sb_orphan_9", id: "sb_orphan_9" });
-    expect(deleted.json).toMatchObject({ data: { deleted: "sb_orphan_9" } });
-    const receipt = { org: "org_01", project: "prj_01", container: "sb_orphan_9", id: "sb_orphan_9", deleted: true };
+    expect(server.calls.slice(-2).map((call) => [call.method, call.path])).toEqual([
+      ["GET", "/api/v1/staff/orphans"], ["POST", "/api/v1/staff/orphans"],
+    ]);
+    const delCall = server.calls.at(-1);
+    expect(delCall?.headers["idempotency-key"]).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    expect(delCall?.json).toEqual({ org: orphan.org, project: orphan.project, container: "sb_orphan_9", id: "sb_orphan_9" });
+    expect(deleted.json).toMatchObject({ data: { deleted: "sb_orphan_9", result: receipt } });
+    cleanupReply = { status: 409, body: { ...receipt, error: "Resource reclaimed" } };
+    const reclaimed = await staff(...cleanup, ...scope, "--reason", "check again", "--json");
+    expect(reclaimed.code).toBe(1);
+    expect(reclaimed.out).toContain("Resource reclaimed");
+    expect(reclaimed.out).toContain("Refresh the orphan list");
+    expect(reclaimed.out).not.toContain('"deleted"');
+    expect(server.calls.at(-1)?.json).toEqual({ org: orphan.org, project: orphan.project, container: orphan.id, id: orphan.id, reason: "check again" });
+    expect(server.calls.at(-1)?.headers["idempotency-key"]).not.toEqual(delCall?.headers["idempotency-key"]);
     for (const reply of [
-      { status: 202, body: receipt }, { status: 200, body: { kind: "queued" } },
+      { status: 503, body: receipt }, { status: 202, body: receipt }, { status: 200, body: { kind: "queued" } },
       { status: 200, body: { kind: "done", value: { phase: "Destroyed" }, seq: 1 } },
-      ...[{ deleted: false }, { org: "org_02" }, { project: "prj_02" }, { container: "other" }, { id: "other" }, { kind: "queued" }]
+      ...[{ deleted: false }, { org: other }, { project: otherProject }, { container: "other" }, { id: "other" }, { kind: "queued" }, { pending: true }]
         .map((change) => ({ status: 200, body: { ...receipt, ...change } })),
     ]) {
       cleanupReply = reply;

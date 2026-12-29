@@ -84,7 +84,10 @@
     const m = org && org.team.find((x) => x.pending && x.invite === id);
     return m && { by: m.by || "An owner", org: org.org.name, role: m.role, name: m.email.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()), email: m.email };
   };
-  VC.inviteOf = (s, id) => INVITES[id] || pendingInvite(s, id);
+  VC.inviteOf = (s, id) => {
+    const invite = INVITES[id] || pendingInvite(s, id);
+    return s.me.deleted && invite?.email === s.me.email ? null : invite;
+  };
   const invite = (s, id) => {
     const inv = VC.inviteOf(s, id);
     if (!inv) {
@@ -110,7 +113,7 @@
     const inv = VC.inviteOf(s, el.dataset.id);
     if (!inv || (s.me.signedIn && inv.email.toLowerCase() !== s.me.email.toLowerCase())) return;
     const who = s.me.signedIn ? { name: s.me.name, email: s.me.email } : { name: inv.name, email: inv.email };
-    if (!s.me.signedIn) Object.assign(s.me, { ...who, signedIn: true, staff: false });
+    if (!s.me.signedIn) s.me = { ...who, signedIn: true, staff: false };
     if (s.org.name !== inv.org && s.orgs.some((o) => o.org.name === inv.org)) VC.switchOrg(inv.org);
     s.team = s.team.filter((m) => !(m.pending && m.email === inv.email));
     if (!s.team.some((m) => m.email === who.email)) {
@@ -150,7 +153,7 @@
         ${offer ? `<div class="stack tight"><strong>${ui.usd(Studio.offerPrice(offer), 0)} / ${offer.cadence}</strong><p class="quiet">Review your plan before any payment.</p></div>` : ""}
         ${!offer && (prompt || atts.length) ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
         ${join && !offer ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace includes ${ui.usd(TRIAL.cents, 0)} of extra usage. The trial ends after ${TRIAL.days} days or when that runs out. No card required.</p></div>` : ""}
-        ${doors(s, join ? "signin-join" : "signin-back", !join)}
+        ${s.me.deleted && !join ? '<p role="status">Your account was deleted. All devices are signed out.</p>' : doors(s, join ? "signin-join" : "signin-back", !join)}
         ${join ? joinDeal(s) : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}" data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="signIn">Sign up</a></p>`}
       </div>`;
     },
@@ -196,6 +199,7 @@
 
   const resume = (el, purpose) => {
     const s = VC.state;
+    if (s.me.deleted) return;
     const code = route().params.code;
     const offer = VC.signinOffer?.();
     s.me.signedIn = true;
@@ -218,7 +222,7 @@
   VC.on("signin-join", (el) => {
     const s = VC.state;
     const email = s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED;
-    if (email.toLowerCase() === s.me.email.toLowerCase()) return resume(el, "build");
+    if (!s.me.deleted && email.toLowerCase() === s.me.email.toLowerCase()) return resume(el, "build");
     const offer = VC.signinOffer?.();
     if (!join(s, email)) return;
     s.ui.signinStep = "choose";

@@ -222,6 +222,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let switchingTo: (typeof history)[number] | undefined
   let seq = 1
   const watchers = new Map<ServerResponse, Set<string>>()
+  const paused = new Set<string>()
 
   let projects = [
     ...(options.agentProject ? [
@@ -467,6 +468,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     ])
   }
   const publish = (sub: string, nextState: unknown, rows?: ReadonlyArray<unknown>, position = ++seq) => {
+    paused.delete(sub)
     scenes[sub] = nextState
     if (rows !== undefined) rowsBySub.set(sub, rows)
     const frame = { seq: position, state: nextState, rows: rowsBySub.get(sub) }
@@ -773,6 +775,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         }
         const rows = [
           ...[...visits.values(), ...suspensionHistory].filter((visit) => visit.org_id === organizationId).map((visit) => ({ ...visit, data: { via: "staff" } })),
+          { org_id: organizationId, project_id: "", event_id: "deleted", event_kind: "accountDeleted", actor: "former-member",
+            summary: "Deleted their account", occurred_at: 1_750_015_000_000, data: { via: "web" } },
           { ...threadStart, project_id: harbor, event_id: "start-harbor", data: { thread: "root", via: "web" } },
           { ...threadStart, project_id: "fieldnotes", event_id: "start-notes", data: { thread: "root", via: "agent" } },
           { org_id: organizationId, project_id: "fieldnotes", event_id: "create-notes", actor: "mara", event_kind: "projects_create",
@@ -844,7 +848,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         }
         for (const sub of requested.reverse()) {
           if (!allowed.has(sub)) res.write(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
-          else if (!list(sub)) {
+          else if (!list(sub) && !paused.has(sub)) {
             const frame = { seq, state: scenes[sub], rows: rowsBySub.get(sub) }
             res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
           }
@@ -1333,6 +1337,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     questionThread,
     deletionAsk,
     watchConnections: () => [...watchers.values()].map((subs) => [...subs]),
+    pauseWatch: (sub: string) => {
+      paused.add(sub)
+      for (const [res, subscriptions] of watchers) if (subscriptions.delete(sub)) res.end()
+    },
     waitingWatches: () => waitingWatches,
     inbox,
     trash,
@@ -2194,6 +2202,8 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   }
 }, journeyTimeout)
 
+const checkStages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
+
 function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer>>, org: string, project: string, title: string) {
   const threadId = `thr_${project.slice(4)}`
   const thread = threadNumberOf(threadId)
@@ -2202,10 +2212,9 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
   const host = "tenant.slop.tech"
   const previewUrl = `https://${host}/_slop/preview/${"a".repeat(64)}/${sha}/`
   srv.publish(`project:${org}/${project}/projects/${project}`, { name: title, phase: "Active", provisioned: 4, mirrored: false, running: 0, waiting: 0 })
-  const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
   for (const key of [runKey, `refs/heads/thread/${threadId}`]) {
     srv.publish(`project:${org}/${project}/checks/${key}`, { trigger: "Push", position: 10, result: "Passed" }, [{
-      kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
+      kind: "checks_detail", thread: threadId, sha, runKey, stages: checkStages.map((name) => ({ name, status: "ok" })),
     }])
   }
   srv.publish(`project:${org}/${project}/hosting/`, { pushed: 1, production: 0, paused: false, stopped: false }, [{
@@ -2890,6 +2899,30 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
       assert.notInclude(imported.text(), "An existing type error needs attention.")
       assert.notInclude(imported.text(), "Review release")
     }
+    const ref = "refs/heads/master"
+    const { sha } = copied.importRevision
+    const story = {
+      story: "Publish an article", body: "Readers see only published articles.",
+      rules: [{ id: "visible", title: "Drafts are hidden", hash: "1".repeat(64), state: "failing" }],
+    }
+    const importedHead = `project:${org}/${project}/checks/${ref}:${sha}:latest`
+    const pushed = { trigger: "Push", position: 2, result: "Failed" }
+    const report = {
+      kind: "checks_detail", sha, runKey: `${ref}:${sha}`,
+      stages: checkStages.map((name, i) => ({ name, status: i === 2 ? "fail" : i > 2 ? "wait" : "ok" })),
+      rules: ["web", "mobile"].map(client => ({ ...story, file: `spec/${client}/index.md` })),
+    }
+    act(() => {
+      imported.srv.publish(watch, { ...state, phase: "Active", provisioned: 4 }, [{ ...copied, importRevision: { ref, sha } }])
+      imported.srv.publish(importedHead, pushed, [report])
+      navigate(`/${org}/${project}/build`)
+    })
+    await imported.shows("Rules in this import")
+    await imported.shows("Publish an article · spec/web/index.md")
+    await imported.shows("Publish an article · spec/mobile/index.md")
+    assert.notInclude(imported.text(), "Rules in this thread")
+    act(() => imported.srv.publish(importedHead, pushed, [{ ...report, runKey: `refs/heads/other:${sha}` }]))
+    await waitForUi(() => assert.notInclude(imported.text(), "Rules in this import"))
     await imported.close()
   }
 
@@ -4969,6 +5002,9 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await clickButton("Save")
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_editPrd")))
   await page.shows("Saved Deposits and refunds")
+  await clickButton("Edit")
+  const draft = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no new draft")
+  setInput(draft, "Recheck late refunds.")
 
   act(() => page.srv.publish("project:tidewater/harbor/prd/", {}, [
     { kind: "orphan", id: "deposits", stories: [{ story: "4", specVersion: 3 }] },
@@ -4978,6 +5014,46 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.shows("Former section deposits · Version 3")
   assert.notInclude(page.text(), "Update story")
   assert.notInclude(page.text(), "Refund a cancelled stay")
+  assert.notInclude(page.text(), "1 failing")
+  assert.isNull(document.querySelector('[aria-label^="Rules of"]'))
+  await page.shows("Copy your draft")
+  assert.equal(draft.value, "Recheck late refunds.")
+  await clickButton("Cancel")
+
+  const back = page.here()
+  const reserved = { kind: "section", id: "~main", title: "Saved section", body: "Written by a builder.", version: 1, stories: [] }
+  const onMain = {
+    story: "spec-123", title: "Keep a guest list", body: "Record arrivals at the desk.", spec: "spec/guests/index.md", drift: "ok",
+    rules: [{ id: "r1", title: "Guests have a berth", state: "tested", quint: "val assigned = berth > 0" }],
+  }
+  act(() => page.srv.publish("project:tidewater/harbor/prd/", {}, [
+    reserved, { kind: "mainSpecs", stories: [onMain] },
+  ]))
+  await page.shows("Other specs on main")
+  await page.shows("Guests have a berth")
+  assert.isNotNull(document.querySelector('a[href="/tidewater/harbor/prd/~~main"]'))
+  clickLink("Keep a guest list")
+  await page.lands("/tidewater/harbor/prd/~main?story=spec-123")
+  await page.shows("spec/guests/index.md")
+  await page.shows("0 of 1 proved")
+  assert.notInclude(page.text(), "spec-123")
+  assert.notInclude(page.text(), reserved.body)
+  const main = document.getElementById("prd-~main") ?? assert.fail("no specs section")
+  assert.deepEqual([...main.querySelectorAll("button")].map((button) => button.textContent), ["Quint"])
+  await clickButton("Quint", main)
+  await page.shows("val assigned")
+  const prd = "project:tidewater/harbor/prd/"
+  page.srv.pauseWatch(prd)
+  await page.shows("Waiting for current rule results")
+  assert.include(page.text(), onMain.body)
+  assert.notInclude(page.text(), "0 of 1 proved")
+  assert.notInclude(page.text(), "val assigned")
+  await waitForUi(() => assert.isTrue(page.srv.watchConnections().some((subs) => subs.includes(prd))))
+  act(() => page.srv.publish(prd, {}, [reserved]))
+  await page.shows("That section has moved.")
+  assert.notInclude(page.text(), "Other specs on main")
+  assert.notInclude(page.text(), "val assigned")
+  act(() => navigate(back))
 
   const publishSection = (version: number, thread?: string) => act(() => {
     page.srv.publish("project:tidewater/harbor/prd/", {
@@ -5440,6 +5516,9 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("Slop support opened Tidewater Studio read-only")
   await page.shows("Slop staff reinstated the organization")
   await page.shows("Slop staff suspended the organization")
+  // spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Deleting an account is recorded in each organization it left"
+  await page.shows("Deleted their account")
+  await page.shows("Former member")
   assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
   const exportActivity = async () => {
     await clickButton("Export activity")
@@ -5464,7 +5543,10 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   }, {
     event_id: "a3", event_kind: "identity_reinstate", actor: "Slop staff", project_id: "", channel: "staff",
     summary: "Slop staff reinstated the organization", occurred_at: new Date(1_750_050_000_000).toISOString(),
-  }, suspended, ...threadStarts, {
+  }, suspended, {
+    event_id: "deleted", event_kind: "accountDeleted", actor: "former-member", project_id: "", channel: "web",
+    summary: "Deleted their account", occurred_at: new Date(1_750_015_000_000).toISOString(),
+  }, ...threadStarts, {
     event_id: "create-notes", event_kind: "projects_create", actor: "mara", channel: "cli", project_id: "fieldnotes",
     summary: "Created project Fieldnotes", occurred_at: new Date(1_750_005_000_000).toISOString(),
   }, {
@@ -5525,8 +5607,8 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   assert.deepStrictEqual(page.srv.activityPages, ["latest/0", "1750400000000/50"])
   filterActivity("all")
   const complete = await exportActivity()
-  assert.lengthOf(Array.isArray(complete) ? complete : assert.fail("Missing activity rows"), 63)
-  await page.shows("63 events ready to download.")
+  assert.lengthOf(Array.isArray(complete) ? complete : assert.fail("Missing activity rows"), 64)
+  await page.shows("64 events ready to download.")
   await clickButton("Members")
   page.srv.suspensionHistory.splice(0, recent.length)
   const unredacted = page.srv.suspensionHistory[0] ?? assert.fail("No staff history")

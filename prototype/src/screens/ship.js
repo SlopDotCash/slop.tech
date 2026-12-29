@@ -967,9 +967,11 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       else if (r.stages[i + 1]) r.stages[i + 1][1] = "run";
       else r.state = "ok";
       if (r.state !== "run") {
+        VC.finishRuleChecks(s, r);
         const failed = r.state === "fail";
         s.audit.unshift({ icon: "runs", eventKind: failed ? "build_failed" : "build_previewing", what: failed ? "Build failed" : "Checks passed", project: s.here, channel: "system", by: "Slop", ...VC.activityStamp() });
         free(s, r);
+        if (["prd", "build"].includes(VC.current())) VC.render();
       }
       redraw = true;
     });

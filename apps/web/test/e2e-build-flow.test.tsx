@@ -1081,10 +1081,16 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const latest = `project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${restored}`
   const previous = "1".repeat(40)
   const failed = "2".repeat(40)
+  const branchStory = {
+    file: "spec/index.md", story: "Restore a task", body: "I want to bring a completed task back.",
+    rules: [{ id: "restored", hash: "e".repeat(64), title: "Restored tasks are open", state: "proved", quint: "pure def alwaysRestored(t: Task): bool = t.restored implies t.open" }],
+  }
+  const noThreadRules = () => assert.notInclude(document.body.textContent ?? "", "Rules in this thread")
   const result = (revision: string, outcome: "Failed" | "Cancelled") => srv.publish(latest, {
     trigger: "Push", result: outcome, position: 0,
   }, [{
     kind: "checks_detail", thread: restored, sha: revision, runKey: runKey(revision, restored),
+    ...(outcome === "Cancelled" ? { rules: [branchStory] } : {}),
     stages: [{ name: "Restore", label: "Set up", status: outcome === "Failed" ? "fail" : "off", log: outcome === "Failed" ? "Lockfile mismatch" : undefined }],
   }])
   act(() => {
@@ -1098,6 +1104,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await page.shows("Checks cancelled")
   await clickButton("Checks cancelled · 0 of 1 passed")
   await page.shows("Set up · Cancelled")
+  noThreadRules()
   act(() => result(failed, "Failed"))
   await page.shows("Lockfile mismatch")
   await page.shows("Set up failed · 0 of 1 passed")
@@ -1114,18 +1121,36 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const needsAccess = (commit: string) => act(() => srv.publish(latest, {
     trigger: "Push", result: "Failed", position: 9,
   }, [{
-    kind: "checks_detail", thread: restored, sha: failed, runKey: runKey(failed, restored),
+    kind: "checks_detail", thread: restored, sha: failed, runKey: runKey(failed, restored), rules: [branchStory],
     stages: [{ name: "Preview", status: "fail", access: { ...access, sha: commit, private: "private-token" } }],
   }]))
   needsAccess(failed)
   const download = await waitForUi(() => document.querySelector<HTMLAnchorElement>('a[download="request.json"]') ?? assert.fail("Missing connection request"))
   assert.deepStrictEqual(JSON.parse(decodeURIComponent(download.href.split(",")[1] ?? "")), access)
+  noThreadRules()
   needsAccess(previous)
   await waitForUi(() => assert.isNull(document.querySelector('a[download="request.json"]')))
-  act(() => checked(next, { thread: threadId }, false, "Passed", restored))
+  const broken = { ...branchStory, rules: branchStory.rules.map(rule => ({ ...rule, state: "failing" })) }
+  act(() => srv.publish(latest, { trigger: "Push", result: "Failed", position: 2 }, [{
+    kind: "checks_detail", thread: restored, sha: failed, runKey: runKey(failed, restored), rules: [broken],
+    stages: completedStages().map((stage, index) => ({ ...stage, status: index === 2 ? "fail" : index > 2 ? "wait" : "ok" })),
+  }]))
+  await page.shows("Restored tasks are open")
+  await page.shows("1 failing")
+  act(() => checked(next, { thread: threadId, rules: [branchStory] }, false, "Passed", restored))
   await page.shows("Waiting for branch checks")
+  noThreadRules()
   noPreview()
-  act(() => checked(next, {}, false, "Passed", restored))
+  act(() => checked(next, { rules: [branchStory] }, false, "Passed", restored))
+  await page.shows("Git push passed checks")
+  await clickButton("Rules in this thread")
+  await page.shows(branchStory.body)
+  await page.shows("1 of 1 proved")
+  await clickButton("Quint")
+  await page.shows("alwaysRestored")
+  act(() => checked(next, { rules: [branchStory, branchStory] }, false, "Passed", restored))
+  await waitForUi(noThreadRules)
+  assert.notInclude(document.body.textContent ?? "", "alwaysRestored")
   await page.shows("Git push passed checks")
   noPreview()
   const livePush = () => hosting("Live", previewFor(next), next, restored, threadNumberOf(restored))

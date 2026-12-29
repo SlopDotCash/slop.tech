@@ -18,6 +18,7 @@ import { Credentials, MisnamedNeeds, ReviewLinks, StaffAudit, acting, edgeViewer
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp, gatewayCredentials } from "./git.vibe"
 import { ListsService, ThreadBuild, activityLabel, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, supportProjectName, suspensionOf, type ListSubscription } from "./lists.vibe"
+import { staffOrphans } from "./orphans.vibe"
 import { reviewRequest, stopReviewEmail } from "./review.web.vibe"
 import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool, githubSetup } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
@@ -26,6 +27,7 @@ export service AuthService {
   readonly computerAgent?: (binding: { readonly person: string; readonly grant: string; readonly org: string; readonly tenure: string }) =>
     Promise<{ readonly name: string; readonly clientId: string } | undefined>
   readonly handle: (request: globalThis.Request) => Promise<globalThis.Response>
+  readonly restore?: (org: string, person: string, send: () => Promise<CellReply>) => Promise<CellReply | undefined>
   readonly projectRoster?: (organizationId: string) => Promise<void>
 }
 
@@ -666,10 +668,16 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
   const occupied = thread && at.cell.kind === "project" &&
     (try cells.read({ ...at.cell, kind: "thread", thread }, "chat", thread as unknown as InstanceKey, edgeViewer))?.seq
   const recorded = name === "projects_create" || chatActivities.has(name)
-  const { acceptance, ...reply } = try cells.command(at.cell, {
+  const dispatch = cells.command(at.cell, {
     kind: "tool", tool: name, ...command.success, idem, ...(recorded ? { includeAcceptance: true as const } : {}),
     ...(occupied ? { refuseNew: { kind: "NotAnInput" as const, issues: "Chat already uses this thread. Start a new thread for this request." } } : {}),
   })
+  const restore = name === "identity_restore" ? Option.getOrUndefined(try Effect.serviceOption(AuthService))?.restore : undefined
+  const orgId = at.cell.kind === "org" ? at.cell.org : undefined
+  const person = who.value.principal.kind === "person" ? who.value.principal.person : undefined
+  const outcome = restore && orgId && person ? try promise(() => restore(orgId, person, () => Effect.runPromise(dispatch))) : try dispatch
+  if (!outcome) return { status: 409, reply: refused({ kind: "Rejected", event: "restore" }) }
+  const { acceptance, ...reply } = outcome
   if ((name === "identity_restore" || name === "identity_reinstate") && reply.kind === "done" && at.cell.kind === "org") {
     const auth = try Effect.serviceOption(AuthService)
     const project = Option.getOrUndefined(auth)?.projectRoster
@@ -723,6 +731,30 @@ effect function staffAccess(edge: Edge) {
   const evidence = try signedIn(edge)
   if (evidence?.kind !== "session" && evidence?.kind !== "access") return unauthorized(edge.url)
   return json({ staff: evidence.kind === "access" }, 200, { "cache-control": "private, no-store" })
+}
+
+// spec/containers/index.md, "Story: Clean up after me"
+effect function cleanup(edge: Edge) {
+  const headers = { "cache-control": "private, no-store" }
+  const request = edge.request.headers
+  const browser = request.cookie !== undefined
+  const write = edge.request.method === "POST"
+  if (request["x-vibecloud-support"] || request["x-vibecloud-staff-token"] ||
+    (browser ? request.authorization || (write && request.origin !== originOf(edge.url)) : !request.authorization?.startsWith("Bearer "))) {
+    return unauthorized(edge.url)
+  }
+  const staff = try signedIn(edge)
+  if (staff?.kind !== "access" || !matchesWorkspacePerson(edge, staff) || (browser && !request["x-slop-person"])) return json({}, 403, headers)
+  const idem = request["idempotency-key"] ?? ""
+  if (edge.url.searchParams.size !== 0 || (write && !ids.parse("IdemKey", idem) && !Schema.is(Schema.String.check(Schema.isUUID(4)))(idem))) {
+    return json({}, 400, headers)
+  }
+  const db = Option.getOrUndefined(try Effect.serviceOption(ReviewLinks))?.publications?.control
+  const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  if (!db || !inputs) return json({}, 503, headers)
+  const action = write ? { staff: staff.person, idem, body: try body(edge) } : undefined
+  const result = try Effect.exit(staffOrphans(db, inputs, try Cells, action))
+  return Exit.isSuccess(result) ? json(result.value.reply, result.value.status, headers) : json({}, 503, headers)
 }
 
 schema StaffSuspension { org: string; name: string; kind: "suspend" | "reinstate" }
@@ -1021,12 +1053,10 @@ effect function watch(edge: Edge) {
       streams.push(
         subscribe(subscription.scope, subscription.kind).pipe(
           Stream.mapEffect((event) => effect {
-            if (subscription.kind === "deleted" || subscription.kind === "waiting") {
-              const current = try Effect.provideContext(signedIn(edge), context)
-              if (!current || !matchesWorkspacePerson(edge, current) ||
-                  !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg, subPerson), context))) {
-                throw { kind: "Forbidden" as const }
-              }
+            const current = try Effect.provideContext(signedIn(edge), context)
+            if (!current || !matchesWorkspacePerson(edge, current) ||
+                !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg, subPerson), context))) {
+              throw { kind: "Forbidden" as const }
             }
             return try sse("list_invalidated", { sub: subscription.sub, ...event })
           }),
@@ -1172,6 +1202,8 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "mcp", path: /^$/, answer: (edge) => mcp(edge) },
   { method: "GET", under: "api", path: /^\/v1\/watch$/, answer: (edge) => watch(edge) },
   { method: "GET", under: "api", path: /^\/v1\/staff\/access$/, answer: (edge) => staffAccess(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/staff\/orphans$/, answer: (edge) => cleanup(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/staff\/orphans$/, answer: (edge) => cleanup(edge) },
   { method: "POST", under: "api", path: /^\/v1\/staff\/invites$/, answer: (edge) => staffAction(edge, "invites") },
   { method: "POST", under: "api", path: /^\/v1\/staff\/logs$/, answer: (edge) => staffAction(edge, "logs") },
   { method: "POST", under: "api", path: /^\/v1\/staff\/suspension$/, answer: (edge) => staffAction(edge, "suspension") },

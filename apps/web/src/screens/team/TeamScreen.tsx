@@ -57,6 +57,8 @@ const AuditEntrySchema = Schema.Struct({
   occurred_at: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 })),
 }).check(Schema.makeFilter((entry) => {
   switch (entry.event_kind) {
+    // spec/identity/index.md, "Deleting an account is recorded in each organization it left"
+    case "accountDeleted": return entry.project_id === "" && entry.summary === "Deleted their account" && hasChannel(entry.data) && entry.data.via === "web"
     case "identity_openSupportView": return entry.project_id === "" && entry.actor === "Slop support"
     case "identity_suspend":
     case "identity_reinstate": {
@@ -80,6 +82,7 @@ const activityLabels = new Map([
   ...chatActivities,
   ["projects_create", "Created a project"],
   ["identity_openSupportView", "Opened support view"],
+  ["accountDeleted", "Deleted their account"],
   ["identity_suspend", "Suspended the organization"],
   ["identity_reinstate", "Reinstated the organization"],
   ["approvals_approve", "Approved a request"],
@@ -237,6 +240,7 @@ function ActivityPanel({ entries, where, members }: ActivityContext & { readonly
     if ("user" in member && member.user.name) names.set(member.userId, member.user.name)
   }
   function actorName({ actor, event_kind }: AuditEntry) {
+    if (event_kind === "accountDeleted") return "Former member"
     const by = releaseActivities.get(event_kind)?.by
     if (by === "store" && isStore(actor)) return nativeChannels[actor]
     return by === "member" || chatActivities.has(event_kind) || event_kind === "projects_create" ? names.get(actor) ?? actor : actor

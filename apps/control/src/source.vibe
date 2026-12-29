@@ -572,12 +572,15 @@ effect function execute(
   provide provider {
     const boat = try BoatProvider
     const ttlSeconds = operation.kind === "export" ? exportSandboxSeconds : revisionLifetime
+    const meter = config.boatMeter
+    const name = "source-" + ids.make("IdemKey").slice(-12)
+    const slopControl = meter ? try Effect.mapError(meter.identify(cell.org, cell.project, name), () => unavailable) : undefined
     const sandbox = boat.createSandbox({
-      name: "source-" + ids.make("IdemKey").slice(-12),
+      name,
+      ...(slopControl && { labels: { org: cell.org, project: cell.project, slopControl } }),
       noEnv: true,
       ttlSeconds,
     }) catch effect () => { throw unavailable }
-    const meter = config.boatMeter
     if (meter) meter.open({ org: cell.org, project: cell.project, sandbox: sandbox.id, ttlSeconds }) catch effect () => {
       boat.deleteSandbox(sandbox.id) catch () => undefined
       throw unavailable

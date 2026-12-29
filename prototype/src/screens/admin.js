@@ -19,12 +19,9 @@
 
   Object.assign(VC_SEED.ui, { adminTab: "organizations", newKey: { kind: "percent", percent: 50, capCents: 5000, uses: 25, label: "", expires: "2027-06-02" } });
   Object.assign(VC_SEED.platform, {
-    swept: [["Machines put to sleep", 61], ["Sessions ended", 12], ["Previews deleted", 9], ["Cache entries expired", 14]],
-    stale: [
-      { id: "boat-7f3a91", what: "Machine", via: "boat.dev", hours: 31, cents: 112 },
-      { id: "mac-pool-4", what: "Mac runner", via: "hosted macOS", hours: 26, cents: 960 },
-      { id: "pr-218.kite.preview", what: "Preview", via: "Cloudflare Workers", hours: 212, cents: 0 },
-    ],
+    inventory: { complete: true, orphans: [
+      { id: "boat-7f3a91", provider: "boat", kind: "sandbox", org: "kite", project: "preview", hours: 31, costCents: 112, owned: false, running: false, listed: true },
+    ] },
   });
 
   const TABS = [["organizations", "Organizations"], ["keys", "Discounts"], ["logs", "Logs"], ["cleanup", "Cleanup"]];
@@ -121,18 +118,27 @@
   const copy = (k) => (k.state === "active" ? `<button type="button" class="btn ghost icon sm" data-act="copy" data-text="${esc(k.code)}" aria-label="Copy ${esc(k.code)}">${ui.icon("copy", 14)}</button>` : "");
   const revoke = (k) => (k.state === "active" ? ui.btn("Revoke", "open-dialog", { kind: "ghost", size: "sm", label: `Revoke ${k.code}`, data: { name: "revoke-key", arg: k.code } }) : `<span class="small quiet">Revoked</span>`);
 
+  const scope = (x) => JSON.stringify([x.provider, x.org, x.project, x.id]);
+  const stopped = (s) => {
+    const inventory = s.platform.inventory;
+    if (inventory?.complete !== true || !Array.isArray(inventory.orphans) || new Set(inventory.orphans.map((x) => x?.id)).size !== inventory.orphans.length) return null;
+    return inventory.orphans.every((x) => x?.provider === "boat" && x.kind === "sandbox" && [x.id, x.org, x.project].every((v) => typeof v === "string" && v.trim()) &&
+      x.owned === false && x.running === false && x.listed === true && Number.isInteger(x.hours) && x.hours >= 24 &&
+      Number.isInteger(x.costCents) && x.costCents >= 0) ? inventory.orphans : null;
+  };
   const cleanup = (s) => {
-    const p = s.platform;
-    const spent = p.stale.reduce((n, x) => n + x.cents, 0);
-    return `<section class="stack" aria-label="Unowned at providers">
-        <p>${p.stale.length ? `${p.stale.length} unowned at providers · ${usd(spent)} spent so far` : "Nothing unowned at providers"}</p>
-        ${p.stale.length ? `<div class="card flush list">${p.stale.map((x) => `<div class="admin-stale"><div class="stack tight grow"><span>${esc(x.what)} at ${esc(x.via)}</span><span class="tiny quiet mono clip">${esc(x.id)}</span></div>
-          <span class="small quiet num nowrap">${ui.ago(x.hours * 60)} · ${ui.cents(x.cents)}</span>${ui.btn("Delete", "open-dialog", { kind: "ghost", size: "sm", label: `Delete ${x.id} at ${x.via}`, data: { name: "delete-stale", arg: x.id } })}</div>`).join("")}</div>` : ""}
-      </section>
-      <section class="stack" aria-label="Cleaned up today">
-        <p>Cleaned up today · ${p.sweptToday}</p>
-        <div class="card flush list">${p.swept.map(([label, n]) => `<div><span class="grow">${esc(label)}</span><span class="num">${n}</span></div>`).join("")}</div>
-      </section>`;
+    const rows = stopped(s);
+    if (!rows) return `<section class="card stack"><h2>Could not verify provider inventory</h2>${ui.btn("Refresh", "review-stale")}</section>`;
+    return `<section class="stack" data-story='spec/containers/index.md, "Story: Clean up after me"' data-quint="sweepProvider">
+      <div class="row"><h2 class="grow">Stopped sandboxes</h2>${ui.btn("Refresh", "review-stale", { size: "sm" })}</div>
+      <p class="small quiet">Unowned for at least 24 hours.</p>
+      ${rows.length ? `<div class="card flush list">${rows.map((x) => `<div class="admin-stale">
+        <div class="stack tight grow"><strong class="clip">${esc(x.provider)} · ${esc(x.id)}</strong><span class="quiet small clip">${esc(x.org)} / ${esc(x.project)}</span></div>
+        <span class="small quiet num">Unowned for ${x.hours} hours · ${usd(x.costCents)} spent</span>
+        ${s.ui.orphanScope === scope(x)
+          ? `<div class="stack tight"><span class="small">This permanently deletes the sandbox and its files.</span><div class="row wrap">${ui.btn("Cancel", "review-stale", { kind: "ghost", size: "sm" })}${ui.btn("Delete at provider", "delete-stale", { kind: "destructive", size: "sm", data: { scope: scope(x), story: 'spec/containers/index.md, "Story: Clean up after me"', quint: "sweepProvider" } })}</div></div>`
+          : ui.btn("Delete…", "review-stale", { kind: "ghost danger", size: "sm", data: { scope: scope(x) } })}</div>`).join("")}</div>` : '<p class="quiet">No sandboxes to clean up</p>'}
+    </section>`;
   };
 
   const planOf = (workspace, t) => {
@@ -263,13 +269,13 @@
         ${s.ui.revoking === code ? ui.btn("Cancel", "keep-builder-code", { kind: "ghost" }) + ui.btn("Stop new redemptions", "revoke-builder-code", { kind: "destructive", data: { code } }) : ui.btn("Revoke", "revoke-builder-code", { kind: "ghost", data: { code } })}
       </div>`).join("") || '<p class="quiet">No active codes</p>'}
     </section>${preview("key management", keys(s))}`,
-    cleanup: (s) => `<section class="card stack"><h2>Provider inventory unavailable</h2><p class="quiet">Slop can’t confirm which resources are unowned. Scanning and deletion are unavailable.</p></section>${preview("cleanup", cleanup(s))}`,
+    cleanup,
     org: support,
   };
   VC.screen("admin", {
     shell: "app", title: "Staff console",
     enter: (s, r) => {
-      Object.assign(s.ui, { manageAccess: null, accessName: "", revoking: null, customerView: false });
+      Object.assign(s.ui, { manageAccess: null, accessName: "", revoking: null, customerView: false, orphanScope: null });
       s.ui.adminTab = BODY[r.seg] ? r.seg : "organizations";
       if (s.ui.adminTab === "logs") clearLogs();
       const slug = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
@@ -447,19 +453,15 @@
     VC.toast(`Opened ${t.name} read-only · its Owners and Admins see the visit in Activity`);
   });
 
-  VC.dialog("delete-stale", {
-    get title() { const x = VC.state.platform.stale.find((y) => y.id === VC.state.ui.dialogArg); return x ? `Delete at ${x.via}` : "Delete at provider"; },
-    render: (s) => {
-      const x = s.platform.stale.find((y) => y.id === s.ui.dialogArg);
-      if (!x) return "";
-      return ui.consequence({ text: `${x.what} ${x.id} is deleted at ${x.via}. It has no owner at slop.tech.`, button: "Delete", act: "delete-stale", data: { id: x.id } });
-    },
-  });
+  onStaff("review-stale", (el) => { VC.state.ui.orphanScope = el.dataset.scope || null; });
   onStaff("delete-stale", (el) => {
-    const p = VC.state.platform;
-    const x = p.stale.find((y) => y.id === el.dataset.id);
-    p.stale = p.stale.filter((y) => y !== x);
-    VC.state.ui.dialog = null;
-    VC.toast(`Deleted ${x.id} at ${x.via}`);
+    const s = VC.state;
+    if (!s.ui.orphanScope || s.ui.orphanScope !== el.dataset.scope) return;
+    s.ui.orphanScope = null;
+    const rows = stopped(s);
+    const x = rows?.find((y) => scope(y) === el.dataset.scope);
+    if (!x) return VC.toast("Inventory changed. Review the list again.");
+    s.platform.inventory.orphans = rows.filter((y) => y !== x);
+    VC.toast(`Deleted ${x.id} at ${x.provider}`);
   });
 })();

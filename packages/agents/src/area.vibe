@@ -4,6 +4,7 @@ import {
   bindTools,
   defineArea,
   emit,
+  fingerprint,
   host,
   ids,
   type ToolError,
@@ -177,7 +178,9 @@ const agentsJobs: ReadonlyArray<Job<Event, Work, AgentsProvider>> = [{
     const trial = admitUsage ? (try admitUsage(scope.org, scope.project, cell.person)).onTrial : undefined
     if (boxId && boatMeter) try boatMeter.wake(boxId, personalBoxSeconds, trial)
     if (!boxId) {
-      const box = try provider.provisionCloudBox(personKey, scope.org, scope.project, idem, personalBoxSeconds, trial)
+      const name = "personal-" + fingerprint([personKey, idem]).slice(0, 24)
+      const slopControl = boatMeter ? try boatMeter.identify(scope.org, scope.project, name) : undefined
+      const box = try provider.provisionCloudBox(personKey, scope.org, scope.project, name, idem, personalBoxSeconds, trial, slopControl)
       if (boatMeter) boatMeter.open({ org: scope.org, project: scope.project, owner, person: cell.person, sandbox: box.sandboxId, ttlSeconds: personalBoxSeconds }) catch effect (error) => {
         try Effect.ignore(provider.destroyCloudBox(box.sandboxId))
         throw error

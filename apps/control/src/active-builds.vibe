@@ -2,6 +2,7 @@
 import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
 import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, boatAcceptsCommands, cellName, ids, SourceRevisionSchema, jsonText } from "@vc/kit"
 import type { D1DatabaseLike, D1StatementLike } from "./db.vibe"
+import { identifySandbox, orphanTables } from "./orphans.vibe"
 import { digest } from "./edge.web.ts"
 import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
 
@@ -29,6 +30,7 @@ export function activeBuildTables(db: D1DatabaseLike) {
       sandbox TEXT PRIMARY KEY, org TEXT NOT NULL, project TEXT NOT NULL, expires INTEGER NOT NULL,
       checked INTEGER NOT NULL DEFAULT 0, final INTEGER, owner TEXT UNIQUE, person TEXT
     )`),
+    ...orphanTables(db),
     db.prepare(`CREATE TABLE IF NOT EXISTS control_boat_trial (
       sandbox TEXT PRIMARY KEY REFERENCES control_boat_meter(sandbox) ON DELETE CASCADE
     )`),
@@ -45,11 +47,12 @@ export function activeBuildTables(db: D1DatabaseLike) {
   ]
 }
 
-const authorized = `SELECT 1 FROM control_membership AS h
+const activeMember = `SELECT 1 FROM control_membership AS h
   JOIN control_organization_bootstrap AS b ON b.org_id = h.org_id AND b.ready = 1
   JOIN member AS m ON m.organizationId = h.org_id AND m.userId = h.person
   JOIN user AS u ON u.id = h.person AND u.emailVerified = 1
-  WHERE h.org_id = ? AND h.person = ? AND h.tenure = ? AND m.role IN ('owner','admin','developer')`
+  WHERE h.org_id = ? AND h.person = ? AND h.tenure IS NOT NULL AND m.role IN ('owner','admin','developer')`
+const authorized = activeMember + ' AND h.tenure = ?'
 
 const SandboxId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]+$/))
 const Build = Schema.Struct({
@@ -105,11 +108,13 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
   const localEphemerals = new Set<string>()
   const open: BoatMeter["open"] = ({ sandbox, org, project, ttlSeconds, owner, person }) => effect {
     if (!Schema.is(SandboxId)(sandbox) || !org || !project || !Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0) throw denied
+    const membership = person && admit ? [org, person] : []
     const row = try query(() => db.prepare(`INSERT INTO control_boat_meter (sandbox, org, project, expires, owner, person)
-      VALUES (?, ?, ?, unixepoch() + ?, ?, ?) ON CONFLICT(sandbox) DO UPDATE SET sandbox = excluded.sandbox
+      SELECT ?, ?, ?, unixepoch() + ?, ?, ? WHERE ${membership.length ? `EXISTS (${activeMember})` : "1"}
+      ON CONFLICT(sandbox) DO UPDATE SET sandbox = excluded.sandbox
       WHERE org = excluded.org AND project = excluded.project AND owner IS excluded.owner AND person IS excluded.person
       RETURNING NOT EXISTS (SELECT 1 FROM control_active_build WHERE sandbox = ?) AS standalone`)
-      .bind(sandbox, org, project, ttlSeconds, owner ?? null, person ?? null, sandbox).first())
+      .bind(sandbox, org, project, ttlSeconds, owner ?? null, person ?? null, ...membership, sandbox).first())
     if (!row) throw denied
     if (owner === undefined && person === undefined && row.standalone === 1) localEphemerals.add(sandbox)
   }
@@ -260,7 +265,7 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
     const box = Schema.decodeUnknownEffect(Meter)(row) catch effect () => { throw retryLater }
     if (box.expired) try collect(box)
   }
-  return { open, close, drain, find, wake, handoff }
+  return { identify: (org: string, project: string, name: string, container?: string) => identifySandbox(db, org, project, name, container), open, close, drain, find, wake, handoff }
 }
 
 export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, git?: GitEdgeConfig, usage?: UsageSink, admit?: Admission): ActiveBuilds {

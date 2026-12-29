@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { networkPolicyForTrial, fetchWithoutRedirect, boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
+import { createdBoatSandbox, networkPolicyForTrial, fetchWithoutRedirect, boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
 import { Schema } from "effect";
 import type { Stage } from "../gen/checks.ts";
 
@@ -185,6 +185,7 @@ export async function createBoatSandbox(
   name: string,
   idempotencyKey: string,
   trial: boolean,
+  labels?: Readonly<Record<string, string>>,
 ): Promise<{ readonly id: string; readonly ready: boolean }> {
   if (config.boatUrl.trim() === "") {
     throw new Error("boat endpoint is not configured");
@@ -196,17 +197,11 @@ export async function createBoatSandbox(
       "idempotency-key": idempotencyKey,
       "content-type": "application/json",
     }),
-    body: JSON.stringify({ name, type: "default", ttlSeconds: 600, noEnv: true, ...(trial && { network: networkPolicyForTrial(trial) }) }),
+    body: JSON.stringify({ name, type: "default", ttlSeconds: 600, noEnv: true, labels, ...(trial && { network: networkPolicyForTrial(trial) }) }),
   });
-  const payload = (await response.json()) as {
-    readonly ok?: boolean;
-    readonly sandbox?: { readonly id?: string; readonly state?: string };
-    readonly error?: { readonly message?: string };
-  };
-  if (!response.ok || payload.sandbox?.id === undefined) {
-    throw new Error(`boat create sandbox failed (${response.status}): ${payload.error?.message ?? "unknown error"}`);
-  }
-  return { id: payload.sandbox.id, ready: boatAcceptsCommands(payload.sandbox.state) };
+  const sandbox = createdBoatSandbox(await response.json(), { name, labels });
+  if (!response.ok || !sandbox) throw new Error(`boat create sandbox failed (${response.status})`);
+  return { id: sandbox.id, ready: boatAcceptsCommands(sandbox.state) };
 }
 
 export async function isBoatSandboxReady(config: ChecksProviderConfig, sandboxId: string): Promise<boolean> {

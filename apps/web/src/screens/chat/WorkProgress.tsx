@@ -1,8 +1,9 @@
 // spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { Button, Card, cn, CodeBlock, CopyButton, Disclosure, EmptyState } from "@repo/ui"
-import { type AppAccessRequest, connectionLabel } from "@vc/kit"
+import { type AppAccessRequest, connectionLabel, type RuleEvidenceList } from "@vc/kit"
 import { useRef, useState } from "react"
 import { Icon } from "../../Icon.tsx"
+import { RuleList, RuleSummary } from "../prd/RuleResults.tsx"
 import { PreviewFrame } from "../PreviewFrame.tsx"
 import { PreviewPicker } from "../PreviewPicker.tsx"
 import { type BuildStep, type PreviewPoint, type ResolvedChecks, type ResolvedPreview, viewports } from "./chatFrames.ts"
@@ -81,6 +82,28 @@ export function CheckResults({ checks }: { readonly checks: ResolvedChecks }) {
     <Disclosure summary={summary}>
       <StepList steps={steps} />
       {checks.checkLog ? <CodeBlock code={checks.checkLog} language="log" showLineNumbers /> : null}
+    </Disclosure>
+  )
+}
+
+export function BranchRules({ stories, imported }: { readonly stories: typeof RuleEvidenceList.Type; readonly imported: boolean }) {
+  const titles = Map.groupBy(stories, ({ story }) => story)
+  const failing = stories.some(({ rules }) => rules.some(rule => rule.state === "failing"))
+  return (
+    <Disclosure summary={imported ? "Rules in this import" : "Rules in this thread"} defaultOpen={failing}>
+      <div className="space-y-4">
+        {stories.map(({ file, story, body, rules }) => {
+          const title = titles.get(story)?.length === 1 ? story : `${story} · ${file}`
+          return (
+            <section key={JSON.stringify([file, story])} className="space-y-2">
+              <h3 className="font-medium wrap-anywhere">{title}</h3>
+              <p className="text-sm wrap-anywhere text-muted-foreground">{body}</p>
+              <RuleSummary title={title} rules={rules} />
+              <RuleList title={title} rules={rules} />
+            </section>
+          )
+        })}
+      </div>
     </Disclosure>
   )
 }

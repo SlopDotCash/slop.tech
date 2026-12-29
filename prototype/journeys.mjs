@@ -383,18 +383,26 @@ const JOURNEYS = [
     await press("Manage spending caps in Billing");
     await route("usage");
     await expect('[data-act="open-cap"]');
-    at("account deletion is explicitly a simulation requiring the account email");
+    at("deleting a solo account requires the account email and names the workspace being closed");
     await avatar("Your account");
-    await see("Account deletion is unavailable.", "revoke agent access");
-    await press("Preview account deletion");
-    await see("Delete my account · prototype only");
+    await expect('#prefs-sign-in [data-act="open-delete"][data-quint="deleteAccount"]');
+    await press("Delete my account");
+    await see("will close immediately.", "Nobody can restore them and their data will be deleted after 30 days.");
+    deepStrictEqual(await dialog().locator("strong").allTextContents(), [await page.evaluate(() => VC.state.org.name)]);
     await fill("#prefs-delete", "other@example.test");
-    const confirm = '.dialog button[data-quint="deleteAccount"]';
+    const confirm = '.dialog button[data-quint="deleteAccount"]:enabled';
+    await expect('.dialog button[data-quint="deleteAccount"]:disabled');
     if (await has(confirm)) throw new Error("Wrong email enables deletion");
     await fill("#prefs-delete", "  Sam@Kayaks.Example  ");
     await expect(confirm);
     await press("Cancel", dialog());
-    await press("Preview account deletion");
+    await page.evaluate(() => { VC.state.org.deleted = { daysLeft: 28 }; });
+    await press("Delete my account");
+    await see("After deletion, nobody can restore these already closed organizations.");
+    deepStrictEqual(await dialog().locator("strong").allTextContents(), [await page.evaluate(() => VC.state.org.name)]);
+    await press("Cancel", dialog());
+    await page.evaluate(() => { delete VC.state.org.deleted; });
+    await press("Delete my account");
     if (await has(confirm) || await page.locator("#prefs-delete").inputValue()) throw new Error("confirmation survived cancel");
     await fill("#prefs-delete", "Sam@Kayaks.Example");
     for (const input of ["Enter", "Control+Enter", "button"]) {
@@ -403,7 +411,7 @@ const JOURNEYS = [
       await see("Confirm it's you");
       deepStrictEqual(await page.evaluate(() => VC.state.ui.pending?.act), "delete-account");
       await press("Cancel", dialog());
-      await press("Preview account deletion");
+      await press("Delete my account");
       if (input !== "button") await fill("#prefs-delete", "Sam@Kayaks.Example");
     }
     if (await has(confirm) || await page.locator("#prefs-delete").inputValue()) throw new Error("confirmation survived cancel");
@@ -449,6 +457,13 @@ const JOURNEYS = [
     await press("Pay plan on Stripe");
     await press("Simulate payment of $25.00");
     if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 3000 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
+    at("a paid solo workspace requires resolving billing before account deletion");
+    await avatar("Your account");
+    await press("Delete my account");
+    await see("End the current plan or resolve a pending checkout first.");
+    if (await has("#prefs-delete")) throw new Error("The paid workspace could be closed without resolving billing");
+    await tap('.dialog [data-act="prefs-owner-fix"]:has-text("Review billing")');
+    await route("usage");
     at("a new builder starts in Slop without connecting a personal agent");
     await avatar("Sign out"); await open("home");
     await fill("#home-prompt", "A pottery workshop"); await press("Start");
@@ -487,6 +502,30 @@ const JOURNEYS = [
     const sameTitle = (await exportActivity()).filter((r) => r.summary.includes("Kiln Bookings"));
     if (sameTitle.length !== 2 || !sameTitle.every((r) => r.channel === "web" && r.project_id && r.event_id) ||
         sameTitle[0].project_id === sameTitle[1].project_id || sameTitle[0].event_id === sameTitle[1].event_id) throw new Error("same-name starts lost their project identity");
+    at("enrolling a passkey is separate from closing a solo workspace");
+    await avatar("Your account");
+    await press("Delete my account");
+    await fill("#prefs-delete", await page.evaluate(() => VC.state.me.email));
+    await press("Add a passkey", dialog());
+    await press("Close and delete my account", dialog());
+    at("membership changes during approval require a fresh review");
+    await page.evaluate(() => { VC.state.org.suspended = true; });
+    await passkey();
+    await see("Ask support to reinstate this organization first.");
+    if (await has('#prefs-delete, [data-act="prefs-owner-fix"]')) throw new Error("A suspended workspace could be closed or transferred");
+    await press("Cancel", dialog());
+    await page.evaluate(() => { delete VC.state.org.suspended; });
+    await press("Delete my account");
+    await fill("#prefs-delete", await page.evaluate(() => VC.state.me.email));
+    await press("Close and delete my account", dialog());
+    await passkey();
+    await route("signin?mode=in");
+    await see("Your account was deleted. All devices are signed out.");
+    if (await has('[data-act="signin-back"]') || !await page.evaluate(() => {
+      const s = VC.state;
+      return s.me.deleted && !s.me.signedIn && !s.team.length && !s.prefs.passkeys.length && !s.prefs.sessions.length &&
+        !s.projects.length && s.org.deleted.daysLeft === 30 && s.deleted.length >= 3 && s.audit[0].what === "Deleted their account" && s.audit[0].by === "Former member";
+    })) throw new Error("The account, its credentials, or its workspace survived deletion");
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait, offlinePicker }) => {
     const chooseModel = await offlinePicker();
@@ -1084,6 +1123,14 @@ const JOURNEYS = [
     await see("VC-LAUNCH-0050 has no uses left");
   }],
   ["Leaving", "chat", async ({ at, press, toast, see, route, wait, tap, nav, open, passkey, reach, avatar, has, dialog, demo, fill, page }) => {
+    at("a sole owner gets a direct way to appoint someone before deleting an account");
+    await avatar("Your account");
+    await press("Delete my account");
+    await see("You’re the only verified Owner", "Transfer ownership or close this organization first.");
+    if (await has("#prefs-delete")) throw new Error("A sole owner could confirm account deletion");
+    await press("Open Team for Tidewater Studio", dialog());
+    await route("team/members");
+    await open("chat");
     at("reopen version history through the project menu");
     if (await has(".project-switch")) {
       await tap(".project-switch");
@@ -1216,6 +1263,13 @@ const JOURNEYS = [
     await wait(1);
     await expect('#prd-booking [data-act="prd-rule"]:has-text("A stay moves only to a berth the boat fits") [aria-label="proved"]');
     await expect('#prd-booking [data-act="prd-rule"]:has-text("Moving a stay never changes its dates") [aria-label="not checked"]');
+    await expect('#prd-report [data-act="prd-rule"]:has-text("Tested") [aria-label="tested on simulated runs, not proved"]');
+    await expect('#prd-deposits [data-act="prd-rule"]:has-text("Failing") [aria-label="failing"]');
+    await expect('#prd-booking [data-act="prd-rule"]:has-text("A berth can be fully booked"):has-text("Tested")');
+    await tap('#prd-booking [data-act="prd-rule"]:has-text("Moving a stay never changes its dates")');
+    await expect('#prd-booking pre:has-text("stepMoveKeepsDates")');
+    await tap('#prd-booking [data-act="prd-rule"]:has-text("Moving a stay never changes its dates")');
+    if (await has("#prd-booking pre")) throw new Error("Rule details did not close");
     at("open the failed reminder check on the affected stay");
     await open("build?run=r-478");
     await press("Review failed check in Plan");
@@ -1261,9 +1315,34 @@ const JOURNEYS = [
     at("edit a PRD section"); await fill("#prd-body", "A stay has an arrival and a departure date. No two stays may occupy the same berth on the same night. Checkout day is free for the next arrival. The harbormaster can move a stay to another berth that fits, and extend it by a night when the berth is free."); await press("Save"); await toast("out of date");
     at("its margin says so"); await see("2 stories out of date");
     at("send it to an agent"); await tap('#prd-booking .prd-note [data-act="prd-start"]'); await toast("Sent to an agent"); await expect("#prd-booking .prd-note", "the note does not show the thread");
-    at("merge it there"); await wait(60); await tap('#prd-booking .prd-note [data-act="prd-merge"]'); await toast("Merged");
+    at("only Build shows the rule checked on the unmerged branch"); await wait(60);
+    if (await has('#prd-booking [data-act="prd-rule"]:has-text("extend")')) throw new Error("A branch result appeared on main");
+    const branch = await page.evaluate(() => VC.state.runs.find((r) => r.thread === VC.state.threads.find((t) => t.prd === "booking").id).id);
+    await open("build?run=" + branch);
+    await tap('summary:has-text("Rules in this thread")');
+    await expect('[data-act="prd-rule"]:has-text("extend"):has-text("Proved")');
+    await open("prd");
+    at("merge it there"); await tap('#prd-booking .prd-note [data-act="prd-merge"]'); await toast("Merged");
     at("the new rule is being checked"); await expect('#prd-booking .prd-story-title:has-text("Move a stay") [aria-label="Checking"]', "the story is not being checked"); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend"):has-text("Checking")', "the new rule is not waiting for its check");
-    at("then proved"); await wait(70); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend") [aria-label="proved"]', "the new rule is not proved");
+    at("show other specs on main read-only without assigning their results to a Plan story");
+    await page.evaluate(() => {
+      const s = VC.state;
+      const checking = s.runs.find((r) => r.thread === "root" && r.state === "run").id;
+      s.specs.push({ id: "arrival", prd: [], stories: [{ title: "Check an arrival", rules: [
+        { title: "An arrival has a date", state: "sim", checking },
+        { title: "A stay needs a booking", state: "fail" },
+      ] }] });
+    });
+    await open("prd/booking");
+    await open("prd");
+    const unmatched = 'section:has(> h2:text-is("Other specs on main"))';
+    await expect(`${unmatched}:has-text("Check an arrival"):has-text("1 failing"):has-text("Checking") li:has-text("Tested"):has-text("Checking")`);
+    if (await has(`${unmatched} button`)) throw new Error("An unmatched check can edit Plan or open missing Quint");
+    at("only the checked rule is proved");
+    await wait(70);
+    await expect('#prd-booking [data-act="prd-rule"]:has-text("extend") [aria-label="proved"]', "the new rule is not proved");
+    await expect(`${unmatched}:has-text("1 failing"):has-text("0 of 2 proved") li:has-text("Tested")`);
+    if (await has(`${unmatched}:has-text("Checking")`)) throw new Error("A finished run still shows Checking");
     if (!(await page.evaluate(() => location.hash.startsWith("#prd")))) throw new Error("the route changed");
     at("a repaired build retires the earlier failed requirement");
     await open("prd?run=r-478");
@@ -1641,7 +1720,43 @@ const JOURNEYS = [
     await tap('.dialog button[type="submit"]'); await toast("Issued");
     if (!await has('[data-act="admin-new-key"]')) await tap('summary:has-text("Preview planned key management")');
     await see("$50 free usage", "Harbor meetup");
-    at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
+    at("staff can review only verified, stopped resources after 24 hours without an owner");
+    await tap('[data-go="admin/cleanup"]');
+    await see("Stopped sandboxes", "boat-7f3a91", "kite / preview", "Unowned for 31 hours", "$1.12 spent");
+    await press("Delete…");
+    await see("This permanently deletes the sandbox and its files.");
+    await press("Cancel");
+    if (await has('[data-act="delete-stale"]')) throw new Error("Confirmation survived cancellation");
+    for (const change of [{ running: true }, { owned: true }, { hours: 23 }, { listed: false }]) {
+      await page.evaluate((change) => {
+        const row = VC.state.platform.inventory.orphans[0];
+        Object.assign(row, { running: false, owned: false, hours: 24, listed: true }, change);
+      }, change);
+      await press("Refresh");
+      if (await has('[data-act="review-stale"][data-scope]')) throw new Error("Unverified sandbox offered for deletion");
+    }
+    await page.evaluate(() => {
+      const rows = VC.state.platform.inventory.orphans;
+      rows[0].listed = true;
+      rows.push({ ...rows[0], project: "different" });
+    });
+    await press("Refresh");
+    await see("Could not verify provider inventory");
+    if (await has('[data-act="review-stale"][data-scope]')) throw new Error("Duplicate sandbox offered for deletion");
+    await page.evaluate(() => { VC.state.platform.inventory.orphans.pop(); });
+    await press("Refresh");
+    await press("Delete…");
+    await page.evaluate(() => { VC.state.platform.inventory.complete = false; });
+    await press("Delete at provider");
+    await see("Could not verify provider inventory");
+    deepStrictEqual(await page.evaluate(() => VC.state.platform.inventory.orphans.length), 1);
+    await page.evaluate(() => { VC.state.platform.inventory.complete = true; });
+    await press("Refresh");
+    await see("Unowned for 24 hours");
+    await press("Delete…");
+    await expect('[data-act="delete-stale"][data-quint="sweepProvider"]');
+    await press("Delete at provider");
+    await see("No sandboxes to clean up");
     at("on leap day export the filtered Activity back through March 1 at midnight UTC");
     await page.clock.setFixedTime(new Date("2028-02-29T15:00:00Z"));
     await page.evaluate(() => {

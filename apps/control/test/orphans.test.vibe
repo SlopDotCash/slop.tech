@@ -1,0 +1,187 @@
+// spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far"
+import { assert, it } from "@effect/vitest"
+import { BoatProvider, containers, makeBoatProviderLayer } from "@vc/containers"
+import { inCells, sendHttp } from "@vc/harness"
+import { ids } from "@vc/kit"
+import { startTwins } from "@vc/twins"
+import { activeBuilds } from "../src/active-builds.vibe"
+import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
+import { Cells, firstFrame } from "../src/cells.vibe"
+import { organizationBootstrap } from "../src/organization.auth.vibe"
+import { staffOrphans, sweepOrphans } from "../src/orphans.vibe"
+import { dispatchScheduled } from "../src/scheduled.vibe"
+import { memoryD1 } from "./d1.ts"
+
+const inventory = Schema.decodeUnknownEffect(Schema.Struct({ complete: Schema.Boolean, orphans: Schema.Array(Schema.Unknown) }))
+const day = 24 * 60 * 60 * 1000
+
+it.live(`Staff cleanup requires a day unowned and fresh provider confirmation (spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far")`, () => effect {
+  provide startTwins(["boat", "clock"]) {
+    const cells = try inCells([containers])
+    const { endpoints, usage, clock } = cells
+    const runtime: Cells.Shape = {
+      command: (ref, command) => effect { return try (try cells.at(ref)).command(command) },
+      read: (ref, area, key, viewer) => effect { return try firstFrame((try cells.at(ref)).watch(area, key, viewer)) },
+      watch: (ref, area, key, viewer) => Stream.unwrap(Effect.map(cells.at(ref), (cell) => cell.watch(area, key, viewer))),
+    }
+    const mem = memoryD1()
+    const { db } = mem
+    try ensuring(effect {
+      const auth = try makeAuth({ database: db as never, origin: "https://slop.test", secret: "slop-isolated-cleanup-0123456789abcdef", clock })
+      try Effect.tryPromise(() => ensureAuthSchema(auth, db))
+      try Effect.tryPromise(() => organizationBootstrap(db, runtime).initialize())
+      const secrets = { BOAT_API_KEY: "boat_twin_key" }
+      const provider = makeBoatProviderLayer(secrets, endpoints)
+      const { boatMeter } = activeBuilds(db, provider, undefined, usage)
+      if (!boatMeter) return try Effect.die("Missing usage meter")
+      const inputs = { secrets, endpoints, usage, boatMeter }
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const now = try clock.now
+      const sweep = dispatchScheduled("0 3 * * *", now, {}, undefined, undefined, sweepOrphans(db, inputs, runtime))
+      const list = staffOrphans(db, inputs, runtime)
+      const staff = ids.make("PersonId")
+      const remove = (body: unknown, idem = ids.make("IdemKey")) => staffOrphans(db, inputs, runtime, { staff, idem, body })
+      provide provider, Cells = runtime {
+        const boat = try BoatProvider
+        const create = (name: string, tags?: Record<string, string>) =>
+          boat.createSandbox({ name, labels: tags, noEnv: true, ttlSeconds: 172800 })
+        const managed = (name: string, extra: Record<string, string> = {}) => effect {
+          const slopControl = try boatMeter.identify(org, project, name, extra.container)
+          return try create(name, { org, project, slopControl, ...extra })
+        }
+        try cells.freezeClock(now - day - 10_000)
+        const { id } = try managed("abandoned")
+        const reclaimed = try managed("reclaimed")
+        const owned = try managed("owned")
+        const marker = ids.make("IdemKey")
+        const late = try create("editor-release", { slop: marker })
+        const mismatch = try create("unrelated", { slop: marker })
+        try Effect.tryPromise(() => db.batch([
+          db.prepare(`INSERT INTO control_active_build (org, person, tenure, kind, operation, name, marker, expires)
+            VALUES (?, 'owner', 'tenure', 'editor', 'edit', ?, ?, unixepoch() + 60)`).bind(org, late.name, marker),
+          db.prepare("INSERT INTO control_editor_project (marker, project) VALUES (?, ?)").bind(marker, project),
+        ]))
+        const recentlyReleased = try managed("released")
+        const unsigned = try create("unsigned")
+        const foreign = try managed("foreign", { project: ids.make("ProjectId") })
+        const forked = try boat.forkSandbox({ sourceId: owned.id, name: "unmanaged-copy" })
+        const container = ids.make("ContainerId")
+        const unverified = try managed(container, { container })
+        const person = ids.make("PersonId")
+        const personal = try managed("personal", { kind: "personal-cloud-box", owner: person })
+        try cells.freezeClock(now - day + 60_000)
+        const young = try managed("young")
+        try cells.freezeClock(now)
+        const attach = (sandbox: string) => boatMeter.open({ org, project, sandbox, ttlSeconds: 172800 })
+        try boatMeter.open({ org, project, sandbox: personal.id, ttlSeconds: 172800, owner: "agent:" + person, person })
+        try boat.stopSandbox(personal.id)
+        try attach(owned.id)
+        try attach(recentlyReleased.id)
+        try Effect.tryPromise(() => db.prepare("DELETE FROM control_boat_meter WHERE sandbox = ?").bind(recentlyReleased.id).run())
+        const before = try boat.getUsage(id)
+        try sweep
+        const stopped = try boat.getUsage(id)
+        try Effect.try(() => {
+          assert.isTrue(before.running)
+          assert.isAbove(before.cents, 0)
+          assert.isFalse(stopped.running)
+          assert.strictEqual(stopped.cents, before.cents)
+        })
+        for (const protectedBox of [young, owned, recentlyReleased, unsigned, foreign, forked, unverified, late]) {
+          const state = try boat.getUsage(protectedBox.id)
+          try Effect.try(() => assert.isTrue(state.running, protectedBox.name))
+        }
+        const sleeping = try boat.getUsage(personal.id)
+        try Effect.try(() => assert.isFalse(sleeping.running))
+        try Effect.tryPromise(() => db.prepare("DELETE FROM control_active_build WHERE marker = ?").bind(marker).run())
+        try sweep
+        const grace = try boat.getUsage(late.id)
+        try Effect.try(() => assert.isTrue(grace.running))
+        try Effect.tryPromise(() => db.prepare("UPDATE control_boat_release SET ended = unixepoch() - 86400 WHERE resource = ?")
+          .bind("build:" + marker).run())
+        try sweep
+        const unrelated = try boat.getUsage(mismatch.id)
+        try Effect.try(() => assert.isTrue(unrelated.running))
+        const first = try list
+        const orphan = (sandbox: string) => ({
+          id: sandbox, provider: "boat", kind: "sandbox", org, project, costCents: before.cents,
+          hours: 24, owned: false, running: false, listed: true,
+        })
+        const target = (sandbox: string) => ({ org, project, id: sandbox, container: sandbox })
+        const { complete, orphans } = try inventory(first.reply)
+        try Effect.try(() => {
+          assert.strictEqual(first.status, 200)
+          assert.isTrue(complete)
+          assert.sameDeepMembers([...orphans], [orphan(id), orphan(reclaimed.id), orphan(late.id)])
+        })
+        effect function fault(method: string, path: string, status: number) {
+          const armed = try Effect.tryPromise(() => sendHttp("POST", endpoints.boat.replace(/\/boat$/, "/__control/fault"),
+            { body: { method, path, status, count: 1 } }))
+          try Effect.try(() => assert.strictEqual(armed.status, 200))
+        }
+        try fault("GET", "/boat/sandboxes", 503)
+        const unavailable = try list
+        try Effect.try(() => assert.strictEqual(unavailable.status, 503))
+        try attach(reclaimed.id)
+        const stale = try remove(target(reclaimed.id))
+        const held = try remove(target(personal.id))
+        const asleep = try boat.getSandbox(personal.id)
+        const invalid = try remove({ ...target(id), container: owned.id })
+        const retained = try boat.getSandbox(reclaimed.id)
+        try Effect.try(() => {
+          assert.strictEqual(stale.status, 409)
+          assert.strictEqual(held.status, 409)
+          assert.strictEqual(asleep?.state, "archived")
+          assert.strictEqual(invalid.status, 400)
+          assert.strictEqual(retained?.id, reclaimed.id)
+        })
+        const idem = ids.make("IdemKey")
+        try fault("DELETE", `/boat/sandboxes/${id}`, 202)
+        const reason = "Stopped and unclaimed for a day"
+        const request = { ...target(id), reason }
+        const pending = try remove(request, idem)
+        const present = try boat.getSandbox(id)
+        const duringRemoval = try Effect.result(attach(id))
+        try Effect.try(() => {
+          assert.strictEqual(pending.status, 503)
+          assert.isTrue(Result.isFailure(duringRemoval))
+          assert.strictEqual(present?.id, id)
+        })
+        const result = try remove(request, idem)
+        const afterRemoval = try Effect.result(attach(id))
+        const replay = try remove(request, idem)
+        const receipt = try Effect.tryPromise(() => db.prepare(`SELECT staff, idem, sandbox, org, project, reason, cents,
+          confirmed >= requested AND requested > 0 AS verified FROM control_boat_removal WHERE sandbox = ?`).bind(id).first())
+        const collision = try remove(target(late.id), idem)
+        const changed = try remove({ ...request, reason: "Different request" }, idem)
+        const gone = try boat.getSandbox(id)
+        const delayed = ids.make("IdemKey")
+        try fault("DELETE", `/boat/sandboxes/${late.id}`, 202)
+        const waiting = try remove(target(late.id), delayed)
+        const pendingReceipt = () => Effect.tryPromise(() => db.prepare(
+          "SELECT confirmed IS NULL AS pending FROM control_boat_removal WHERE staff = ? AND idem = ?"
+        ).bind(staff, delayed).first<number>("pending"))
+        const awaiting = try pendingReceipt()
+        try boat.deleteSandbox(late.id)
+        const remaining = try list
+        const settled = try pendingReceipt()
+        const second = try remove(target(late.id), delayed)
+        try Effect.try(() => {
+          assert.deepStrictEqual(result, { status: 200, reply: { ...target(id), deleted: true } })
+          assert.deepStrictEqual(replay, result)
+          assert.isTrue(Result.isFailure(afterRemoval))
+          assert.deepStrictEqual({ ...receipt }, { staff, idem, sandbox: id, org, project, reason, cents: before.cents, verified: 1 })
+          assert.strictEqual(collision.status, 409)
+          assert.strictEqual(changed.status, 409)
+          assert.strictEqual(waiting.status, 503)
+          assert.strictEqual(awaiting, 1)
+          assert.strictEqual(settled, 0)
+          assert.strictEqual(second.status, 200)
+          assert.isUndefined(gone)
+          assert.deepStrictEqual(remaining, { status: 200, reply: { complete: true, orphans: [] } })
+        })
+      }
+    }, Effect.ensuring(cells.close(), Effect.sync(mem.close)))
+  }
+})

@@ -1061,6 +1061,39 @@ it.live(`spec/checks/index.md, "Story: Check every change" — retain every miss
   }
 })
 
+it.live(`spec/checks/index.md, "Story: Check every change" — retain bounded rule evidence only with its verified revision`, () => effect {
+  const revision = { request: "check-1", sha: repeatText("a", 40), branch: "main" }
+  const rule = { id: "alwaysSaved", hash: repeatText("b", 64), title: "The post stays saved", state: "tested" }
+  const story = { file: "spec/index.md", story: "Save a post", body: "A saved post stays visible.", rules: [rule] }
+  const rules = [{ ...story, body: repeatText(story.body, 200) }]
+  const seconds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  const manifest = try Effect.try(() => encodeManifest(revision.sha, [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
+  const catalog = Array.from({ length: 9 }, (_, index) => ({ ...story, story: "Story " + index, body: repeatText("界", 10_000) }))
+  for (const evidence of [rules, catalog.slice(0, 8), undefined]) {
+    const header = new TextEncoder().encode(jsonText({ ...revision, seconds, rules: evidence }) + "\n")
+    const passed = try Effect.tryPromise(() => readCheckArtifact(new Uint8Array([...header, ...manifest]), { ...revision, conclusion: "success" }))
+    try same([passed.kind, passed.rules], ["passed", evidence])
+  }
+  const expected = { ...revision, conclusion: "failure" } as const
+  const failure = { ...revision, seconds: seconds.slice(0, 5), failedSeconds: 2, rules }
+  const read = (receipt: unknown) => Effect.tryPromise(() => readCheckArtifact(new TextEncoder().encode(jsonText(receipt) + "\n"), expected))
+  const failed = try read(failure)
+  try same([failed.kind, failed.rules], ["failed", rules])
+  for (const invalid of [
+    { ...failure, sha: repeatText("c", 40) },
+    { ...failure, branch: "thread/1" },
+    { ...failure, request: "check-2" },
+    { ...failure, seconds: [] },
+    { ...failure, rules: [{ ...story, rules: [{ ...rule, state: "passed" }] }] },
+    { ...failure, rules: [{ ...story, rules: [rule, rule] }] },
+    { ...failure, rules: [{ ...story, body: repeatText("界", 11_000) }] },
+    { ...failure, rules: catalog },
+    { ...failure, padding: repeatText(" ", 4096) },
+  ]) {
+    try same(Result.isFailure(try Effect.result(read(invalid))), true)
+  }
+})
+
 it.live(`spec/checks/index.md, "Story: Check every change" — build the confirmed Git commit and reject a different artifact revision`, () => effect {
   provide revisionTwinLayer {
     const { config, revision, checkout, observations } = try revisionSession(repeatText("a", 40))
@@ -3938,6 +3971,139 @@ it.live(`Journey 3: Multi-vendor coding agents — 5 vendors, Vendor Terms, API 
       try env.stack.close()
     }
   },
+)
+
+// spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change"
+it.live(`Journey 4: Plan follows main rule checks (${j4Cite}; spec/prd/index.md, "Story: See whether each rule holds"; spec/checks/index.md, "Story: Check every change")`, () =>
+  Effect.scoped(effect {
+    provide startTwins(["clock"]) {
+      const cells = try inCells([prd, leasedChecks], { schedule: "manual", webhooks: false })
+      const org = ids.make("OrgId")
+      const project = ids.make("ProjectId")
+      const ref = { kind: "project" as const, org, project }
+      const runtime = try cells.at(ref)
+      const owner = releaseOwner(org, ids.make("PersonId"))
+      const session = cells.transport(owner)
+      const here = { org, project, section: "checkout" }
+      const story = { ...here, title: "Pay", body: "Allow card payments.", expectedVersion: 1 }
+      const tool = (name: string, input: unknown) => effect {
+        const reply = try session.tool(name, input, ids.make("IdemKey"))
+        if (reply.kind !== "done") return try Effect.die("Expected a PRD response")
+        return reply.value
+      }
+      const read = () => effect {
+        const value = try tool("prd_readPrd", here)
+        return try Schema.decodeUnknownEffect(Schema.Struct({
+          rules: Schema.Struct({ checking: Schema.Boolean, failing: Schema.Int, of: Schema.Int, proved: Schema.Int }),
+          standings: Schema.Array(Schema.Struct({ rules: Schema.optional(Schema.Array(Schema.Unknown)), spec: Schema.optional(Schema.String) })),
+        }))(value)
+      }
+      const push = (digit: string, thread = "main") => effect {
+        const branch = "refs/heads/" + thread
+        const sha = repeatText(digit, 40)
+        const source = { org, project, ref: branch, sha, id: pushId(ref, branch, sha) }
+        try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
+        const key = checksRunKey(branch, sha)
+        const frame = try firstFrame(runtime.watch("checks", key, owner))
+        const assigned = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(frame?.rows?.[0])
+        const container = ids.parse("ContainerId", assigned.container)
+        if (!container) return try Effect.die("Expected an assigned checker")
+        const from = { ...ref, kind: "container" as const, container }
+        return { source, from, key }
+      }
+      const rule = { id: "alwaysPaidOnce", title: "Charge once", quint: "pure def alwaysPaidOnce(s: State): bool = s.charges <= 1" }
+      const file = "spec/pay/index.md"
+      const evidence = { file, story: story.title, body: story.body, rules: [{ ...rule, hash: repeatText("a", 64), state: "proved" }] }
+      const report = ({ source, from, key }: Effect.Success<ReturnType<typeof push>>, rules: ReadonlyArray<typeof evidence>, failed = false) => effect {
+        const outcome = failed
+          ? { kind: "failed", seconds: [1, 1, 1], failedSeconds: 1 }
+          : { kind: "passed", seconds: Array.from({ length: 10 }, () => 1), artifact: { scriptName: "payments", etag: "checked" } }
+        try runtime.command({ kind: "signal", signal: {
+          id: "checked-" + source.id, from, to: ref, key,
+          cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: 1 },
+          body: { kind: "wire", wire: "containersReportRevisionChecks", msg: { source, outcome, rules } },
+        } })
+        try cells.settle()
+      }
+      try tool("prd_writeStory", story)
+      const none = { of: 0, proved: 0, failing: 0, checking: false }
+      const side = try push("1", "side")
+      try report(side, [evidence])
+      const branch = try firstFrame(runtime.watch("checks", side.key, owner))
+      const detail = try Schema.decodeUnknownEffect(Schema.Struct({ rules: Schema.Array(Schema.Unknown) }))(branch?.rows?.[0])
+      try same(detail.rules, [evidence])
+      try same((try read()).rules, none)
+      try report(try push("a"), [evidence], true)
+      const interrupted = try read()
+      try same(interrupted.rules, { ...none, of: 1 })
+      try same(interrupted.standings, [{ spec: file, rules: [{ ...rule, state: "unchecked", checking: false }] }])
+      const simulated = {
+        id: "stepCard", title: "Accept a card", state: "tested",
+        quint: "pure def stepCard(s: State, t: State): bool = t.charges == s.charges + 1",
+      }
+      try report(try push("b"), [{ ...evidence, rules: [...evidence.rules, { ...simulated, hash: repeatText("b", 64) }] }])
+      const mixed = try read()
+      try same(mixed.rules, { ...none, of: 2, proved: 1 })
+      try same(mixed.standings[0]?.rules?.[1], { ...simulated, checking: false })
+      const cancelled = try push("c")
+      try runtime.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, ref, cancelled.key, "billingPauseChecks", { finished: true, seconds: 1 }, 1) })
+      const paused = try firstFrame(runtime.watch("checks", cancelled.key, owner))
+      try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Cancelled") }))(paused?.state)
+      try same((try read()).rules, none)
+      try report(try push("2"), [evidence])
+      const proved = { ...none, of: 1, proved: 1 }
+      const checked = try read()
+      try same(checked.rules, proved)
+      try same(checked.standings, [{ spec: file, rules: [{ ...rule, state: "proved", checking: false }] }])
+      const watch = (key = "") => runtime.watch("prd", key as InstanceKey, owner)
+      const plan = try Stream.toPull(watch())
+      const sections = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
+        kind: Schema.String,
+        stories: Schema.Array(Schema.Struct({
+          title: Schema.String, body: Schema.String, spec: Schema.optional(Schema.String),
+          drift: Schema.String, rules: Schema.Array(Schema.Unknown),
+        })),
+      })))
+      const nextStory = () => effect {
+        const [frame] = try plan
+        const rows = try sections(frame.rows)
+        try same(rows.map(row => row.kind), ["section"])
+        return rows[0].stories[0]
+      }
+      const current = { ...checked.standings[0], title: story.title, body: story.body, drift: "ok" }
+      try same(try nextStory(), current)
+      const pending = try push("3")
+      try same(try nextStory(), { ...current, rules: [{ ...rule, state: "proved", checking: true }] })
+      try same((try read()).rules, { ...proved, checking: true })
+      try report(pending, [{ ...evidence, rules: [{ ...evidence.rules[0], state: "failing" }] }], true)
+      const failing = { ...none, of: 1, failing: 1 }
+      try same((try read()).rules, failing)
+      const unreached = { ...evidence.rules[0], state: "unchecked" }
+      try report(try push("8"), [{ ...evidence, rules: [unreached] }], true)
+      try same((try read()).rules, failing)
+      try report(try push("9"), [{ ...evidence, rules: [{ ...unreached, hash: repeatText("b", 64) }] }], true)
+      try same((try read()).rules, { ...none, of: 1 })
+      try report(try push("4"), [])
+      try same((try read()).rules, none)
+      try report(try push("5"), [evidence, { ...evidence, file: "spec/other/index.md" }])
+      try same((try read()).rules, none)
+      try report(try push("6"), [evidence])
+      try report(try push("7", "side"), [])
+      try same((try read()).rules, proved)
+      const mainSpec = () => effect {
+        const rows = try sections((try firstFrame(watch()))?.rows)
+        for (const section of rows.filter(row => row.kind === "section")) try same(section.stories[0]?.rules, [])
+        return rows.filter(row => row.kind === "mainSpecs").flatMap(row => row.stories)
+      }
+      try tool("prd_editSpec", { ...story, id: 1, expectedSpecVersion: 1, body: "Allow cash payments." })
+      try same((try read()).rules, none)
+      try same(try mainSpec(), [current])
+      try same((try firstFrame(watch(here.section)))?.rows?.length, 1)
+      try tool("prd_writeStory", { ...story, section: "invoice" })
+      try tool("prd_writeStory", { ...story, section: "receipt" })
+      try same(try mainSpec(), [current])
+    }
+  }),
 )
 
 it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to agent, and verified spec catch-up (${j4Cite})`, () =>

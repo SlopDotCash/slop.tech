@@ -273,8 +273,35 @@ const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schem
 ])])
 export type RevisionIssue = typeof revisionIssue.Type
 
+// spec/checks/index.md, "A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state"
+export const ruleEvidenceBytes = 256 * 1024
+const evidenceSize = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+const RuleEvidence = Schema.Struct({
+  id: Schema.NonEmptyString,
+  hash: Schema.NonEmptyString,
+  title: Schema.NonEmptyString,
+  state: Schema.Literals(["proved", "tested", "failing", "unchecked"]),
+  quint: Schema.optionalKey(Schema.NonEmptyString),
+})
+export const RuleEvidenceList = Schema.Array(Schema.Struct({
+  file: Schema.NonEmptyString,
+  story: Schema.NonEmptyString,
+  body: Schema.NonEmptyString,
+  rules: Schema.Array(RuleEvidence).check(Schema.isMinLength(1), Schema.makeFilter(rules =>
+    new Set(rules.map(rule => rule.id)).size === rules.length)),
+})).check(Schema.makeFilter(stories =>
+  new Set(stories.map(({ file, story }) => JSON.stringify([file, story]))).size === stories.length &&
+  stories.every(story => evidenceSize(story) <= 32 * 1024) && evidenceSize(stories) <= ruleEvidenceBytes))
+export const StoredRuleEvidence = Schema.Struct({
+  runKey: Schema.NonEmptyString,
+  sha: SourceRevisionSchema.fields.sha,
+  checking: Schema.Boolean,
+  rules: RuleEvidenceList,
+})
+
 export const RevisionChecksSchema = Schema.Struct({
   source: SourceRevisionSchema,
+  rules: Schema.optionalKey(RuleEvidenceList),
   outcome: Schema.Union([
     Schema.Struct({
       kind: Schema.Literal("passed"),

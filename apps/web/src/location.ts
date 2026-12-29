@@ -25,6 +25,7 @@ export interface Kept {
 }
 
 export interface Here {
+  readonly accountDeleted?: boolean
   readonly signInFailure?: "email" | "provider"
   readonly href: string
   readonly hash: string
@@ -115,7 +116,7 @@ function historyState(kept: Kept) {
   return { draftFileIds: draft.attachments.map((file) => file.id), draftRevision: draft.revision, threadError: kept.threadError, person: kept.person }
 }
 
-export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
+export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept; readonly accountDeleted?: boolean } = {}) {
   const previous = window.location.pathname
   const kept: Kept = options.kept ? { ...options.kept, person: draftOwner() } : {}
   const state = historyState(kept)
@@ -131,7 +132,7 @@ export function navigate(to: string, options: { readonly replace?: boolean; read
   if (previous !== window.location.pathname && !next.hash && (next.route?.place === "pricing" || next.route?.place === "start" || next.route?.place === "signin")) {
     window.scrollTo(0, 0)
   }
-  publish({ ...next, kept })
+  publish({ ...next, kept, accountDeleted: options.accountDeleted })
 }
 
 function subscribe(listener: () => void) {

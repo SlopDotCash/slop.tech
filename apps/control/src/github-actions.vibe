@@ -8,7 +8,7 @@ import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
 import { packageKey } from "./revision-work.vibe"
-import { assetLimits, encodeManifest, readCheckArtifact } from "./revision.platform.ts"
+import { checkArtifactBytes, encodeManifest, readCheckArtifact } from "./revision.platform.ts"
 
 module platform {
   import { fetchWithoutRedirect } from "@vc/kit"
@@ -87,7 +87,7 @@ function apiFor({ token, apiUrl }: Access, { repo }: ActionsBinding) {
 }
 
 async function archiveBytes(response: Response, size: number, checksum: string) {
-  if (!response.ok || !response.body || size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 8192) throw new Error("Invalid artifact")
+  if (!response.ok || !response.body || size > checkArtifactBytes + 4096) throw new Error("Invalid artifact")
   const zip = new Uint8Array(size)
   const reader = response.body.getReader()
   let offset = 0
@@ -163,17 +163,18 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
       catch: () => invalid,
     })
     const conclusion = run.conclusion
-    const checked = try Effect.tryPromise({
+    const { rules, ...checked } = try Effect.tryPromise({
       try: () => readCheckArtifact(bytes, { request, sha: source.sha, branch, conclusion }),
       catch: () => invalid,
     })
-    if (checked.kind === "failed") return { source, evidence, outcome: checked }
+    const report = { source, evidence, ...(rules ? { rules } : {}) }
+    if (checked.kind === "failed") return { ...report, outcome: checked }
     const { bundle, manifest, seconds } = checked
     try authorize(source, binding, source.owner, false)
     const uploaded = try Effect.result(uploadRevision(dispatch, { revision: source, ...bundle }))
     if (Result.isFailure(uploaded)) {
       if (!uploaded.failure.issue) throw uploaded.failure
-      return { source, evidence, outcome: {
+      return { ...report, outcome: {
         kind: "failed" as const, seconds: seconds.slice(0, 9), failedSeconds: seconds[9], issue: uploaded.failure.issue,
         ...(uploaded.failure.missing ? { missing: uploaded.failure.missing } : {}),
       } }
@@ -187,7 +188,7 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
       })
       if (!saved) throw { retryable: true }
     }
-    return { source, evidence, outcome: { kind: "passed" as const, seconds, artifact } }
+    return { ...report, outcome: { kind: "passed" as const, seconds, artifact } }
   }
   return {
     run: runChecks,

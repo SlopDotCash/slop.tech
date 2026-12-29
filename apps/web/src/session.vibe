@@ -1,11 +1,11 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only staff suspend or reinstate an organization"
-import { type AskId, type IdemKey, ids, type OrgId, type PersonId, type StaffLogQuery, jsonText, uriPart } from "@vc/kit"
+import { type AskId, type IdemKey, ids, type OrgId, type Orphan, type PersonId, type StaffLogQuery, jsonText, uriPart } from "@vc/kit"
 import { clearHomeDraft, loadHomeDraft, scopeHomeDraft } from "./attachments.ts"
 import { verifySignInDraft } from "./drafts.vibe"
 import { trackVisit } from "./location.ts"
 import { href, type ProjectReturn, releaseQuery, startHref, type StartReturn } from "./routes.ts"
-import { type AccessChange, accessChecks, type AccountAccess, type AgentConnection, decodeConnections, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
+import { type AccessChange, accessChecks, type AccountAccess, type AgentConnection, decodeConnections, decodeCurrent, decodeDeletion, decodeDevices, decodePasskeys, type DeletionPlan } from "./screens/account/access.vibe"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
@@ -90,6 +90,8 @@ export service Session {
   readonly disconnectAgent?: (person: PersonId, id: AgentConnection["id"]) => void!SignInRefused
   readonly accountAccess?: (person: PersonId) => AccountReads!SignInRefused
   readonly changeAccess?: (person: PersonId, change: AccessChange) => void!SignInRefused
+  readonly reviewDeletion?: (person: PersonId) => DeletionPlan!SignInRefused
+  readonly deleteAccount?: (person: PersonId, plan: DeletionPlan, email: string) => void!SignInRefused
   readonly createOrganization?: (draft: OrganizationDraft) => OrgLink!SignInRefused
   signOut(person?: PersonId): void!SignInRefused
   askOf(code: string): CodeAsk!SignInRefused
@@ -208,6 +210,35 @@ export effect function signOut(person?: PersonId) {
   Effect.try(clearHomeDraft) catch () => undefined
 }
 
+// spec/identity/index.md, "Story: Delete my account"
+const deletionChanged = new SignInRefused({ reason: "Your account or organizations changed. Review them again." })
+
+export effect function reviewDeletion(viewer: Viewer) {
+  const session = try Session
+  if (!session.reviewDeletion) throw new SignInRefused({ reason: "Could not check account deletion." })
+  const plan = try session.reviewDeletion(viewer.id)
+  if (plan.person !== viewer.id || plan.email !== viewer.email) {
+    try session.refreshViewer()
+    throw deletionChanged
+  }
+  if (!ids.parse("AskId", plan.ask)) throw deletionChanged
+  const enroll = !plan.blocked.length && plan.passkey && !(try hasPasskey(viewer.id))
+  return { ...plan, enroll }
+}
+
+export effect function deleteAccount(viewer: Viewer, plan: DeletionPlan, email: string) {
+  const session = try Session
+  const ask = ids.parse("AskId", plan.ask)
+  if (!session.deleteAccount || !ask || plan.blocked.length || plan.person !== viewer.id || plan.email !== viewer.email ||
+    email.trim().toLowerCase() !== plan.email.toLowerCase()) throw deletionChanged
+  const stillHere = try Effect.sync(() => trackVisit())
+  if (plan.passkey) try verifyStepUp({ ask, person: viewer.id })
+  const current = plan.passkey ? try reviewDeletion(viewer) : plan
+  if (!(try Effect.sync(() => stillHere())) || current.ask !== plan.ask || current.passkey || current.blocked.length || current.close.length !== plan.close.length ||
+    current.close.some((org, index) => org.id !== plan.close[index]?.id || org.name !== plan.close[index]?.name)) throw deletionChanged
+  try session.deleteAccount(viewer.id, current, email.trim())
+}
+
 export effect function reviewConsent(query: URLSearchParams) {
   const session = try Session
   if (!session.reviewConsent) throw new SignInRefused({ reason: "Agent requests are unavailable here." })
@@ -250,6 +281,8 @@ export const staffLogs = (person: PersonId, query: typeof StaffLogQuery.Type) =>
   Stream.fromEffect(Effect.flatMap(staff, (directory) => directory.logs(person, query)))
 export const staffSuspension = (person: PersonId, action: Suspension, idem: IdemKey) =>
   Effect.flatMap(staff, (directory) => directory.suspension(person, action, idem))
+export const staffOrphans = (person: PersonId) => Stream.fromEffect(Effect.flatMap(staff, (directory) => directory.orphans(person)))
+export const deleteOrphan = (person: PersonId, target: Orphan) => Effect.flatMap(staff, (directory) => directory.deleteOrphan(person, target))
 export const openSupportView = (person: PersonId, visit: Visit) => Effect.flatMap(staff, (directory) => directory.support(person, visit))
 
 export effect function changeTeam(org: OrgId, change: TeamChange) {
@@ -687,13 +720,9 @@ const passkeyBytes = (encoded: string) => Effect.try({
   catch: () => new SignInRefused({ reason: "Passkey verification is unavailable." }),
 })
 
-export function makeHttpSession(options: HttpSessionOptions = {}) {
-  const requests = authRequests(options)
-  const { jsonReq, fetchViewer, redirect } = requests
+function passkeyVerification({ jsonReq }: AuthRequests, options: HttpSessionOptions) {
   const getAssertion = options.getAssertion ?? requestPasskeyAssertion
-  const createPasskey = options.createPasskey ?? requestPasskeyRegistration
-
-  const verifyPasskey = (stepUp?: StepUp | Pick<StepUp, "person">) => effect {
+  return (stepUp?: StepUp | Pick<StepUp, "person">) => effect {
     const headers = actorHeaders(stepUp?.person)
     const challengeRes = try jsonReq("/auth/passkey/generate-authenticate-options", { method: "GET", headers })
     if (!challengeRes.ok || !isRecord(challengeRes.body) || typeof challengeRes.body.challenge !== "string") {
@@ -730,7 +759,13 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
     if (!verifyRes.ok) throw new SignInRefused({ reason: errorReason(verifyRes.body, "Passkey verification failed.") })
     return verifyRes.body
   }
+}
 
+export function makeHttpSession(options: HttpSessionOptions = {}) {
+  const requests = authRequests(options)
+  const { jsonReq, fetchViewer, redirect } = requests
+  const verifyPasskey = passkeyVerification(requests, options)
+  const createPasskey = options.createPasskey ?? requestPasskeyRegistration
   return Layer.effect(Session, effect {
     const state = try viewerState(requests)
     const { ref, refreshViewer, changed, viewerStream } = state
@@ -744,6 +779,7 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         throw changed
       }
       if (!response.ok) throw new SignInRefused({ reason: errorReason(response.body, "Could not confirm your sign-in details.") })
+      if (path === "account/deletion" && response.status !== 200) throw new SignInRefused({ reason: "Could not confirm account deletion. Check your account before trying again." })
       return response.body
     }
     const currentSession = (person: PersonId) => effect {
@@ -861,6 +897,20 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       effect disconnectAgent(person: PersonId, id: AgentConnection["id"]) {
         const result = try accountRequest(person, "agent-connections/disconnect", { id })
         if (!isRecord(result) || result.success !== true) throw new SignInRefused({ reason: "Could not confirm the disconnect." })
+      },
+      effect reviewDeletion(person: PersonId) {
+        const review = decodeDeletion(try accountRequest(person, "account/deletion"))
+        if (Option.isNone(review)) throw new SignInRefused({ reason: "Could not check account deletion." })
+        return review.value
+      },
+      effect deleteAccount(person: PersonId, plan: DeletionPlan, email: string) {
+        const body = { email, close: plan.close.map(({ id }) => id) }
+        const result = try accountRequest(person, "account/deletion", body, plan.session)
+        if (!isRecord(result) || result.deleted !== true || result.person !== person) {
+          throw new SignInRefused({ reason: "Could not confirm account deletion. Check your account before trying again." })
+        }
+        const cleared = try SubscriptionRef.modify(ref, (current) => current?.id === person ? [true, undefined] as const : [false, current] as const)
+        if (!cleared) throw changed
       },
       effect accountAccess(person: PersonId) {
         const { id, passkeyAt } = try currentSession(person)

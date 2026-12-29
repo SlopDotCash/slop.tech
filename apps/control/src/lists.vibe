@@ -693,6 +693,7 @@ const setupLabels: Readonly<Record<RevisionSetupFailure, string>> = {
 }
 const activityLabels: ReadonlyMap<string, ActivityLabel> = new Map<string, ActivityLabel>([
   ["identity_openSupportView", { category: "support", summary: "Opened a read-only support view" }],
+  ["accountDeleted", { category: "access", summary: "Deleted their account" }],
   ["identity_suspend", { category: "access", summary: suspensionActivity.identity_suspend.summary }],
   ["identity_reinstate", { category: "access", summary: suspensionActivity.identity_reinstate.summary }],
   ["discount_issue", { category: "discount", summary: "Issued a discount code" }],

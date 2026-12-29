@@ -264,6 +264,7 @@
     c.runs.filter((x) => x.thread === t.id && x.state === "run").forEach((x) => VC.act("runs-cancel", { id: x.id }));
     const url = `${t.branch}.${p.id}.preview.slop.tech`;
     const run = VC.startRun(c, { title: t.title, thread: t.id, trigger: "push", env: `preview-${t.id}`, note: url.replace(".slop.tech", "") });
+    VC.trackRules(c, run, t.id);
     run.handIn = true;
     const e = c.envs.find((x) => x.id === `preview-${t.id}`);
     if (e) e.state = "run";
@@ -321,9 +322,9 @@
     boxes(s, c, t).filter((b) => b.role === "Agent workspace" && b.state === "ready").forEach((b) => Object.assign(b, { thread: null }, c.containers.some((x) => SPARE.test(x.role) && x.state === "ready") ? {} : { role: "Warm spare" }));
     t.container = null;
     const drafted = c.specs.filter((sp) => sp.thread === t.id);
-    const proveOn = (run) => drafted.forEach((sp) => { delete sp.thread; sp.stories.forEach((st) => st.rules.forEach((x) => Object.assign(x, run ? { state: "off", checking: run.id } : { state: "ok" }))); });
+    const checkOn = (run) => drafted.forEach((sp) => { delete sp.thread; sp.stories.forEach((st) => st.rules.forEach((x) => Object.assign(x, { state: "off", checking: run?.id ?? false }))); });
     if (deployed) {
-      proveOn(null);
+      checkOn(null);
       Object.assign(mainEnv(s, c, p), { state: "ok", version: deployed, deployedMin: 0, holds: t.title, shipped: true });
       say(c, t.id, how);
       progress(s, c, p, t, null);
@@ -332,7 +333,8 @@
     }
     const deploy = s.inbox.some((i) => !i.done && i.kind === "deploy" && i.project === p.id && i.thread === t.id);
     const r = checkMain(s, c, p, t.title, t.checksFailed ? failing(c, t) : null, (previewOf(c, t) || {}).version);
-    proveOn(r);
+    VC.trackRules(c, r, t.id);
+    checkOn(r);
     say(c, t.id, deploy ? `${how} Production deploy is waiting for approval.` : { from: "agent", text: `${how} ${p.capPaused ? "Checks start when builds resume." : `Checking ${mainEnv(s, c, p).version}.`}`, card: { kind: "run", run: r.id } });
     progress(s, c, p, t, r);
     sync(p);
@@ -972,6 +974,7 @@
             ${trace || !t?.apiChecks?.length ? ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" }) : ""}
             ${ui.btn(issue ? "Discuss in Chat" : "Open chat", null, { go: t ? "chat/" + t.id : "chat", kind: "ghost", size: "sm" })}
           </div>
+          ${VC.threadRules(s, r)}
           <div><h2>Latest checks</h2>${selected.map((item) => `<a class="build-run" href="#build?run=${item.id}" data-go="build?run=${item.id}"${item === r ? ' aria-current="page"' : ""}><span>${esc(item.title)}</span><span class="row small">${runDot(item)}${WORD[item.state]}</span></a>`).join("")}</div>
         </section>
         <slop-studio view="build" data-inspection="${esc(JSON.stringify([s.me.email, s.org.slug, s.here, r.thread, r.id, VC.may("preview"), VC.may("build")]))}"></slop-studio>

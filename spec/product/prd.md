@@ -428,9 +428,17 @@ Spec: [prd](../prd/). Prototype: `#prd` (`#specs` opens it).
 - Removing a story removes its links; removing a section leaves its stories
   marked as having no PRD section. “Write the section” brings all of those
   stories back together while preserving their wording and showing drift.
-- Under each section the PRD shows its stories, their rules, the Quint behind
-  a rule on demand, and one state per rule: proved, tested (held on simulated
-  runs), failing, or not checked.
+- Under each section readers can inspect the Quint behind a rule. Each
+  rule shows **Proved**, **Tested** (held on simulated runs), **Failing** or
+  **Not checked**. Only checks of the matching story and rule on main can
+  supply evidence here. A changed rule needs fresh evidence. Neither an
+  accepted exception nor a successful build proves a rule. If a story has
+  no matching results, say “No rule results” and omit it from the count.
+  Match stories by unique title and text. Show unmatched specs from main
+  separately, read-only. Branch results stay in their own thread in Build.
+  Keep results within 32 KiB per story and 256 KiB per revision. Drop
+  optional Quint text before omitting a report that is still too large.
+  Never show a partial list as the complete set of rules.
 
 Stories: [Edit the PRD and keep the specs in step](../prd/index.md#story-edit-the-prd-and-keep-the-specs-in-step),
 [Follow a link both ways](../prd/index.md#story-follow-a-link-both-ways),
@@ -1269,15 +1277,20 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   download preparation takes over a minute, it offers a retry and
   withholds the partial file. A store submission and its final decision appear
   separately, including when Slop learns of both at once.
-- A person can delete their account: they leave every organization, their
+- In Your account, **Delete my account** shows which organizations would
+  close and which need another verified Owner. It also names closed
+  organizations that nobody could restore after deletion. The signed-in person types
+  their email and confirms with a passkey. The hosted MVP uses the
+  default Deletions policy. Resolve active subscriptions or checkouts
+  before closing a workspace. Review any ownership changes before proceeding.
+  After deletion they leave every organization, their
   sessions, containers and cloud boxes end, their passkeys, cloud-box logins,
   API keys and provider-managed keys are deleted, their git credential ends and
   their computers are unpaired (the vendor login on their own computer stays
-  theirs); it is refused while they are the last owner of
-  an open organization, and the last owner may delete their account once
-  they have closed the organization, which Delete my account offers as one
-  step when they are its only member; otherwise they appoint another owner
-  first.
+  theirs). A last Owner must close the organization or appoint another
+  verified Owner first. An only member can confirm closure and account
+  deletion together. This leaves nobody who can restore that organization.
+  Each organization the person leaves records the deletion in Activity.
 - Closing an organization stops everything it runs and keeps its data for 30
   days, in which an Owner can restore it from the organization switcher
   (Closed · N days left, Restore); then it is deleted, a final invoice is sent
@@ -1464,15 +1477,12 @@ Stories: [Redeem a key](../keys/index.md#story-redeem-a-key),
 
 ### Cleanup
 
-The worker registers only the minute usage check and hourly public cache
-sweep. Project and organization clocks handle expiry and grace periods.
-Targeted cleanup jobs can still be dispatched explicitly. Provider-wide
-orphan detection needs a working inventory and reconciliation before the
-daily sweep below can be counted as delivered. Staff cleanup reports an
-unavailable inventory when it cannot verify the provider list. An empty
-hosted list cannot justify a deletion or establish that nothing is running.
-For a known machine, keep its final usage reading and retry cleanup until
-the provider confirms the machine is gone.
+The worker checks usage every minute, sweeps the public cache hourly
+and reconciles provider inventory daily. Project and organization clocks
+handle expiry and grace periods. Staff cleanup reports an unavailable
+inventory if the provider list is incomplete or cannot be verified.
+Leave machines with uncertain ownership or age alone. Keep the final
+usage reading and retry cleanup until the provider confirms removal.
 
 | Thing | Sleeps | Deleted | Rule |
 |---|---|---|---|
@@ -1492,9 +1502,11 @@ the provider confirms the machine is gone.
 The user sees what cleanup did and what it saved: a machine cleanup put
 to sleep or deleted shows under "Cleaned up" in Project settings › Machines,
 with what cleanup saved this month for those who see usage, and the Running
-list counts the machines cleaned up in the last day. A daily sweep stops
-anything at a provider that no record owns and reports it in Staff console ›
-Cleanup, with what it has cost so far, where staff delete it at the provider.
+list counts the machines cleaned up in the last day. Once a machine in
+this deployment has been unowned for 24 hours, the daily sweep stops it.
+Staff console › Cleanup shows the provider, hours unowned and cost so far.
+Deletion needs explicit staff confirmation and a fresh ownership check.
+The sweep never deletes a machine on its own.
 
 Story: [Clean up after me](../containers/index.md#story-clean-up-after-me).
 

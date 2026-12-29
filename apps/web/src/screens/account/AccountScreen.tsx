@@ -33,7 +33,7 @@ import { refreshLive, useLive } from "../../live.ts"
 import { navigate, readWorkspace, trackVisit } from "../../location.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
-import { accountAccess, changeAccess, leaveOrganization, type OrgLink, refreshViewer, registerPasskey, signOut, soleOwnerMessage } from "../../session.vibe"
+import { accountAccess, changeAccess, deleteAccount, leaveOrganization, type OrgLink, refreshViewer, registerPasskey, reviewDeletion, signOut, soleOwnerMessage } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
 import { BellDrawer } from "../../shell/Drawers.tsx"
 import { may } from "../../shell/may.ts"
@@ -406,6 +406,84 @@ function Organizations({ self }: { readonly self: Self }) {
   )
 }
 
+function DeleteAccount({ self: { runtime, viewer } }: { readonly self: Self }) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [confirmation, setConfirmation] = useState<{ ask: string; email: string }>()
+  const [error, setError] = useState<string>()
+  const key = `account/deletion/${viewer.id}/${open}`
+  const review = useLive(runtime, key, () => open ? Stream.fromEffect(reviewDeletion(viewer)) : Stream.never)
+  const plan = review.kind === "value" && !review.refreshing && !error ? review.value : undefined
+  const email = confirmation && confirmation.ask === plan?.ask ? confirmation.email : ""
+  const confirmed = plan && email.trim().toLowerCase() === plan.email.toLowerCase()
+  const problem = error ?? (review.kind === "failed" ? review.error?.reason ?? "Could not check account deletion." : undefined)
+  const confirm = async () => {
+    if (busy || !plan || plan.blocked.length || !confirmed) return
+    const stillHere = trackVisit()
+    setBusy(true)
+    const result = await attempt(runtime, plan.enroll ? registerPasskey(viewer.id) : deleteAccount(viewer, plan, email))
+    setBusy(false)
+    if (!stillHere()) return
+    if (result.kind === "failed") setError(result.error?.reason ?? "Could not confirm account deletion.")
+    else if (plan.enroll) refreshLive(runtime, key)
+    else navigate("/signin?mode=in", { replace: true, accountDeleted: true })
+  }
+  return (
+    <div>
+      <Button variant="outline" onClick={() => setOpen(true)}>Delete my account</Button>
+      <Dialog open={open} onOpenChange={(next) => {
+        if (busy) return
+        setOpen(next)
+        setError(undefined)
+        setConfirmation(undefined)
+      }}>
+        <DialogContent>
+          <DialogTitle>Delete my account</DialogTitle>
+          {problem ? <Alert variant="destructive">{problem}</Alert>
+            : !plan ? <Spinner aria-label="Checking account deletion" />
+            : plan.blocked.length ? <>
+              <p>You’re the only verified Owner of these organizations.</p>
+              <ul className="flex flex-col gap-2 text-sm">
+                {plan.blocked.map((org) => <li key={org.id} className="wrap-anywhere">
+                  <strong><bdi>{org.name}</bdi></strong> · {org.suspended
+                    ? "Ask support to reinstate this organization first."
+                    : org.billing ? <>End the current plan or resolve a pending checkout first. <Link className="underline" aria-label={`Review billing for ${org.name}`} to={href("/:org/billing", { org: org.id })}>Review billing</Link></>
+                    : <>Transfer ownership or close this organization first. <Link className="underline" aria-label={`Open Team for ${org.name}`} to={href("/:org/team/:section?", { org: org.id })}>Open Team</Link></>}
+                </li>)}
+                {plan.close.map((org) => <li key={org.id} className="wrap-anywhere"><strong><bdi>{org.name}</bdi></strong> · Closes with your account</li>)}
+              </ul>
+            </> : <>
+              <p className="text-sm">You’ll leave every organization and sign out everywhere. Slop will permanently delete your account, passkeys, API keys and cloud logins, and unpair your computers. Vendor logins on your own computer stay there.</p>
+              {plan.close.length ? <Alert variant="warn">
+                You’re the only member. These organizations will close immediately. Nobody can restore them and their data will be deleted after 30 days.
+                <ul>{plan.close.map((org) => <li className="wrap-anywhere font-medium" key={org.id}><bdi>{org.name}</bdi></li>)}</ul>
+              </Alert> : null}
+              {plan.closed.length ? <Alert variant="warn">
+                After deletion, nobody can restore these already closed organizations.
+                <ul>{plan.closed.map((org) => <li className="wrap-anywhere font-medium" key={org.id}><bdi>{org.name}</bdi></li>)}</ul>
+              </Alert> : null}
+              <Label className="wrap-anywhere" htmlFor="delete-email">Type {plan.email} to confirm</Label>
+              <Input autoComplete="off" spellCheck={false} inputMode="email" id="delete-email" value={email} disabled={busy} onChange={(event) => setConfirmation({ ask: plan.ask, email: event.target.value })} />
+              {plan.passkey ? <p className="text-sm text-muted-foreground">{plan.enroll ? "Add a passkey first. You’ll use it to confirm deletion." : "Your passkey will confirm deletion."}</p> : null}
+            </>}
+          <CardFooter className="flex-wrap">
+            <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
+            {problem || plan?.blocked.length ? <Button variant="outline" onClick={() => {
+              setError(undefined)
+              setConfirmation(undefined)
+              refreshLive(runtime, key)
+            }}>Check again</Button> : !plan ? null : plan.enroll
+              ? <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="addPasskey" loading={busy} disabled={busy || !confirmed} onClick={() => void confirm()}>Add a passkey</Button>
+              : <Button data-story='spec/identity/index.md, "Story: Delete my account"' data-quint="deleteAccount" variant="destructive" loading={busy} disabled={busy || !confirmed} onClick={() => void confirm()}>
+                {plan.close.length ? "Close and delete my account" : "Delete my account"}
+              </Button>}
+          </CardFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
 export function AccountScreen({ self }: { readonly self: Self }) {
   const { toast } = useToast()
   const theme = useSyncExternalStore(observeTheme, deviceTheme)
@@ -428,7 +506,7 @@ export function AccountScreen({ self }: { readonly self: Self }) {
             <AuthorizedAgents self={self} />
           </Disclosure>
           <Organizations key={self.viewer.id} self={self} />
-          <p className="text-sm text-muted-foreground">Account deletion isn’t available yet. Signing out devices, disconnecting agents or leaving organizations keeps your account active.</p>
+          <DeleteAccount self={self} key={`delete/${self.viewer.id}/${self.viewer.email}`} />
         </TabsContent>
         {preferences ? (
           <TabsContent value={section} className="flex flex-col gap-4 pt-4">

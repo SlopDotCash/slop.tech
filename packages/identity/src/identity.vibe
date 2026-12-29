@@ -22,6 +22,7 @@ import {
   type OrgId,
   type PersonId,
   type ProjectId,
+  type SqlDriver,
   type ThreadId,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
@@ -140,6 +141,12 @@ function identityClock(state: Org, _last: Instant, _now: Instant, ticks: TimerTi
   return { events }
 }
 
+function blockedByBilling(db: SqlDriver): boolean {
+  return db.rows(`select 1 from row where area = 'billing' and kind = 'subscription' and id = ''
+    and (json_type(body, '$.contract') is not null
+      or coalesce(json_extract(body, '$.action.phase'), '') not in ('ready', 'quoting', 'quoted', 'failed'))`).length > 0
+}
+
 const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
   {
     name: "sendMagicLink",
@@ -167,11 +174,7 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
         kind: "NotAnInput" as const,
         issues: "Automatic closure requires verified workspace inactivity and delivery of notice to an owner.",
       }
-      const db = try CellStore
-      const [outstanding] = db.rows(`select 1 from row where area = 'billing' and kind = 'subscription' and id = ''
-        and (json_type(body, '$.contract') is not null
-          or coalesce(json_extract(body, '$.action.phase'), '') not in ('ready', 'quoting', 'quoted', 'failed'))`)
-      if (outstanding) throw {
+      if (blockedByBilling(try CellStore)) throw {
         kind: "NotAnInput" as const,
         issues: "Resolve the Builder checkout or wait for the paid plan to end before closing this workspace.",
       }
@@ -197,7 +200,10 @@ export const identityHost = host(identityMachine, {
           (select seq from log where area = 'identity' and key = ''
            and json_extract(event, '$.type') in ('closeOrganization', 'closeDormant') order by seq desc limit 1) as closureRevision
       `)
-      return [{ kind: "organizationClosure", initialized: row?.initialized === 1, closureRevision: row?.closureRevision ?? null }]
+      return [{
+        kind: "organizationClosure", initialized: row?.initialized === 1,
+        closureRevision: row?.closureRevision ?? null, blockedByBilling: blockedByBilling(db),
+      }]
     },
   },
   jobs: identityJobs,

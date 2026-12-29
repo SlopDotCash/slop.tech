@@ -1,6 +1,9 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { revisionCommand } from "./revision-jobs.vibe";
-import { networkPolicyForTrial, TRIAL_OUTBOUND_ALLOWLIST, type Endpoints } from "@vc/kit";
+import {
+  BoatSandbox, BoatSandboxId, BoatSandboxReply, createdBoatSandbox,
+  networkPolicyForTrial, TRIAL_OUTBOUND_ALLOWLIST, type Endpoints,
+} from "@vc/kit";
 
 const encoder = new TextEncoder();
 
@@ -9,15 +12,7 @@ export interface BoatNetworkPolicy {
   readonly allow?: ReadonlyArray<string>;
 }
 
-export interface BoatSandboxInfo {
-  readonly id: string;
-  readonly name: string;
-  readonly state: string;
-  readonly type: string;
-  readonly ttlSeconds: number | null;
-  readonly createdAt?: string;
-  readonly labels?: Readonly<Record<string, string>>;
-}
+export type BoatSandboxInfo = typeof BoatSandbox.Type;
 
 export interface BoatCommandResult {
   readonly commandId: string;
@@ -31,12 +26,7 @@ export interface BoatCommandResult {
   readonly refusalReason?: string;
 }
 
-export interface BoatUsageResult {
-  readonly sandboxId: string;
-  readonly seconds: number;
-  readonly dollars: number;
-  readonly running: boolean;
-}
+export type BoatUsageResult = Omit<typeof Usage.Type, "ok" | "type"> & { readonly cents: number };
 
 export interface BoatSavedSnapshotInfo {
   readonly name: string;
@@ -183,10 +173,10 @@ export async function verifyBoatSignature(
 }
 
 const sandboxNotice = Schema.Struct({
-  id: Schema.NonEmptyString,
+  id: BoatSandboxId,
   name: Schema.optional(Schema.NonEmptyString),
   state: Schema.optional(Schema.NonEmptyString),
-  labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  labels: BoatSandbox.fields.labels,
 });
 const noticeFields = {
   sandboxId: Schema.optional(Schema.NonEmptyString),
@@ -205,8 +195,7 @@ export function boatNotice(body: Uint8Array) {
   if (!envelope || (envelope.data && envelope.sandbox)) return undefined;
   const data = envelope.data ?? envelope;
   const sandbox = data.sandbox;
-  if (!sandbox || !/^[A-Za-z0-9_-]+$/.test(sandbox.id) ||
-      [envelope.sandboxId, data.sandboxId].some((id) => id !== undefined && id !== sandbox.id)) return undefined;
+  if (!sandbox || [envelope.sandboxId, data.sandboxId].some((id) => id !== undefined && id !== sandbox.id)) return undefined;
   const state = data.state ?? sandbox.state ?? envelope.state;
   if ([envelope.state, sandbox.state].some((value) => value !== undefined && value !== state)) return undefined;
   return { ...sandbox, type: envelope.type, state, nested: envelope.data !== undefined };
@@ -230,11 +219,32 @@ const SnapshotReceipt = Schema.Struct({
   snapshot: Schema.Struct({ name: Schema.NonEmptyString, sourceSandboxId: Schema.NonEmptyString, status: Schema.NonEmptyString }),
 });
 
+const decodeSandbox = Schema.decodeUnknownOption(BoatSandboxReply);
+const missingSandbox = Schema.is(Schema.Struct({
+  ok: Schema.Literal(false), type: Schema.Literal("sandbox.error"), code: Schema.Literal("not_found"),
+}));
+const stopAccepted = Schema.is(Schema.Struct({
+  ok: Schema.Literal(true), type: Schema.Literals(["sandbox.archiving", "sandbox.archived"]), id: BoatSandboxId,
+}));
+const deletionComplete = Schema.is(Schema.Struct({
+  ok: Schema.Literal(true), type: Schema.Literal("sandbox.deleting"),
+  operation: Schema.Struct({ targetId: BoatSandboxId, status: Schema.Literal("completed") }),
+}));
+const maxPages = 100;
+const pageSize = 200;
 const SandboxPage = Schema.Struct({
-  sandboxes: Schema.Array(Schema.Unknown),
+  ok: Schema.Literal(true),
+  type: Schema.Literal("sandbox.list"),
+  sandboxes: Schema.Array(BoatSandbox).check(Schema.isMaxLength(pageSize)),
   pageInfo: Schema.Struct({ hasMore: Schema.Boolean, nextCursor: Schema.NullOr(Schema.NonEmptyString) }),
 });
+const nonnegative = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+const Usage = Schema.Struct({
+  ok: Schema.Literal(true), type: Schema.Literal("sandbox.usage"),
+  sandboxId: BoatSandboxId, seconds: nonnegative, dollars: nonnegative, running: Schema.Boolean,
+});
 
+const decodeReply = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
 const DeclinedRetry = Schema.fromJsonString(Schema.Struct({
   error: Schema.Struct({ details: Schema.Struct({ retryable: Schema.Literal(false) }) }),
 }));
@@ -255,29 +265,17 @@ function trialNetwork(network: { readonly mode: string; readonly allow: Readonly
 
 const HttpFailure = Schema.Struct({ status: Schema.Int, retryable: Schema.Boolean });
 
-function parseSandbox(raw: unknown): BoatSandboxInfo {
-  const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-  const inner = (typeof obj.sandbox === "object" && obj.sandbox !== null ? obj.sandbox : obj) as Record<string, unknown>;
-  return {
-    id: str(inner.id),
-    name: str(inner.name),
-    state: str(inner.state, str(inner.status, "provisioning")),
-    type: str(inner.type, "default"),
-    ttlSeconds: typeof inner.ttlSeconds === "number" ? inner.ttlSeconds : null,
-    createdAt: typeof inner.createdAt === "string" ? inner.createdAt : undefined,
-    labels: typeof inner.labels === "object" && inner.labels !== null ? (inner.labels as Record<string, string>) : undefined,
-  };
+function requireSandbox(box: BoatSandboxInfo | undefined) {
+  return box ? Effect.succeed(box) : Effect.fail({ retryable: true });
 }
 
-export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<BoatProvider> {
-  const baseUrl = trimSlash(endpoints.boat);
-  const apiKey = secrets.BOAT_API_KEY ?? "";
+function boatRequests(baseUrl: string, apiKey: string) {
   const baseHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(apiKey !== "" ? { authorization: `Bearer ${apiKey}` } : {}),
   };
 
-  function requestJson(
+  return function requestJson(
     method: string,
     path: string,
     body?: unknown,
@@ -287,29 +285,36 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     if (baseUrl === "") {
       return Effect.fail({ retryable: false });
     }
-    return Effect.tryPromise({
-      try: async () => {
+    const request = Effect.tryPromise({
+      try: async (signal) => {
         const response = await globalThis.fetch(`${baseUrl}${path}`, {
-          method,
+          method, signal, redirect: "error", cache: "no-store",
           headers: { ...baseHeaders, ...(extraHeaders ?? {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         });
         const text = await response.text();
+        if (method === "GET" && response.ok && response.status !== 200) throw new Error("Incomplete Boat reply");
         if (!response.ok && !allowStatuses.includes(response.status)) {
           const declined = Option.isSome(Schema.decodeUnknownOption(DeclinedRetry)(text));
           throw Object.assign(new Error("Boat request failed"), {
             status: response.status, retryable: classifyRetryable(response.status) && !declined,
           });
         }
-        const parsed = text.trim() === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
+        const parsed = text.trim() === "" ? {} : decodeReply(text);
         return { status: response.status, data: parsed };
       },
       catch: (error) => {
         return Option.getOrElse(Schema.decodeUnknownOption(HttpFailure)(error), () => ({ retryable: true }));
       },
     });
-  }
+    return method === "GET" || method === "DELETE" || path.endsWith("/stop")
+      ? Effect.timeoutOrElse(request, { duration: "10 seconds", orElse: () => Effect.fail({ retryable: true }) })
+      : request;
+  };
+}
 
+export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): Layer.Layer<BoatProvider> {
+  const requestJson = boatRequests(trimSlash(endpoints.boat), secrets.BOAT_API_KEY ?? "");
   const snapshotReady = (name: string, sourceSandboxId: string) => Effect.gen(function* () {
     const receipt = yield* requestJson("GET", `/saved-snapshots/${encodeURIComponent(name)}`, undefined, undefined, [404]);
     if (receipt.status === 404) {
@@ -340,7 +345,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(input.network !== undefined ? { network: input.network } : input.trial ? { network: networkPolicyForTrial(true) } : {}),
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
-      ).pipe(Effect.map(({ data }) => parseSandbox(data))),
+      ).pipe(Effect.flatMap(({ data }) => requireSandbox(createdBoatSandbox(data, input)))),
 
     forkSandbox: (input) =>
       requestJson(
@@ -352,7 +357,12 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(input.network !== undefined ? { network: input.network } : input.trial ? { network: networkPolicyForTrial(true) } : {}),
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
-      ).pipe(Effect.map(({ data }) => parseSandbox(data))),
+      ).pipe(Effect.flatMap(({ data }) => {
+        const reply = Option.getOrUndefined(decodeSandbox(data));
+        const box = reply?.sandbox;
+        return requireSandbox(reply?.type === "sandbox.created" && box?.forkedFrom === input.sourceId &&
+          box.id !== input.sourceId && (input.name === undefined || box.name === input.name) ? box : undefined);
+      })),
 
     extendSandbox: (sandboxId, ttlSeconds) =>
       requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/extend`, { ttlSeconds }).pipe(
@@ -363,7 +373,11 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       ),
 
     stopSandbox: (sandboxId) =>
-      requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/stop`, {}, undefined, [404]).pipe(Effect.asVoid),
+      requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/stop`, {}, undefined, [404]).pipe(
+        Effect.flatMap(({ status, data }) =>
+          (status === 404 ? missingSandbox(data) : stopAccepted(data) && data.id === sandboxId)
+            ? Effect.void : Effect.fail({ retryable: true })),
+      ),
 
     resumeSandbox: (sandboxId) =>
       requestJson("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/resume`, {}, undefined, [404]).pipe(Effect.asVoid),
@@ -375,34 +389,43 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         undefined,
         { "x-ascii-confirm-delete": sandboxId },
         [404],
-      ).pipe(Effect.asVoid),
+      ).pipe(Effect.flatMap(({ status, data }) =>
+        (status === 404 ? missingSandbox(data) : deletionComplete(data) && data.operation.targetId === sandboxId)
+          ? Effect.void : Effect.fail({ retryable: true }))),
 
     getSandbox: (sandboxId) =>
       requestJson("GET", `/sandboxes/${encodeURIComponent(sandboxId)}`, undefined, undefined, [404]).pipe(
-        Effect.map(({ status, data }) => (status === 404 ? undefined : parseSandbox(data))),
+        Effect.flatMap(({ status, data }) => {
+          if (status === 404) return missingSandbox(data) ? Effect.succeed(undefined) : Effect.fail({ retryable: true });
+          const reply = Option.getOrUndefined(decodeSandbox(data));
+          return requireSandbox(reply?.type === "sandbox.info" && reply.sandbox.id === sandboxId ? reply.sandbox : undefined);
+        }),
       ),
 
     listSandboxes: (name) => Effect.gen(function* () {
       const items: BoatSandboxInfo[] = [];
-      const query = new URLSearchParams();
+      const query = new URLSearchParams({ limit: String(pageSize) });
       if (name !== undefined) query.set("name", name);
       const cursors = new Set<string>();
-      while (true) {
-        const { data } = yield* requestJson("GET", query.size ? `/sandboxes?${query.toString()}` : "/sandboxes");
+      const ids = new Set<string>();
+      while (cursors.size < maxPages) {
+        const { data } = yield* requestJson("GET", `/sandboxes?${query.toString()}`);
         const parsed = Schema.decodeUnknownOption(SandboxPage)(data);
         if (Option.isNone(parsed)) return yield* Effect.fail({ retryable: true });
-        const { sandboxes, pageInfo } = parsed.value;
-        for (const raw of sandboxes) {
-          const sandbox = parseSandbox(raw);
-          if (!sandbox.id || !sandbox.name) return yield* Effect.fail({ retryable: true });
+        const { sandboxes, pageInfo: { hasMore, nextCursor } } = parsed.value;
+        for (const sandbox of sandboxes) {
+          if (ids.has(sandbox.id)) return yield* Effect.fail({ retryable: true });
+          ids.add(sandbox.id);
           if (name === undefined || sandbox.name === name) items.push(sandbox);
         }
-        if (!pageInfo.hasMore) return items;
-        if (!pageInfo.nextCursor || cursors.has(pageInfo.nextCursor)) return yield* Effect.fail({ retryable: true });
-        cursors.add(pageInfo.nextCursor);
-        query.set("cursor", pageInfo.nextCursor);
+        if (sandboxes.length === 0 && (hasMore || cursors.size > 0)) return yield* Effect.fail({ retryable: true });
+        if (!hasMore && nextCursor === null) return items;
+        if (!hasMore || !nextCursor || cursors.has(nextCursor)) return yield* Effect.fail({ retryable: true });
+        cursors.add(nextCursor);
+        query.set("cursor", nextCursor);
       }
-    }),
+      return yield* Effect.fail({ retryable: true });
+    }).pipe(Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.fail({ retryable: true }) })),
 
     revisionCommand: revisionCommand(requestJson),
     execCommand: (input) =>
@@ -434,14 +457,12 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       const suffix = params.toString() === "" ? "" : `?${params.toString()}`;
       return requestJson("GET", `/sandboxes/${encodeURIComponent(sandboxId)}/usage${suffix}`).pipe(
         Effect.flatMap(({ data }) => {
-          if (data.sandboxId !== sandboxId || typeof data.seconds !== "number" || !Number.isFinite(data.seconds) ||
-              data.seconds < 0 || typeof data.running !== "boolean") return Effect.fail({ retryable: true });
-          return Effect.succeed({
-            sandboxId,
-            seconds: data.seconds,
-            dollars: typeof data.dollars === "number" ? data.dollars : 0,
-            running: data.running,
-          });
+          const usage = Option.getOrUndefined(Schema.decodeUnknownOption(Usage)(data));
+          if (!usage || usage.sandboxId !== sandboxId) return Effect.fail({ retryable: true });
+          const { seconds, dollars, running } = usage;
+          const micro = Math.round(dollars * 1_000_000);
+          if (!Number.isSafeInteger(micro)) return Effect.fail({ retryable: true });
+          return Effect.succeed({ sandboxId, seconds, dollars, running, cents: Math.round(micro / 10_000) });
         }),
       );
     },

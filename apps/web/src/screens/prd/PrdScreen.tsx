@@ -4,7 +4,6 @@ import {
   Badge,
   Button,
   Card,
-  CodeBlock,
   CopyButton,
   Dialog,
   DialogContent,
@@ -21,8 +20,8 @@ import { PlanApproval, type ReviewedPlan } from "../PlanApproval.tsx"
 import { useDelegation } from "../useDelegation.ts"
 import { ApiChecks, ids, type SurplusTier, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
-import { type ReactNode, useState } from "react"
-import type { Watch } from "../../frames.vibe"
+import { type ReactNode, useState, useSyncExternalStore } from "react"
+import { PrdRule, type Watch } from "../../frames.vibe"
 import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { outline, storyIndex } from "../../headings.ts"
@@ -33,17 +32,10 @@ import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { studioThread, to, type Where } from "../../shell/where.ts"
-import { launchTool } from "../../transport.vibe"
+import { connectionState, launchTool, subscribeConnection } from "../../transport.vibe"
+import { RuleList, RuleSummary } from "./RuleResults.tsx"
 
-const RuleState = Schema.Literals(["proved", "tested", "failing", "unchecked"])
 const Drift = Schema.Literals(["ok", "prd", "spec", "both"])
-
-const RuleSchema = Schema.Struct({
-  id: Schema.String,
-  title: Schema.String,
-  state: RuleState,
-  quint: Schema.optional(Schema.String),
-})
 
 const StorySchema = Schema.Struct({
   spec: Schema.optional(Schema.NonEmptyString),
@@ -53,7 +45,7 @@ const StorySchema = Schema.Struct({
   drift: Drift,
   specVersion: Schema.optional(Schema.Int),
   thread: Schema.optional(Schema.NonEmptyString),
-  rules: Schema.Array(RuleSchema),
+  rules: Schema.Array(PrdRule),
 })
 
 const SectionSchema = Schema.Struct({
@@ -66,6 +58,7 @@ const SectionSchema = Schema.Struct({
 
 const PrdDetailSchema = Schema.Struct({
   sections: Schema.Array(SectionSchema),
+  main: Schema.optional(Schema.Array(StorySchema)),
   orphans: Schema.optional(Schema.Array(Schema.Struct({
     id: Schema.String,
     version: Schema.optional(Schema.Int),
@@ -78,14 +71,13 @@ const PrdDetailSchema = Schema.Struct({
   }))),
 })
 
-type RuleRow = Schema.Schema.Type<typeof RuleSchema>
 type StoryRow = Schema.Schema.Type<typeof StorySchema>
 type SectionRow = Schema.Schema.Type<typeof SectionSchema> & {
   readonly proposal?: ReturnType<typeof outline>[number]
+  readonly main?: true
 }
 type PrdDetail = Schema.Schema.Type<typeof PrdDetailSchema>
 type DriftKind = Schema.Schema.Type<typeof Drift>
-type RuleKind = Schema.Schema.Type<typeof RuleState>
 
 const prdOf = (org: OrgId, project: ProjectId): Watch<PrdDetail> => ({
   schema: PrdDetailSchema,
@@ -101,61 +93,17 @@ const driftLabel: Readonly<Record<DriftKind, { readonly label: string; readonly 
   both: { label: "Story out of date · PRD out of date", variant: "danger" },
 }
 
-const ruleVariant: Readonly<Record<RuleKind, "success" | "info" | "danger" | "neutral">> = {
-  proved: "success",
-  tested: "info",
-  failing: "danger",
-  unchecked: "neutral",
-}
-
-const tally = (rules: ReadonlyArray<RuleRow>): Readonly<Record<RuleKind, number>> => ({
-  proved: rules.filter((r) => r.state === "proved").length,
-  tested: rules.filter((r) => r.state === "tested").length,
-  failing: rules.filter((r) => r.state === "failing").length,
-  unchecked: rules.filter((r) => r.state === "unchecked").length,
-})
-
-function RuleSummary({ rules }: { readonly rules: ReadonlyArray<RuleRow> }) {
-  if (!rules.length) return null
-  const counts = tally(rules)
-  const label = `${counts.proved} proved, ${counts.tested} tested, ${counts.failing} failing, ${counts.unchecked} unchecked`
-  return (
-    <span role="img" aria-label={label} className="flex flex-wrap items-center gap-1.5 text-xs">
-      {(["failing", "proved", "tested", "unchecked"] as const).filter((k) => counts[k] > 0).map((k) => (
-        <Badge key={k} variant={ruleVariant[k]} dot>{counts[k]} {k}</Badge>
-      ))}
-    </span>
-  )
-}
-
-function StoryItem({ story, open, href, children }: { readonly story: StoryRow; readonly open: boolean; readonly href: string; readonly children: ReactNode }) {
+function StoryItem({ story, source, fresh, href, children }: { readonly story: StoryRow; readonly source?: string; readonly fresh: boolean; readonly href: string; readonly children: ReactNode }) {
   const drift = driftLabel[story.drift]
-  const [view, setView] = useState<"rules" | "quint">("rules")
   return (
     <article className="flex flex-col gap-3 border-t border-border p-4 first:border-t-0">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="mr-auto font-semibold"><Link to={href} className="text-foreground no-underline hover:underline">{story.title}</Link></h3>
         {story.drift !== "ok" ? <Badge variant={drift.variant}>{drift.label}</Badge> : null}
-        {open && story.rules.some((rule) => rule.quint) ? (
-          <div className="flex gap-1">
-            <Button size="sm" variant={view === "rules" ? "secondary" : "ghost"} aria-pressed={view === "rules"} onClick={() => setView("rules")}>Rules</Button>
-            <Button size="sm" variant={view === "quint" ? "secondary" : "ghost"} aria-pressed={view === "quint"} onClick={() => setView("quint")}>Quint</Button>
-          </div>
-        ) : null}
       </div>
       {story.body ? <p className="text-sm leading-relaxed whitespace-pre-wrap">{story.body}</p> : null}
-      {story.rules.length ? <ul aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2">
-        {story.rules.map((rule) => (
-          <li key={rule.id} className="flex flex-col gap-1">
-            <span className="flex items-center gap-2 text-sm">
-              <Badge variant={ruleVariant[rule.state]} dot>{rule.state}</Badge>
-              {rule.title}
-            </span>
-            {open && view === "quint" && rule.quint ? <CodeBlock code={rule.quint} language="quint" /> : null}
-          </li>
-        ))}
-      </ul> : <p className="text-sm text-muted-foreground">No rule results</p>}
-      {open && story.spec ? <span className="font-mono text-xs break-all text-muted-foreground">spec/{story.spec}/index.md · {story.story}</span> : null}
+      {fresh ? <RuleList key={source} rules={story.rules} title={story.title} /> : <p className="text-sm text-muted-foreground">Waiting for current rule results</p>}
+      {source ? <span className="font-mono text-xs break-all text-muted-foreground">{source}</span> : null}
       {children}
     </article>
   )
@@ -164,8 +112,9 @@ function StoryItem({ story, open, href, children }: { readonly story: StoryRow; 
 const planLink = (where: Where, section?: string, story?: string) =>
   to.spine(where.org, where.route.params.project ?? "", "prd", studioThread(where), { section, story })
 
+const mainKey = "~main"
 const sectionKey = (section: SectionRow) =>
-  !section.proposal && (section.id.startsWith("plan-") || section.id.startsWith("~")) ? "~" + section.id : section.id
+  !section.main && !section.proposal && (section.id.startsWith("plan-") || section.id.startsWith("~")) ? "~" + section.id : section.id
 
 interface Writing {
   readonly section: string
@@ -298,6 +247,7 @@ interface SectionProps {
   readonly checks: ReadonlyMap<ProposalStory | undefined, typeof ApiChecks.Type>
   readonly where: Where
   readonly section: SectionRow
+  readonly fresh: boolean
   readonly current: boolean
   readonly openStory: string | null
   readonly canBuild: boolean
@@ -402,7 +352,7 @@ function SectionCard(props: SectionProps) {
         </h2>
         <div className="flex flex-wrap items-center gap-2">
           {outdated ? <Badge variant="warning">{outdated > 1 ? `PRD ahead · ${outdated} stories out of date` : "PRD ahead"}</Badge> : null}
-          <RuleSummary rules={allRules} />
+          {props.fresh ? <RuleSummary rules={allRules} title={selected?.title ?? section.title} /> : null}
           {canBuild && !editing ? <Button size="sm" variant="ghost" disabled={busy || !!conversation?.draftAttachments?.length} onClick={() => beginEdit()}>Edit</Button> : null}
         </div>
       </div>
@@ -430,11 +380,13 @@ function SectionCard(props: SectionProps) {
         <Card className="gap-0 p-0">
           {stories.map((story) => {
             const focus = { section: key, story: story.story }
+            const path = story.spec && (story.spec.startsWith("spec/") ? story.spec : `spec/${story.spec}/index.md`)
+            const source = section.main ? path : current && path ? `${path} · ${story.story}` : undefined
             const savedThread = ids.parse("ThreadId", story.thread)
             const actionable = canBuild && !editing && /^s?\d+$/.test(story.story) && Number.isSafeInteger(Number(story.story.replace(/^s/, "")))
             const versioned = section.version !== undefined && story.specVersion !== undefined
             return (
-              <StoryItem key={`${story.spec ?? ""}:${story.story}`} story={story} open={current} href={planLink(where, key, story.story)}>
+              <StoryItem key={`${story.spec ?? ""}:${story.story}:${story.specVersion ?? ""}`} story={story} fresh={props.fresh} source={source} href={planLink(where, key, story.story)}>
                 {actionable && (versioned || story.drift !== "ok") ? (
                   <div className="flex flex-wrap items-center gap-3 text-sm">
                     {versioned ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => writeStory(story)}>Edit story</Button> : null}
@@ -491,6 +443,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const tier = selection?.thread === threadId ? selection.tier : (active && messagesFromThread(active).findLast((msg) => msg.from === "user")?.tier) ?? "Normal"
   const [filter, setFilter] = useState("")
   const plan = valueOf(live)
+  const fresh = useSyncExternalStore(subscribeConnection, connectionState, connectionState) === "connected" && live.kind === "value" && !live.refreshing
   const linked = plan?.sections ?? []
   const orphans = plan?.orphans ?? []
   const document = active?.buildState?.requirements ?? (active && messagesFromThread(active).find((msg) => msg.from === "user")?.text)
@@ -501,11 +454,16 @@ function PlanDocument({ where }: { readonly where: Where }) {
     ...proposals.map((proposal) => ({ id: proposal.id, title: proposal.title, body: proposal.body.trim(), stories: [], proposal })),
     ...linked,
   ]
+  if (plan?.main?.length) sections.push({
+    main: true, id: mainKey, title: "Other specs on main", body: "These stories don’t match a saved Plan story.", stories: plan.main,
+  })
   const current = where.route.params.section
-  const focused = sections.find((s) => sectionKey(s) === current) ?? sections.find((s) => s.id === current)
+  const focused = sections.find((s) => sectionKey(s) === current) ?? sections.find((s) => s.id === current && current !== mainKey)
   const openStory = focused ? where.route.query.get("story") : null
   const query = filter.trim().toLowerCase()
-  const matches = sections.filter((s) => [s.title, s.body, ...s.stories.flatMap((story) => [story.title, story.body ?? ""])].some((value) => value.toLowerCase().includes(query)))
+  const matches = !query ? sections : sections.filter((section) => [
+    section.title, section.body, ...section.stories.flatMap((story) => [story.title, story.body, story.spec, ...story.rules.map((rule) => rule.title)]),
+  ].some((value) => value?.toLowerCase().includes(query)))
   const chatUrl = to.chat(where.org, projectId, thread)
   const { toast } = useToast()
   const [starting, setStarting] = useState(false)
@@ -583,7 +541,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
         {writing ? (
           <WordingEditor where={where} writing={writing} plan={canBuild && live.kind === "value" && !live.refreshing ? plan : undefined} close={() => setWriting(undefined)} />
         ) : null}
-        {(editing && removed ? [editing, ...visible] : visible).map((section) => {
+        {(editing && removed ? [{ ...editing, stories: [] }, ...visible] : visible).map((section) => {
           const conversation = section.proposal ? active : undefined
           const key = sectionKey(section)
           return (
@@ -593,12 +551,13 @@ function PlanDocument({ where }: { readonly where: Where }) {
               backend={backend}
               where={where}
               section={section}
+              fresh={fresh}
               current={section === focused}
               openStory={openStory}
               editing={editingKey === key}
               setEditing={(next) => setEditing(next ? section : undefined)}
               write={setWriting}
-              canBuild={canBuild && !removed && (!editing || editingKey === key) && !starting && !writing && (!section.proposal || !!conversation?.buildState?.requirements) && !conversation?.starterLeft && !conversation?.savedBuild && conversation?.state !== "done" && conversation?.state !== "working"}
+              canBuild={canBuild && !section.main && !removed && (!editing || editingKey === key) && !starting && !writing && (!section.proposal || !!conversation?.buildState?.requirements) && !conversation?.starterLeft && !conversation?.savedBuild && conversation?.state !== "done" && conversation?.state !== "working"}
               conversation={conversation}
               tier={tier}
             />

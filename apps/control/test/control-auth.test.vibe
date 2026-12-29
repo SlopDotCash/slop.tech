@@ -49,7 +49,7 @@ import { Cells, firstFrame } from "../src/cells.vibe"
 import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, drainDepartedThreads, drainPendingRosters, drainPreviewRevocations, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { edgeViewer } from "../src/edge.auth.vibe"
-import { projectAdmission, usageSink } from "../src/policies.vibe"
+import { projectAdmission, usageAdmission, usageSink } from "../src/policies.vibe"
 import { usageCron } from "../src/scheduled.vibe"
 import { drainSurplus } from "../src/surplus-meter.vibe"
 import { managedAreas } from "../src/production.vibe"
@@ -206,13 +206,10 @@ module node {
     }
   }
 
-  export async function roundTripEdits(
-    handler: (request: Request) => Promise<Response>, base: string, cookie: string,
-    target: { org: string; project: string; thread: string },
-    restart: () => Promise<void>, settle: () => Promise<void>, interruptEditor: () => Promise<unknown>,
-  ) {
+  export async function approveDevice(handler: (request: Request) => Promise<Response>, base: string, cookie: string, clientId?: string) {
     const fetchImpl: typeof fetch = async (url, init) => handler(new Request(url, init))
-    const device = await requestDeviceCode(base, { computerName: "Studio laptop", scope: "openid mcp", fetchImpl })
+    const scope = clientId ? "openid offline_access mcp" : "openid mcp"
+    const device = await requestDeviceCode(base, { computerName: "Studio laptop", scope, clientId, fetchImpl })
     const headers = { cookie, origin: base, "content-type": "application/json" }
     const prompted = await httpCall(handler, `${base}/auth/device?user_code=${encodeURIComponent(device.userCode)}`, { headers })
     assert.strictEqual(prompted.status, 200)
@@ -220,7 +217,20 @@ module node {
       method: "POST", headers, body: JSON.stringify({ userCode: device.userCode }),
     })
     assert.strictEqual(approval.status, 200, approval.text)
-    const { accessToken } = await pollDeviceToken(base, { ...device, maxAttempts: 1, sleepImpl: async () => {}, fetchImpl })
+    return {
+      clientId: device.clientId,
+      redeem: () => pollDeviceToken(base, { ...device, maxAttempts: 1, sleepImpl: async () => {}, fetchImpl }),
+    }
+  }
+
+  export async function roundTripEdits(
+    handler: (request: Request) => Promise<Response>, base: string, cookie: string,
+    target: { org: string; project: string; thread: string },
+    restart: () => Promise<void>, settle: () => Promise<void>, interruptEditor: () => Promise<unknown>,
+  ) {
+    const device = await approveDevice(handler, base, cookie)
+    const { accessToken } = await device.redeem()
+    const headers = { cookie, origin: base, "content-type": "application/json" }
     const browser = (name: string, payload = {}, idem: string = crypto.randomUUID()) =>
       httpCall(handler, `${base}/api/v1/tools/${name}`, {
         method: "POST", headers: { ...headers, "idempotency-key": idem }, body: JSON.stringify({ ...target, ...payload }),
@@ -388,7 +398,7 @@ module node {
     return { status: res.status, connection: res.headers.get("connection") }
   }
 }
-import { authHandleGet, gitPushAndClone, httpCall, openHttpBridge, openSse, pktLine, postChunkedBytes, roundTripEdits, twinJson, withHttpBridge } from node
+import { approveDevice, authHandleGet, gitPushAndClone, httpCall, openHttpBridge, openSse, pktLine, postChunkedBytes, roundTripEdits, twinJson, withHttpBridge } from node
 
 const base = "https://vibecloud.test"
 const authSecret = "test-control-auth-secret-0123456789abcdef0123456789abcdef"
@@ -939,7 +949,273 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
   }
 })
 
-for (const workspacePlan of [false, true]) it.live(`Work as a team with ${workspacePlan ? "a workspace subscription" : "an existing legacy subscription"}: resume interrupted setup, recover the roster and close only after the plan ends (spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
+it.live(`Delete my account: transfer a shared workspace, close only the workspace reviewed and end every login (spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Deleting my account leaves every organization, deletes my passkeys and cloud-box logins, and unpairs my computers"; spec/identity/index.md, "Deleting my account is refused while I am the last owner of an open organization"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/billing/index.md, "Story: Try before paying"; spec/handoff/index.md, "Story: Connect the agent I already use")`, () => effect {
+  provide startTwins(["clock", "email", "stripe"]) {
+    const { endpoints } = try Twins
+    const clock = twinClock(endpoints.clock)
+    let interruptDeletion = false
+    const mem = memoryD1(({ sql }) => interruptDeletion && sql === "DELETE FROM user WHERE id = ?")
+    const lists = d1ListsStore(mem.db)
+    const modules = managedAreas([identity, billing, approvals])
+    const cells = try inCells(modules, {
+      policy: policiesFor("20"), dir: scratchDir(),
+      secrets: { VC_ORIGIN: base, STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin" },
+    })
+    const read = readCells(cells)
+    const command: Cells.Shape["command"] = (ref, request) => effect { return try (try cells.at(ref)).command(request) }
+    const bundle = productionAuthBundle({
+      db: mem.db, clock, endpoints,
+      secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
+      cells: { read, command },
+    })
+    const handler = try serveLocal(modules, {
+      at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, lists,
+      membershipCeiling: bundle.membershipCeiling,
+    })
+    try Effect.ensuring(tryPromise(async () => {
+      const email = "leaving@vibecloud.test"
+      const colleague = "remaining@vibecloud.test"
+      const send = (path: string, body: unknown, cookie = "", headers: Record<string, string> = {}) =>
+        httpCall(handler, `${base}/auth/${path}`, {
+          method: "POST", headers: { cookie, origin: base, "content-type": "application/json", ...headers }, body: jsonText(body),
+        })
+      const link = async (address: string) => {
+        assert.strictEqual((await send("sign-in/magic-link", { email: address })).status, 200)
+        const mailbox = await twinJson(`${endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}&limit=1`)
+        const { messages } = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ links: Schema.Array(Schema.String) })) }))(mailbox)
+        const url = messages[0]?.links.find((item) => item.includes("/auth/magic-link/verify"))
+        if (!url) throw new Error("Missing sign-in link")
+        return url
+      }
+      const session = (cookie: string) => httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })
+      const signedIn = async (address: string) => {
+        const cookie = cookiePair((await httpCall(handler, await link(address))).setCookies)
+        const { user, session: current } = Schema.decodeUnknownSync(SocialSession)((await session(cookie)).body)
+        return { cookie, person: user.id, session: current.id }
+      }
+      const first = await signedIn(email)
+      const { cookie, person } = first
+      const other = await signedIn(colleague)
+      const create = async (slug: string, owner = cookie) => {
+        const response = await send("organization/create", { name: slug, slug }, owner)
+        assert.strictEqual(response.status, 200, response.text)
+        const id = ids.parse("OrgId", Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(response.body).id)
+        if (!id) throw new Error("Missing workspace")
+        return id
+      }
+      const solo = await create("solo-studio")
+      const shared = await create("shared-studio")
+      const invite = async (organizationId: OrgId, address: string, sender: string) => {
+        const response = await send("organization/invite-member", { organizationId, email: address, role: "developer" }, sender)
+        assert.strictEqual(response.status, 200, response.text)
+        return Schema.decodeUnknownSync(Schema.Struct({ id: Schema.NonEmptyString }))(response.body).id
+      }
+      const invitationId = await invite(shared, colleague, cookie)
+      assert.strictEqual((await send("organization/accept-invitation", { invitationId }, other.cookie)).status, 200)
+      const incoming = await invite(await create("other-studio", other.cookie), email, other.cookie)
+      const review = (auth: string, extra = {}) => httpCall(handler, `${base}/auth/account/deletion`, {
+        headers: { cookie: auth, "x-slop-person": person, ...extra },
+      })
+      const workspace = { id: Schema.NonEmptyString, name: Schema.String }
+      const inspect = async (auth: string, subject = person) => {
+        const response = await review(auth, { "x-slop-person": subject })
+        assert.strictEqual(response.status, 200, response.text)
+        return Schema.decodeUnknownSync(Schema.Struct({
+          person: Schema.String, email: Schema.String, session: Schema.String, passkey: Schema.Boolean, ask: Schema.NonEmptyString,
+          close: Schema.Array(Schema.Struct(workspace)),
+          closed: Schema.Array(Schema.Struct(workspace)),
+          blocked: Schema.Array(Schema.Struct({ ...workspace, suspended: Schema.Boolean, billing: Schema.optional(Schema.Boolean) })),
+        }))(response.body)
+      }
+      const confirm = (auth: string, current: string, close: string[] = [solo], address = email) =>
+        send("account/deletion", { email: address, close }, auth, { "x-slop-person": person, "x-slop-session": current })
+      const initial = await inspect(cookie)
+      const blocked = [{ id: shared, name: "shared-studio", suspended: false }]
+      assert.deepStrictEqual(initial.blocked, blocked)
+      assert.deepStrictEqual(initial.close, [{ id: solo, name: "solo-studio" }])
+      assert.strictEqual(initial.person, person)
+      assert.strictEqual(initial.email, email)
+      assert.strictEqual(initial.session, first.session)
+      assert.strictEqual((await review("")).status, 403)
+      assert.strictEqual((await review(cookie, { "x-slop-person": other.person })).status, 403)
+      assert.strictEqual((await review(cookie, { "x-slop-session": other.session })).status, 403)
+      const passkey = await enrollPasskey(handler, cookie, person)
+      assert.strictEqual(passkey.registered, 200)
+      const verify = async (challenge: Awaited<ReturnType<typeof inspect>>) => {
+        assert.isTrue(challenge.passkey)
+        const ask = ids.parse("AskId", challenge.ask)
+        if (!ask) throw new Error("Missing deletion challenge")
+        const { passed } = await passkey.verify(ask)
+        assert.strictEqual(passed.status, 200, passed.text)
+        const auth = cookiePair(passed.setCookies)
+        const approved = await inspect(auth)
+        assert.isFalse(approved.passkey)
+        return { auth, session: approved.session }
+      }
+      const prior = await verify(initial)
+      assert.strictEqual((await confirm(prior.auth, prior.session)).status, 409)
+      const memberId = await mem.db.prepare("SELECT id FROM member WHERE organizationId = ? AND userId = ?").bind(shared, other.person).first<string>("id")
+      assert.strictEqual((await send("organization/update-member-role", { organizationId: shared, memberId, role: "owner" }, cookie)).status, 200)
+      const verified = (flag: number) => mem.db.prepare("UPDATE user SET emailVerified = ? WHERE id = ?").bind(flag, other.person).run()
+      await verified(0)
+      assert.deepStrictEqual((await inspect(prior.auth)).blocked, blocked)
+      assert.strictEqual((await confirm(prior.auth, prior.session)).status, 409)
+      await verified(1)
+      const staff = cells.transport({ ...releaseOwner(solo, ids.make("PersonId")), role: "Staff" })
+      await Effect.runPromise(staff.tool("identity_suspend", { org: solo }, ids.make("IdemKey")))
+      const suspended = await inspect(prior.auth)
+      assert.deepStrictEqual(suspended.blocked, [{ id: solo, name: "solo-studio", suspended: true }])
+      assert.deepStrictEqual(suspended.close, [])
+      assert.strictEqual((await confirm(prior.auth, prior.session, [])).status, 409)
+      await Effect.runPromise(staff.tool("identity_reinstate", { org: solo }, ids.make("IdemKey")))
+      const transferred = await inspect(prior.auth)
+      assert.deepStrictEqual(transferred.blocked, [])
+      assert.deepStrictEqual(transferred.close, initial.close)
+      assert.notStrictEqual(transferred.ask, initial.ask)
+      assert.strictEqual((await confirm(prior.auth, prior.session)).status, 403)
+      const ready = await verify(transferred)
+      const stepped = ready.auth
+      assert.strictEqual((await confirm(cookie, first.session)).status, 403)
+      assert.strictEqual((await send("account/deletion", { email, close: [solo] }, stepped, { "x-slop-person": person })).status, 403)
+      assert.strictEqual((await confirm(stepped, first.session)).status, 403)
+      assert.strictEqual((await confirm(stepped, ready.session, [])).status, 409)
+      assert.strictEqual((await confirm(stepped, ready.session, [solo, shared])).status, 409)
+      assert.strictEqual((await confirm(stepped, ready.session, [solo], colleague)).status, 409)
+      const state = async (org: OrgId, key = "") => {
+        const frame = await Effect.runPromise(read({ kind: "org", org }, "identity", key as InstanceKey, edgeViewer))
+        return Schema.decodeUnknownSync(Schema.Struct({ phase: Schema.String, recorded: Schema.Int, watched: Schema.String }))(frame?.state)
+      }
+      assert.strictEqual((await state(solo)).phase, "Active")
+      const before = await state(shared, person)
+      const registration = await send("oauth2/register", {
+        client_name: "Planner", redirect_uris: ["http://127.0.0.1:33418/callback"], token_endpoint_auth_method: "none",
+        grant_types: ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"], response_types: [],
+      })
+      const { client_id } = Schema.decodeUnknownSync(Schema.Struct({ client_id: Schema.NonEmptyString }))(registration.body)
+      const device = await approveDevice(handler, base, cookie, client_id)
+      const token = await device.redeem()
+      assert.isString(token.refreshToken)
+      const authorization = `Bearer ${token.accessToken}`
+      const agent = () => httpCall(handler, `${base}/mcp`, {
+        method: "POST", headers: { authorization, "content-type": "application/json" },
+        body: jsonText({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      })
+      assert.strictEqual((await agent()).status, 200)
+      const pending = await approveDevice(handler, base, cookie)
+      const oldLink = await link(email)
+      const admit = usageAdmission({ read, membershipCeiling: bundle.membershipCeiling })
+      const meter = activeBuilds(mem.db, makeBoatProviderLayer({}, endpoints), undefined, usageSink(command, mem.db), admit).boatMeter
+      if (!meter) throw new Error("Missing personal usage meter")
+      const open = (sandbox: string, member = person) => meter.open({ sandbox, org: shared, project, person: member, ttlSeconds: 600 })
+      const meters = async () => (await mem.db.prepare("SELECT expires FROM control_boat_meter ORDER BY sandbox").all<{ expires: number }>()).results.map((row) => row.expires)
+      await Effect.runPromise(open("active"))
+      await Effect.runPromise(open("sleeping"))
+      await Effect.runPromise(open("other", other.person))
+      await mem.db.prepare("UPDATE control_boat_meter SET expires = -1 WHERE sandbox = 'sleeping'").run()
+      const running = await meters()
+      assert.isAbove(running[0] ?? 0, 0)
+      assert.isAbove(running[1] ?? 0, 0)
+      assert.strictEqual(running[2], -1)
+      interruptDeletion = true
+      const interrupted = await confirm(stepped, ready.session)
+      interruptDeletion = false
+      assert.strictEqual(interrupted.status, 503)
+      assert.deepStrictEqual(interrupted.body, {
+        code: "DELETION_INTERRUPTED", message: "Could not confirm account deletion. Review your workspaces and try again.",
+      })
+      assert.strictEqual((await state(solo)).phase, "Deleted")
+      assert.deepStrictEqual(await state(shared, person), before)
+      assert.deepStrictEqual(await meters(), running)
+      assert.isNull(await mem.db.prepare("SELECT 1 FROM lists_activity WHERE event_kind = 'accountDeleted'").first())
+      assert.strictEqual((await agent()).status, 200)
+      const recover = await inspect(stepped)
+      assert.deepStrictEqual(recover.close, [])
+      assert.deepStrictEqual(recover.closed, initial.close)
+      assert.isTrue(recover.passkey)
+      assert.strictEqual((await confirm(stepped, ready.session)).status, 409)
+      assert.strictEqual((await confirm(stepped, ready.session, [])).status, 403)
+      const restore = (auth: string) => httpCall(handler, `${base}/api/v1/tools/identity_restore`, {
+        method: "POST", headers: { cookie: auth, origin: base, "content-type": "application/json", "idempotency-key": ids.make("IdemKey") },
+        body: jsonText({ org: solo }),
+      })
+      const restored = await restore(cookie)
+      assert.strictEqual(restored.status, 200, restored.text)
+      assert.strictEqual((await state(solo)).phase, "Active")
+      const retry = await inspect(stepped)
+      assert.deepStrictEqual(retry.close, initial.close)
+      assert.notStrictEqual(retry.ask, transferred.ask)
+      const final = await verify(retry)
+      const deleted = await confirm(final.auth, final.session)
+      assert.strictEqual(deleted.status, 200, deleted.text)
+      assert.deepStrictEqual(deleted.body, { deleted: true, person })
+      const late = await Effect.runPromise(Effect.result(open("late")))
+      assert.isTrue(Result.isFailure(late) && !late.failure.retryable)
+      assert.deepStrictEqual(await meters(), [0, running[1], 0])
+      assert.strictEqual((await confirm(final.auth, final.session)).status, 403)
+      assert.isNull((await session(cookie)).body)
+      assert.isNull((await session(prior.auth)).body)
+      assert.isNull((await session(stepped)).body)
+      assert.isNull((await session(final.auth)).body)
+      assert.isNotNull((await session(other.cookie)).body)
+      assert.strictEqual((await state(solo)).phase, "Deleted")
+      assert.strictEqual((await state(shared)).phase, "Active")
+      assert.deepStrictEqual(await state(shared, person), { phase: "Active", watched: "Removed", recorded: before.recorded + 1 })
+      const remaining = await builderRoster(mem.db, shared)
+      assert.deepStrictEqual(remaining.members.map(({ person, role }) => ({ person, role })), [{ person: other.person, role: "Owner" }])
+      const log = await mem.db.prepare("SELECT org_id, actor, project_id, summary, data_json FROM lists_activity WHERE event_kind = 'accountDeleted' ORDER BY org_id").all()
+      assert.deepStrictEqual(log.results, [shared, solo].sort().map((org_id) => ({
+        org_id, actor: person, project_id: "", summary: "Deleted their account", data_json: jsonText({ via: "web" }),
+      })))
+      for (const table of ["passkey", "account", "member", "session", "deviceCode", "control_agent_connection", "oauthRefreshToken", "oauthAccessToken", "oauthConsent"]) {
+        assert.isNull(await mem.db.prepare(`SELECT 1 FROM ${table} WHERE userId = ?`).bind(person).first(), table)
+      }
+      assert.isNull(await mem.db.prepare("SELECT 1 FROM passkey_step_ups WHERE person_id = ?").bind(person).first())
+      assert.strictEqual((await agent()).status, 401)
+      const missing = await httpCall(handler, `${base}/auth/oauth2/userinfo`, { headers: { authorization } })
+      assert.strictEqual(missing.status, 400)
+      assert.deepInclude(missing.body as Record<string, unknown>, { error: "invalid_request", error_description: "user not found" })
+      const refresh = await httpCall(handler, `${base}/auth/oauth2/token`, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", client_id: device.clientId, refresh_token: token.refreshToken ?? "", resource: `${base}/mcp` }).toString(),
+      })
+      assert.strictEqual(refresh.status, 400)
+      assert.deepInclude(refresh.body as Record<string, unknown>, { error: "invalid_grant" })
+      assert.isFalse(await pending.redeem().then(() => true, () => false))
+      const expired = await httpCall(handler, oldLink)
+      assert.isUndefined(hostCookie(expired.setCookies, "session_token"))
+      assert.isNull(await mem.db.prepare("SELECT 1 FROM user WHERE id = ? OR email = ?").bind(person, email).first())
+      const fresh = await signedIn(email)
+      assert.notStrictEqual(fresh.person, person)
+      assert.strictEqual((await restore(fresh.cookie)).status, 403)
+      assert.notStrictEqual((await send("organization/accept-invitation", { invitationId: incoming }, fresh.cookie)).status, 200)
+      assert.deepStrictEqual((await httpCall(handler, `${base}/auth/organization/list`, { headers: { cookie: fresh.cookie } })).body, [])
+      const replacement = await create("fresh-studio", fresh.cookie)
+      assert.isNull(await mem.db.prepare("SELECT 1 FROM control_trial_claim WHERE org_id = ?").bind(replacement).first())
+      const { revision } = await builderRoster(mem.db, replacement)
+      const owner = releaseOwner(replacement, fresh.person as PersonId)
+      const tools = cells.transport(owner)
+      await Effect.runPromise(tools.tool("billing_quotePlan", {
+        org: replacement, revision, offer: { plan: "Pro", cadence: "month", points: 100 },
+      }, ids.make("IdemKey")))
+      const wallet = await Effect.runPromise(read({ kind: "org", org: replacement }, "billing", "" as InstanceKey, edgeViewer))
+      const { quote } = Schema.decodeUnknownSync(BuilderPlanSchema)(wallet?.rows?.find(Schema.is(BuilderPlanSchema)))
+      if (!quote) throw new Error("Missing plan quote")
+      const input = { org: replacement, revision, ...quote }
+      const idem = ids.make("IdemKey")
+      const challenge = await Effect.runPromise(Effect.result(tools.tool("billing_approvePlan", input, idem)))
+      const ask = challenge._tag === "Failure" && challenge.failure.kind === "NeedsBrowser"
+        ? ids.parse("AskId", challenge.failure.url.split("?")[0]?.split("/").at(-1)) : undefined
+      if (!ask) throw new Error("Missing payment challenge")
+      const approver = cells.transport(releaseOwner(replacement, fresh.person as PersonId, { ask, at: await Effect.runPromise(clock.now) }))
+      await Effect.runPromise(approver.tool("billing_approvePlan", input, idem))
+      const checkout = await inspect(fresh.cookie, fresh.person)
+      assert.deepStrictEqual(checkout.close, [])
+      assert.deepStrictEqual(checkout.blocked, [{ id: replacement, name: "fresh-studio", suspended: false, billing: true }])
+    }), Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
+  }
+})
+
+for (const workspacePlan of [false, true]) it.live(`Work as a team with ${workspacePlan ? "a workspace subscription" : "an existing legacy subscription"}: resume interrupted setup, recover the roster and close only after the plan ends (spec/containers/index.md, "Story: Clean up after me"; spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -1041,7 +1317,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const bundle = authBundle(allowlist, registry)
       return try serveLocal(modules, {
         at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth, membershipCeiling: bundle.membershipCeiling, lists, staffAudit: bundle.staffAudit,
-        providerInputs: { secrets, endpoints },
+        reviewLinks: bundle.reviewLinks, providerInputs: { secrets, endpoints },
       })
     }
     const firstWorker = try control()
@@ -1247,6 +1523,9 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         assert.isFalse(interruptSpare)
         const first = await machines()
         assert.lengthOf(first, 1)
+        assert.strictEqual(first[0].labels?.org, scope.org)
+        if (!metered.boatMeter) throw new Error("Missing spare meter")
+        assert.strictEqual(first[0].labels?.slopControl, await Effect.runPromise(metered.boatMeter.identify(scope.org, scope.project, first[0].name)))
         assert.isTrue((await Effect.runPromise(boat.getUsage(first[0].id))).running)
         await Effect.runPromise(pool.crash(scope))
         const thread = ids.make("ThreadId")
@@ -1333,6 +1612,31 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await staffAccess({ ...operatorHeaders, "x-slop-person": joined.userId })).status, 401)
       assert.deepStrictEqual((await staffAccess({ cookie })).body, { staff: false })
       assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: true })
+      const cleanupUrl = `${base}/api/v1/staff/orphans`
+      const cleanup = (headers: Record<string, string>) => httpCall(recovered, cleanupUrl, {
+        method: "POST", headers: { "content-type": "application/json", "idempotency-key": ids.make("IdemKey"), ...headers },
+        body: jsonText({ org: organizationId, project, id: live.id, container: live.id }),
+      })
+      assert.strictEqual((await httpCall(recovered, cleanupUrl)).status, 401)
+      assert.strictEqual((await httpCall(recovered, cleanupUrl, { headers: founderAccess })).status, 403)
+      assert.strictEqual((await httpCall(recovered, cleanupUrl, { headers: { cookie: supportCookie } })).status, 403)
+      assert.strictEqual((await httpCall(recovered, cleanupUrl + "?delete=all", { headers: staffHeaders })).status, 400)
+      for (const headers of [operatorHeaders, staffHeaders]) {
+        const page = await httpCall(recovered, cleanupUrl, { headers })
+        assert.strictEqual(page.status, 200)
+        assert.strictEqual(page.headers["cache-control"], "private, no-store")
+        assert.deepStrictEqual(page.body, { complete: true, orphans: [] })
+      }
+      const cleanupWrite = { ...operatorHeaders, origin: base }
+      assert.strictEqual((await cleanup(operatorHeaders)).status, 401)
+      assert.strictEqual((await cleanup({ ...cleanupWrite, origin: "https://untrusted.test" })).status, 401)
+      assert.strictEqual((await cleanup({ ...cleanupWrite, ...staffHeaders })).status, 401)
+      assert.strictEqual((await cleanup({ ...cleanupWrite, "x-slop-person": joined.userId })).status, 403)
+      assert.strictEqual((await cleanup({ ...founderAccess, origin: base })).status, 403)
+      assert.strictEqual((await cleanup({ ...cleanupWrite, "idempotency-key": "" })).status, 400)
+      assert.strictEqual((await cleanup(cleanupWrite)).status, 409)
+      assert.strictEqual((await cleanup({ ...staffHeaders, "idempotency-key": "e8b9650a-c328-450d-a150-d5aa656ee4cd" })).status, 409)
+      assert.isTrue((await Effect.runPromise(boat.getUsage(live.id))).running)
       const invites = (action: unknown, headers: Record<string, string> = operatorHeaders, key = ids.make("IdemKey")) =>
         httpCall(recovered, `${base}/api/v1/staff/invites`, {
           method: "POST", headers: { origin: base, "idempotency-key": key, "content-type": "application/json", ...headers },
@@ -4052,6 +4356,8 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
         assert.deepStrictEqual(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Unknown) }))(response.body).items, [])
       }
     })
+    const watchProjects = (who: PersonId) => promise(() => openSse(handler, `${base}/api/v1/watch?sub=${uriPart(`list:${org}:projects`)}`, { authorization: `Bearer session:${who}` }))
+    const demoted = try watchProjects(admin)
     try team.tool("identity_changeRole", { org, key: admin, role: "Billing" }, ids.make("IdemKey"))
     try promise(async () => {
       assert.deepStrictEqual(await waiting(admin), [])
@@ -4085,9 +4391,15 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepInclude(latest, { ...counts(store), updated_at: observedAt + 3 })
     })
 
-    const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${uriPart(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
+    const sse = try watchProjects(owner)
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
     const invalidation = try promise(() => sse.next())
+    const revoked = try promise(() => demoted.next())
+    try promise(() => demoted.close())
+    try Effect.try(() => {
+      assert.strictEqual(demoted.status, 200)
+      assert.strictEqual(revoked?.[0], "forbidden")
+    })
     try promise(() => sse.close())
     const audits = try promise(() => listStaffAudit(mem.db, org))
 
@@ -4180,7 +4492,7 @@ it.live(`Staff margins apply late pack receipts, refunds and dispute outcomes to
   }
 })
 
-it.live(`Work runs only while the organization may pay for it & Preview every change: scheduled cron triggers and queue consumer dispatch all six platform sweeps and list projections idempotently (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
+it.live(`Work runs only while the organization may pay for it & Preview every change: scheduled cron triggers skip provider cleanup without credentials and queue consumer dispatches all six sweeps and list projections idempotently (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Clean up after me")`, () => effect {
   const mem = memoryD1()
   const lists = d1ListsStore(mem.db)
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
@@ -4197,12 +4509,12 @@ it.live(`Work runs only while the organization may pay for it & Preview every ch
   const now = 1_765_000_000_000
   const results: Array<DispatchedSweep | undefined> = []
   provide Cells = fakeCells, ListsService = { store: lists } {
-    for (const cron of controlCrons) try dispatchScheduled(cron, now)
+    for (const cron of controlCrons) try dispatchScheduled(cron, now, {}, undefined, undefined, Effect.void)
     try Effect.try(() => {
       const definitions = cellsOf(areas)
       assert.deepStrictEqual(controlSchedules.filter((spec) => definitions.platform.listens.some((listener) => listener.type === spec.eventType)), [])
       assert.ok(definitions.cache.listens.some((listener) => listener.type === "cron.cache_sweep"))
-      assert.deepStrictEqual(controlCrons, [usageCron, "30 * * * *"])
+      assert.deepStrictEqual(controlCrons, [usageCron, "30 * * * *", "0 3 * * *"])
       assert.deepStrictEqual(sent.map(({ cell, type }) => [cell, type]), [["cache:public", "cron.cache_sweep"]])
     })
     for (const spec of controlSchedules) {

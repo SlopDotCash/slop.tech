@@ -257,7 +257,8 @@ const BoatCommand = Schema.Struct({
 });
 const BoatCreate = Schema.Struct({
   name: Schema.NonEmptyString,
-  labels: Schema.optionalKey(Schema.Struct({ slop: Schema.NonEmptyString })),
+  type: Schema.NonEmptyString,
+  labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.NonEmptyString)),
   noEnv: Schema.Literal(true),
   ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
 });
@@ -1176,7 +1177,7 @@ export function stubBoatRevision(
     githubCreates: number;
     statuses: Array<{ sha: string; state: string }>;
   } = { commands, sha, disposed: 0, created: 0, generations: 0, networkWrites: [], tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
-  const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number; allow?: ReadonlyArray<string> }>();
+  const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type & { createdAt: string }; remainingSeconds: number; allow?: ReadonlyArray<string> }>();
   const processes = new Map<number, { sandboxId: string; processId: number; mode: string; command: string; generation: boolean; output: Record<string, unknown> }>();
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -1327,7 +1328,7 @@ export function stubBoatRevision(
     if (hostname !== "boat.example") return upstreamFetch(input, init);
     const id = /\/sandboxes\/([^/]+)/.exec(path)?.[1];
     const box = id && sandboxes.get(id);
-    if (id && !box) return Response.json({ error: "not_found" }, { status: 404 });
+    if (id && !box) return Response.json({ ok: false, type: "sandbox.error", code: "not_found" }, { status: 404 });
     if (box && path.endsWith("/network")) {
       const writing = request.method === "PUT";
       if (writing) {
@@ -1503,10 +1504,10 @@ export function stubBoatRevision(
     if (id && request.method === "DELETE") {
       sandboxes.delete(id);
       observations.disposed += 1;
-      return Response.json({ ok: true }, { status: 202 });
+      return Response.json({ ok: true, type: "sandbox.deleting", operation: { targetId: id, status: "completed" } }, { status: 202 });
     }
-    if (box && request.method === "GET") return Response.json({ sandbox: { id, ...box.settings, state: "idle" } });
-    const create = Schema.decodeUnknownSync(BoatCreate)(await request.json());
+    if (box && request.method === "GET") return Response.json({ ok: true, type: "sandbox.info", sandbox: { id, ...box.settings, state: "idle" } });
+    const create = { ...Schema.decodeUnknownSync(BoatCreate)(await request.json()), createdAt: new Date().toISOString() };
     assert.strictEqual(create.noEnv, true);
     observations.created += 1;
     const sandboxId = `bx_fixture_${observations.created}`;
@@ -1514,7 +1515,7 @@ export function stubBoatRevision(
     const during = observations.duringProvision;
     observations.duringProvision = undefined;
     await during?.();
-    return Response.json({ sandbox: { id: sandboxId, ...create, state: observations.sandboxState ?? "ready" } });
+    return Response.json({ ok: true, type: "sandbox.created", sandbox: { id: sandboxId, ...create, state: observations.sandboxState ?? "ready" } });
   });
   return { observations, restore: () => fetch.mockRestore() };
 }

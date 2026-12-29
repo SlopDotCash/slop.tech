@@ -17,7 +17,7 @@ export interface OrganizationBootstrap {
   readonly reserve: (entry: { readonly founder: string; readonly slug: string; readonly email: string }) => Promise<OrgId>
   readonly reconcile: (entry: { readonly founder: string; readonly org?: OrgId }) => Promise<void>
   readonly active: (organizationId: string, leaving?: boolean) => Promise<boolean>
-  readonly soleOwnership: (person: string) => Promise<ReadonlyMap<string, { readonly soleMember: boolean }>>
+  readonly memberships: (person: string) => ReturnType<typeof accountMemberships>
   readonly invitationWindow: (organizationId: string, invitationId?: string) => Promise<{ readonly closureRevision: number | null } | undefined>
   readonly project: (organizationId: string) => Promise<void>
   readonly membershipCeiling: (entry: { readonly org: OrgId; readonly person: PersonId }) => Promise<MembershipCeiling>
@@ -81,10 +81,34 @@ function anotherOwner(seat: "OLD" | "mine") {
       AND other.role = 'owner' AND holder.emailVerified = 1`
 }
 
+export const membershipSnapshot = `SELECT json_group_array(json_object('id', id, 'name', name, 'revision', revision,
+  'soleOwner', soleOwner, 'soleMember', soleMember, 'ready', ready)) AS scope FROM (
+  SELECT mine.organizationId AS id, team.name, boot.ready,
+    (SELECT MAX(revision) FROM control_membership WHERE org_id = mine.organizationId) AS revision,
+    mine.role = 'owner' AND NOT EXISTS (${anotherOwner("mine")}) AS soleOwner,
+    NOT EXISTS (SELECT 1 FROM member other WHERE other.organizationId = mine.organizationId AND other.userId <> mine.userId) AS soleMember
+  FROM member mine JOIN organization team ON team.id = mine.organizationId
+  LEFT JOIN control_organization_bootstrap boot ON boot.org_id = mine.organizationId
+  WHERE mine.userId = ? ORDER BY mine.organizationId
+)`
+
+const workspaces = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Struct({
+  id: Schema.NonEmptyString, name: Schema.String, revision: Schema.Int, ready: Schema.Literals([1, 2]),
+  soleOwner: Schema.Literals([0, 1]), soleMember: Schema.Literals([0, 1]),
+}))))
+
+async function accountMemberships(db: D1DatabaseLike, person: string) {
+  const scope = await db.prepare(membershipSnapshot).bind(person).first<string>("scope")
+  return { scope, memberships: workspaces(scope) }
+}
+
+// spec/identity/index.md, "The last owner can delete their account once the organization is closed"
+const ownerless = "EXISTS (SELECT 1 FROM control_organization_bootstrap WHERE org_id = OLD.organizationId AND ready = 2)"
+
 function keepOwnerTrigger(event: "UPDATE" | "DELETE") {
   return `CREATE TRIGGER IF NOT EXISTS control_verified_owner_${event} BEFORE ${event} ON member
     WHEN OLD.organizationId GLOB 'org_*' AND OLD.role = 'owner'
-      ${event === "UPDATE" ? "AND NEW.role <> 'owner'" : ""}
+      ${event === "UPDATE" ? "AND NEW.role <> 'owner'" : `AND NOT ${ownerless}`}
       AND NOT EXISTS (${anotherOwner("OLD")})
     BEGIN
       SELECT RAISE(ABORT, 'An organization requires a verified owner');
@@ -100,7 +124,8 @@ function membershipTrigger(event: "INSERT" | "UPDATE" | "DELETE") {
     WHEN ${row}.organizationId GLOB 'org_*' ${event === "UPDATE" ? "AND NEW.role <> OLD.role" : ""}
     BEGIN
       SELECT RAISE(ABORT, 'An organization requires an owner')
-        WHERE NOT EXISTS (SELECT 1 FROM member WHERE organizationId = ${row}.organizationId AND role = 'owner');
+        WHERE NOT EXISTS (SELECT 1 FROM member WHERE organizationId = ${row}.organizationId AND role = 'owner')
+          ${event === "DELETE" ? `AND NOT ${ownerless}` : ""};
       INSERT INTO control_membership (org_id, person, tenure)
         VALUES (${row}.organizationId, ${row}.userId, ${tenure})
         ON CONFLICT (org_id, person) DO UPDATE SET revision = excluded.revision, pending = 1, tenure = ${next};
@@ -180,6 +205,8 @@ export function organizationBootstrap(
 ): OrganizationBootstrap {
   let ready: Promise<void> | undefined
   const ensureTables = () => (ready ??= db.batch([
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name IN ('control_member_DELETE', 'control_verified_owner_DELETE')
+      AND sql NOT LIKE '%control_organization_bootstrap%'`),
     db.prepare(`CREATE TABLE IF NOT EXISTS control_organization_bootstrap (
       org_id TEXT PRIMARY KEY, founder_id TEXT NOT NULL, slug TEXT NOT NULL, email_key TEXT NOT NULL,
       ready INTEGER NOT NULL DEFAULT 0, UNIQUE (founder_id, slug)
@@ -222,6 +249,15 @@ export function organizationBootstrap(
         UPDATE invitation SET status = 'canceled'
           WHERE organizationId = NEW.organizationId AND inviterId = NEW.userId AND status = 'pending';
       END`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_deleting_account (
+      person TEXT PRIMARY KEY, attempt TEXT NOT NULL, sealed TEXT NOT NULL, expires INTEGER NOT NULL,
+      valid INTEGER NOT NULL DEFAULT 1 CHECK(valid = 1)
+    )`),
+    ...["INSERT", "UPDATE"].map((event) => db.prepare(`CREATE TRIGGER IF NOT EXISTS control_frozen_roster_${event} BEFORE ${event} ON member
+      WHEN EXISTS (SELECT 1 FROM control_deleting_account d WHERE d.expires > unixepoch()
+          AND NEW.organizationId IN (SELECT value FROM json_each(d.sealed)))
+        OR EXISTS (SELECT 1 FROM control_organization_bootstrap WHERE org_id = NEW.organizationId AND ready = 2)
+      BEGIN SELECT RAISE(ABORT, 'This organization is closing'); END`)),
     db.prepare(membershipTrigger("INSERT")),
     db.prepare(membershipTrigger("UPDATE")),
     db.prepare(membershipTrigger("DELETE")),
@@ -236,7 +272,14 @@ export function organizationBootstrap(
       WHERE NOT EXISTS (SELECT 1 FROM control_plan_backfill WHERE version = 1)
       ON CONFLICT (org_id, person) DO UPDATE SET revision = excluded.revision, pending = 1`),
     db.prepare("INSERT OR IGNORE INTO control_plan_backfill VALUES (1)"),
-  ]).then(() => undefined).catch(async (error: unknown) => {
+  ]).then(async ([legacy]) => {
+    if (legacy?.results.length) await db.batch([
+      db.prepare("DROP TRIGGER IF EXISTS control_member_DELETE"),
+      db.prepare("DROP TRIGGER IF EXISTS control_verified_owner_DELETE"),
+      db.prepare(membershipTrigger("DELETE")),
+      db.prepare(keepOwnerTrigger("DELETE")),
+    ])
+  }).catch(async (error: unknown) => {
     ready = undefined
     throw error
   }))
@@ -256,16 +299,15 @@ export function organizationBootstrap(
     const org = ids.parse("OrgId", organizationId)
     if (!org) return
     await drainBuilds?.(org).catch(() => undefined)
-    const state = parseState((await organization(org))?.state)
-    if (state?.phase !== "Active") return
-    const { revision, members, pending } = await rosterSnapshot(db, org)
-    if (!pending.size) return
     if (routes) {
-      const loss = await db.prepare("SELECT revision FROM control_preview_revocation WHERE org_id = ? AND revision <= ?")
-        .bind(org, revision).first<{ readonly revision: number }>()
+      const loss = await db.prepare("SELECT revision FROM control_preview_revocation WHERE org_id = ?")
+        .bind(org).first<{ readonly revision: number }>()
       if (loss) await revokePreviews(db, routes, org, loss.revision)
     }
-    if (state.suspended) return
+    const state = parseState((await organization(org))?.state)
+    if (state?.phase !== "Active" || state.suspended) return
+    const { revision, members, pending } = await rosterSnapshot(db, org)
+    if (!pending.size) return
     const counts = { Owner: 0, Admin: 0, Developer: 0, Billing: 0 }
     for (const member of members) {
       counts[member.role]++
@@ -292,16 +334,7 @@ export function organizationBootstrap(
   return {
     initialize: ensureTables,
     active,
-    soleOwnership: async (person) => {
-      const rows = await db.prepare(`
-        SELECT mine.organizationId, COUNT(*) = 1 AS soleMember
-        FROM member AS mine JOIN member AS team ON team.organizationId = mine.organizationId
-        WHERE mine.userId = ? AND mine.role = 'owner'
-          AND NOT EXISTS (${anotherOwner("mine")})
-        GROUP BY mine.organizationId
-      `).bind(person).all<{ readonly organizationId: string; readonly soleMember: number }>()
-      return new Map(rows.results.map((row) => [row.organizationId, { soleMember: row.soleMember === 1 }] as const))
-    },
+    memberships: (person) => accountMemberships(db, person),
     invitationWindow: async (organizationId, invitationId) => {
       const frame = await organization(organizationId)
       const state = parseState(frame?.state)

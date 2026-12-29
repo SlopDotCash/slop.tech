@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks"
-import { AppAccessRequest, connectionLabel, describeProbe, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, isBundleImport, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState, jsonText } from "@vc/kit"
+import { AppAccessRequest, connectionLabel, describeProbe, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RuleEvidenceList, StoredRuleEvidence, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, fingerprint, host, ids, isBundleImport, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState, jsonText } from "@vc/kit"
 import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RepairFocus, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -31,6 +31,8 @@ import {
   canReplayTaskChecks,
   canReuseStage,
   mayWatchRevision,
+  findingFor,
+  prdFindingFor,
   toolReadChecks,
   toolRetryRevision,
   upNext,
@@ -97,6 +99,7 @@ export interface ChecksStageDetail {
 
 export interface ChecksDetailRow {
   readonly kind: "checks_detail"
+  readonly rules?: typeof RuleEvidenceList.Type
   readonly checkedApi?: string
   readonly container?: string
   readonly runKey: string
@@ -224,6 +227,7 @@ const StoredStageMeta = Schema.Struct({
 })
 
 schema StoredChecksDetail {
+  rules?: RuleEvidenceList
   container?: string
   checkedApi?: string
   runKey: string
@@ -499,6 +503,40 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   }
 }
 
+// spec/checks/index.md, "The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread"
+function verifiedRules(run: Run, reported: typeof RuleEvidenceList.Type, prior: typeof RuleEvidenceList.Type = []): typeof RuleEvidenceList.Type {
+  const finding = run.trigger === "Merge" ? prdFindingFor : findingFor
+  return reported.map(story => {
+    const before = prior.find(row => row.file === story.file && row.story === story.story && row.body === story.body)
+    const rules = story.rules.map(rule => {
+      const found = finding(run, rule.state === "failing", rule.state === "proved")
+      if (rule.state === "unchecked" && found === "KeepsItsLastState") {
+        const previous = before?.rules.find(r => r.id === rule.id && r.hash === rule.hash && r.title === rule.title)
+        if (previous) return { ...rule, state: previous.state }
+      }
+      if (rule.state === "proved" && found === "FoundHeldByProof" ||
+          rule.state === "tested" && found === "FoundHeldOnTraces" ||
+          rule.state === "failing" && found === "FoundBroken") return rule
+      return { ...rule, state: "unchecked" as const }
+    })
+    return { ...story, rules }
+  })
+}
+
+effect function recordMainRules(key: InstanceKey, run: Run, sha: string, report?: RevisionChecks) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'rules' and id = ''")
+  const previous = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoredRuleEvidence))(row?.body))
+  const checking = run.result === "Running"
+  if (previous?.runKey === key && previous.checking === checking) return
+  const prior = previous?.rules ?? []
+  const rules = checking ? prior : verifiedRules(run, report?.rules ?? [], prior)
+  store.run(
+    "insert into row (area, kind, id, body) values ('checks', 'rules', '', ?) on conflict (area, kind, id) do update set body = excluded.body",
+    jsonText({ runKey: key, sha, checking, rules }),
+  )
+}
+
 effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unknown) {
   const store = try CellStore
   const source = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
@@ -529,11 +567,17 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   }
 
   const report = Schema.decodeUnknownOption(RevisionChecksSchema)(detail)
-  const main = Option.isSome(report) && accepted.trigger === "Merge" && accepted.result === "Passed" &&
-    accepted.position === orderedStages.length && report.value.source.ref === "refs/heads/main" &&
-    report.value.source.sha === sha && matchesCheckRun(key, report.value.source.ref, sha) &&
-    report.value.source.id === pushId(report.value.source, report.value.source.ref, sha) &&
-    report.value.outcome.kind === "passed" ? report.value.outcome.artifact : undefined
+  const revision = Option.isSome(source) ? source.value :
+    accepted.result !== "Running" ? Option.getOrUndefined(try currentRevision(key)) : undefined
+  const pinned = revision && revision.sha === sha && !/^0+$/.test(sha) && matchesCheckRun(key, revision.ref, sha) &&
+    revision.id === pushId(revision, revision.ref, sha)
+  const checked = pinned && Option.isSome(report) && sameRevision(revision, report.value.source) &&
+    accepted.position === report.value.outcome.seconds.length &&
+    accepted.result === (report.value.outcome.kind === "passed" ? "Passed" : "Failed") ? report.value : undefined
+  const onMain = pinned && accepted.trigger === "Merge" && revision.ref === "refs/heads/main"
+  if (onMain) try recordMainRules(key, accepted, revision.sha, checked)
+  const main = onMain && checked?.outcome.kind === "passed" ? checked.outcome.artifact : undefined
+  const branch = accepted.trigger === "Push" && checked && !isMainBranchRef(checked.source.ref) ? checked.rules : undefined
   if (Option.isSome(report)) {
     const { outcome } = report.value
     for (let i = 0; i < outcome.seconds.length && i < orderedStages.length; i += 1) {
@@ -571,6 +615,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
     const container = mayWatchRevision(accepted) ? existing?.container ??
       (Option.isSome(source) ? ids.parse("ContainerId", detailField(detail, "container")) : undefined) : undefined
     const nextDetail: StoredChecksDetail = {
+      ...(branch?.length ? { rules: verifiedRules(accepted, branch) } : {}),
       ...(container ? { container } : {}),
       ...(main?.storage && main.checkedApi ? { checkedApi: main.checkedApi } : {}),
       runKey: key as string,
@@ -630,6 +675,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
   })
   return {
     kind: "checks_detail",
+    ...(stored?.rules ? { rules: stored.rules } : {}),
     ...(stored?.checkedApi ? { checkedApi: stored.checkedApi } : {}),
     ...(mayWatchRevision(run) && stored?.container ? { container: stored.container } : {}),
     runKey: runKey as string,
@@ -735,12 +781,15 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         if (config.boatUrl.trim() === "") {
           throw new ChecksRunnerError({ retryable: false, message: "boat endpoint is not configured" })
         }
-        const safeName = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
+        const meter = box.meter
+        const name = meter ? fingerprint([runKey, box.idempotencyKey]).slice(0, 18) : runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18)
+        const safeName = `chk-${name || "run"}-${stage.toLowerCase()}`
+        const slopControl = meter ? try Effect.mapError(meter.identify(org, project, safeName),
+          (error) => new ChecksRunnerError({ retryable: error.retryable, message: "Unable to identify this check's container." })) : undefined
         const created = try Effect.tryPromise({
-          try: () => createBoatSandbox(config, safeName, box.idempotencyKey, box.trial),
+          try: () => createBoatSandbox(config, safeName, box.idempotencyKey, box.trial, slopControl ? { org, project, slopControl } : undefined),
           catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
         })
-        const meter = box.meter
         if (meter) meter.open({ org, project, sandbox: created.id, ttlSeconds: 600 }) catch effect (error) => {
           Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
           throw new ChecksRunnerError({ retryable: error.retryable, message: "Unable to record this check's container." })
@@ -935,8 +984,8 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
           !run.external || run.result !== "Running" || run.position !== 0) return { kind: "stale" as const }
       const source = current.value
       const binding = try actionsBinding(source.project)
-      const finish = (outcome: RevisionChecks["outcome"]) => {
-        const report = { source, outcome }
+      const finish = (outcome: RevisionChecks["outcome"], rules?: RevisionChecks["rules"]) => {
+        const report = { source, outcome, ...(rules ? { rules } : {}) }
         return { kind: "accepted" as const, events: [beginReport(report), ...finishReport(report)], detail: report }
       }
       const refused = () => finish({ kind: "failed", seconds: [], failedSeconds: 0 })
@@ -957,7 +1006,7 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
         store.run("update row set body = json_set(body,'$.github',json(?)) where area = 'checks' and kind = 'detail' and id = ?",
           jsonText(github), key)
       }
-      if (verified) return finish(verified.outcome)
+      if (verified) return finish(verified.outcome, verified.rules)
       return { kind: "accepted" as const, detail: undefined, next: { afterMs: 15_000, input: { ...job, pending } } }
     },
   }

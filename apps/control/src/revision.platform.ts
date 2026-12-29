@@ -2,7 +2,7 @@
 import { matchesPreviewResponse, mayCarryDownloads, mayProbePreview } from "@vc/checks";
 import type { PreviewInvocation } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { fetchWithoutRedirect, AppResources, CompilerFinding, isBundleImport, maxExpectations, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { fetchWithoutRedirect, AppResources, CompilerFinding, isBundleImport, maxExpectations, RuleEvidenceList, ruleEvidenceBytes, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { digest } from "./edge.web.ts";
@@ -36,8 +36,10 @@ export class InvalidManifest extends Error {}
 
 export const probePositionsBytes = maxExpectations * (String(maxExpectations).length + 1);
 const receiptBytes = 4096;
+export const checkArtifactBytes = assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 4 + receiptBytes + ruleEvidenceBytes + 1;
 const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
+  rules: Schema.optionalKey(RuleEvidenceList),
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
   issue: Schema.optional(Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "contractTools", "unproved"])])),
   setupFailure: Schema.optional(Schema.Literal("deadline")),
@@ -50,15 +52,17 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   readonly request: string; readonly sha: string; readonly branch: string; readonly conclusion: "success" | "failure";
 }) {
   const end = bytes.indexOf(10);
-  if (end < 1 || end > receiptBytes + probePositionsBytes) throw new InvalidManifest("Invalid check receipt size");
+  if (end < 1 || end > receiptBytes + probePositionsBytes + ruleEvidenceBytes) throw new InvalidManifest("Invalid check receipt size");
   const receipt = Schema.decodeUnknownSync(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end)));
-  const { seconds, failedSeconds, setupFailure, issue, probe, compiler, testFinding } = receipt;
-  if (!probe && end > receiptBytes) throw new InvalidManifest("Invalid check receipt size");
+  const { seconds, failedSeconds, setupFailure, issue, probe, compiler, testFinding, rules } = receipt;
+  const ruleBytes = rules ? Buffer.byteLength(JSON.stringify(rules)) : 0;
+  if (end > receiptBytes + ruleBytes + (probe ? probePositionsBytes : 0)) throw new InvalidManifest("Invalid check receipt size");
   if (receipt.request !== expected.request || receipt.sha !== expected.sha || receipt.branch !== expected.branch) {
     throw new InvalidManifest("Unexpected check revision");
   }
   if (failedSeconds !== undefined || setupFailure) {
     if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
+        (rules && seconds.length < 2) ||
         (setupFailure && (seconds.length !== 0 || failedSeconds !== undefined || issue || probe || compiler || testFinding)) ||
         ((issue === "staleLockfile" || issue === "unsupportedToolchain" || issue === "contractTools") && seconds.length !== 0) ||
         (issue === "unproved" && seconds.length !== 6) || (Schema.is(ExplorationIssue)(issue) && seconds.length !== 8) ||
@@ -66,7 +70,7 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
       throw new InvalidManifest("Invalid failure report");
     }
     return { kind: "failed" as const, seconds, failedSeconds: failedSeconds ?? 0, ...(setupFailure ? { setupFailure } : {}),
-      ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}), ...(testFinding ? { testFinding } : {}) };
+      ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}), ...(testFinding ? { testFinding } : {}), ...(rules ? { rules } : {}) };
   }
   if (issue || probe || compiler || testFinding || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
   const manifest = bytes.subarray(end + 1);
@@ -74,7 +78,7 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
     controller.enqueue(manifest);
     controller.close();
   } }), receipt.sha);
-  return { kind: "passed" as const, seconds, manifest, bundle };
+  return { kind: "passed" as const, seconds, manifest, bundle, ...(rules ? { rules } : {}) };
 }
 
 function callable(value: unknown): value is (input: unknown) => unknown {

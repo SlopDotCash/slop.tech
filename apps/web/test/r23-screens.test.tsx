@@ -112,6 +112,9 @@ function makeServer(options: ServerOptions = {}) {
   const staff = {
     invites: new Map<string, Record<string, unknown>>(),
     logs: new Array<Record<string, unknown>>(),
+    orphans: new Array<Record<string, unknown>>(),
+    deletions: new Array<Record<string, unknown>>(),
+    complete: true,
     changes: new Array<Record<string, unknown>>(),
     granted: options.staff === true,
     accessDelays: new Array<Promise<void>>(),
@@ -147,6 +150,7 @@ function makeServer(options: ServerOptions = {}) {
     ],
   }
   const passkeys = [{ id: "pk1", name: "MacBook Touch ID", userId, createdAt }]
+  const deletion = { ask: ids.make("AskId"), verified: "", closed: false, wrongReceipt: false, status: 200, billing: false, requests: new Array<Record<string, unknown>>() }
   const sessions = ["MacBook Pro · Chrome", "iPhone · slop.tech", "Windows · Firefox"].map((userAgent, i) => ({
     id: `s${i}`, token: `device-${i}`, userId, userAgent, updatedAt: createdAt,
   }))
@@ -179,8 +183,8 @@ function makeServer(options: ServerOptions = {}) {
               drift: "prd",
               specVersion: 3,
               rules: [
-                { id: "r1", title: "Refunds never exceed the deposit", state: "proved", quint: "val noOverRefund = refunded <= deposit" },
-                { id: "r2", title: "24-hour grace period returns 100%", state: "tested" },
+                { id: "r1", title: "Refunds never exceed the deposit", state: "proved", checking: true, quint: "val noOverRefund = refunded <= deposit" },
+                { id: "r2", title: "24-hour grace period returns 100%", state: "tested", quint: "val fullRefund = refund == deposit" },
                 { id: "r3", title: "Late cancellation keeps fee", state: "failing" },
                 { id: "r4", title: "Currency rounds down to cents", state: "unchecked" },
               ],
@@ -297,10 +301,23 @@ function makeServer(options: ServerOptions = {}) {
       if (url.searchParams.get("org") !== org || init.cache !== "no-store") return jsonResponse({}, 400)
       return jsonResponse(generation.reply, generation.status)
     }
-    if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs" || path === "/api/v1/staff/invites" || path === "/api/v1/staff/suspension" || path === "/api/v1/staff/logs") {
+    if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs" || path === "/api/v1/staff/invites" || path === "/api/v1/staff/suspension" || path === "/api/v1/staff/logs" || path === "/api/v1/staff/orphans") {
       if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
       if (path === "/api/v1/staff/access") return jsonResponse({ staff: staff.granted })
       if (!staff.granted) return jsonResponse({}, 403)
+      if (path === "/api/v1/staff/orphans") {
+        const headers = new Headers(init.headers)
+        if (init.cache !== "no-store" || init.redirect !== "error" || headers.has("x-vibecloud-support")) return jsonResponse({}, 400)
+        if ((init.method ?? "GET") === "GET") return jsonResponse({ complete: staff.complete, orphans: staff.orphans }, staff.status)
+        if (typeof init.body !== "string" || init.method !== "POST" || !headers.has("idempotency-key") || headers.get("content-type") !== "application/json") return jsonResponse({}, 400)
+        const action = decodeRequestBody(init.body)
+        staff.deletions.push(action)
+        const index = staff.orphans.findIndex((item) => item.id === action.id && item.id === action.container && item.org === action.org && item.project === action.project)
+        if (index < 0) return jsonResponse({}, 409)
+        if (staff.mismatch) return jsonResponse({ ...action, deleted: true, project: ids.make("ProjectId") })
+        staff.orphans.splice(index, 1)
+        return jsonResponse({ ...action, deleted: true })
+      }
       if (path === "/api/v1/staff/logs") {
         if (typeof init.body !== "string" || init.method !== "POST" || !new Headers(init.headers).has("idempotency-key")) return jsonResponse({}, 400)
         const query = decodeRequestBody(init.body)
@@ -341,6 +358,24 @@ function makeServer(options: ServerOptions = {}) {
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       if (path === "/auth/passkey/list-user-passkeys" || path === "/auth/list-sessions") devices.reads.push(path)
       if (path === "/auth/passkey/list-user-passkeys") return jsonResponse(passkeys.filter((key) => key.userId === userId), devices.passkeyStatus)
+      if (path === "/auth/account/deletion") {
+        const item = { id: org, name: organization.name }
+        const closed = membership.soleOwner && deletion.closed ? [item] : []
+        const close = !closed.length && membership.soleOwner && membership.soleMember && !organization.suspended && !deletion.billing ? [item] : []
+        const blocked = membership.soleOwner && !closed.length && !close.length ? [{ ...item, suspended: organization.suspended, billing: deletion.billing }] : []
+        const email = `${userId}@tidewater.example`
+        const passkey = deletion.verified !== devices.current
+        if (init?.cache !== "no-store" || init.credentials !== "include" || init.redirect !== "error") return jsonResponse({}, 400)
+        if (init.method !== "POST") return jsonResponse({ person: userId, email, session: devices.current, close, closed, blocked, passkey, ask: deletion.ask })
+        deletion.requests.push(body)
+        if (new Headers(init.headers).get("x-slop-session") !== devices.current || passkey || blocked.length ||
+          String(body.email).toLowerCase() !== email || JSON.stringify(body.close) !== JSON.stringify(close.map(({ id }) => id))) return jsonResponse({}, 403)
+        if (deletion.wrongReceipt) return jsonResponse({ deleted: true, person: "sam" })
+        if (deletion.status !== 200) return jsonResponse({ deleted: true, person: userId }, deletion.status)
+        signedIn = false
+        sessions.splice(0)
+        return jsonResponse({ deleted: true, person: userId })
+      }
       if (path === "/auth/agent-connections") return jsonResponse({ connections: agents.connections })
       if (path === "/auth/agent-connections/disconnect" && init?.method === "POST") {
         const index = agents.connections.findIndex((connection) => connection.id === body.id)
@@ -352,7 +387,10 @@ function makeServer(options: ServerOptions = {}) {
       if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ challenge: "Y2hhbGxlbmdl", allowCredentials: [{ id: "cGsx" }] })
       if (path === "/auth/passkey/verify-authentication" && body.response) {
         const ask = new Headers(init?.headers).get("x-vibecloud-ask")
-        if (ask && !approvals.verify(ask)) return jsonResponse({}, 403)
+        if (ask === deletion.ask && passkeys.length) {
+          devices.current = "s1"
+          deletion.verified = devices.current
+        } else if (ask && !approvals.verify(ask)) return jsonResponse({}, 403)
         devices.passkeyAt = Date.now()
         return jsonResponse({ user: { id: userId } })
       }
@@ -557,6 +595,7 @@ function makeServer(options: ServerOptions = {}) {
   }
   return {
     fetcher, toolCalls, watches, passkeys, sessions, devices, staff, agents, membership, organization, windows, serviceQuote, providerSetup, domain, privateAccess,
+    deletion,
     switchAccount: () => {
       userId = "sam"
       scenes[`org:${org}/identity/sam`] = scenes[`org:${org}/identity/mara`]
@@ -629,9 +668,22 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await page.shows("1 unchecked")
   assert.isNotNull(document.querySelector('ul[aria-label="Rules of Refund a cancelled stay"]'))
   await page.shows("spec/payments/index.md · s4")
-
+  await page.shows("1 failing · Checking · 1 of 4 proved")
+  const rules = document.querySelector('ul[aria-label="Rules of Refund a cancelled stay"]') ?? assert.fail("no rule list")
+  assert.equal(rules.getAttribute("data-story"), 'spec/prd/index.md, "Story: See whether each rule holds"')
+  const first = rules.querySelector("li") ?? assert.fail("no proof")
+  assert.include(first.textContent ?? "", "Proved")
+  assert.include(first.textContent ?? "", "Checking")
+  assert.include(rules.lastElementChild?.textContent ?? "", "Not checked")
+  const toggle = first.querySelector('button[aria-label="Quint for Refunds never exceed the deposit"]') ?? assert.fail("no rule toggle")
+  assert.equal(toggle.getAttribute("aria-expanded"), "false")
+  assert.isNull(rules.querySelector("code"))
   clickByText("Quint")
   await page.shows("noOverRefund")
+  assert.equal(toggle.getAttribute("aria-expanded"), "true")
+  assert.notInclude(page.text(), "fullRefund")
+  clickByText("Quint")
+  assert.isNull(rules.querySelector("code"))
 
   const editButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Edit")
   act(() => editButtons[0]?.click())
@@ -720,6 +772,37 @@ it(`Billing reads the saved Plan and follows rule links without Chat or editing 
   const full = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/prd"]') ?? assert.fail("no full plan link")
   act(() => full.click())
   await page.shows("Assign a berth")
+  assert.notInclude(page.text(), "noOverRefund")
+  const rule = { id: "r1", title: "Refunds require confirmation", state: "unchecked", quint: "val confirmed = approved" }
+  const publish = (rules: unknown[]) => act(() => page.server.publishPrd([{
+    id: "deposits", title: "Deposits and refunds", body: "Check before refunding.", version: 8,
+    stories: [{ spec: "spec/payments/index.md", story: "s4", title: "Refund a cancelled stay", specVersion: 4, drift: "spec", rules }],
+  }]))
+  publish([{ ...rule, checking: true }])
+  await page.shows("Checking · 0 of 1 proved")
+  await page.shows(rule.title)
+  assert.notInclude(page.text(), "Not checked")
+  assert.notInclude(page.text(), "1 failing")
+  assert.notInclude(page.text(), "noOverRefund")
+  const revised = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/prd/deposits?story=s4"]') ?? assert.fail("no revised story")
+  act(() => revised.click())
+  await page.shows("spec/payments/index.md · s4")
+  assert.notInclude(page.text(), "spec/spec/")
+  publish([rule])
+  await page.shows("Not checked")
+  assert.notInclude(page.text(), "Checking")
+  publish([{ ...rule, state: "tested" }])
+  await page.shows("1 tested")
+  assert.include(page.text(), "0 of 1 proved")
+  assert.notInclude(page.text(), "Not checked")
+  clickByText("Quint")
+  await page.shows("val confirmed")
+  publish([])
+  await page.shows("No rule results")
+  assert.notInclude(page.text(), "val confirmed")
+  assert.notInclude(page.text(), "of 1 proved")
+  assert.isNull(document.querySelector('[aria-label^="Rules of"]'))
+  readOnly()
   act(() => page.server.publishPrd([
     { id: "arrival", title: "Arrival", body: "Guests check in at the desk.", version: 2, stories: [] },
   ], [
@@ -1403,7 +1486,8 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.shows("MacBook Touch ID")
     await account.shows("presented in the last 5 minutes")
     await account.shows("iPhone · slop.tech")
-    await account.shows("Account deletion isn’t available yet.")
+    await account.shows("Delete my account")
+    assert.notInclude(account.text(), "Account deletion isn’t available yet.")
     await account.shows("You’re the only verified Owner.")
     await account.shows("Make another member an Owner before you leave.")
     assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
@@ -1416,13 +1500,31 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
       }
       act(() => action.click())
     }
+    await clickAction("Delete my account")
+    await account.shows("Transfer ownership or close this organization first.")
+    assert.strictEqual(document.querySelector('[role="dialog"] a')?.getAttribute("href"), "/tidewater/team")
+    assert.isNull(document.querySelector('[data-quint="deleteAccount"]'))
+    await clickAction("Cancel")
     account.server.membership.soleMember = true
     await clickAction("Refresh organizations")
     await account.shows("Invite someone to take ownership before leaving, or close this organization in Team.")
+    account.server.deletion.billing = true
+    await clickAction("Delete my account")
+    await account.shows("End the current plan or resolve a pending checkout first.")
+    assert.strictEqual(document.querySelector('[role="dialog"] a')?.getAttribute("href"), "/tidewater/billing")
+    assert.isNull(document.querySelector('[data-quint="deleteAccount"]'))
+    await clickAction("Cancel")
+    account.server.deletion.billing = false
     assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
     account.server.organization.suspended = true
     await clickAction("Refresh organizations")
     await account.shows("Ask support to reinstate the organization before transferring ownership or closing it.")
+    await clickAction("Delete my account")
+    await account.shows("Ask support to reinstate this organization first.")
+    assert.isNull(document.querySelector('[role="dialog"] a'))
+    assert.isNull(document.querySelector('[data-quint="deleteAccount"]'))
+    await clickAction("Cancel")
+    assert.isEmpty(account.server.deletion.requests)
     assert.isNull(document.querySelector('a[aria-label="Open Team for Tidewater Studio"]'))
     assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
     account.server.organization.suspended = false
@@ -1596,6 +1698,82 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     assert.notInclude(switched.text(), "Only this device is signed in.")
     assert.notInclude(switched.text(), "Your sign-in changed.")
     await switched.close()
+
+    const input = () => document.querySelector<HTMLInputElement>("#delete-email") ?? assert.fail("No account confirmation field")
+    const confirm = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-quint="deleteAccount"]') ?? assert.fail("No deletion action")
+    const stale = mountApp("/account/sign-in")
+    stale.server.deletion.closed = true
+    await clickAction("Delete my account")
+    await stale.shows("After deletion, nobody can restore these already closed organizations.")
+    assert.include(document.querySelector('[role="dialog"]')?.textContent, "Tidewater Studio")
+    assert.strictEqual(confirm().textContent, "Delete my account")
+    await clickAction("Cancel")
+    stale.server.membership.soleOwner = false
+    await clickAction("Delete my account")
+    await stale.shows("Type mara@tidewater.example to confirm")
+    setInput(input(), "mara@tidewater.example")
+    await clickAction("Cancel")
+    await clickAction("Delete my account")
+    await stale.shows("Type mara@tidewater.example to confirm")
+    assert.strictEqual(input().value, "")
+    assert.isTrue(confirm().disabled)
+    setInput(input(), "mara@tidewater.example")
+    stale.server.switchAccount()
+    act(() => confirm().click())
+    await clickAction("Check again")
+    await stale.shows("Sam’s tablet")
+    assert.isEmpty(stale.server.deletion.requests)
+    assert.isNull(document.querySelector("#delete-email"))
+    await stale.close()
+
+    const solo = mountApp("/account/sign-in")
+    solo.server.membership.soleMember = true
+    solo.server.passkeys.length = 0
+    await clickAction("Delete my account")
+    await solo.shows("Nobody can restore them")
+    await solo.shows("Add a passkey first.")
+    assert.include(document.querySelector('[role="dialog"]')?.textContent, "Tidewater Studio")
+    assert.isNull(document.querySelector('[data-quint="deleteAccount"]'))
+    setInput(input(), "mara@tidewater.example")
+    act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[data-quint="addPasskey"]')?.click())
+    await solo.shows("Close and delete my account")
+    assert.isEmpty(solo.server.deletion.requests)
+    assert.strictEqual(confirm().dataset.story, 'spec/identity/index.md, "Story: Delete my account"')
+    setInput(input(), "different@tidewater.example")
+    assert.isTrue(confirm().disabled)
+    setInput(input(), "mara@tidewater.example")
+    solo.server.membership.soleMember = false
+    act(() => confirm().click())
+    await solo.shows("Your account or organizations changed.")
+    assert.isEmpty(solo.server.deletion.requests)
+    solo.server.membership.soleMember = true
+    for (const status of [200, 202, 206]) {
+      solo.server.deletion.wrongReceipt = status === 200
+      solo.server.deletion.status = status
+      await clickAction("Check again")
+      await solo.shows("Close and delete my account")
+      assert.strictEqual(input().value, "")
+      setInput(input(), "mara@tidewater.example")
+      act(() => confirm().click())
+      await solo.shows("Could not confirm account deletion.")
+      assert.notInclude(solo.text(), "Your account was deleted.")
+      assert.isNotEmpty(solo.server.sessions)
+    }
+    solo.server.deletion.status = 200
+    solo.server.deletion.wrongReceipt = false
+    solo.server.deletion.verified = ""
+    solo.server.devices.current = "s0"
+    await clickAction("Check again")
+    await solo.shows("Your passkey will confirm deletion.")
+    setInput(input(), " MARA@tidewater.example ")
+    act(() => confirm().click())
+    await solo.shows("Your account was deleted. All devices are signed out.")
+    assert.isEmpty(solo.server.sessions)
+    assert.deepStrictEqual(solo.server.deletion.requests.at(-1), { email: "MARA@tidewater.example", close: ["tidewater"] })
+    assert.strictEqual(window.location.pathname, "/signin")
+    act(() => navigate("/signin?mode=in"))
+    assert.notInclude(solo.text(), "Your account was deleted.")
+    await solo.close()
 
     const approval = (key: string) => mountApp(`/approve/${key}?org=${designOrg}`, { canonicalOrg: true })
     const approve = approval(pending)
@@ -1790,6 +1968,68 @@ it(`Staff console sorts organizations lowest margin first, confirms suspension s
   assert.strictEqual(staff.invites.size, 0)
   assert.notInclude(page.text(), "Nothing unowned at providers")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
+  clickByText("Cleanup")
+  await page.shows("No sandboxes to clean up")
+  const sandbox = { id: "sandbox_24", org: target.id, project: ids.make("ProjectId"), provider: "boat", kind: "sandbox",
+    listed: true, running: false, owned: false, hours: 24, costCents: 267 }
+  staff.orphans.push(sandbox)
+  staff.complete = false
+  clickByText("Refresh")
+  await page.shows("Could not verify provider inventory")
+  assert.notInclude(page.text(), "Delete…")
+  staff.complete = true
+  staff.status = 206
+  clickByText("Refresh")
+  await page.shows("Could not verify provider inventory")
+  assert.notInclude(page.text(), sandbox.id)
+  staff.status = 200
+  for (const invalid of [{ org: ids.make("OrgId") }, { id: "other", owned: true }, { id: "other", running: true }, { id: "other", hours: 23 }, { id: "other", listed: false }]) {
+    staff.orphans.push({ ...sandbox, ...invalid })
+    clickByText("Refresh")
+    await page.shows("Could not verify provider inventory")
+    assert.notInclude(page.text(), "Delete…")
+    staff.orphans.pop()
+  }
+  clickByText("Refresh")
+  await page.shows("Boat sandbox sandbox_24")
+  assert.include(page.text(), sandbox.org)
+  assert.include(page.text(), sandbox.project)
+  assert.include(page.text(), "Unowned for 24 hours · $2.67 spent")
+  clickByText("Delete…")
+  const confirmDelete = () => {
+    const button = document.querySelector<HTMLButtonElement>('button[data-quint="sweepProvider"]') ?? assert.fail("Missing provider confirmation")
+    assert.equal(button.dataset.story, 'spec/containers/index.md, "Story: Clean up after me"')
+    assert.equal(button.textContent?.trim(), "Delete at provider")
+    act(() => button.click())
+  }
+  clickByText("Cancel")
+  assert.notInclude(page.text(), "Delete at provider")
+  clickByText("Delete…")
+  clickByText("Refresh")
+  await page.shows("Delete…")
+  assert.notInclude(page.text(), "Delete at provider")
+  assert.isEmpty(staff.deletions)
+  clickByText("Delete…")
+  const moved = { ...sandbox, project: ids.make("ProjectId") }
+  staff.orphans[0] = moved
+  confirmDelete()
+  await page.shows("The sandbox changed")
+  await page.shows(moved.project)
+  assert.notInclude(page.text(), sandbox.project)
+  assert.notInclude(page.text(), "Delete at provider")
+  assert.deepEqual(staff.deletions, [{ id: sandbox.id, container: sandbox.id, org: sandbox.org, project: sandbox.project }])
+  staff.mismatch = true
+  clickByText("Delete…")
+  confirmDelete()
+  await page.shows("Could not confirm deletion")
+  await page.shows("Delete…")
+  assert.notInclude(page.text(), "Delete at provider")
+  staff.mismatch = false
+  clickByText("Delete…")
+  confirmDelete()
+  await page.shows("No sandboxes to clean up")
+  assert.isEmpty(staff.orphans)
+  assert.deepEqual(staff.deletions.at(-1), { id: moved.id, container: moved.id, org: moved.org, project: moved.project })
   clickByText("Logs")
   await page.shows("Verified build")
   clickByText("Trial Heavy")

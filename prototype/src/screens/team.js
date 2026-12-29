@@ -16,7 +16,7 @@
   const CHANNELS = { web: "Browser", push: "Push notification", email: "Email", telegram: "Telegram", agent: "Agent", cli: "CLI", guest: "Guest", staff: "Staff", system: "System", store: "Store" };
   const channelOf = (value) => value === "phone" ? "push" : Object.hasOwn(CHANNELS, value) ? value : undefined;
   const MANAGERS = ["Owner", "Admin"];
-  const KINDS = [["all", "All activity"], ["members", "Members"], ["organization", "Organization"], ["projects_create", "Created a project"], ["chat_startThread", "Started a thread"], ["approvals", "Approvals"], ["shipping", "Shipping"], ["money", "Money"], ["staff", "Staff"]];
+  const KINDS = [["all", "All activity"], ["members", "Members"], ["accountDeleted", "Deleted their account"], ["organization", "Organization"], ["projects_create", "Created a project"], ["chat_startThread", "Started a thread"], ["approvals", "Approvals"], ["shipping", "Shipping"], ["money", "Money"], ["staff", "Staff"]];
   const ACTIVITY_LIMIT = 50;
   const INVITE_MIN = 7 * 1440;
   const MEMBERS = /^(Invited |Cancelled the invite |Changed .+'s role |Removed [A-Z][a-z]+ [A-Z]|Left |Deleted the account )/;
@@ -75,7 +75,6 @@
       .map(([n, word]) => (word === "pay as you go" ? word : ui.plural(n, word)));
     return words.length ? `${words.slice(0, -1).join(", ")}${words.length > 1 ? " and " : ""}${words[words.length - 1]}` : "";
   };
-  VC.loginList = loginList;
   const loginWords = (s, m, only = LOGINS.map(([where]) => where)) => {
     const n = loginsOf(s, m).filter((a) => only.includes(a.where)).length;
     return n ? `${loginList(s, m, only)} ${n === 1 ? "is" : "are"} deleted` : "";
@@ -216,11 +215,7 @@
     },
   });
 
-  VC.on("remove-member", (el) => {
-    const s = VC.state;
-    const m = member(s, el.dataset.email);
-    if (!m) return;
-    const me = m.email === s.me.email;
+  VC.removeSeat = (s, m) => {
     s.team = s.team.filter((x) => x !== m);
     VC.rosterChanged(s);
     if (VC.orphan) VC.orphan(s, m);
@@ -229,6 +224,13 @@
       Object.assign(i, { done: true, expired: true });
       s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", ...VC.activityStamp() });
     });
+  };
+  VC.on("remove-member", (el) => {
+    const s = VC.state;
+    const m = member(s, el.dataset.email);
+    if (!m) return;
+    const me = m.email === s.me.email;
+    VC.removeSeat(s, m);
     note(s, "team", me ? `Left ${s.org.name}` : `Removed ${m.name}`);
     s.ui.dialog = null;
     VC.toast(me ? `You left ${s.org.name}` : `Removed ${m.name}`);

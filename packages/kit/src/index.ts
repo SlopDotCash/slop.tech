@@ -1,4 +1,5 @@
 export * from "./kit.ts";
+export { Orphan, OrphanDelete, OrphanDeletion, OrphanInventory } from "./orphans.ts";
 export { outline, slug, storyForChecks, storyIndex } from "./headings.ts";
 export { fetchWithoutRedirect } from "./fetch.ts";
 export { AppAccessRequest, cleanStoryTitle, connectionLabel, matchesCheckRun, revisionChecksKey } from "./source-revision.ts";
@@ -9,7 +10,7 @@ export { checkpointId, fingerprint, randomKey } from "./store.ts";
 export { describeProbe, maxExpectations } from "@repo/check-report";
 export { NativeReceiptStatus, NativeTrack } from "@repo/native";
 export { generateSurplus, recoverSurplus, surplusCredits, surplusModels, surplusQuote, SurplusTier, type Generation } from "./surplus.vibe";
-export { previewAddress, stagingAppOrigin, ApiChecks, planCharacters, checkedApiKey, ExpectationIndex, AdditionalExpectations, AppResources, AppRequirements, AppConnectionPin, revisionWindowSeconds, stageSeconds, AppBinding, AppCookie, AppService, AppSchedule, boatAcceptsCommands, networkPolicyForTrial, TRIAL_OUTBOUND_ALLOWLIST, downloadPinnedTool, CheckpointInput, CheckpointSchema, type Checkpoint, viewPath, checksRunKey, ListingSchema, pushId, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, type RevisionAsset, type RevisionServer, RevisionServerIssue, ExplorationIssue, CompilerFinding, isBundleImport, TestFinding, RevisionActivity, VerificationPhase, RepairFocus, ServerProbe, RevisionSetupFailure, SourceRevisionSchema, type RevisionChecks, type RevisionIssue, type SourceRevision } from "./source-revision.ts";
+export { previewAddress, stagingAppOrigin, ApiChecks, planCharacters, checkedApiKey, ExpectationIndex, AdditionalExpectations, AppResources, AppRequirements, AppConnectionPin, revisionWindowSeconds, stageSeconds, AppBinding, AppCookie, AppService, AppSchedule, boatAcceptsCommands, networkPolicyForTrial, TRIAL_OUTBOUND_ALLOWLIST, downloadPinnedTool, CheckpointInput, CheckpointSchema, type Checkpoint, viewPath, checksRunKey, ListingSchema, pushId, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, RuleEvidenceList, StoredRuleEvidence, ruleEvidenceBytes, type RevisionAsset, type RevisionServer, RevisionServerIssue, ExplorationIssue, CompilerFinding, isBundleImport, TestFinding, RevisionActivity, VerificationPhase, RepairFocus, ServerProbe, RevisionSetupFailure, SourceRevisionSchema, type RevisionChecks, type RevisionIssue, type SourceRevision } from "./source-revision.ts";
 export { ExportReceipt, SourceSelection, SourceRecovery, SourceRequest, SourceResult, SourceHistory, SourceComparison } from "./source-history.ts";
 export { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl } from "./email.vibe";
 export { Permits, eraseThread, sealProject } from "./cell.vibe";

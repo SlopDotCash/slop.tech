@@ -296,6 +296,7 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
   provide startTwins(["appstore", "runners", "clock"]) {
     const { area, readings } = try meteredBuilds()
     const cells = try inCells([area], { secrets: twinWebhookSecrets })
+    try cells.freezeClock(cells.clockNow())
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")
@@ -386,6 +387,7 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
     let admit: NonNullable<NativeBuildConfig["admit"]> = () => Effect.succeed(true)
     const { area: android, readings } = try meteredBuilds((...args) => admit(...args))
     const cells = try inCells([android, billingStub, identityStub], { secrets: twinWebhookSecrets })
+    try cells.freezeClock(cells.clockNow())
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")
@@ -885,6 +887,7 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
         return hosts
       },
     })
+    try cells.freezeClock(cells.clockNow())
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")

@@ -233,7 +233,9 @@ interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
   readonly invite?: string | null
 }
 
+// spec/identity/index.md, "Story: Delete my account"
 export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }: SignInProps) {
+  const { accountDeleted } = useHere()
   const join = mode === "join"
   const start = typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? returnTo : undefined
   const offer = start?.offer
@@ -245,6 +247,7 @@ export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }:
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Accept invitation" : offer ? "Continue with " + offer.plan : join ? "Start free" : "Sign in"}</h1>
+      {accountDeleted ? <p role="status">Your account was deleted. All devices are signed out.</p> : null}
       {offer ? (
         <div data-story='spec/billing/index.md, "Story: Know what everything costs"'>
           <p className="text-lg font-medium">{usd(offerPrice(offer), 0)} / {offer.cadence}</p>

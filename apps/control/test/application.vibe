@@ -34,7 +34,7 @@ module local {
   import { tmpdir } from "node:os"
   import { join } from "node:path"
   import { checksWorkflow } from "@vc/checks"
-  import { assetLimits, readCheckArtifact } from "../src/revision.platform.ts"
+  import { checkArtifactBytes, readCheckArtifact } from "../src/revision.platform.ts"
 
   export async function expectEvent(reader: ReadableStreamDefaultReader<Uint8Array>, parts: readonly string[]) {
     const decoder = new TextDecoder()
@@ -96,7 +96,7 @@ module local {
       })
       if (job.error || job.signal || job.status === null) throw new Error("Check interrupted")
       const path = join(scratch, "result.bin")
-      if (statSync(path).size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 4100) throw new Error("Oversized receipt")
+      if (statSync(path).size > checkArtifactBytes) throw new Error("Oversized receipt")
       return await readCheckArtifact(readFileSync(path), { request, sha, branch, conclusion: job.status === 0 ? "success" : "failure" })
     } finally {
       rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
@@ -435,7 +435,7 @@ function discussionBuild(original: string, directory: string, path: string) {
     const previous = attempts.get(sha)
     const first = attempts.values().next().value
     if (!previous && attempts.size >= 2) throw "Unexpected extra build"
-    const checked = previous?.result ?? (try effect {
+    const { rules, ...checked } = previous?.result ?? (try effect {
       const dir = first ? directory : original
       const token = try session.access("read")
       try Effect.tryPromise(() => transfer(dir, session.remote, token, "fetch", ref))
@@ -448,10 +448,11 @@ function discussionBuild(original: string, directory: string, path: string) {
       attempts.set(sha, { sha, result })
       return result
     })
-    if (checked.kind === "failed") return { source, outcome: checked }
+    const report = { source, ...(rules ? { rules } : {}) }
+    if (checked.kind === "failed") return { ...report, outcome: checked }
     if (!first || !checked.bundle.server) throw "Unexpected receipt"
     const artifact = try uploadRevision(tracked, { revision: source, ...checked.bundle })
-    return { source, outcome: { kind: "passed" as const, seconds: checked.seconds, artifact } }
+    return { ...report, outcome: { kind: "passed" as const, seconds: checked.seconds, artifact } }
   }
   return { attempts, check }
 }

@@ -395,7 +395,7 @@ const VC = (() => {
     state.here = id;
   };
   const switchOrg = (name) => {
-    const at = state.orgs.findIndex((o) => o.org.name === name);
+    const at = state.orgs.findIndex((o) => o.org === name || o.org.name === name);
     if (at < 0) return;
     const [next] = state.orgs.splice(at, 1);
     const own = personal(state);
@@ -866,7 +866,7 @@ const VC = (() => {
     secret: null, connect: {}, orgDraft: "", signinEmail: "", signinStep: "choose",
     newProject: VC_PROJECT_DRAFT(), chatDrafts: {}, reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null,
     reviewAccess: null, reviewVisitor: null, reviewScope: null, reviewerId: null, reviewName: "", reviewNameDraft: "", reviewEmailDraft: "", reviewAsk: null, previewing: false,
-    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null, passkeyProof: null,
+    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null, passkeyProof: null, deleteDraft: "", orphanScope: null,
     adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null, manageAccess: null, accessName: "", revoking: null,
     workspaceCode: "", inviteCode: "", inviteMonths: "", invitePercent: "",
   });
