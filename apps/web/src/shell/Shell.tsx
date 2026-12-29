@@ -112,11 +112,11 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
   if (inactive) return <Bare><Closed runtime={runtime} viewer={viewer} closedOrg={org} /></Bare>
   const needsProjects = canBuild && (route.place === "projects" || route.params.project !== undefined)
   const broken = orgLive.kind === "failed" || (needsProjects && projectsLive.kind === "failed")
-  const pending = !orgFrame || (needsProjects && !projects)
   const missing = projectsLive.kind === "value" && route.params.project !== undefined && where.project === undefined
   const destination = route.place === "ship" && (route.params.target !== undefined || route.query.has("revision"))
-  const blocked = studio && canBuild && !pending && !broken && !missing && !destination ? progress.blocked[route.place] : undefined
+  const blocked = studio && canBuild && !broken && !missing && !destination ? progress.blocked[route.place] : undefined
   const waitingToPublish = blocked && route.place === "ship"
+  const pending = !orgFrame || (canBuild && route.place === "projects" && !projects) || (waitingToPublish && !where.project)
   const viewBuild = (route.place === "design" || route.place === "ship") && !progress.blocked.build
   const refreshStatus = route.place === "design" || route.place === "ship" ? progress.retryHosting : undefined
   const missingNotice = missingNoticeOf(route.query.get("missing"))
