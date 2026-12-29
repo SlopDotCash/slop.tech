@@ -11,7 +11,7 @@ import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { surplusJournal } from "./surplus-meter.vibe"
 import { edgeViewer, membership } from "./edge.auth.vibe"
-import { canReservePrompt, generationIncluded, legacyPaidSeats, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { canReservePrompt, freePlan, generationIncluded, legacyPaidSeats, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { builds, parseState as orgOf } from "../gen/identity.effect.vibe"
 import { mayDeliverReply, mayWork, minute, quantum } from "../gen/system.effect.vibe"
 
@@ -75,7 +75,7 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Opera
     ? projectWallet(wallet, frame?.rows?.filter(Schema.is(ProjectBudgetRow)).find((row) => row.project === ""))
     : walletOf((try cells.read(cell, "billing", project as unknown as InstanceKey, edgeViewer))?.state)
   if (!scoped || wallet.buildsPaused || !mayWork(scoped, identity)) return { kind: "paused" } as const
-  if (kind === "infrastructure") return { kind } as const
+  if (kind === "infrastructure") return { kind, onTrial: freePlan(wallet) } as const
   if (kind === "newPrompt" && !canReservePrompt(scoped, false, "Staff")) return { kind: "promptLimit" } as const
   return through > 0 ? { kind: "included", through } as const : { kind: "trial" } as const
 }
@@ -119,7 +119,7 @@ export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
       kind: "outside", type: "billing.reserve_prompt", body: { ...attempt, turn: turn ?? attempt.key }, id, receipt: id,
     }))
     if (Exit.isFailure(result)) throw { retryable: true }
-    if (result.value.kind !== "ack") throw { retryable: false, message: "Generation is paused. Check your remaining free prompts or workspace points in Billing." }
+    if (result.value.kind !== "ack") throw { retryable: false, message: "Generation is paused. Check your remaining usage in Billing." }
     try journal.begin(attempt)
   }
   return Object.assign(deliver, { surplus: { ...journal, begin } })
@@ -138,10 +138,12 @@ export function usageAdmission(cells: WorkCells): NonNullable<ProviderInputsShap
         const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
         if (parseProject(frame?.state)?.phase !== "Active") return false
       }
-      return (try interactiveWork(cells, org, project, "infrastructure", person)) === "ready"
+      const access = try workspaceAccess(cells, org, "infrastructure", person, project)
+      return access?.kind === "infrastructure" && { onTrial: access.onTrial }
     })
     if (Exit.isFailure(status)) throw { retryable: true }
     if (!status.value) throw { retryable: false }
+    return status.value
   }
 }
 

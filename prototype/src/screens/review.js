@@ -69,7 +69,7 @@
       <h1>${expired ? "Your session expired" : "Password required"}</h1>
       <label class="field"><span>Review password</span><input class="input" type="password" id="review-password" autocomplete="off" maxlength="128" data-scope="${esc(scopeOf(s))}" required></label>
       ${s.ui.reviewError ? `<p role="alert">${esc(s.ui.reviewError)}</p>` : ""}
-      <button class="btn primary" type="submit" data-story='spec/review/index.md, "Story: Share a prototype with a client"' data-quint="openLink">Open review</button>
+      <button class="btn primary" type="submit" data-story='spec/review/index.md, "Story: Comment and approve as a client"' data-quint="openLink">Open review</button>
     </form></div>`;
   };
   VC.on("review-unlock", () => {

@@ -3,7 +3,7 @@ import { cn } from "@repo/ui"
 import { committedCents, type MeterFrame } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { points, untilText } from "../../money.ts"
+import { points, productionStatus } from "../../money.ts"
 
 interface MeterProps {
   readonly meter: MeterFrame
@@ -14,7 +14,7 @@ const facts = (meter: MeterFrame) => {
   const ratio = meter.capCents > 0 ? committedCents(meter) / meter.capCents : 1
   const paused = ratio >= 1 || meter.buildsPaused === true
   const trial = meter.trialDaysLeft !== undefined && meter.trialCreditCents !== undefined ? `, ${points(meter.trialCreditCents)} left in trial` : ""
-  const stopLabel = meter.stop ? (meter.stop.stopped ? "Production stopped" : `Production stops in ${untilText(meter.stop.leftMinutes)}`) : undefined
+  const stopLabel = meter.stop ? productionStatus(meter.stop) : undefined
   return {
     ratio,
     paused,

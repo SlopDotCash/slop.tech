@@ -1147,6 +1147,8 @@ export function stubBoatRevision(
     tokens: unknown[];
     failNextCommand: boolean;
     generations: number;
+    networkWrites: number[];
+    networkFailure?: "denied" | "pending" | "mismatch";
     generating?: boolean;
     verifying?: string | undefined;
     loseGenerationStart?: boolean;
@@ -1173,8 +1175,8 @@ export function stubBoatRevision(
     githubDefaultBranch: string;
     githubCreates: number;
     statuses: Array<{ sha: string; state: string }>;
-  } = { commands, sha, disposed: 0, created: 0, generations: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
-  const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
+  } = { commands, sha, disposed: 0, created: 0, generations: 0, networkWrites: [], tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
+  const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number; allow?: ReadonlyArray<string> }>();
   const processes = new Map<number, { sandboxId: string; processId: number; mode: string; command: string; generation: boolean; output: Record<string, unknown> }>();
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -1326,6 +1328,20 @@ export function stubBoatRevision(
     const id = /\/sandboxes\/([^/]+)/.exec(path)?.[1];
     const box = id && sandboxes.get(id);
     if (id && !box) return Response.json({ error: "not_found" }, { status: 404 });
+    if (box && path.endsWith("/network")) {
+      const writing = request.method === "PUT";
+      if (writing) {
+        observations.networkWrites.push(commands.length);
+        if (observations.networkFailure === "denied") return Response.json({ ok: false }, { status: 403 });
+        const policy = Schema.decodeUnknownSync(Schema.Struct({ mode: Schema.Literal("allow"), allow: Schema.Array(Schema.String) }))(await request.json());
+        assert.include(policy.allow, "registry.npmjs.org");
+        box.allow = observations.networkFailure === "mismatch" ? [...policy.allow, "outside.example"] : policy.allow;
+      } else assert.equal(request.method, "GET");
+      return Response.json({
+        ok: true, type: writing ? "network.updated" : "network.info",
+        network: { mode: box.allow ? "allow" : "open", allow: box.allow ?? [], status: !box.allow ? "none" : writing && observations.networkFailure === "pending" ? "pending" : "enforced" },
+      });
+    }
     if (path.endsWith("/files/download-url")) {
       const file = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(await request.json());
       const archive = file.path === repository?.workspace?.archivePath;

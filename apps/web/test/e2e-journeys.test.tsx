@@ -258,7 +258,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     { thread: "t2", title: "Berth calendar", harness: "Codex CLI", where: "Cloud box", minutes: 3 },
   ]
 
-  const replyResponses: Array<Promise<200 | 409 | "disconnect">> = []
+  const replyResponses: Array<Promise<200 | 409 | "disconnect" | "unconfirmed">> = []
   const delegationResponses: Array<Promise<"disconnect" | {
     thread: string
     state?: { version: number } | { prdVersion: number }
@@ -1254,10 +1254,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             return writeJson(req, res, 409, { kind: "refused", why: { kind: "Rejected", event: "review" } })
           }
           const n = reviewState.comments.reduce((total, pin) => total + pin.replies.length, 1)
+          if (response === "unconfirmed") return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ...reviewState, posted: n } })
           const reply = { n, by: reviewState.me.name, text: body.text }
           reviewState.comments[index] = { ...comment, replies: [...comment.replies, reply] }
           publish(`${harborCell}/review/review`, { version: 2 }, [board])
-          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: reviewState })
+          return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { ...reviewState, posted: n } })
         }
         if (tool === "review_sendToAgent" || tool === "prd_sendToAgent") {
           const response = await delegationResponses.shift()
@@ -3179,14 +3180,20 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.strictEqual(reply(2).value, "")
   assert.deepEqual(comments[1]?.replies, [{ n: 1, by: "Ines Ortega", text: tide }])
   setInput(reply(2), tide)
+  client.srv.replyResponses.push(Promise.resolve("unconfirmed" as const))
+  await clickButton("Reply")
+  await client.shows("We couldn’t confirm delivery")
+  assert.strictEqual(reply(2).value, tide)
+  assert.lengthOf(comments[1]?.replies ?? [], 1)
   await clickButton("Reply")
   await waitForUi(() => assert.strictEqual(reply(2).value, ""))
   assert.deepEqual(comments[1]?.replies.map((r) => [r.n, r.text]), [[1, tide], [2, tide]])
   const attempts = client.srv.toolCalls.filter((call) => call.tool === "review_reply").map((call) => call.idem)
-  assert.lengthOf(attempts, 3)
+  assert.lengthOf(attempts, 4)
   assert.isString(attempts[0])
   assert.strictEqual(attempts[0], attempts[1])
   assert.notStrictEqual(attempts[1], attempts[2])
+  assert.strictEqual(attempts[2], attempts[3])
   choose(3)
   client.srv.replyResponses.push(Promise.resolve(409 as const))
   await clickButton("Reply")
@@ -3972,14 +3979,64 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, machineProviderMilli: undefined }))
   await waitForUi(() => assert.isEmpty(amounts()))
   assert.include(page.text(), "140.17 points")
+  // spec/billing/index.md, "Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows"
+  const progress = (scope: string) => document.querySelector(`[aria-label="${scope}"]`)?.parentElement?.textContent
+  for (const [spent, held, label] of [
+    [2499, 1501, "49% used"], [2500, 1500, "50% alert"], [4000, 1000, "80% alert · Cap reserved"],
+    [4000, 0, "80% alert"], [5000, 0, "100% cap reached"],
+  ] as const) {
+    act(() => page.srv.publish("org:tidewater/billing/", { ...priced, cap: 5000, spent, cashSpent: spent, balance: 100, domainHold: held }, [
+      { kind: "projectBudget", project: "harbor", spent, held, cap: 5000 },
+    ]))
+    await waitForUi(() => {
+      assert.include(progress("Organization spend cap progress"), label)
+      if (!held) assert.notInclude(progress("Organization spend cap progress"), "Cap reserved")
+      if (spent >= 2500) assert.include(progress("Harbor Booking spend cap"), label)
+      else assert.notInclude(progress("Harbor Booking spend cap"), "80% alert")
+    })
+  }
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, domainCash: 1200, balance: 100, buildsPaused: false }))
   await waitForUi(() => assert.notInclude(page.text(), "Production stops in"))
+  // spec/billing/index.md, "A warning is due when the wallet empties and each day after: three before production stops"
+  const bell = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="1 waiting on you"]') ?? assert.fail("missing inbox"))
+  act(() => bell.click())
+  const walletLinks = () => [...document.querySelectorAll<HTMLAnchorElement>('[role=dialog] a[data-quint="warningsDue"]')]
+  for (const emptyHours of [0, 24, 48]) {
+    act(() => page.srv.publish("org:tidewater/billing/", { ...priced, domainCash: 1200, emptyHours }))
+    await waitForUi(() => {
+      assert.strictEqual(bell.getAttribute("aria-label"), "2 waiting on you")
+      assert.lengthOf(walletLinks(), 1)
+      assert.strictEqual(walletLinks()[0]?.getAttribute("href"), "/tidewater/billing")
+      assert.strictEqual(walletLinks()[0]?.dataset.story, 'spec/billing/index.md, "Story: Never be surprised by a bill"')
+      assert.include(walletLinks()[0]?.textContent, `Production stops in ${3 - emptyHours / 24}d 0h · Open billing`)
+    })
+  }
+  const payerRole = (role: "Admin" | "Billing" | "Owner") => act(() => page.srv.publish("org:tidewater/identity/mara", {
+    role, name: "Tidewater Studio", phase: "Active", suspended: false, daysDeleted: 0,
+  }))
+  payerRole("Admin")
+  await waitForUi(() => {
+    assert.strictEqual(bell.getAttribute("aria-label"), "1 waiting on you")
+    assert.isEmpty(walletLinks())
+  })
+  payerRole("Billing")
+  await waitForUi(() => assert.lengthOf(walletLinks(), 1))
+  payerRole("Owner")
+  act(() => page.srv.publish("org:tidewater/billing/", { ...priced, domainCash: 1200, balance: 100, buildsPaused: false }))
+  await waitForUi(() => {
+    assert.strictEqual(bell.getAttribute("aria-label"), "1 waiting on you")
+    assert.isEmpty(walletLinks())
+  })
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, domainCash: 1200 }))
   await page.shows("Production stops in 3d 0h")
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, productionUp: false, emptyHours: 72 }))
   await page.shows("data, domains and secrets kept 30 days")
+  await waitForUi(() => assert.include(walletLinks()[0]?.textContent, "Production stopped"))
+  act(() => walletLinks()[0]?.click())
+  await waitForUi(() => assert.isNull(document.querySelector('[role=dialog]')))
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, productionUp: false, productionDeleted: true, balance: 100 }))
   await page.shows("restore the project while it’s in Deleted")
+  assert.strictEqual(bell.getAttribute("aria-label"), "1 waiting on you")
   assert.strictEqual([...document.links].find((link) => link.textContent === "Review deleted projects")?.getAttribute("href"), "/tidewater")
   assert.notInclude(page.text(), "data, domains and secrets kept 30 days")
   act(() => page.srv.publish("org:tidewater/billing/", { spentCents: 0, capCents: 0, month: "December" }))

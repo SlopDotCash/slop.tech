@@ -174,10 +174,10 @@ const agentsJobs: ReadonlyArray<Job<Event, Work, AgentsProvider>> = [{
     if (input === "wake" && !boatMeter) return []
     const scope = input === "wake" ? current : Option.getOrUndefined(Schema.decodeUnknownOption(BoxScope)(input))
     if (!scope || (current && (scope.org !== current.org || scope.project !== current.project))) throw { retryable: false }
-    if (admitUsage) try admitUsage(scope.org, scope.project, cell.person)
-    if (boxId && boatMeter) try boatMeter.wake(boxId, personalBoxSeconds)
+    const trial = admitUsage ? (try admitUsage(scope.org, scope.project, cell.person)).onTrial : undefined
+    if (boxId && boatMeter) try boatMeter.wake(boxId, personalBoxSeconds, trial)
     if (!boxId) {
-      const box = try provider.provisionCloudBox(personKey, scope.org, scope.project, idem, personalBoxSeconds)
+      const box = try provider.provisionCloudBox(personKey, scope.org, scope.project, idem, personalBoxSeconds, trial)
       if (boatMeter) boatMeter.open({ org: scope.org, project: scope.project, owner, person: cell.person, sandbox: box.sandboxId, ttlSeconds: personalBoxSeconds }) catch effect (error) => {
         try Effect.ignore(provider.destroyCloudBox(box.sandboxId))
         throw error

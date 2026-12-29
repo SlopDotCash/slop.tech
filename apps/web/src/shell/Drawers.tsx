@@ -2,12 +2,13 @@
 import { ids, type ProjectId } from "@vc/kit"
 import { Alert, Dialog, DialogContent, DialogTitle, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
-import type { ProjectRow, WaitingList, WaitRow } from "../frames.vibe"
+import type { ProjectRow, Stop, WaitingList, WaitRow } from "../frames.vibe"
 import type { StudioProgress } from "./useBuildNotice.ts"
 import { Link } from "../Link.tsx"
 import { waitingKey } from "../lists.vibe"
-import { agoText } from "../money.ts"
-import { type Frame, runningOf, useFrame } from "./watches.ts"
+import { agoText, productionStatus } from "../money.ts"
+import { may, walletWarning } from "./may.ts"
+import { type Frame, meterOf, runningOf, useFrame, valueOf } from "./watches.ts"
 import { to, type Where } from "./where.ts"
 
 interface DrawerProps {
@@ -72,7 +73,18 @@ function WaitingItem({ where, row }: { readonly where: Where; readonly row: Wait
   )
 }
 
+export function WalletReminder({ where, warning, close }: { readonly where: Where; readonly warning: Stop; readonly close?: () => void }) {
+  return (
+    <Link to={to.orgPlace(where.org, "billing")} onClick={close} className="block px-4 py-3 font-medium text-foreground hover:underline"
+      data-story='spec/billing/index.md, "Story: Never be surprised by a bill"' data-quint="warningsDue">
+      {productionStatus(warning)} · Open billing
+    </Link>
+  )
+}
+
 export function BellDrawer({ where, waiting, open, onOpenChange, build }: { readonly build?: StudioProgress["notice"]; readonly where: Where; readonly waiting: Frame<WaitingList>; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+  const meter = useFrame(where.runtime, open && may(where.orgFrame?.role, "topUp") ? meterOf(where.org) : undefined, "missing")
+  const warning = walletWarning(where.orgFrame?.role, valueOf(meter))
   const here = where.project?.id
   const rows = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting : []
   const sorted = [...rows].sort((a, b) => Number(b.project === here) - Number(a.project === here) || b.minutesAgo - a.minutesAgo)
@@ -84,6 +96,7 @@ export function BellDrawer({ where, waiting, open, onOpenChange, build }: { read
           <span className="text-sm break-words text-muted-foreground">{build.title}</span>
         </Link>
       ) : null}
+      {warning ? <WalletReminder where={where} warning={warning} close={() => onOpenChange(false)} /> : null}
       {waiting.kind === "waiting"
         ? <Skeleton className="h-16" />
         : waiting.kind === "failed"
@@ -91,7 +104,7 @@ export function BellDrawer({ where, waiting, open, onOpenChange, build }: { read
           : "unavailable" in waiting.value
             ? <Alert variant="warn">What waits on you could not load. Retrying automatically.</Alert>
             : sorted.length === 0
-              ? build?.checked || build?.error ? null : <p className="text-muted-foreground">Nothing waits on you</p>
+              ? warning || build?.checked || build?.error ? null : <p className="text-muted-foreground">Nothing waits on you</p>
               : <div className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">{sorted.map((row) => <WaitingItem key={waitingKey(row)} where={where} row={row} />)}</div>}
     </Drawer>
   )

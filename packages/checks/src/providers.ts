@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { fetchWithoutRedirect, boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
+import { networkPolicyForTrial, fetchWithoutRedirect, boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
 import { Schema } from "effect";
 import type { Stage } from "../gen/checks.ts";
 
@@ -184,6 +184,7 @@ export async function createBoatSandbox(
   config: ChecksProviderConfig,
   name: string,
   idempotencyKey: string,
+  trial: boolean,
 ): Promise<{ readonly id: string; readonly ready: boolean }> {
   if (config.boatUrl.trim() === "") {
     throw new Error("boat endpoint is not configured");
@@ -195,7 +196,7 @@ export async function createBoatSandbox(
       "idempotency-key": idempotencyKey,
       "content-type": "application/json",
     }),
-    body: JSON.stringify({ name, type: "default", ttlSeconds: 600, noEnv: true }),
+    body: JSON.stringify({ name, type: "default", ttlSeconds: 600, noEnv: true, ...(trial && { network: networkPolicyForTrial(trial) }) }),
   });
   const payload = (await response.json()) as {
     readonly ok?: boolean;

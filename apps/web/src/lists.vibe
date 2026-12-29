@@ -449,7 +449,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 try Effect.sleep(Duration.millis(Math.min(8_000, 500 * (2 ** attempt))))
                 continue
               }
-              if (attempt === 1) Queue.offerUnsafe(trigger, undefined)
+              if (attempt > 0) Queue.offerUnsafe(trigger, undefined)
               const decoder = new TextDecoder()
               let buffer = ""
               let stopped = false

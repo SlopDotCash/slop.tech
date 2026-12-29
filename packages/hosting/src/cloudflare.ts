@@ -492,20 +492,6 @@ export async function putWorkerSecret(
   await parseEnvelope<unknown>(response, "put worker secret");
 }
 
-export async function deleteWorkerSecret(
-  config: CloudflareConfig,
-  scriptName: string,
-  name: string,
-): Promise<boolean> {
-  const response = await fetch(`${scriptBaseUrl(config, scriptName)}/secrets/${encodeURIComponent(name)}`, {
-    method: "DELETE",
-    headers: cfHeaders(config),
-  });
-  if (response.status === 404) return false;
-  await parseEnvelope<unknown>(response, "delete worker secret");
-  return true;
-}
-
 export async function createCustomHostname(
   config: CloudflareConfig,
   hostname: string,

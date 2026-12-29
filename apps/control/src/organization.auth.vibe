@@ -378,6 +378,8 @@ export function organizationBootstrap(
         if (wallet.kind !== "ack") throw new Error("Organization wallet could not be initialized")
         await db.prepare("UPDATE control_organization_bootstrap SET ready = 1 WHERE org_id = ?").bind(id).run()
       }
+      if (org) return project(org)
+      // spec/identity/index.md, "Only the control plane confirms a person's role from the verified roster"
       const dirty = await db.prepare(`
         SELECT DISTINCT change.org_id FROM control_membership AS change
         JOIN control_organization_bootstrap AS boot ON boot.org_id = change.org_id AND boot.ready = 1
@@ -385,7 +387,9 @@ export function organizationBootstrap(
           SELECT 1 FROM member WHERE organizationId = change.org_id AND userId = ?
         ))
       `).bind(founder, founder).all<{ readonly org_id: string }>()
-      for (const row of dirty.results) await project(row.org_id)
+      for (const row of dirty.results) {
+        await project(row.org_id).catch(() => Effect.runPromise(Effect.logWarning("Pending team changes will retry on the next sweep.")))
+      }
     },
     membershipCeiling: async ({ org, person }) => {
       await ensureTables()

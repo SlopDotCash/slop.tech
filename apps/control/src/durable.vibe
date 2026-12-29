@@ -430,7 +430,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       const build = builds ? makeLeasedRevisionWork(
         { apiKey: boatKey, endpoints },
         git,
-        target, { builds, admit }, env?.STORAGE, mirrorForChecks(inputs, workCells, git),
+        target, { builds, admit, admitUsage }, env?.STORAGE, mirrorForChecks(inputs, workCells, git),
       ) : undefined
       active = active.map((area) => {
         if (area.name === "checks") return checksForRevision(() => Boolean(build), actions)

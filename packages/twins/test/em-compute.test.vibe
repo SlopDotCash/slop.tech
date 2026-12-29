@@ -378,10 +378,14 @@ it.live(`Boat emulator isolates namespaces and subprocesses, forks with idempote
         name: "trial-box",
         noEnv: true,
         env: { IGNORED_VAR: "nope" },
-        network: { mode: "allowlist", allow: ["registry.npmjs.org", "*.github.com"] },
+        network: { mode: "allow", allow: ["registry.npmjs.org", "*.github.com"] },
       },
     }))
     const trialId: string = trialBox.json.sandbox.id
+    for (const policy of [{ mode: "allowlist", allow: ["registry.npmjs.org"] }, { mode: "allow", allow: [] }]) {
+      const invalid = try promise(() => http("PUT", `${boat}/sandboxes/${trialId}/network`, { headers: nsB, body: policy }))
+      try same(invalid.status, 400)
+    }
     try waitFor(() => promise(() => http("GET", `${boat}/sandboxes/${normalId}`, { headers: nsB })), (r) => r.json.sandbox.state === "ready")
     try waitFor(() => promise(() => http("GET", `${boat}/sandboxes/${trialId}`, { headers: nsB })), (r) => r.json.sandbox.state === "ready")
 
@@ -408,7 +412,7 @@ it.live(`Boat emulator isolates namespaces and subprocesses, forks with idempote
         faultAndCleanup: [faultedListA.status, okListB.status, aDeadAfterReset],
       },
       {
-        env: ["top-secret-token:ok", "unset:unset:1", true, "allowlist"],
+        env: ["top-secret-token:ok", "unset:unset:1", true, "allow"],
         egressChecks: [200, true, 403, "egress_blocked", true],
         egressCmds: [true, false, 7, true, "exfil.evil.example", true],
         egressLogSummary: [200, 4, 2],

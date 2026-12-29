@@ -28,7 +28,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, cacheGbBytes, canQuoteDomain, capRaiseNeedsApproval, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { alertLevel, BusinessReport, cacheGbBytes, canQuoteDomain, capRaiseNeedsApproval, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { DomainHold } from "./DomainReceipt.tsx"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { hostedGeneration, standardPoints } from "../public/catalog.ts"
@@ -87,13 +87,15 @@ const approvalAsk = (href: string) => {
   return url.pathname.startsWith(prefix) ? ids.parse("AskId", url.pathname.slice(prefix.length)) : undefined
 }
 
-const capAlertOf = (spent: number, cap: number): { readonly variant: "danger" | "warning" | "info" | "neutral"; readonly label: string } => {
-  if (cap <= 0) return { variant: "danger", label: "Paid work paused" }
-  const ratio = spent / cap
-  if (ratio >= 1) return { variant: "danger", label: "100% cap reached" }
-  if (ratio >= 0.8) return { variant: "warning", label: "80% alert" }
-  if (ratio >= 0.5) return { variant: "info", label: "50% alert" }
-  return { variant: "neutral", label: `${Math.round(ratio * 100)}% used` }
+// spec/billing/index.md, "Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows"
+function CapAlert({ meter, project }: { readonly meter: Cap; readonly project?: boolean }) {
+  const { spentCents: spent, capCents: cap } = meter
+  if (cap <= 0) return <Badge variant="danger" dot>Paid work paused</Badge>
+  const level = alertLevel(spent, cap)
+  if (level === 100) return <Badge variant="danger" dot>100% cap reached</Badge>
+  if (committedCents(meter) >= cap) return <Badge variant="danger" dot>{level ? `${level}% alert · ` : ""}Cap reserved</Badge>
+  if (level) return <Badge variant={level === 80 ? "warning" : "info"} dot>{level}% alert</Badge>
+  return project ? null : <Badge variant="neutral" dot>{Math.floor(spent * 100 / cap)}% used</Badge>
 }
 
 const capOf = Schema.decodeUnknownOption(Schema.Struct({ cap: Schema.Int, projectCap: Schema.optional(Schema.Int) }))
@@ -525,7 +527,7 @@ function ProjectCaps({ where, meter, canEdit }: { readonly where: Where; readonl
           <div key={project.id} className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="grow truncate font-medium">{project.name}</span>
-              {committed >= project.capCents ? <Badge variant="danger">Cap reached</Badge> : null}
+              <CapAlert meter={project} project />
               <span className="text-xs text-muted-foreground tabular-nums">{points(committed)} / {points(project.capCents)}</span>
               {canEdit && budgets.size > 0 && ids.parse("ProjectId", project.id) ? <ChangeCap key={JSON.stringify([project.capCents, ceiling])} where={where} meter={project} ceiling={ceiling} /> : null}
             </div>
@@ -1170,7 +1172,6 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const cash = meter.refunds?.refundableCents
   const verifiedCash = cash !== undefined && Number.isSafeInteger(cash) && cash >= 0 && backing !== undefined && cash <= backing ? cash : undefined
   const committed = committedCents(meter)
-  const capBadge = capAlertOf(committed, capCents)
   const active = walletActive(meter)
   const canTopUp = active && may(role, "topUp")
   const registration = meter.registration
@@ -1220,7 +1221,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <strong className="text-3xl font-semibold tracking-tight tabular-nums">{points(spentCents)}</strong>
             </div>
             <div className="flex items-center gap-2">
-              <Badge variant={capBadge.variant} dot>{capBadge.label}</Badge>
+              <CapAlert meter={meter} />
               {canCaps ? <ChangeCap key={meter.capCents} where={where} meter={meter} /> : null}
             </div>
           </div>

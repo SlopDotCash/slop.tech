@@ -174,6 +174,8 @@ function FirstProject({ runtime, org, label, draft, onStart, onSwitchToAgent }: 
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Start your first project</h1>
       </div>
       <form
+        data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
+        data-quint="create"
         data-dragging={dragging ? "true" : "false"}
         onDragEnter={(event) => {
           event.preventDefault()
@@ -402,28 +404,6 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
 
   const selected = ids.parse("OrgId", homeOrg.id)
   const connect = (agent: Vendor, replace = false) => navigate(startHref({ place: "start", org: selected, agent }), { replace })
-  const edit = (
-    <Button variant="outline" disabled={starting} onClick={() => navigate(startHref({ place: "start", org: selected, agent, step: "project" }))}>
-      {canStartInBrowser ? "Edit brief" : "Start a project here"}
-    </Button>
-  )
-
-  if (canStartInBrowser && !agent && step !== "project") {
-    return (
-      <div className="mx-auto flex max-w-xl flex-col gap-6 pt-8">
-        <h1 className="text-3xl font-bold tracking-tight">Start in {label}</h1>
-        <Said text={promptText} attachments={attachments} />
-        {error ? <Alert variant="destructive">{error}</Alert> : null}
-        <div className="flex flex-wrap gap-3">
-          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} side="bottom" />
-          <Button disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
-          {edit}
-          <Button variant="ghost" disabled={starting} onClick={() => connect(vendor)}>Connect your agent</Button>
-        </div>
-      </div>
-    )
-  }
-
   if (step === "project") {
     return (
       <FirstProject
@@ -437,22 +417,30 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
     )
   }
 
+  const showAgent = Boolean(agent) || !canStartInBrowser
   return (
-    <div className="mx-auto flex max-w-xl flex-col gap-8 pt-2 sm:pt-10">
-      <h1 className="text-2xl font-semibold tracking-tight">Connect your agent</h1>
+    <div className="mx-auto flex max-w-xl flex-col gap-6 pt-4 sm:pt-8">
+      <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{showAgent ? "Connect your agent" : `Start in ${label}`}</h1>
       <Said text={promptText} attachments={attachments} />
-      <VendorPicker vendor={vendor} disabled={starting} onPick={(next) => connect(next, true)} />
-      <OnYourComputer vendor={vendor} back="/start" org={selected} />
+      {showAgent ? <>
+        <VendorPicker vendor={vendor} disabled={starting} onPick={(next) => connect(next, true)} />
+        <OnYourComputer vendor={vendor} back="/start" org={selected} />
+      </> : null}
       {error ? <Alert variant="destructive">{error}</Alert> : null}
-      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
-        <p className="w-full text-sm text-muted-foreground">Or build in {label} with Slop.</p>
-        {canStartInBrowser ? (
-          <>
-            <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
-            <Button disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
-          </>
-        ) : null}
-        {edit}
+      <div
+        className={cn("flex flex-wrap items-center gap-3", showAgent && "border-t border-border pt-4")}
+        data-story='spec/projects/index.md, "Story: Start a project from a prompt"'
+        data-quint="create"
+      >
+        {showAgent ? <p className="w-full text-sm text-muted-foreground">Or build in {label} with Slop.</p> : null}
+        {canStartInBrowser ? <>
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} side={showAgent ? "top" : "bottom"} />
+          <Button disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
+        </> : null}
+        <Button variant="outline" disabled={starting} onClick={() => navigate(startHref({ place: "start", org: selected, agent, step: "project" }))}>
+          {canStartInBrowser ? "Edit brief" : "Start a project here"}
+        </Button>
+        {showAgent ? null : <Button variant="ghost" disabled={starting} onClick={() => connect(vendor)}>Connect your agent</Button>}
       </div>
     </div>
   )

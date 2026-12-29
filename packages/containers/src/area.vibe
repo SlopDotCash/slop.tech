@@ -1,10 +1,10 @@
-import { CellStore, Clock as CellClock, Permits, ProviderInputs, RevisionChecksSchema, accept, bindTools, boatAcceptsCommands, defineArea, emit, host, ids, wholeState } from "@vc/kit"
+import { CellStore, Clock as CellClock, Permits, ProviderInputs, RevisionChecksSchema, accept, bindTools, boatAcceptsCommands, TRIAL_OUTBOUND_ALLOWLIST, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, BoatMeter, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Pool } from "../gen/containers__pool.effect.vibe"
-import { BoatProvider, type BoatSandboxInfo, TRIAL_OUTBOUND_ALLOWLIST, boatNotice, makeBoatProviderLayer, snapshotNameOf, verifyBoatSignature } from "./providers.ts"
+import { BoatProvider, type BoatSandboxInfo, boatNotice, makeBoatProviderLayer, snapshotNameOf, verifyBoatSignature } from "./providers.ts"
 import {
   SourceRevisionWithRunKey,
   legacyContainerJob,
@@ -249,14 +249,15 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   {
     name: "boat_provision",
     when: (_accepted, event) => event.type === "provision",
-    perform: (key, accepted, idem, { cell }) => effect {
+    perform: (key, accepted, idem, { cell, admitUsage }) => effect {
       if (cell.kind !== "container" || String(cell.container) !== key) throw { retryable: false }
+      const trial = admitUsage ? (try admitUsage(cell.org, cell.project)).onTrial : accepted.onTrial
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
       const created = try boat.createSandbox({
         name: key as string,
-        labels: { org: cell.org, project: cell.project, container: cell.container },
-        trial: accepted.onTrial,
+        labels: { org: cell.org, project: cell.project, container: cell.container, ...(trial && { slopTrial: "true" }) },
+        trial,
         ttlSeconds: gen.idleLimit,
         idempotencyKey: idem as string,
       })
@@ -334,7 +335,9 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
     when: (accepted, event) => event.type === "setTrial" && (accepted.phase === "Ready" || accepted.phase === "Busy"),
     perform: (key, accepted, _idem, { input }) => effect {
       const boat = try BoatProvider
-      try boat.setNetworkPolicy(typeof input === "string" ? input : key, accepted.onTrial)
+      const id = typeof input === "string" ? input : key
+      if (!accepted.onTrial && (try boat.getSandbox(id))?.labels?.slopTrial !== "true") return []
+      if (!(try boat.setNetworkPolicy(id, accepted.onTrial))) throw { retryable: true }
       return []
     },
   },

@@ -7,6 +7,8 @@ import {
   memoryMeteringSink,
   previewRouteKey,
   productionRouteKey,
+  storeProductionPolicy,
+  storeProjectPolicy,
   type DispatchEnv,
   type DispatchRouteDatabase,
   type DispatchWorkerFetcher,
@@ -29,6 +31,16 @@ interface TestDispatchEnv {
   readonly ROUTES?: KvWritable;
   readonly ROUTES_DB?: D1Writable;
   readonly TENANT?: DispatchWorkerFetcher;
+  readonly NEXT_TENANT?: DispatchWorkerFetcher;
+  readonly NEXT_SCRIPT: string;
+}
+
+export interface TestRelease {
+  readonly intent: ReleaseIntent;
+  readonly record?: RouteRecord;
+  readonly owner?: Pick<RouteRecord, "orgId" | "projectId">;
+  readonly write?: string;
+  readonly mode?: "inspect" | "interrupt";
 }
 
 const telemetry = memoryMeteringSink();
@@ -57,15 +69,6 @@ export default {
         JSON.stringify({ usage: telemetry.usage, logs: telemetry.logs }),
         { headers: { "content-type": "application/json; charset=utf-8" } },
       );
-    }
-    if (url.pathname === "/__test/release" && request.method === "POST" && env.ROUTES_DB !== undefined) {
-      const body = await request.json() as { readonly intent: ReleaseIntent; readonly record?: RouteRecord };
-      const releases = await d1ReleaseRouteStore(env.ROUTES_DB);
-      if (body.record === undefined) {
-        await releases.reserve(body.intent);
-        return Response.json({ reserved: true });
-      }
-      return Response.json(await releases.activate(body.intent, body.record) ?? null);
     }
     if (url.pathname === "/__test/route" && request.method === "POST") {
       const body = (await request.json()) as {
@@ -107,12 +110,6 @@ export default {
         ? `https://${testHost}${url.pathname}${url.search}`
         : request.url;
     if (testHost !== null && testHost !== "") headers.set("host", testHostHeader ?? testHost);
-    const rewritten = new Request(targetUrl, {
-      method: request.method,
-      headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-    });
-
     const routeStore =
       storeMode === "d1" && env.ROUTES_DB !== undefined
         ? d1RouteStore(env.ROUTES_DB)
@@ -124,17 +121,55 @@ export default {
       DISPATCHER: {
         get: (scriptName) => ({
           fetch: async (forwarded) => {
-            if (env.TENANT === undefined || !scriptName.startsWith("tenant-")) {
+            const worker = scriptName === env.NEXT_SCRIPT ? env.NEXT_TENANT : env.TENANT;
+            if (worker === undefined || !scriptName.startsWith("tenant-")) {
               throw new Error(`worker ${scriptName} not found`);
             }
-            return env.TENANT.fetch(forwarded);
+            return worker.fetch(forwarded);
           },
         }),
       },
       ROUTE_STORE: routeStore,
+      ...(storeMode === "tenant" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech", ROUTES_DB: env.ROUTES_DB } : {}),
       ...(ingressHost === null ? {} : { DISPATCH_INGRESS_HOST: ingressHost, ROUTES: env.ROUTES, ROUTES_DB: env.ROUTES_DB }),
       METERING_SINK: telemetry,
     };
+
+    if (url.pathname === "/__test/release" && request.method === "POST" && env.ROUTES_DB !== undefined) {
+      const { intent, record, owner, write, mode } = await request.json() as TestRelease;
+      const releases = await d1ReleaseRouteStore(env.ROUTES_DB, mode === "inspect" ? mode : undefined);
+      if (!record) {
+        if (owner) {
+          await storeProductionPolicy(env.ROUTES_DB, owner.orgId, 1, null, false);
+          await storeProjectPolicy(env.ROUTES_DB, owner.orgId, owner.projectId, 1, true);
+        }
+        await releases.reserve(intent);
+        return Response.json({ reserved: true });
+      }
+      const interrupted = new Error("Interrupted before route installation");
+      try {
+        const active = await releases.activate(intent, record, async () => {
+          if (write) {
+            const response = await handleDispatch(new Request(`https://${testHost}/orders`, {
+              method: "POST", body: write,
+            }), dispatchEnv, ctx);
+            if (!response.ok) throw new Error(`Order failed with ${response.status}`);
+            await response.text();
+          }
+          if (mode === "interrupt") throw interrupted;
+        });
+        return Response.json(active ?? null);
+      } catch (error) {
+        if (error === interrupted) return Response.json({ interrupted: true });
+        throw error;
+      }
+    }
+
+    const rewritten = new Request(targetUrl, {
+      method: request.method,
+      headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    });
 
     return handleDispatch(rewritten, dispatchEnv, ctx);
   },

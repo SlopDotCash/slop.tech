@@ -5,6 +5,7 @@ import { Effect, Option, Schema, Stream } from "effect"
 import { useRef, useState } from "react"
 import { isPrototypeVersion, VersionSchema } from "../design/frames.ts"
 import { CommentThreads, PrototypeViewer } from "../design/Prototype.tsx"
+import { quoteExpiredAt } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -15,6 +16,7 @@ const Verdict = Schema.Literals(["approved", "changes"])
 const ReviewOpenSchema = Schema.Struct({
   project: Schema.String,
   grant: Schema.optional(ReviewGrant),
+  fileGrantExpiresAt: Schema.optional(Schema.Int),
   reviewerKey: Schema.optional(Schema.String.check(Schema.isPattern(/^visitor:[a-f0-9]{64}$/))),
   versions: Schema.Array(VersionSchema),
   comments: Schema.Array(ReviewComment),
@@ -76,7 +78,7 @@ function ReviewPassword({ runtime, link, expired, onOpen }: {
         <Label htmlFor="review-password">Password</Label>
         <Input id="review-password" name="password" type="password" autoComplete="off" required disabled={busy} maxLength={128} />
         {error ? <Alert variant="destructive">{error}</Alert> : null}
-        <Button type="submit" disabled={busy}>Open review</Button>
+        <Button type="submit" disabled={busy} data-story='spec/review/index.md, "Story: Comment and approve as a client"' data-quint="openLink">Open review</Button>
       </form>
     </Card>
   )
@@ -175,7 +177,7 @@ export function StopReviewEmails({ runtime, hash }: { readonly runtime: AppRunti
 
 function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppRuntime; readonly link: string; readonly review: ReviewOpen | undefined }) {
   const [review, setReview] = useState(initial)
-  const [expired, setExpired] = useState(false)
+  const [grantRejected, setGrantRejected] = useState(false)
   const [versionPick, setVersionPick] = useState<number | undefined>(undefined)
   const [pin, setPin] = useState<{ x: number; y: number }>()
   const [pinning, setPinning] = useState(false)
@@ -186,6 +188,9 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const [replies, setReplies] = useState<Readonly<Record<number, string>>>({})
   const [notice, setNotice] = useState<{ readonly tone: "ok" | "destructive"; readonly text: string; readonly checkReview?: boolean }>()
   const [busy, setBusy] = useState(false)
+  const deadline = review?.fileGrantExpiresAt
+  const expiry = useLive(runtime, `review-file/${deadline}`, () => deadline === undefined ? Stream.empty : quoteExpiredAt(deadline))
+  const expired = grantRejected || (!busy && expiry.kind === "value")
   if (!review || expired) {
     return <ReviewPassword runtime={runtime} link={link} expired={expired} onOpen={(next) => {
       if (!review?.reviewerKey || next.reviewerKey !== review.reviewerKey || !next.me ||
@@ -199,7 +204,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
         setVersionPick(undefined)
       }
       setNotice(undefined)
-      setExpired(false)
+      setGrantRejected(false)
       setReview(next)
     }} />
   }
@@ -235,7 +240,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
     const rejection = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "Rejected"
       ? outcome.value.why.event : undefined
     if (review.grant && rejection === "reviewGrantExpired") {
-      setExpired(true)
+      setGrantRejected(true)
       return undefined
     }
     if (slot && rejection === "review") {
@@ -249,7 +254,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
     if (!result?.me || (subscribed !== undefined && result.me.subscribed !== subscribed) ||
         (input.version !== undefined && Math.max(...result.versions.map((v) => v.n)) !== input.version) ||
         (input.verdict !== undefined && result.me.verdict !== input.verdict) ||
-        (tool === "review_reply" && !answered?.replies.some((r) => r.by === me?.name && r.text === input.text)) ||
+        (tool === "review_reply" && !answered?.replies.some((r) => r.n === result.posted && r.by === me?.name && r.text === input.text)) ||
         (tool === "review_comment" && (!posted || posted.v !== input.version || posted.text !== input.text || posted.by !== me?.name))) {
       setNotice({ tone: "destructive", text: slot
         ? "We couldn’t confirm delivery. Your draft is still here. Try sending it again."

@@ -244,7 +244,7 @@
       ${Array.from(outcomes.values(), (rows) => {
         const [{ story, result, request }] = rows;
         const missed = rows.filter((row) => row.failed).length;
-        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}${missed ? `<b>Needs attention${rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</b>` : ""}</li>`;
+        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail || missed ? `<code>${esc(request)}</code>` : ""}${missed ? `<b>Needs attention${rows.length > 1 ? ` (${missed} of ${rows.length})` : ""}</b>` : ""}</li>`;
       }).join("")}
     </ul></div>`;
   };
@@ -506,7 +506,7 @@
         if (sec && (sec.version || 0) <= (t.prdVersion || 0)) sec.stories.filter((l) => (t.rewrote || []).includes(l[1])).forEach((l) => { l[2] = markOf(l) === "both" ? "spec" : "ok"; });
         if (sec && !prdAhead(sec).length) delete sec.was;
         const run = mainRun(s);
-        allRules(s).filter((r) => r.thread === t.id).forEach((r) => { delete r.thread; Object.assign(r, run ? { state: "off", checking: run.id } : { state: "ok", checking: false }); });
+        allRules(s).filter((r) => r.thread === t.id).forEach((r) => { delete r.thread; Object.assign(r, { state: "off", checking: run?.id ?? false }); });
         s.specs.forEach((f) => f.stories.forEach((st) => { if (st.thread === t.id) delete st.thread; }));
       } else {
         s.specs.forEach((f) => {
@@ -528,9 +528,8 @@
       const own = r.thread && s.runs.find((x) => x.thread === r.thread);
       if (own && r.ran !== own.id) Object.assign(r, { ran: own.id, checking: own.id });
       if (r.checking === true && !r.thread) {
-        const main = mainRun(s);
-        if (main) r.checking = main.id;
-        else { Object.assign(r, { state: "ok", checking: false }); changed = true; return; }
+        r.checking = mainRun(s)?.id ?? false;
+        changed = true;
       }
       const run = typeof r.checking === "string" && s.runs.find((x) => x.id === r.checking);
       if (!run || run.state === "run") return;

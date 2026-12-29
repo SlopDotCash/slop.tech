@@ -22,13 +22,16 @@ const ExpectedPerson = Context.Reference<PersonId | undefined>("web/ExpectedPers
 const Approval = Context.Reference<ToolApproval>("web/ToolApproval", { defaultValue: () => ({ kind: "redirect" }) })
 
 const connectionListeners = new Set<() => void>()
-let currentConnection: ConnectionState = "connected"
+const interrupted = new Map<object | undefined, ConnectionState>()
 
-export const connectionState = (): ConnectionState => currentConnection
+export const connectionState = (): ConnectionState =>
+  interrupted.size === 0 ? "connected" : [...interrupted.values()].includes("offline") ? "offline" : "reconnecting"
 
-export function setConnectionState(next: ConnectionState) {
-  if (currentConnection === next) return
-  currentConnection = next
+export function setConnectionState(next: ConnectionState, feed?: object) {
+  const previous = connectionState()
+  if (next === "connected") interrupted.delete(feed)
+  else interrupted.set(feed, next)
+  if (connectionState() === previous) return
   for (const listener of [...connectionListeners]) listener()
 }
 
@@ -137,6 +140,19 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
     const fiber = try Effect.forkDetach(effect {
       let attempt = 0
       let building = false
+      const retry = effect {
+        if (closed) return false
+        attempt += 1
+        if (attempt > maxAttempts) {
+          try Queue.fail(queue, { kind: "Forbidden" as const })
+          return false
+        }
+        const offline = Effect.try(() => isBrowserOffline()) catch () => false
+        setConnectionState(offline ? "offline" : "reconnecting", queue)
+        const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
+        try Effect.sleep(Duration.millis(delay))
+        return true
+      }
       while (!closed) {
         controller = new AbortController()
         const signal = controller.signal
@@ -150,43 +166,21 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
           catch: () => "network" as const,
         }) catch () => "network" as const
 
-        if (response === "network") {
-          if (closed) break
-          attempt += 1
-          const offline = Effect.try(() => isBrowserOffline()) catch () => false
-          setConnectionState(offline ? "offline" : "reconnecting")
-          if (attempt > maxAttempts) {
+        if (response !== "network" && !response.ok) {
+          controller.abort()
+          if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
+            if (response.status === 401) try actor.recheck
             try Queue.fail(queue, { kind: "Forbidden" as const })
             break
           }
-          const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
-          try Effect.sleep(Duration.millis(delay))
-          continue
         }
 
-        if (!response.ok) controller.abort()
-        if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
-          if (response.status === 401) try actor.recheck
-          try Queue.fail(queue, { kind: "Forbidden" as const })
-          break
-        }
-
-        const reader = Effect.try(() => response.ok ? openBodyReader(response) : undefined) catch () => undefined
+        const reader = Effect.try(() => response !== "network" && response.ok ? openBodyReader(response) : undefined) catch () => undefined
         if (reader === undefined) {
-          if (closed) break
-          attempt += 1
-          setConnectionState("reconnecting")
-          if (attempt > maxAttempts) {
-            try Queue.fail(queue, { kind: "Forbidden" as const })
-            break
-          }
-          const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
-          try Effect.sleep(Duration.millis(delay))
+          if (!(try retry)) break
           continue
         }
 
-        attempt = 0
-        setConnectionState("connected")
         const decoder = new TextDecoder()
         let buffer = ""
         let forbidden = false
@@ -227,6 +221,10 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
               try Queue.offer(queue, { kind: "broken", target })
               continue
             }
+            if (attempt > 0) {
+              attempt = 0
+              setConnectionState("connected", queue)
+            }
             received = true
             building = single !== undefined && buildInProgress(target.area, frame)
             try Queue.offer(queue, { kind: "frame", target, frame })
@@ -241,12 +239,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
         }
         Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
         if (closed || forbidden) break
-        if (signal.aborted) continue
-        attempt += 1
-        setConnectionState("reconnecting")
-        if (attempt > maxAttempts) break
-        const delay = Math.min(maxBackoffMs, initialBackoffMs * (2 ** Math.min(attempt - 1, 6)))
-        try Effect.sleep(Duration.millis(delay))
+        if (!signal.aborted && !(try retry)) break
       }
     })
 
@@ -254,6 +247,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
       effect {
         closed = true
         controller?.abort()
+        setConnectionState("connected", queue)
         try Fiber.interrupt(fiber)
       },
     )

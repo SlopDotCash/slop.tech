@@ -7,8 +7,6 @@ export {
   channelTargetOf,
   clearChannelTargets,
   configureChannelTarget,
-  getEmailWebhookSecret,
-  getTelegramWebhookSecret,
   makeNotifyProviderLayer,
   recordAskContext,
   setEmailWebhookSecret,

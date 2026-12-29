@@ -56,6 +56,7 @@ import {
   emitBillingStopPool,
   emitBillingStopProdProjects,
   emitBillingTrialContainers,
+  freePlan,
   funds,
   graceHours,
   initial,
@@ -527,10 +528,6 @@ function containerTargetForOrg(from: CellRef) {
   return { cell: { kind: "container", org, project, container } as CellRef, key: container as unknown as InstanceKey }
 }
 
-function isTrialActive(w: Wallet): boolean {
-  return w.trialCredit > 0 && w.trialDays > 0 && w.balance === 0 && w.paidThroughMs === 0
-}
-
 function walletStatus<Msg>(status: (wallet: Wallet) => boolean, message: (value: boolean) => Msg) {
   return (after: Wallet, before: unknown, detail?: { readonly kind?: string }) => {
     const next = status(after)
@@ -550,7 +547,7 @@ const billingEmits = [
   ),
   emit(
     emitBillingTrialContainers.instance,
-    walletStatus(isTrialActive, (onTrial) => ({ onTrial })),
+    walletStatus(freePlan, (onTrial) => ({ onTrial })),
     (_msg, from) => containerTargetForOrg(from),
   ),
   emit(

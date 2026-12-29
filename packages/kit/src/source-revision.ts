@@ -128,6 +128,24 @@ export const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isL
 // spec/containers/index.md, "A cold container is provisioned while its project is not stopped, and is ready once its cache is restored"
 export const boatAcceptsCommands = Schema.is(Schema.Literals(["ready", "idle", "running"]))
 
+// spec/containers/index.md, "On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason"
+export const TRIAL_OUTBOUND_ALLOWLIST: ReadonlyArray<string> = [
+  "registry.npmjs.org",
+  "pypi.org",
+  "crates.io",
+  "github.com",
+  "api.github.com",
+  "api.anthropic.com",
+  "api.openai.com",
+  "generativelanguage.googleapis.com",
+  "api.x.ai",
+]
+
+/** @throws {never} */
+export function networkPolicyForTrial(onTrial: boolean) {
+  return onTrial ? { mode: "allow", allow: TRIAL_OUTBOUND_ALLOWLIST } as const : { mode: "open" } as const
+}
+
 // spec/checks/index.md, "The leased container reports results for the revision it actually checked"
 export const downloadPinnedTool = 'curl --fail --silent --show-error --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https"'
 

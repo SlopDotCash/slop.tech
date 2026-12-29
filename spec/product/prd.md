@@ -206,6 +206,8 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   typed on the home page before sign-up (together with any attached
   images, HTML, PDFs, Markdown, or plain text files) is kept through sign-up
   and never asked for again. Starting in the browser requires no desktop agent.
+  With a saved brief, show Start in browser first. Keep Edit brief and
+  Connect your agent available without clearing the model or files.
   The first thread drafts the PRD. A person can ask for changes or edit the
   section text, then approve the plan to begin building. Design changes
   carry the current requirements into the next revision. A draft never counts
@@ -219,7 +221,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   publication status out of the model's pre-check summary.
   A missing outcome identifies the affected story in Chat. While the
   submission is failed, Build links to that story in Plan and the affected
-  outcome says “Needs attention”. If the story is missing or ambiguous,
+  outcome says “Needs attention”. Show its method, path and expected
+  status even when the full plan lists failures across several stories.
+  If the story is missing or ambiguous,
   link to the full PRD. A new submission clears the warning. While a
   review retries the same commit, Build and Plan show the expected
   outcomes until the thread and the latest branch checks agree on a

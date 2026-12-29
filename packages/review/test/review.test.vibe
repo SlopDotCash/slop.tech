@@ -197,6 +197,12 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
     const pin = { ...guest, version: 1, text: "Add a clock", x: 20, y: 40 }
     const posted = try done<{ posted: number }>(try client.tool("review_comment", pin, ids.make("IdemKey")), "first comment")
     try same(posted.posted, 1)
+    const answer = { ...guest, comment: posted.posted, text: "Use local time" }
+    const attempt = ids.make("IdemKey")
+    for (const [id, expectedNumber] of [[attempt, 1], [attempt, 1], [ids.make("IdemKey"), 2]] as const) {
+      const response = try done<{ posted: number }>(try client.tool("review_reply", answer, id), "reply to a pinned comment")
+      try same(response.posted, expectedNumber)
+    }
     try builder.tool("review_stopSharing", { ...publication, link: guest.link }, ids.make("IdemKey"))
     const rebound = try share(selected)
     try same(rebound.state.version, 1)

@@ -1,5 +1,13 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"
 import {
+  ALLOWED_ATTACHMENT_SUMMARY,
+  canonicalMimeType,
+  classifyAttachment,
+  defaultEncodingFor,
+  formatAttachmentBytes,
+  type AttachmentEncoding,
+} from "@vc/kit"
+import {
   isAttachmentAccepted,
   maxAttachmentBytes,
   maxAttachmentsPerTurn,
@@ -7,34 +15,21 @@ import {
   type AttachmentKind,
 } from "../gen/chat.ts"
 
+export {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  ALLOWED_ATTACHMENT_SUMMARY,
+  canonicalMimeType,
+  classifyAttachment,
+  defaultEncodingFor,
+  formatAttachmentBytes,
+  stripDataUrlPrefix,
+  type AttachmentEncoding,
+} from "@vc/kit"
 export type { AttachmentKind }
 
 export const MAX_ATTACHMENTS_PER_MESSAGE: number = maxAttachmentsPerTurn
 export const MAX_ATTACHMENT_BYTES: number = maxAttachmentBytes
 export const MAX_TOTAL_ATTACHMENT_BYTES: number = maxTurnAttachmentBytes
-
-export const ALLOWED_ATTACHMENT_EXTENSIONS: Readonly<Record<AttachmentKind, ReadonlyArray<string>>> = {
-  Image: [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"],
-  Html: [".html", ".htm"],
-  Pdf: [".pdf"],
-  Markdown: [".md", ".markdown"],
-  Text: [".txt"],
-}
-
-export const ALLOWED_ATTACHMENT_MIME_TYPES: Readonly<Record<AttachmentKind, ReadonlyArray<string>>> = {
-  Image: ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"],
-  Html: ["text/html"],
-  Pdf: ["application/pdf"],
-  Markdown: ["text/markdown", "text/x-markdown"],
-  Text: ["text/plain"],
-}
-
-export const ALLOWED_ATTACHMENT_ACCEPT =
-  "image/*,.png,.jpg,.jpeg,.webp,.gif,.svg,.html,.htm,text/html,.pdf,application/pdf,.md,.markdown,text/markdown,.txt,text/plain"
-
-export const ALLOWED_ATTACHMENT_SUMMARY = "Images, HTML, PDF, Markdown, or text files"
-
-export type AttachmentEncoding = "utf8" | "base64"
 
 export interface PromptAttachment {
   readonly sha256?: string
@@ -68,106 +63,6 @@ export type AttachmentRejectionReason =
 export type AttachmentValidationResult =
   | { readonly ok: true; readonly attachments: ReadonlyArray<PromptAttachment>; readonly totalBytes: number }
   | { readonly ok: false; readonly reason: AttachmentRejectionReason; readonly fileName: string; readonly message: string }
-
-const EXTENSION_TO_KIND: Readonly<Record<string, AttachmentKind>> = {
-  ".png": "Image",
-  ".jpg": "Image",
-  ".jpeg": "Image",
-  ".webp": "Image",
-  ".gif": "Image",
-  ".svg": "Image",
-  ".html": "Html",
-  ".htm": "Html",
-  ".pdf": "Pdf",
-  ".md": "Markdown",
-  ".markdown": "Markdown",
-  ".txt": "Text",
-}
-
-const EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".html": "text/html",
-  ".htm": "text/html",
-  ".pdf": "application/pdf",
-  ".md": "text/markdown",
-  ".markdown": "text/markdown",
-  ".txt": "text/plain",
-}
-
-const DEFAULT_MIME_BY_KIND: Readonly<Record<AttachmentKind, string>> = {
-  Image: "image/png",
-  Html: "text/html",
-  Pdf: "application/pdf",
-  Markdown: "text/markdown",
-  Text: "text/plain",
-}
-
-function extensionOf(name: string): string {
-  const trimmed = name.trim().toLowerCase()
-  const dot = trimmed.lastIndexOf(".")
-  if (dot <= 0 || dot === trimmed.length - 1) return ""
-  return trimmed.slice(dot)
-}
-
-function normalizeMime(mimeType: string | undefined): string {
-  if (mimeType === undefined) return ""
-  return (mimeType.split(";")[0] ?? "").trim().toLowerCase()
-}
-
-function classifyMime(mime: string): AttachmentKind | "unsupported" | undefined {
-  if (mime === "" || mime === "application/octet-stream") return undefined
-  if (mime.startsWith("image/")) return "Image"
-  if (mime === "text/html") return "Html"
-  if (mime === "application/pdf") return "Pdf"
-  if (mime === "text/markdown" || mime === "text/x-markdown") return "Markdown"
-  if (mime === "text/plain") return "Text"
-  return "unsupported"
-}
-
-/** @throws {never} */
-export function classifyAttachment(name: string, mimeType?: string): AttachmentKind | undefined {
-  const ext = extensionOf(name)
-  const extKind = ext === "" ? undefined : EXTENSION_TO_KIND[ext]
-  const mime = normalizeMime(mimeType)
-  const mimeKind = classifyMime(mime)
-  if (mimeKind === "unsupported") return undefined
-  if (mimeKind === undefined) return extKind
-  if (extKind === undefined) return mimeKind
-  if (extKind === mimeKind) return extKind
-  if (mimeKind === "Text" && (extKind === "Markdown" || extKind === "Html")) return extKind
-  return undefined
-}
-
-/** @throws {never} */
-export function canonicalMimeType(name: string, kind: AttachmentKind, mimeType?: string): string {
-  const mime = normalizeMime(mimeType)
-  if (mime !== "" && mime !== "application/octet-stream") {
-    if (kind === "Markdown" && mime === "text/plain") return "text/markdown"
-    if (kind === "Html" && mime === "text/plain") return "text/html"
-    return mime
-  }
-  const ext = extensionOf(name)
-  return EXTENSION_TO_MIME[ext] ?? DEFAULT_MIME_BY_KIND[kind]
-}
-
-/** @throws {never} */
-export function defaultEncodingFor(kind: AttachmentKind, mimeType: string): AttachmentEncoding {
-  if (kind === "Image" && mimeType !== "image/svg+xml") return "base64"
-  if (kind === "Pdf") return "base64"
-  return "utf8"
-}
-
-/** @throws {never} */
-export function formatAttachmentBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 /** @throws {never} */
 export function normalizeAttachment(input: PromptAttachmentInput, fallbackIndex: number = 0): PromptAttachment | undefined {
@@ -260,17 +155,6 @@ export function validateAttachmentBatch(
     totalBytes += normalized.bytes
   }
   return { ok: true, attachments: accepted, totalBytes }
-}
-
-/** @throws {never} */
-export function stripDataUrlPrefix(content: string): string {
-  const trimmed = content.trim()
-  const marker = ";base64,"
-  const idx = trimmed.indexOf(marker)
-  if (trimmed.startsWith("data:") && idx >= 0) {
-    return trimmed.slice(idx + marker.length)
-  }
-  return trimmed
 }
 
 const MAX_INLINE_TEXT_CHARS = 32_768

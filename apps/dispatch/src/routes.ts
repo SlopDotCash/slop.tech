@@ -464,6 +464,7 @@ export async function lookupReviewPublication(
   return {
     url: await previewEntry(preview, true, grant),
     passwordProtected,
+    fileGrantExpiresAt: passwordProtected ? (Math.floor(now / grantWindow) + 2) * grantWindow : undefined,
     route: previewRecord(preview),
     expiresAt: row.expires_at ?? undefined,
   }
@@ -505,7 +506,9 @@ export async function d1ReleaseRouteStore(db: DispatchRouteDatabase, mode?: "ins
     async reserve(intent) {
       if (mode === "inspect") throw new Error("Cannot reserve a release during inspection")
       if (!Number.isSafeInteger(intent.generation) || intent.generation < 1) throw new Error("A release generation must be a positive integer")
-      await db.prepare("INSERT INTO dispatch_release_intent (route_key, release_id, sha, generation) VALUES (?, ?, ?, ?) ON CONFLICT(route_key, release_id) DO NOTHING")
+      await db.prepare(`INSERT INTO dispatch_release_intent (route_key, release_id, sha, generation) VALUES (?, ?, ?, ?)
+        ON CONFLICT(route_key, release_id) DO UPDATE SET generation = excluded.generation, payload = NULL
+        WHERE dispatch_release_intent.sha = excluded.sha AND dispatch_release_intent.generation < excluded.generation`)
         .bind(publicRouteKey(intent.route), intent.id, intent.sha, intent.generation).run()
     },
     async activate(intent, record, prepare) {

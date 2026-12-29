@@ -53,12 +53,14 @@ function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, fai
   return { kind: "failed", seconds, failedSeconds, ...(issue ? { issue } : {}), ...(compiler ? { compiler } : {}) }
 }
 
-export effect function checkRevisionInSandbox(sandboxId: string, sha: string, progress?: RevisionProgress): CheckedRevision!RevisionBuildFailed!BoatProvider {
+type CheckFailure = RevisionBuildFailed | { readonly retryable: boolean; readonly setupFailure?: "network" | "access" }
+
+export effect function checkRevisionInSandbox(sandboxId: string, sha: string, progress?: RevisionProgress): CheckedRevision!CheckFailure!BoatProvider {
   const boat = try BoatProvider
   const seconds = [...progress?.seconds ?? []]
   const run = (command: string) => boat.revisionCommand({
     sandboxId, sha, command, seconds, processId: progress?.seconds.length === seconds.length ? progress.processId : undefined,
-  }) |> Effect.mapError(%, (error) => new RevisionBuildFailed({ retryable: error.retryable, stage: "build" }))
+  })
 
   while (seconds.length < setup.length) {
     const step = try run(`set -eu\n${revisionEnvironment}\n${setup[seconds.length]}`)

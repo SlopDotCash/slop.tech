@@ -25,14 +25,15 @@ import { useRef, useState, useSyncExternalStore } from "react"
 import { AttachmentChips, AttachmentPicker } from "../../AttachmentChips.tsx"
 import { clearSubmittedDraft, draftOwner, hasPreviousHomeDraft } from "../../attachments.ts"
 import { useProjectDraft } from "../public/useProjectDraft.tsx"
-import { committedCents, type ProjectRow, type Watch } from "../../frames.vibe"
+import { committedCents, type ProjectRow, type Stop, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { waitingKey } from "../../lists.vibe"
 import { navigate, trackVisit } from "../../location.ts"
 import { agoText } from "../../money.ts"
 import { createProjectAndThread, type CreateSource } from "../../projects.ts"
 import { attempt } from "../../run.ts"
-import { may, walletActive } from "../../shell/may.ts"
+import { may, walletActive, walletWarning } from "../../shell/may.ts"
+import { WalletReminder } from "../../shell/Drawers.tsx"
 import { meterOf, refreshFrame, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { launchTool, notifyInvalidation } from "../../transport.vibe"
@@ -294,7 +295,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source, reco
   )
 }
 
-function ProjectInbox({ where }: { readonly where: Where }) {
+function ProjectInbox({ where, warning }: { readonly where: Where; readonly warning: Stop | undefined }) {
   const watch = waitingOf(where.org, where.viewer.id)
   const inbox = useFrame(where.runtime, watch)
   if (inbox.kind === "waiting") return null
@@ -310,11 +311,12 @@ function ProjectInbox({ where }: { readonly where: Where }) {
   }
   const projectNames = new Map((where.projects ?? []).map((p) => [p.id, p.name]))
   const orgWaits = inbox.value.waiting.filter((item) => item.project === undefined || projectNames.has(item.project))
-  if (!orgWaits.length) return null
+  if (!orgWaits.length && !warning) return null
   return (
     <section aria-labelledby="projects-waiting-heading" className="flex flex-col gap-3">
       <h2 id="projects-waiting-heading" className="text-base font-semibold tracking-tight">Waiting on you</h2>
       <Card className="divide-y divide-border p-0">
+        {warning ? <WalletReminder where={where} warning={warning} /> : null}
         {orgWaits.map((item) => {
           const destination = to.waiting(where.org, item)
           const project = item.project && projectNames.get(item.project)
@@ -504,7 +506,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         </section>
       ) : null}
 
-      <ProjectInbox where={where} />
+      <ProjectInbox where={where} warning={walletWarning(role, meter)} />
 
       {projects.length ? (
         <ProjectGrid key={where.org} projects={projects} stopped={stopped} org={where.org} />

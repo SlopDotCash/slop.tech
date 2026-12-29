@@ -1,12 +1,11 @@
 export { containers, containersMachine, leasedContainers, poolMachine, sweepOrphanProviders } from "./area.vibe";
 export type { LeasedRevisionWork, RevisionProgress } from "./revision-jobs.vibe";
 export { box, createBoxRunner, type BoxRunnerConfig } from "./box.ts";
+export { networkPolicyForTrial, TRIAL_OUTBOUND_ALLOWLIST } from "@vc/kit";
 export {
   BoatProvider,
-  TRIAL_OUTBOUND_ALLOWLIST,
   hmacSha256Hex,
   makeBoatProviderLayer,
-  networkPolicyForTrial,
   snapshotNameOf,
   verifyBoatSignature,
   type BoatCommandResult,

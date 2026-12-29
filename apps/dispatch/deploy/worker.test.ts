@@ -7,8 +7,13 @@ import * as Effect from "effect/Effect";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import { dispatch } from "./dispatch.ts";
+import type { TestRelease } from "./test-worker.ts";
 
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
+
+const stableSha = "a".repeat(40);
+const nextSha = "b".repeat(40);
+const script = (sha: string) => `tenant-${sha.slice(0, 12)}-${"d".repeat(36)}-live`;
 
 const DispatchStack = Alchemy.Stack(
   "DispatchWorkerdTest",
@@ -16,13 +21,15 @@ const DispatchStack = Alchemy.Stack(
   Effect.gen(function* () {
     const routes = yield* Cloudflare.KV.Namespace("DispatchRoutes", {});
     const routesDb = yield* Cloudflare.D1.Database("DispatchRoutesDb", {});
-    const tenant = yield* dispatch({ name: "DispatchTenant", entry: "tenant-worker.ts" });
+    const DB = yield* Cloudflare.D1.Database("DispatchOrders", {});
+    const tenant = yield* dispatch({ name: "DispatchTenant", entry: "tenant-worker.ts", env: { DB, SHA: stableSha } });
+    const next = yield* dispatch({ name: "DispatchNext", entry: "tenant-worker.ts", env: { DB, SHA: nextSha } });
     const gateway = yield* dispatch({
       name: "DispatchGateway",
       entry: "test-worker.ts",
       routes,
       routesDb,
-      env: { TENANT: tenant },
+      env: { TENANT: tenant, NEXT_TENANT: next, NEXT_SCRIPT: script(nextSha) },
     });
     return { url: gateway.url };
   }),
@@ -74,6 +81,60 @@ test(`A release activates one checked revision and ignores an older build finish
   const next = { ...second, id: "same-project", generation: 5 };
   yield* stage(next);
   expect(yield* stage(next, record)).toEqual(record);
+  const refreshed = { ...second, generation: 6 };
+  const replacement = { ...record, scriptName: "tenant-refreshed" };
+  yield* stage(refreshed);
+  expect(yield* stage(refreshed, replacement)).toEqual(replacement);
+  yield* stage(second);
+  expect(yield* stage(second, record)).toBeNull();
+  const changed = { ...second, generation: 7, sha: first.sha };
+  yield* stage(changed);
+  expect(yield* stage(changed, record)).toBeNull();
+  expect(yield* stage(refreshed, replacement)).toEqual(replacement);
+}));
+
+test(`Orders survive interrupted publication and rollback while both switches accept writes (spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back")`, Effect.gen(function* () {
+  const url = yield* gatewayUrl;
+  const owner = { orgId: "org_01JMA9X45HH3S3BS4Z6CE00DZE", projectId: "prj_01JMA9X45HH3S3BS4Z6CE00DZF" };
+  const slug = (id: string) => id.toLowerCase().replace("_", "-");
+  const route = { kind: "production" as const, orgSlug: slug(owner.orgId), projectSlug: slug(owner.projectId) };
+  const headers = { "x-test-host": `${route.orgSlug}--${route.projectSlug}.slop.tech`, "x-test-store": "tenant" };
+  const release = (generation: number, sha: string) => ({
+    intent: { route, generation, id: `publish-${generation}`, sha },
+    record: { ...owner, env: "production", status: "active", revisionSha: sha, scriptName: script(sha) } as const,
+  });
+  const first = release(1, stableSha);
+  const second = release(2, nextSha);
+  const back = release(3, stableSha);
+  const publish = (body: TestRelease) => Effect.promise(async () => {
+    const response = await fetch(`${url}/__test/release`, { method: "POST", headers, body: JSON.stringify(body) });
+    expect(response.status).toBe(200);
+    return response.json();
+  });
+  const orders = (sha: string, body?: string) => Effect.promise(async () => {
+    const response = await fetch(`${url}/orders`, { method: body ? "POST" : "GET", headers, body });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-slop-revision")).toBe(sha);
+    return response.json();
+  });
+  yield* publish({ intent: first.intent, owner });
+  expect(yield* publish(first)).toEqual(first.record);
+  yield* orders(stableSha, "before");
+  yield* publish({ intent: second.intent });
+  expect(yield* publish({ ...second, write: "interrupted", mode: "interrupt" })).toEqual({ interrupted: true });
+  expect(yield* publish({ ...second, mode: "inspect" })).toBeNull();
+  expect(yield* orders(stableSha)).toEqual([["before", stableSha], ["interrupted", stableSha]]);
+  expect(yield* publish({ ...second, write: "retry" })).toEqual(second.record);
+  expect(yield* publish({ ...second, mode: "inspect" })).toEqual(second.record);
+  expect(yield* publish({ ...second, write: "duplicate" })).toEqual(second.record);
+  yield* orders(nextSha, "live");
+  yield* publish({ intent: back.intent });
+  expect(yield* publish({ ...back, write: "rollback" })).toEqual(first.record);
+  expect(yield* publish(second)).toBeNull();
+  expect(yield* orders(stableSha, "recovered")).toEqual([
+    ["before", stableSha], ["interrupted", stableSha], ["retry", stableSha],
+    ["live", nextSha], ["rollback", nextSha], ["recovered", stableSha],
+  ]);
 }));
 
 test(`Isolated static ingress serves only its D1 production route and does not share browser credentials (spec/hosting/index.md, "Story: Use my own domain")`, Effect.gen(function* () {

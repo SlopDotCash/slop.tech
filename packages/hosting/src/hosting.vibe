@@ -89,16 +89,6 @@ import {
 
 export error HostingProviderError { retryable: boolean; message: string }
 
-export interface HostingDeployInfo {
-  readonly previewWorkers: Readonly<Record<number, string>>
-  readonly productionWorker?: string
-  readonly customHostnameId?: string
-  readonly hyperdriveId?: string
-  readonly postgres?: ProvisionedPostgres
-  readonly service?: ProvisionedService
-  readonly latestBackupId?: string
-}
-
 export interface DeployPreviewOptions {
   readonly scriptName?: string
   readonly html?: string
@@ -508,15 +498,12 @@ function railwayConfigFrom(secrets: Readonly<Record<string, string>>, endpoints:
 }
 
 interface TrackedProviderState {
-  readonly previewWorkers: Record<number, string>
-  productionWorker?: string
   productionMigrationTag?: string
   readonly previewMigrationTags: Record<number, string>
   customHostnameId?: string
   hyperdriveId?: string
   postgres?: ProvisionedPostgres
   service?: ProvisionedService
-  latestBackupId?: string
 }
 
 const scopedProviderState = new Map<string, TrackedProviderState>()
@@ -529,7 +516,7 @@ function getScopedProviderState(cf: CloudflareConfig, appKey: string): TrackedPr
   const k = providerStateKey(cf, appKey)
   const existing = scopedProviderState.get(k)
   if (existing !== undefined) return existing
-  const created: TrackedProviderState = { previewWorkers: {}, previewMigrationTags: {} }
+  const created: TrackedProviderState = { previewMigrationTags: {} }
   scopedProviderState.set(k, created)
   return created
 }
@@ -571,7 +558,6 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
           tags: [`app:${safeSlug(appKey)}`, `thread:${thread}`, `version:${version}`],
           message: `preview deploy thread ${thread} version ${version}`,
         })
-        tracked.previewWorkers[thread] = scriptName
         tracked.previewMigrationTags[thread] = result.migrationTag ?? newTag
         return result
       }),
@@ -605,7 +591,6 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
           tags: [`app:${safeSlug(appKey)}`, "env:production", `version:${version}`],
           message: `production deploy version ${version}`,
         })
-        tracked.productionWorker = scriptName
         tracked.productionMigrationTag = result.migrationTag ?? newTag
         return result
       }),
@@ -662,7 +647,6 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
         const volumeId = savedVolumeId ?? getScopedProviderState(cf, appKey).postgres?.volumeId
         if (volumeId === undefined) return undefined
         const backup = await createRailwayBackup(rw, volumeId, `pre-change-${changes}`)
-        getScopedProviderState(cf, appKey).latestBackupId = backup.backupId
         return backup.backupId
       }),
     restoreDatabaseCopy: (appKey, _point, volumeId) =>

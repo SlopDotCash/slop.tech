@@ -200,10 +200,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.deepEqual([paidUsage.spent, paidUsage.trialCredit, paidUsage.machineProviderMilli, paidUsage.freeSecondsUsed], [159, trialGrant - 159, 95600, 7200])
       assert.deepEqual(entries.filter((item) => item.meter === "boat").map((item) => item.includedSeconds), [3600, 3600])
     })
-    const reserve = (key: string, turn: string, workspace = usageOrg) => effect {
+    const reserve = (key: string, turn: string, workspace = usageOrg, project = usageProject) => effect {
       const ledger = try env.at({ kind: "org", org: workspace })
       return try ledger.command({
-        kind: "outside", type: "billing.reserve_prompt", body: { org: workspace, project: usageProject, turn, key }, id: key, receipt: key,
+        kind: "outside", type: "billing.reserve_prompt", body: { org: workspace, project, turn, key }, id: key, receipt: key,
       })
     }
     for (let n = 1; n <= 10; n++) try strictEqual((try reserve("model/" + n, "turn/" + n)).kind, "ack")
@@ -425,6 +425,11 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       })
     }
     const spending = () => Effect.map(wallet(orgCell, owner), (w) => w.spent)
+    for (let n = 2; n <= 9; n++) try strictEqual((try reserve("early/" + n, "early/" + n, org)).kind, "ack")
+    const contenders = [usageProject, neighbor]
+    const race = try Effect.all(contenders.map((project) => reserve("tenth/" + project, "tenth", org, project)), { concurrency: 2 })
+    try deepEqual(race.map((response) => response.kind).sort(), ["ack", "refused"])
+    try strictEqual((try wallet(orgCell, owner)).freePromptsUsed, 10)
     const free = machine()
     try reading(free, 1, 7200)
     try reading(free, 1, 7200, 2)
@@ -434,6 +439,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try reading(second, 1, 514)
     const fractional = try spending()
     try env.crash(orgCell)
+    for (const [index, project] of contenders.entries()) {
+      try strictEqual((try reserve("retry/" + project, "tenth", org, project)).kind, race[index].kind)
+    }
     try reading(first, 1, 514)
     try reading(first, 1, 514, 2)
     try reading(replacement, 1, 1)
@@ -872,6 +880,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try deliverInvoice(first, "evt_duplicate_plan")
       const credited = try wallet(orgCell, owner)
       try Effect.try(() => assert.deepStrictEqual([credited.balance, credited.paidFor, credited.included], [replayed.balance, 3, 11250]))
+      const declinedProject = contenders[race.findIndex((response) => response.kind === "refused")]
+      try strictEqual((try reserve("after-payment", "tenth", org, declinedProject)).kind, "ack")
       try strictEqual((try reserve("late-repair", "trial-turn", org)).kind, "ack")
       const lateRepair = { ...repair, org, receipt: "after-upgrade", operation: "late-repair" }
       const ledger = try env.at(orgCell)
@@ -879,7 +889,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try strictEqual((try settle("late-replay", lateRepair, ledger)).kind, "ack")
       const afterRepair = try wallet(orgCell, owner)
       try Effect.try(() => assert.deepEqual([afterRepair.freePromptsUsed, afterRepair.spent, afterRepair.included, afterRepair.machineProviderMilli],
-        [1, credited.spent, credited.included, credited.machineProviderMilli + 10000]))
+        [10, credited.spent, credited.included, credited.machineProviderMilli + 10000]))
       const firstSummary = try readInvoices()
       try Effect.try(() => assert.deepStrictEqual(firstSummary, [{
         kind: "planInvoice", id: first.invoice, totalCents: 7500, refundedCents: 0, creditHundredths: 11250, status: "paid",

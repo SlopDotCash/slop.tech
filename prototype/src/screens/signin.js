@@ -299,6 +299,7 @@
     VC.toast(`${s.vendors[a.vendor].harness} connected`);
     s.ui.connect.start = { ...s.ui.connect.start, step: 1, box: 0, apiKey: "" };
     s.ui.startDone = { vendor: a.vendor, where: a.device };
+    VC.go("start");
   });
   VC.on("start-create", () => {
     const s = VC.state;
@@ -311,7 +312,7 @@
   const composer = () => ui.composer({ id: "start-prompt", model: "ui.newProject.prompt", tier: "ui.newProject.tier", attachments: "ui.newProject.attachments", attachmentError: "ui.newProject.attachmentError", label: "What do you want to build?", placeholder: "A booking page for my yoga studio with class passes", verb: "Start", submit: "start-create" });
 
   VC.screen("start", {
-    shell: "public", title: "Connect your agent",
+    shell: "public", title: "Start a project",
     ownPrimary: true,
     enter: (s, r) => {
       if (!s.me.signedIn) { s.ui.signinMode = "join"; history.replaceState(null, "", "#signin?mode=join"); return; }
@@ -321,10 +322,11 @@
       const done = s.ui.startDone;
       const prompt = s.ui.newProject.prompt.trim() ? s.ui.newProject.prompt : "";
       const atts = s.ui.newProject.attachments || [];
+      const agentPath = `start?agent=${s.ui.connect.start?.vendor || "claude"}`;
       if (route().params.step === "project") {
         return `<div class="page start"><h1>What do you want to build?</h1>
           ${composer()}
-          <button type="button" class="plain link" data-go="start">Connect your coding agent instead</button>
+          <button type="button" class="plain link" data-go="${agentPath}">Connect your coding agent instead</button>
         </div>`;
       }
       if (done) {
@@ -333,10 +335,17 @@
           ${ui.projectFrom ? ui.projectFrom(s, composer()) : composer()}
         </div>`;
       }
-      return `<div class="page start"><h1>Connect your agent</h1>
-        ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>${ui.modelPicker("ui.newProject.tier")}` : ""}
-        ${ui.connectAgent(s, "start")}
-        <button type="button" class="btn" data-go="start?step=project">${prompt || atts.length ? "Edit brief" : "Start a project here"}</button>
+      const ready = Boolean(prompt || atts.length);
+      const connect = !ready || route().params.agent;
+      return `<div class="page start" data-story='spec/projects/index.md, "Story: Start a project from a prompt"' data-quint="create">
+        <h1>${connect ? "Connect your agent" : `Start in ${esc(s.org.name)}`}</h1>
+        ${ready ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
+        ${connect ? ui.connectAgent(s, "start") : ""}
+        <div class="row wrap">
+          ${ready ? `${ui.modelPicker("ui.newProject.tier")}<button type="button" class="btn primary" data-act="start-create">Start in browser</button>` : ""}
+          <button type="button" class="btn" data-go="start?step=project">${ready ? "Edit brief" : "Start a project here"}</button>
+          ${connect ? "" : `<button type="button" class="plain link" data-go="${agentPath}">Connect your agent</button>`}
+        </div>
       </div>`;
     },
   });

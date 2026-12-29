@@ -4880,7 +4880,7 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
 
 it.live(`Talk to one chat per project: competing edits pause on conflict and only a successful rebase updates the branch (${storyChat}; ${storyDecide}; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints, cells, org, project, repo, transport, acting, submit } = try editorSession()
+    const { endpoints, cells, org, project, repo, transport, acting, submit, twinOrigin } = try editorSession()
     const competing = { org, project, thread: ids.make("ThreadId") }
     const toRebase = { org, project, thread: ids.make("ThreadId") }
     const overlap = { org, project, thread: ids.make("ThreadId") }
@@ -4958,10 +4958,10 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
 
     const branch = `thread/${toRebase.thread}`
     const requirements = "Include the new holiday calendar."
-    effect function moveBranch(baseSha: string | undefined, title: string) {
+    effect function moveBranch(baseSha: string | undefined, title: string, target = toRebase) {
       provide makeChatProviders(buildSecrets, endpoints) {
         const moved = try (try ChatProviders).executeWorkspace({
-          ...toRebase, branch, baseSha, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
+          ...target, branch: `thread/${target.thread}`, baseSha, operationId: ids.make("IdemKey"), canPublish: Effect.succeed(true),
           context: { format: "slop.tech/1", requirements, listing: changes.listing },
           files: [{ path: "src/components/Holidays.tsx", content: `export function Holidays() { return <span>${title}</span> }` }],
           commitMessage: "Add holiday calendar outside Chat",
@@ -5108,6 +5108,42 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     const restarted = try submit("chat_readThread", toRebase)
     try same((try tip(repo, branch))?.parents, [newHead])
     try race(restarted, 38, "delete")
+
+    // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"
+    const reminder = "Add evening reminders for school holidays."
+    try scriptReplies(endpoints.llm, proposal, localPlan(reminder), appReply("School reminders"))
+    try done(try transport.tool("chat_steer", { ...parallel, mode: "Plan", note: "Plan evening reminders." }, ids.make("IdemKey")), "plan on an existing thread")
+    const planned = try submit("chat_readThread", parallel)
+    try same(planned.buildState.planBase, parallelBuild.buildState.sha)
+    const advanced = try moveBranch(planned.buildState.planBase ?? undefined, "School holidays", parallel)
+    const parallelBranch = `thread/${parallel.thread}`
+    effect function lastMachineRequest() {
+      const log = try Effect.tryPromise(() => sendHttp("GET", twinOrigin + "/__control/requests?path=/boat/sandboxes&method=POST"))
+      const entries = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Struct({ seq: Schema.Int })) }))(log.json)
+      return entries.requests.at(-1)?.seq
+    }
+    const beforeApproval = try lastMachineRequest()
+    const previous = try prompts()
+    const approval = { ...parallel, approvePlan: true, expectedPlan: proposal.input.requirements }
+    const approvalKey = ids.make("IdemKey")
+    const receipt = try done<ThreadSnapshot>(try transport.tool("chat_answer", approval, approvalKey), "approve before seeing the new revision")
+    const outdatedThread = try submit("chat_readThread", parallel)
+    try same([outdatedThread.state.mode, outdatedThread.buildState.phase, try head(repo, parallelBranch)], ["Plan", "failed", advanced])
+    try same(try prompts(), previous)
+    try same(try lastMachineRequest(), beforeApproval)
+    try done(try transport.tool("chat_answer", { ...parallel, answer: "Retry" }, ids.make("IdemKey")), "redraft against the latest thread commit")
+    const revisedPlan = try submit("chat_readThread", parallel)
+    try same([revisedPlan.state.mode, revisedPlan.buildState.phase, revisedPlan.buildState.planBase, revisedPlan.buildState.requirements,
+      try head(repo, parallelBranch)], ["Plan", "waiting", advanced, reminder, advanced])
+    const replay = try done<ThreadSnapshot>(try transport.tool("chat_answer", approval, approvalKey), "replay the original approval")
+    try same(replay.state, receipt.state)
+    try same(try submit("chat_readThread", parallel), revisedPlan)
+    const superseded = transport.tool("chat_answer", approval, ids.make("IdemKey")) catch (why) => why
+    try same(superseded.kind, "NotAnInput")
+    try same((try prompts()).length, previous.length + 1)
+    try done(try transport.tool("chat_answer", { ...approval, expectedPlan: reminder }, ids.make("IdemKey")), "build the newly reviewed plan")
+    const built = try submit("chat_readThread", parallel)
+    try same([built.state.stage, built.buildState.requirements, (try tip(repo, parallelBranch))?.parents], ["Review", reminder, [advanced]])
   }
 }, 180_000)
 

@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type BuildOwner, type OrgId, type ProjectId, type SourceRevision, uriPart } from "@vc/kit"
+import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type ProviderInputsShape, type BuildOwner, type OrgId, type ProjectId, type SourceRevision, uriPart } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
 import { advertisedShaOf, mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
@@ -27,7 +27,7 @@ export function makeLeasedRevisionWork(
   config: RevisionBuildConfig,
   git: GitEdgeConfig,
   dispatch: RevisionTarget,
-  managed?: { readonly builds: ActiveBuilds; readonly admit: ProjectAdmission },
+  managed?: { readonly builds: ActiveBuilds; readonly admit: ProjectAdmission; readonly admitUsage: NonNullable<ProviderInputsShape["admitUsage"]> },
   storage?: unknown,
   mirror?: ReturnType<typeof mirrorForChecks>,
 ): LeasedRevisionWork {
@@ -65,6 +65,7 @@ export function makeLeasedRevisionWork(
   }
   function guarded(boat: BoatProviderShape, sandboxId: string, requester: ReturnType<typeof authorize>): BoatProviderShape {
     if (!managed) return boat
+    let verifiedNetwork = false
     return {
       ...boat,
       execCommand: (input) => effect {
@@ -76,7 +77,18 @@ export function makeLeasedRevisionWork(
       },
       revisionCommand: (input) => effect {
         if (input.sandboxId !== sandboxId) throw revoked
-        try requester
+        const { org, project } = try requester
+        if (!verifiedNetwork && input.seconds.length > 0 && input.processId === undefined) {
+          const access = try managed.admitUsage(org, project)
+          if (access.onTrial) {
+            const applied = try Effect.result(boat.setNetworkPolicy(sandboxId, true))
+            if (Result.isFailure(applied) || !applied.success) {
+              throw { retryable: Result.isFailure(applied) && applied.failure.retryable, setupFailure: "network" as const }
+            }
+            try requester
+          }
+          verifiedNetwork = true
+        }
         const response = try boat.revisionCommand(input)
         try requester
         return response

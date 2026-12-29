@@ -15,7 +15,7 @@ export {
 } from "./hosting.vibe";
 export { checkedSource, hasPendingMainRequest, pendingMainRelease } from "./release.vibe";
 export type { DomainClaim, DomainService, PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
-export type { DeployPreviewOptions, HostingDeployInfo, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
+export type { DeployPreviewOptions, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
 export {
   AppStorageUnavailable,
   appBookmark,
@@ -24,7 +24,6 @@ export {
   createHyperdriveConfig,
   deleteCustomHostname,
   deleteDispatchWorker,
-  deleteWorkerSecret,
   ensureDispatchNamespace,
   inspectDispatchWorker,
   listCustomHostnameIds,

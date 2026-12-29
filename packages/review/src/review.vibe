@@ -433,7 +433,7 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
   const seen = before.seen[who]
   return {
     version: state.version, ...(reviewer ? { me: { name: reviewer, verdict, subscribed: state.subscribers.includes(who) } } : {}),
-    ...(event.type === "comment" ? { posted: Review.commentsMade(state) } : {}),
+    ...(event.type === "comment" ? { posted: Review.commentsMade(state) } : event.type === "reply" ? { posted: state.replies } : {}),
     ...(event.type === "openLink" && seen !== undefined && seen < state.version
       ? { since: seen } : {}),
   }

@@ -276,7 +276,7 @@ effect function forVisitor(
   if (reply.kind !== "done") return respond(409)
   const feedback = Option.getOrUndefined(Schema.decodeUnknownOption(GuestResult)(reply.value))
   if (!feedback) return respond(503)
-  const { route, url } = publication
+  const { route, url, fileGrantExpiresAt } = publication
   const frame = try cells.read(cell, "review", "review" as InstanceKey, edgeViewer)
   const board = Option.getOrUndefined(Schema.decodeUnknownOption(GuestBoard)(frame?.rows?.[0]))
   if (!board || board.share.expired || board.share.link !== link || board.share.sha !== route.revisionSha || !!board.share.passwordProtected !== publication.passwordProtected ||
@@ -292,7 +292,7 @@ effect function forVisitor(
   const reviewerKey = grant ? try promise(() => digest("visitor", `review/${link}/${identity}`)) : undefined
   return respond(200, {
     project: current.name, versions: [{ n: feedback.version, minutesAgo, url }],
-    grant, reviewerKey, comments: board.comments.map(({ n, v, x, y, pinned, by, text, state, replies }) => ({ n, v, x, y, pinned, by, text, state, replies })),
+    grant, reviewerKey, fileGrantExpiresAt, comments: board.comments.map(({ n, v, x, y, pinned, by, text, state, replies }) => ({ n, v, x, y, pinned, by, text, state, replies })),
     me: feedback.me && { ...feedback.me, subscribed: subscribers?.includes(who) }, since, posted: feedback.posted,
   }, cookie)
 }

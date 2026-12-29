@@ -957,7 +957,7 @@ const VC = (() => {
   };
   const EXPIRY_MIN = 1440;
   const where = (s, i, here) => (i.project && i.project === here ? "" : `${esc((s.projects.find((x) => x.id === i.project) || s.org).name)} · `);
-  ui.waitRow = (s, i, here) => `<div class="wait-row"${i.kind === "wallet" ? ' data-tone="fail"' : ""}>
+  ui.waitRow = (s, i, here) => `<div class="wait-row"${i.kind === "wallet" ? ` data-tone="fail" data-story='spec/billing/index.md, "Story: Never be surprised by a bill"' data-quint="warningsDue"` : ""}>
       <span class="tiny quiet">${where(s, i, here)}${ui.ago(i.minutesAgo)}${i.approve ? ` · expires in ${Math.max(1, Math.ceil((EXPIRY_MIN - i.minutesAgo) / 60))}h` : ""}</span>
       <strong>${esc(i.title)}</strong>${questionOf(i) ? `<span class="small">${esc(questionOf(i))}</span>` : ""}${i.kind === "wallet" && s.billing.stop ? `<span class="small quiet">${s.billing.stop.stopped ? "Data kept 30 days" : "Builds paused"}</span>` : ""}
       <div class="row wrap wait-acts">${ui.waitActions(s, i)}</div></div>`;

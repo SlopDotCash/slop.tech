@@ -590,7 +590,39 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try Effect.try(() => assert.deepStrictEqual(lines.map((row) => [row.project, row.seconds, row.includedSeconds]), [[project, 600, 50], [project, 1200, 1200]]))
         try Effect.try(() => assert.isAbove(lines.reduce((amount, row) => amount + row.charged, 0), 0))
 
-        const personal = try boat.createSandbox({ name: "personal", noEnv: true, ttlSeconds: 600 })
+        const editor = try boat.createSandbox({ name: "editor", labels: { slop: "original" }, noEnv: true, ttlSeconds: 600 })
+        try promise(() => mem.db.batch([
+          mem.db.prepare(`INSERT INTO control_active_build (org, person, tenure, kind, operation, name, marker, sandbox, expires)
+            VALUES (?, 'owner', 'tenure', 'editor', 'edit', ?, 'different', ?, 1)`).bind(org, editor.name, editor.id),
+          mem.db.prepare("INSERT INTO control_editor_project (marker, project) VALUES ('different', ?)").bind(project),
+        ]))
+        try meter.open({ ...register, sandbox: editor.id })
+        try promise(() => mem.db.prepare("UPDATE control_boat_meter SET expires = 1 WHERE sandbox = ?").bind(editor.id).run())
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        try isTrue((try boat.getUsage(editor.id)).running)
+        try promise(() => mem.db.batch([
+          mem.db.prepare("DELETE FROM control_editor_project WHERE marker = 'different'"),
+          mem.db.prepare("UPDATE control_active_build SET marker = 'original' WHERE sandbox = ?").bind(editor.id),
+          mem.db.prepare("INSERT INTO control_editor_project (marker, project) VALUES ('original', ?)").bind(project),
+        ]))
+        try promise(() => sendHttp("POST", `${new URL(endpoints.boat).origin}/__control/fault`, {
+          body: { method: "GET", path: `/boat/sandboxes/${editor.id}`, status: 503, count: 1 },
+        }))
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        try isTrue((try boat.getUsage(editor.id)).running)
+        interrupt = true
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        try isUndefined(try boat.getSandbox(editor.id))
+        const pendingEditor = () => promise(() => mem.db.prepare("SELECT final FROM control_boat_meter WHERE sandbox = ?")
+          .bind(editor.id).first<number>("final"))
+        try isTrue((try pendingEditor()) !== null)
+        try promise(() => sendHttp("POST", `${new URL(endpoints.boat).origin}/__control/fault`, {
+          body: { method: "DELETE", path: `/boat/sandboxes/${editor.id}`, status: 503, count: 1 },
+        }))
+        try dispatchScheduled(usageCron, try clock.now, {}, reopen())
+        try isNull(try pendingEditor())
+
+        const personal = try boat.createSandbox({ name: "personal", noEnv: true, ttlSeconds: 600, labels: { slopTrial: "true" } })
         const other = try boat.createSandbox({ name: "other", noEnv: true, ttlSeconds: 600 })
         const person = ids.make("PersonId")
         try meter.open({ ...register, sandbox: personal.id, person, owner: "agent:" + person })
@@ -621,7 +653,20 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try reopen().drain()
         try isTrue((try boat.getUsage(personal.id)).running)
         try promise(() => mem.db.prepare("UPDATE control_boat_meter SET checked = unixepoch() - 1 WHERE sandbox = ?").bind(personal.id).run())
-        try meter.wake(personal.id, 600)
+        const policy = (body?: unknown) => promise(() => sendHttp(body ? "PUT" : "GET", endpoints.boat + "/sandboxes/" + personal.id + "/network", {
+          headers: { authorization: "Bearer boat_twin_key" }, body,
+        }))
+        try strictEqual((try policy({ mode: "open", inbound: "boat-only" })).status, 200)
+        try meter.wake(personal.id, 600, true)
+        try isTrue((try boat.checkEgress(personal.id, "registry.npmjs.org")).allowed)
+        try isTrue(!(try boat.checkEgress(personal.id, "outside.example")).allowed)
+        try meter.wake(personal.id, 600, false)
+        try isTrue((try boat.checkEgress(personal.id, "outside.example")).allowed)
+        try Schema.decodeUnknownEffect(Schema.Struct({ network: Schema.Struct({ inbound: Schema.Literal("boat-only") }) }))((try policy()).json)
+        try strictEqual((try policy({ mode: "allow", allow: ["operator.example"] })).status, 200)
+        try meter.wake(personal.id, 600, false)
+        try isTrue((try boat.checkEgress(personal.id, "operator.example")).allowed)
+        try isTrue(!(try boat.checkEgress(personal.id, "outside.example")).allowed)
         try reopen().drain()
         try isTrue((try boat.getUsage(personal.id)).running)
         try meter.close(personal.id)
@@ -1915,6 +1960,19 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         .bind(organizationId, joined.userId).first<number>("pending")
       assert.strictEqual(await pendingRoster(), 1)
       assert.isUndefined(await member())
+      // spec/identity/index.md, "Only an Owner or an Admin removes a member, only an Owner removes an Owner, and anyone but the last owner may leave"
+      const departed = await recover()
+      assert.strictEqual(departed.status, 200)
+      assert.deepStrictEqual(departed.body, [])
+      assert.isUndefined(await identityFrame(403))
+      // spec/identity/index.md, "Only the control plane confirms a person's role from the verified roster"
+      const duringRepair = await getTeam("list", cookie)
+      assert.strictEqual(duringRepair.status, 200)
+      const visible = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        id: Schema.String, soleOwner: Schema.Literal(true), soleMember: Schema.Literal(true),
+      })))(duringRepair.body)
+      assert.sameMembers(visible.map((item) => item.id), [organizationId, secondOrg])
+      assert.strictEqual(await pendingRoster(), 1)
       const retryPreviews = () => drainPreviewRevocations(mem.db, routes.db)
       const pendingLoss = () => mem.db.prepare("SELECT revision FROM control_preview_revocation WHERE org_id = ?")
         .bind(organizationId).first<number>("revision")

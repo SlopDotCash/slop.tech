@@ -37,13 +37,13 @@ afterEach(async () => {
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
-const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false, subscribe?: (send: (text: string) => void) => void) =>
+const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false, subscribe?: (send: (text: string) => void, close: () => void) => void) =>
   new Response(
     new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder()
         for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
-        subscribe?.((text) => controller.enqueue(encoder.encode(text)))
+        subscribe?.((text) => controller.enqueue(encoder.encode(text)), () => controller.close())
         if (!keepOpen) controller.close()
       },
     }),
@@ -78,6 +78,7 @@ interface FakeServerOptions {
   readonly signedIn?: boolean
   readonly projectsResponse?: () => Response | undefined
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
+  readonly waitingWatch?: (attempt: number) => Response
   readonly dropFirstWatch?: boolean
   readonly malformedFirstSecrets?: boolean
   readonly stepUpTools?: ReadonlySet<string>
@@ -97,6 +98,18 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   const secretsSub = "project:tidewater/harbor/hosting/"
   const chatSub = `thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`
   let sendChat: ((text: string) => void) | undefined
+  let closeChat: (() => void) | undefined
+  let reconnect: Promise<void> | undefined
+  const dropChat = () => {
+    const gate = Promise.withResolvers<void>()
+    reconnect = gate.promise
+    if (!closeChat) assert.fail("Chat watch is not open")
+    closeChat()
+    return () => {
+      reconnect = undefined
+      gate.resolve()
+    }
+  }
   let sendSecrets: ((text: string) => void) | undefined
   const names = { productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] as string[] }
   const production = { sha: "a".repeat(40), version: 1, revisionId: "release-1", status: "live", url: "https://harbor.example" }
@@ -363,9 +376,11 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
     if (path === "/api/v1/watch") {
       const sub = url.searchParams.get("sub") ?? ""
+      if (sub === chatSub && reconnect) return reconnect.then(() => handleFetch(input, init))
       const count = (watchCounts.get(sub) ?? 0) + 1
       watchCounts.set(sub, count)
       if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
+      if (options.waitingWatch && sub === `list:${chatOrg}:waiting`) return options.waitingWatch(count)
       if (options.dropFirstWatch && count === 1) {
         return sseResponse([], false)
       }
@@ -384,9 +399,12 @@ function makeFakeServer(options: FakeServerOptions = {}) {
           stages: ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"].map((name) => ({ name, status: "ok" })),
         }] : undefined
         const frame = { seq: count, state: scenes[key], rows }
-        return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
+        return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send, close) => {
           if (sub === secretsSub) sendSecrets = send
-          if (sub === chatSub) sendChat = send
+          if (sub === chatSub) {
+            sendChat = send
+            closeChat = close
+          }
         })
       }
       return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
@@ -397,7 +415,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
   const fetcher: typeof globalThis.fetch = (input, init) => Promise.resolve(handleFetch(input, init))
 
-  return { fetcher, toolCalls, watchCounts, exportResponses, recoveryResponses, publish }
+  return { fetcher, toolCalls, watchCounts, exportResponses, recoveryResponses, publish, dropChat }
 }
 
 const mountApp = (to: string, options: FakeServerOptions = {}) => {
@@ -575,6 +593,23 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   await rt.runPromise(signOut())
   assert.isUndefined(await currentViewer(rt))
   await rt.dispose()
+
+  // spec/chat/index.md, "Story: Decide what waits on me"
+  const project = { id: chatProject, name: "Harbor Booking", running: 0, waiting: 1 }
+  const inbox = mountApp("/tidewater", {
+    authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ id: chatOrg, slug: "tidewater", name: "Tidewater Studio" }]) : undefined,
+    projects: [project],
+    waitingWatch(attempt) {
+      if (attempt === 1) return sseResponse([])
+      if (attempt === 2) return jsonResponse({}, 503)
+      project.waiting = 0
+      return sseResponse([], true)
+    },
+  })
+  await inbox.shows("Approve deposit policy")
+  await waitForUi(() => assert.strictEqual(inbox.server.watchCounts.get(`list:${chatOrg}:waiting`), 3), { timeout: 5000 })
+  await waitForUi(() => assert.notInclude(inbox.text(), "Approve deposit policy"))
+  await inbox.close()
 })
 
 it(`Start signing up while the session loads, retry a failed check and resume from an email link (spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
@@ -1067,6 +1102,16 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
   const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("No composer")
   const draft = "Draft the refund state machine"
   setInputValue(composer(), draft)
+  const resume = page.server.dropChat()
+  await page.shows("Reconnecting")
+  const meter = await page.runtime.runPromise(Transport.use((transport) =>
+    Stream.runHead(transport.watch({ kind: "org", org: chatOrg }, "billing", "" as InstanceKey))))
+  assert.isTrue(Option.isSome(meter))
+  assert.strictEqual(connectionState(), "reconnecting")
+  assert.include(page.text(), "Reconnecting")
+  resume()
+  await waitForUi(() => assert.notInclude(page.text(), "Reconnecting"))
+  assert.strictEqual(composer().value, draft)
   await computers()
   await page.shows(`slop pair --org ${chatOrg} --project ${chatProject} --thread ${chatThread}`)
   assert.deepEqual(readPairings().at(-1)?.input, target)
@@ -1168,7 +1213,11 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
   clickByText("Approve deposit policy", "a")
   await waitForUi(() => assert.strictEqual(window.location.pathname, route))
   await page.shows("Deposit refund flow")
+  const release = page.server.dropChat()
+  await page.shows("Reconnecting")
   await page.close()
+  assert.strictEqual(connectionState(), "connected")
+  release()
 
   const checked = mountApp(route, { ...options, chatFrame: { autoMerge: true, threads: [{
     id: chatThread, title: "Deposit refund flow", state: "review", mode: "build", checksPassed: true,

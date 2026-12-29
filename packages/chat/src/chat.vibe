@@ -2280,9 +2280,9 @@ function coordinatorSource(jobInput: CoordinateJobInput, seed: WorkspaceSeed, ba
   const omitted = seed.kind === "ready" ? seed.omitted : draft?.omitted
   const existing = seed.kind === "ready" ? seed.project : undefined
   const moved = !jobInput.prepared && !draft && jobInput.threadSha !== undefined && jobInput.threadSha !== base
-  const requirements = (changed && !draft) || (moved && jobInput.planBase === undefined) ? existing?.requirements : jobInput.requirements ?? existing?.requirements
+  const approved = (changed && !draft) || (moved && jobInput.planBase === undefined) ? existing : jobInput
+  const requirements = approved?.requirements ?? existing?.requirements
   const listing = moved ? existing?.listing : jobInput.listing ?? existing?.listing
-  const approved = moved || (changed && !draft) ? existing : jobInput
   const server = approved?.server ?? existing?.server
   const shared = approved?.shared ?? existing?.shared
   const apiChecks = approved?.apiChecks ?? existing?.apiChecks
@@ -2402,18 +2402,20 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (local !== "ready" && local !== "mirrored") return try blocked(local)
     const preferDevelop = !accepted.mirrored && local === "ready"
     const draft = jobInput.draft
-    const applyingPlan = jobInput.mode === "Build" && !jobInput.repairs && !!jobInput.planBase
+    const reviewedBase = jobInput.mode === "Build" && !jobInput.repairs ? jobInput.planBase : undefined
     const seed = jobInput.prepared || (draft && (!draft.query || draft.base === null))
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
           ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, importRevision, query: draft?.query,
-          cache: applyingPlan ? undefined : { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
+          cache: reviewedBase !== undefined
+            ? { kind: "plan", base: reviewedBase }
+            : { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
         }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return undefined
         })
     if (!seed) return stopped("I could not read the current project. Retry when the repository is available.")
-    const sourceSha = seed.kind === "ready" ? seed.sha : jobInput.prepared?.baseSha ?? (draft?.query ? null : draft?.base)
+    const sourceSha = "sha" in seed ? seed.sha : jobInput.prepared?.baseSha ?? (draft?.query ? null : draft?.base)
     if (jobInput.repairs && seed.kind === "ready" && jobInput.threadSha !== sourceSha) {
       return stopped("The branch changed after the failed check. Review the current revision before retrying.", { retirePreview: true })
     }
@@ -2437,7 +2439,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const afterRead = try admission
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
-      const editing = applyingPlan && jobInput.planBase === base
+      const editing = reviewedBase === base
       const { job, controls } = revisionWork({
         ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage,
       }, editing && !draft ? existing : undefined, paths, omitted)

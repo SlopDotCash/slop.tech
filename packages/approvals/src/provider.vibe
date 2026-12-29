@@ -66,19 +66,12 @@ export function clearChannelTargets(): void {
 }
 
 export function recordAskContext(org: string, key: string, ctx: PendingAskContext, store?: SqlDriver): void {
-  const scope = `${org}:${key}`
-  const existing = pendingAskContexts.get(scope) ?? {}
-  const merged: PendingAskContext = {
-    ...(ctx.project !== undefined ? { project: ctx.project } : existing.project !== undefined ? { project: existing.project } : {}),
-    ...(ctx.thread !== undefined ? { thread: ctx.thread } : existing.thread !== undefined ? { thread: existing.thread } : {}),
-    ...(ctx.branch !== undefined ? { branch: ctx.branch } : existing.branch !== undefined ? { branch: existing.branch } : {}),
-  }
-  pendingAskContexts.set(scope, merged)
+  pendingAskContexts.set(`${org}:${key}`, ctx)
   if (store !== undefined) {
     store.run(
       "insert into row (area, kind, id, body) values ('approvals', 'ask_context', ?, ?) on conflict (area, kind, id) do update set body = excluded.body",
       key,
-      jsonText(merged),
+      jsonText(ctx),
     )
   }
 }
@@ -91,16 +84,8 @@ export function setTelegramWebhookSecret(secret: string): void {
   webhookConfig.telegramSecret = validSecret(secret)
 }
 
-export function getTelegramWebhookSecret(): string | undefined {
-  return webhookConfig.telegramSecret
-}
-
 export function setEmailWebhookSecret(secret: string): void {
   webhookConfig.emailSecret = validSecret(secret)
-}
-
-export function getEmailWebhookSecret(): string | undefined {
-  return webhookConfig.emailSecret
 }
 
 module webcrypto {
@@ -342,8 +327,8 @@ function classifyInboundText(raw: string): { readonly action: "answer" | "approv
   const trimmed = raw.trim()
   const lower = trimmed.toLowerCase()
   if (lower === "/status" || lower === "status") return { action: "status", text: trimmed }
-  if (lower.startsWith("/start_thread") || lower.startsWith("start thread")) return { action: "startThread", text: trimmed }
-  if (lower.startsWith("/stop_thread") || lower.startsWith("stop thread")) return { action: "stopThread", text: trimmed }
+  if (/^(?:\/start_thread|start thread)(?:\s|$)/.test(lower)) return { action: "startThread", text: trimmed }
+  if (/^(?:\/stop_thread|stop thread)(?:\s|$)/.test(lower)) return { action: "stopThread", text: trimmed }
   if (lower === "approve" || lower === "yes" || lower.startsWith("approve:")) return { action: "approve", text: trimmed }
   if (lower === "decline" || lower === "refuse" || lower === "no" || lower.startsWith("decline:") || lower.startsWith("refuse:")) return { action: "refuse", text: trimmed }
   return { action: "answer", text: trimmed }
@@ -353,7 +338,24 @@ function asRec(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
 }
 
-export effect function verifyTelegramWebhook(headers: Headers, body: Uint8Array): ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown }>!{ readonly kind: "Unsigned" } {
+interface VerifiedReply {
+  readonly cell: CellRef
+  readonly type: string
+  readonly body: unknown
+  readonly receipt?: string
+}
+
+function remoteReply(org: OrgId, channel: "Telegram" | "Email", role: Role | undefined, text: string, receipt?: string): ReadonlyArray<VerifiedReply> {
+  if (!text.trim()) return []
+  return [{
+    cell: { kind: "org", org },
+    type: channel === "Telegram" ? "telegram.inbound" : "email.inbound",
+    receipt,
+    body: { channel, role: role ?? "Outsider", ...classifyInboundText(text), ...askContextOf(org, "") },
+  }]
+}
+
+export effect function verifyTelegramWebhook(headers: Headers, body: Uint8Array): ReadonlyArray<VerifiedReply>!{ readonly kind: "Unsigned" } {
   const inputs = try Effect.serviceOption(ProviderInputs)
   const fromInputs = Option.isSome(inputs) ? validSecret(inputs.value.secrets.TELEGRAM_WEBHOOK_SECRET) : undefined
   const expectedSecret = fromInputs ?? webhookConfig.telegramSecret
@@ -376,25 +378,13 @@ export effect function verifyTelegramWebhook(headers: Headers, body: Uint8Array)
   if (target?.telegramChatId === undefined || rawSenderId === undefined || String(target.telegramChatId) !== String(rawSenderId)) {
     throw { kind: "Unsigned" as const }
   }
-  const role: Role = target.telegramRole ?? target.role ?? "Owner"
-  const ctx = askContextOf(org, "")
-  const classified = classifyInboundText(text)
-  return [{
-    cell: { kind: "org" as const, org },
-    type: "telegram.inbound",
-    body: {
-      channel: "Telegram",
-      action: classified.action,
-      text: classified.text,
-      role,
-      ...(ctx?.project === undefined ? {} : { project: ctx.project }),
-      ...(ctx?.thread === undefined ? {} : { thread: ctx.thread }),
-      ...(ctx?.branch === undefined ? {} : { branch: ctx.branch }),
-    },
-  }]
+  const command = text.trim()
+  const message = command.endsWith(` ${org}`) ? command.slice(0, -org.length) : command
+  const receipt = Number.isSafeInteger(parsed.update_id) ? String(parsed.update_id) : undefined
+  return remoteReply(org, "Telegram", target.telegramRole ?? target.role, message, receipt)
 }
 
-export effect function verifyEmailWebhook(headers: Headers, body: Uint8Array): ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown }>!{ readonly kind: "Unsigned" } {
+export effect function verifyEmailWebhook(headers: Headers, body: Uint8Array): ReadonlyArray<VerifiedReply>!{ readonly kind: "Unsigned" } {
   const inputs = try Effect.serviceOption(ProviderInputs)
   const fromInputs = Option.isSome(inputs) ? validSecret(inputs.value.secrets.EMAIL_WEBHOOK_SECRET) : undefined
   const expectedSecret = fromInputs ?? webhookConfig.emailSecret
@@ -429,20 +419,6 @@ export effect function verifyEmailWebhook(headers: Headers, body: Uint8Array): R
   if (target?.emailAddress === undefined || fromAddr === "" || target.emailAddress.toLowerCase() !== fromAddr) {
     throw { kind: "Unsigned" as const }
   }
-  const role: Role = target.emailRole ?? target.role ?? "Owner"
-  const ctx = askContextOf(org, "")
-  const classified = classifyInboundText(text)
-  return [{
-    cell: { kind: "org" as const, org },
-    type: "email.inbound",
-    body: {
-      channel: "Email",
-      action: classified.action,
-      text: classified.text,
-      role,
-      ...(ctx?.project === undefined ? {} : { project: ctx.project }),
-      ...(ctx?.thread === undefined ? {} : { thread: ctx.thread }),
-      ...(ctx?.branch === undefined ? {} : { branch: ctx.branch }),
-    },
-  }]
+  const receipt = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id : undefined
+  return remoteReply(org, "Email", target.emailRole ?? target.role, text, receipt)
 }

@@ -50,7 +50,9 @@ type WorkspaceRead = Workspace & EditorOperation & {
   readonly importRevision?: typeof SourceRevisionSchema.Type
   readonly reviewSource?: typeof ReviewSource.Type
   readonly threadSha?: string
-  readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
+  readonly cache?:
+    | { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
+    | { readonly kind: "plan"; readonly base: string | null }
 }
 const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
 const ProjectParts = Schema.Struct({
@@ -68,6 +70,7 @@ const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   projectParts: Schema.optionalKey(ProjectParts),
 }))
 export type WorkspaceSeed =
+  | { readonly kind: "moved"; readonly sha: string }
   | { readonly kind: "empty" }
   | { readonly kind: "blocked"; readonly message: string }
   | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number; readonly target?: string; readonly testExcerpt?: string }
@@ -829,8 +832,10 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (head.kind !== "head") return head
     const { ref, sha } = head
     if (!(try input.canPublish)) throw terminal
+    // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"
+    if (input.cache?.kind === "plan" && input.cache.base !== sha) return { kind: "moved" as const, sha }
     const focus = !input.query && input.cache?.kind === "repair" && input.threadSha === sha ? input.focus : undefined
-    if (!focus && !input.query && input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
+    if (!focus && !input.query && input.cache && input.cache.kind !== "plan" && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
       return { kind: "ready", sha, files: input.cache.files }
     }
     return try Effect.acquireUseRelease(

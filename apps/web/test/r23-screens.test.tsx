@@ -105,7 +105,7 @@ function makeServer(options: ServerOptions = {}) {
   const role = options.role ?? "Owner"
   const membership: { soleOwner?: boolean; soleMember: boolean } = { soleOwner: role === "Owner", soleMember: false }
   let reviewer: { name: string; subscribed: boolean; verdict?: "approved" } | undefined
-  const privateAccess = { grant: reviewGrant, visitor: "visitor:" + "b".repeat(64) }
+  const privateAccess = { grant: reviewGrant, visitor: "visitor:" + "b".repeat(64), fileGrantExpiresAt: Date.now() + 3_600_000 }
   const staff = {
     invites: new Map<string, Record<string, unknown>>(),
     logs: new Array<Record<string, unknown>>(),
@@ -479,7 +479,7 @@ function makeServer(options: ServerOptions = {}) {
           seq: 1,
           value: {
             project: "Harbor Booking",
-            ...(body.link === protectedLink && { grant: privateAccess.grant, reviewerKey: privateAccess.visitor }),
+            ...(body.link === protectedLink && { grant: privateAccess.grant, reviewerKey: privateAccess.visitor, fileGrantExpiresAt: privateAccess.fileGrantExpiresAt }),
             me: reviewer,
             versions: [{ n: 2, minutesAgo: 5, url: body.link === invalidPreviewLink ? "https://tidewater--harbor--t2.preview.slop.tech" : `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/` }],
             comments: [{ n: 1, v: 2, x: 40, y: 30, by: "Mara", text: "Check mobile spacing", state: "open", replies: [] }],
@@ -1035,6 +1035,9 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
 
   const privateReview = mountApp(`/r/${protectedLink}`, { signedIn: false })
   const unlock = await waitForUi(() => document.querySelector<HTMLInputElement>("#review-password") ?? assert.fail("no unlock field"))
+  const openReview = unlock.form?.querySelector<HTMLButtonElement>('button[data-quint="openLink"]') ?? assert.fail("no open link action")
+  assert.strictEqual(openReview.dataset.story, 'spec/review/index.md, "Story: Comment and approve as a client"')
+  assert.strictEqual(openReview.textContent?.trim(), "Open review")
   assert.isNull(document.querySelector("iframe"))
   setInput(unlock, "incorrect")
   clickByText("Open review")
@@ -1061,21 +1064,30 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
     await privateReview.shows("Looks good")
   }
   setInput(comment(), "Move the total above the button")
+  clickByText("Pin on preview")
+  const picker = document.querySelector<HTMLButtonElement>('[aria-label="Place a comment pin on the preview"]') ?? assert.fail("missing pin picker")
+  act(() => {
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", shiftKey: true, bubbles: true }))
+  })
+  act(() => picker.click())
   const selectThread = () => act(() => (document.querySelector<HTMLButtonElement>('[aria-label="Comment threads"] button') ?? assert.fail("no discussion")).click())
   const reply = () => document.querySelector<HTMLInputElement>('[aria-label="Reply to comment 1"]') ?? assert.fail("no reply field")
   selectThread()
   setInput(reply(), "Keep the mobile spacing")
   await renew("c".repeat(43))
+  await privateReview.shows("Remove pin")
   assert.strictEqual(comment().value, "Move the total above the button")
   assert.strictEqual(reply().value, "Keep the mobile spacing")
   assert.lengthOf(feedback(), 1)
   privateReview.server.privateAccess.visitor = "visitor:" + "d".repeat(64)
   await renew("e".repeat(43))
+  await privateReview.shows("Pin on preview")
   assert.strictEqual(comment().value, "")
   selectThread()
   assert.strictEqual(reply().value, "")
   assert.lengthOf(feedback(), 2)
-  assert.deepEqual(feedback()[1]?.input, { link: protectedLink, text: "Move the total above the button", version: 2, grant: "c".repeat(43) })
+  assert.deepEqual(feedback()[1]?.input, { link: protectedLink, text: "Move the total above the button", version: 2, x: 55, y: 49, grant: "c".repeat(43) })
   setInput(comment(), "Check the desktop version")
   clickByText("Post")
   await privateReview.shows("We couldn’t confirm delivery")
@@ -1087,6 +1099,17 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await waitForUi(() => assert.isFalse(reply().form?.querySelector("button")?.disabled))
   assert.strictEqual(reply().value, "Please keep the padding")
   assert.notInclude(privateReview.text(), "Reply posted")
+  privateReview.server.privateAccess.fileGrantExpiresAt = Date.now() - 1
+  clickByText("Looks good")
+  await privateReview.shows("Your session expired")
+  assert.isNull(document.querySelector("iframe"))
+  privateReview.server.privateAccess.fileGrantExpiresAt = Date.now() + 3_600_000
+  setInput(document.querySelector<HTMLInputElement>("#review-password") ?? assert.fail("no file renewal"), reviewPassword)
+  clickByText("Open review")
+  await privateReview.shows("You approved v2")
+  assert.strictEqual(comment().value, "Check the desktop version")
+  assert.strictEqual(reply().value, "Please keep the padding")
+  assert.lengthOf(privateReview.server.toolCalls.filter((c) => c.tool === "review_approve"), 1)
   await privateReview.close()
 
   const invalid = mountApp(`/r/${invalidPreviewLink}`, { signedIn: false })

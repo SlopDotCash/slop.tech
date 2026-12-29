@@ -1,8 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 export {
   ALLOWED_ATTACHMENT_ACCEPT,
-  ALLOWED_ATTACHMENT_EXTENSIONS,
-  ALLOWED_ATTACHMENT_MIME_TYPES,
   ALLOWED_ATTACHMENT_SUMMARY,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENT_BYTES,

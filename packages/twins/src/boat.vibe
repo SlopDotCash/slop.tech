@@ -515,12 +515,11 @@ const secondsPerDollar = 100_000
 const idAlphabet = "23456789abcdefghjkmnpqrstuvwxyz"
 
 type State = "provisioning" | "ready" | "archiving" | "archived" | "error"
-type NetworkMode = "allowlist" | "denylist" | "open"
+type NetworkMode = "allow" | "deny" | "open"
 
 interface NetworkPolicy {
   readonly mode: NetworkMode
   readonly allow: ReadonlyArray<string>
-  readonly deny: ReadonlyArray<string>
   readonly inbound: "open" | "boat-only"
   readonly source: "default" | "custom"
   readonly updatedAt: number | undefined
@@ -606,7 +605,6 @@ schema Plan { startsPerDay?: number; maxActive?: number; accountEnv?: Record<str
 const defaultNetworkPolicy: NetworkPolicy = {
   mode: "open",
   allow: [],
-  deny: [],
   inbound: "open",
   source: "default",
   updatedAt: undefined,
@@ -625,16 +623,17 @@ function parseNetworkPolicy(raw: unknown, now: number): { readonly ok: true; rea
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, message: "network must be an object" }
   const rec = raw as Json
   const mode = rec.mode === undefined ? "open" : rec.mode
-  if (mode !== "open" && mode !== "allowlist" && mode !== "denylist") {
-    return { ok: false, message: "network.mode must be one of open, allowlist, denylist" }
+  if (mode !== "open" && mode !== "allow" && mode !== "deny") {
+    return { ok: false, message: "network.mode must be one of open, allow, deny" }
   }
+  const allow = normalizeHosts(rec.allow)
+  if (allow.length > 100 || (mode === "allow") !== (allow.length > 0)) return { ok: false, message: "Invalid network.allow" }
   const inbound = rec.inbound === "boat-only" ? "boat-only" : "open"
   return {
     ok: true,
     policy: {
       mode,
-      allow: normalizeHosts(rec.allow),
-      deny: normalizeHosts(rec.deny),
+      allow,
       inbound,
       source: "custom",
       updatedAt: now,
@@ -677,12 +676,8 @@ function extractCommandHosts(command: string, explicitTargets: unknown): Readonl
 function evaluateEgress(policy: NetworkPolicy, host: string): { readonly allowed: boolean; readonly reason: string } {
   const normalized = host.trim().toLowerCase()
   if (policy.mode === "open") return { allowed: true, reason: "network_mode_open" }
-  if (policy.mode === "denylist") {
-    const matched = policy.deny.find((p) => matchesHostPattern(p, normalized))
-    if (matched !== undefined) return { allowed: false, reason: `egress_blocked: host "${normalized}" matched denylist rule "${matched}"` }
-    return { allowed: true, reason: "not_in_denylist" }
-  }
   if (isLoopbackHost(normalized)) return { allowed: true, reason: "loopback_allowed" }
+  if (policy.mode === "deny") return { allowed: false, reason: "egress_blocked: outbound denied" }
   const matched = policy.allow.find((p) => matchesHostPattern(p, normalized))
   if (matched !== undefined) return { allowed: true, reason: `matched_allowlist:${matched}` }
   const listed = policy.allow.length > 0 ? policy.allow.join(", ") : "<empty>"
@@ -755,8 +750,7 @@ function view(sandbox: Sandbox, base: string) {
     network: {
       mode: sandbox.network.mode,
       allow: [...sandbox.network.allow],
-      ...(sandbox.network.deny.length > 0 ? { deny: [...sandbox.network.deny] } : {}),
-      status: sandbox.network.mode === "open" ? "none" : "active",
+      status: sandbox.network.mode === "open" && sandbox.network.inbound === "open" ? "none" : sandbox.state === "archived" ? "pending" : "enforced",
       inbound: sandbox.network.inbound,
       source: sandbox.network.source,
       updatedAt: at(sandbox.network.updatedAt),
@@ -1175,11 +1169,6 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
       sandbox.ttlSeconds = ttlOf(input.ttlSeconds, sandbox.ttlSeconds)
       sandbox.archiveAfter = sandbox.ttlSeconds === null || !running(sandbox) ? undefined : now + sandbox.ttlSeconds * 1000
     }
-    if ("network" in input) {
-      const parsedNetwork = parseNetworkPolicy(input.network, now)
-      if (!parsedNetwork.ok) return try fail(400, "invalid_network_policy", parsedNetwork.message)
-      sandbox.network = parsedNetwork.policy
-    }
     if (typeof input.noEnv === "boolean") {
       sandbox.noEnv = input.noEnv
       if (sandbox.noEnv) sandbox.env = {}
@@ -1415,6 +1404,15 @@ effect function boatRunning(controls: Controls) {
     if (sandbox === undefined || sandbox.deleted) return try fail(404, "not_found", `No sandbox ${parts[1] ?? ""}`)
     const route = `${method} ${parts.slice(2).join("/")}`
     if (route === "GET ") return try reply({ ok: true, type: "sandbox.info", sandbox: view(sandbox, base) })
+    if (route === "GET network" || route === "PUT network") {
+      if (method === "PUT") {
+        const input = try bodyJson(request)
+        const parsed = parseNetworkPolicy({ inbound: sandbox.network.inbound, ...input }, try controls.now)
+        if (!parsed.ok) return try fail(400, "invalid_network_policy", parsed.message)
+        sandbox.network = parsed.policy
+      }
+      return try reply({ ok: true, type: method === "PUT" ? "network.updated" : "network.info", network: view(sandbox, base).network })
+    }
     if (route === "PATCH ") return try lifeOps.update(request, sandbox, base)
     if (route === "DELETE ") return try lifeOps.remove(request, sandbox)
     if (route === "POST stop") return try lifeOps.stop(sandbox, base)

@@ -839,6 +839,10 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try promise(() => storeReviewPublication(store.db, revoke))
     const second = try promise(() => lookupReviewPublication(store.db, ingress, { linkHash: fresh.linkHash }, now))
     if (!second) return try Effect.die("A delayed revocation cannot close a replacement share")
+    const deadline = second.fileGrantExpiresAt
+    if (!deadline || deadline <= now || first.fileGrantExpiresAt !== undefined) return try Effect.die("Only protected files have a grant deadline")
+    const at = (time: number) => promise(() => dispatchWorker.fetch(makeReq(second.url), { ...env, ROUTES_DB: store.db, CLOCK_NOW: () => time }))
+    try same([(try at(deadline - 1)).status, (try at(deadline)).status], [200, 404])
     try same((try promise(() => serveDomain(makeReq(second.url)))).status, 200)
     try same((try promise(() => serveDomain(makeReq(second.url.replace(ingress, "tenant.slop.tech"))))).status, 404)
     try same((try promise(() => serveDomain(makeReq(second.url.replace(/([a-f0-9]{32})[a-f0-9]{32}/, "$1" + repeatText("0", 32)))))).status, 404)

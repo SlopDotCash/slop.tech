@@ -793,11 +793,12 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
       const { endpoints } = try Twins
       const namespace = `checks-lifecycle-${ids.make("RunId")}`
       const denied = ids.make("ProjectId")
+      const trial = ids.make("ProjectId")
       const cells = try inCells([checks], {
         schedule: "manual",
         namespace,
         webhooks: false,
-        admitUsage: (_org, project) => project === denied ? Effect.fail({ retryable: false }) : Effect.succeed(undefined),
+        admitUsage: (_org, project) => project === denied ? Effect.fail({ retryable: false }) : Effect.succeed({ onTrial: project === trial }),
         secrets: { BOAT_API_KEY: "boat_twin_life", TWIN_NAMESPACE: namespace },
       })
       const org = ids.make("OrgId")
@@ -906,13 +907,21 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
       }))
       try same(lost.status, 200)
       try scriptBoatCommands(namespace, 1)
-      const disconnected = try startMain(projB, "disconnect", "4")
-      const interrupted = (try callReadChecks(cells, org, projB, disconnected)).run
+      const disconnected = try startMain(trial, "disconnect", "4")
+      const interrupted = (try callReadChecks(cells, org, trial, disconnected)).run
       try same([interrupted.result, interrupted.position, interrupted.billed > 0], ["Failed", 0, true])
 
       const continued = try startMain(projA, "restored", "5")
       const restored = (try callReadChecks(cells, org, projA, continued)).run
       try same([restored.result, restored.position], ["Running", 1])
+      const allocations = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.boat}/sandboxes`, {
+        namespace, headers: { authorization: "Bearer boat_twin_life" },
+      }))
+      const policies = try Schema.decodeUnknownEffect(Schema.Struct({
+        sandboxes: Schema.Array(Schema.Struct({ name: Schema.String, network: Schema.Struct({ mode: Schema.String }) })),
+      }))(allocations.json)
+      const mode = (stage: string) => policies.sandboxes.find((box) => box.name.startsWith("chk-main" + stage + "-"))?.network.mode
+      try same([mode("disconnect"), mode("restored")], ["allow", "open"])
       const unavailable = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/fail`, {
         namespace, body: { route: "/sandboxes", status: 503, times: 20 },
       }))

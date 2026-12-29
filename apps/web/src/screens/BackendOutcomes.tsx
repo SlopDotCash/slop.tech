@@ -1,4 +1,4 @@
-// spec/projects/index.md, "Story: Start a project from a prompt"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"
+// spec/projects/index.md, "Story: Start a project from a prompt"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"
 import type { ApiChecks } from "@vc/kit"
 
 const refused: Readonly<Partial<Record<number, string>>> = {
@@ -27,7 +27,7 @@ export function BackendOutcomes({ checks, detail, unlinked, failed = [], actions
           <span>{actions?.get(method + " " + path + " " + status) ??
             (status >= 400 ? refused[status] ?? "Request rejected" : allowed[method])}</span>
           {rows.length > 1 ? <span>×{rows.length}</span> : null}
-          {detail ? <code className="min-w-0 max-w-full text-xs [overflow-wrap:anywhere]">
+          {detail || missed > 0 ? <code className="min-w-0 max-w-full text-xs [overflow-wrap:anywhere]">
             {method} {Array.from(path.matchAll(/\/[^/]*|^[^/]+/g), part =>
               <span key={part.index}>{part.index > 0 && <wbr />}{part[0]}</span>)} · {status}
           </code> : null}

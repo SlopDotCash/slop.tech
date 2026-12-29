@@ -9,7 +9,7 @@ import { spine } from "../routes.ts"
 import { connectionState, subscribeConnection } from "../transport.vibe"
 import { AccountMenu } from "./Account.tsx"
 import { Menu, MenuLink } from "./Menu.tsx"
-import { may } from "./may.ts"
+import { may, walletWarning } from "./may.ts"
 import { MeterAmount } from "./meter/Meter.tsx"
 import { type Frame } from "./watches.ts"
 import { studioFocus, studioThread, to, workspaceName, type Where } from "./where.ts"
@@ -44,7 +44,7 @@ function ConnectionIndicator() {
 }
 
 function Right({ where, meter, waiting, openBell, extra }: Pick<TopBarProps, "where" | "meter" | "waiting" | "openBell"> & { readonly extra?: ReactNode }) {
-  const count = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting.length : undefined
+  const count = waiting.kind === "value" && "waiting" in waiting.value ? waiting.value.waiting.length + (walletWarning(where.orgFrame?.role, meter) ? 1 : 0) : undefined
   const failed = waiting.kind !== "waiting" && count === undefined
   const words = count !== undefined ? `${count} waiting on you`
     : !failed ? "Waiting on you"

@@ -58,6 +58,7 @@ import {
 export error ChecksRunnerError { retryable: boolean; message: string }
 
 interface StageBox {
+  readonly trial: boolean
   readonly idempotencyKey: string
   readonly meter?: BoatMeter
   readonly current: boolean!!
@@ -736,7 +737,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         }
         const safeName = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`
         const created = try Effect.tryPromise({
-          try: () => createBoatSandbox(config, safeName, box.idempotencyKey),
+          try: () => createBoatSandbox(config, safeName, box.idempotencyKey, box.trial),
           catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
         })
         const meter = box.meter
@@ -818,6 +819,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
           result: { ...meta, stage, cached: true, secs: 0, log: "Reused from cache" },
         }
       }
+      let trial = false
       if (admitUsage) {
         const admitted = try Effect.result(admitUsage(org, project))
         if (!(try current)) return []
@@ -828,9 +830,10 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
             result: { ...meta, stage, cached: false, secs: 0, log: "Could not confirm permission to run this check." },
           }
         }
+        trial = admitted.success.onTrial
       }
       const started = try Clock.monotonicTimeNanos
-      const outcome = runner.executeStage(key, input, { idempotencyKey: idem, meter: boatMeter, current }) catch effect (err) => {
+      const outcome = runner.executeStage(key, input, { idempotencyKey: idem, meter: boatMeter, current, trial }) catch effect (err) => {
         if (err.retryable && !context.lastAttempt) throw { retryable: true }
         const seconds = accepted.position === 0 ? 0 : try elapsedSeconds(started)
         return { passed: false, seconds, output: "The check container could not start." }

@@ -270,6 +270,9 @@ const JOURNEYS = [
     await press("Done", dialog());
     if (await has('slop-studio[view="tour"]')) throw new Error("tour still blocks the brief");
     if (await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("sign-in lost the selected model");
+    await see("Start in browser");
+    if (await has('[data-connect="start"]')) throw new Error("agent setup opened before the person asked");
+    await press("Connect your agent"); await route("start?agent=claude");
     at("return from agent setup to edit the same brief");
     await press("Edit brief"); await route("start?step=project");
     const draft = page.locator("#start-prompt");
@@ -277,9 +280,9 @@ const JOURNEYS = [
     if (await draft.inputValue() !== brief) throw new Error("editing the brief lost the prompt");
     await see("mockup.png", "waiver.pdf");
     await fill("#start-prompt", brief + " for groups");
-    await press("Connect your coding agent instead"); await route("start"); await see(brief + " for groups");
+    await press("Connect your coding agent instead"); await route("start?agent=claude"); await see(brief + " for groups");
     await press("Edit brief"); await fill("#start-prompt", brief);
-    await press("Connect your coding agent instead"); await route("start");
+    await press("Connect your coding agent instead"); await route("start?agent=claude");
     at("Claude is preselected"); await expect('[data-act="connect-vendor"][data-key="start"][data-id="claude"][aria-checked="true"]', "Claude is not preselected");
     if (await has('button.way[data-id="metered"]')) throw new Error("the trial offers pay as you go");
     at("run it on your computer"); await tap('button.way[data-key="start"][data-id="local"]'); await see("Waiting for your computer");
@@ -451,7 +454,8 @@ const JOURNEYS = [
     await fill("#home-prompt", "A pottery workshop"); await press("Start");
     await route("signin?mode=join"); await press("Google"); await route("start");
     await press("Skip tour", dialog());
-    await press("Edit brief"); await fill("#start-prompt", "A pottery workshop calendar"); await press("Start");
+    await press("Edit brief"); await fill("#start-prompt", "A pottery workshop calendar");
+    await press("Connect your coding agent instead"); await press("Start in browser");
     await route("chat"); await see("A pottery workshop calendar");
     if (!await page.evaluate(() => VC.state.projects.length === 1 && !VC.state.threads.length && !VC.state.accounts.length)) throw new Error("the browser draft started work before approval or added a personal agent");
     await fill("#chat-input", "Include evening classes"); await press("Send");
@@ -767,7 +771,7 @@ const JOURNEYS = [
     };
     const unlock = async (secret) => {
       const button = page.getByRole("button", { name: "Open review" });
-      deepStrictEqual(await button.getAttribute("data-story"), 'spec/review/index.md, "Story: Share a prototype with a client"');
+      deepStrictEqual(await button.getAttribute("data-story"), 'spec/review/index.md, "Story: Comment and approve as a client"');
       deepStrictEqual(await button.getAttribute("data-quint"), "openLink");
       await fill("#review-password", secret);
       await page.evaluate(() => VC.render());
@@ -944,6 +948,12 @@ const JOURNEYS = [
     await raise.click(); await passkey(); await toast(`cap ${raised.toFixed(2)} points`);
     if (await has(".chat-foot .strip.warn")) throw new Error("the thread is still paused");
     at("the wallet runs out"); await demo("run-out"); await see("Production stops in 7");
+    at("one wallet reminder in Waiting on you"); await tap('[data-name="inbox"]');
+    const reminder = page.locator('.drawer [data-quint="warningsDue"]');
+    deepStrictEqual(await reminder.count(), 1);
+    deepStrictEqual(await reminder.getAttribute("data-story"), 'spec/billing/index.md, "Story: Never be surprised by a bill"');
+    await expect('.drawer [data-quint="warningsDue"]:has-text("Production stops in") button', "the wallet reminder has no billing action");
+    await press("Close");
     at("production stops"); await demo("skip-stop"); await see("Production stopped · data, domains and secrets kept 30 days");
     at("add refundable domain funds without restoring usage");
     await open("usage");
@@ -959,6 +969,9 @@ const JOURNEYS = [
     await demo("legacy-receipt"); await toast("Production is back");
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500 && !VC.state.billing.ledger[0].expiresAt)) throw new Error("the legacy wallet lost its nonexpiring 50% bonus");
     if (await has(".banner")) throw new Error("the banner stayed");
+    at("the wallet reminder clears"); await tap('[data-name="inbox"]');
+    deepStrictEqual(await reminder.count(), 0);
+    await press("Close");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 30 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
     at("choose a model again when the project form resumes");
     await open("projects");
@@ -1198,6 +1211,10 @@ const JOURNEYS = [
     await route("signin?mode=in");
   }],
   ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has, open, route }) => {
+    at("keep the last result of each rule while only the thread has a check");
+    await wait(1);
+    await expect('#prd-booking [data-act="prd-rule"]:has-text("A stay moves only to a berth the boat fits") [aria-label="proved"]');
+    await expect('#prd-booking [data-act="prd-rule"]:has-text("Moving a stay never changes its dates") [aria-label="not checked"]');
     at("open the failed reminder check on the affected stay");
     await open("build?run=r-478");
     await press("Review failed check in Plan");
@@ -1223,8 +1240,8 @@ const JOURNEYS = [
     deepStrictEqual(await page.locator('#prd-booking .prd-story[aria-current="true"] b:has-text("Needs attention")').count(), 2);
     await failBoth("Run the day");
     await route("prd?run=r-478");
-    await expect('#prd-booking li:has-text("Reject a second reminder after a move"):has-text("Needs attention")');
-    await expect('#prd-report li:has-text("Read scheduled reminders"):has-text("Needs attention")');
+    await expect('#prd-booking li:has-text("Reject a second reminder after a move"):has-text("Needs attention") code:has-text("POST /api/stays/:id/reminders · 409")');
+    await expect('#prd-report li:has-text("Read scheduled reminders"):has-text("Needs attention") code:has-text("GET /api/stays/:id/reminders · 200")');
     if (await has('#prd-report li:has-text("Read arrivals")')) throw new Error("Plan mixed in the daily report's checks");
     await tap('.prd-index [data-go="prd/report?run=r-478"]');
     await route("prd/report?run=r-478");

@@ -1,23 +1,11 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { revisionCommand } from "./revision-jobs.vibe";
-import type { Endpoints } from "@vc/kit";
+import { networkPolicyForTrial, TRIAL_OUTBOUND_ALLOWLIST, type Endpoints } from "@vc/kit";
 
 const encoder = new TextEncoder();
 
-export const TRIAL_OUTBOUND_ALLOWLIST: ReadonlyArray<string> = [
-  "registry.npmjs.org",
-  "pypi.org",
-  "crates.io",
-  "github.com",
-  "api.github.com",
-  "api.anthropic.com",
-  "api.openai.com",
-  "generativelanguage.googleapis.com",
-  "api.x.ai",
-];
-
 export interface BoatNetworkPolicy {
-  readonly mode: "allowlist" | "denylist" | "open";
+  readonly mode: "allow" | "deny" | "open";
   readonly allow?: ReadonlyArray<string>;
 }
 
@@ -125,7 +113,7 @@ export interface BoatProviderShape {
   readonly deleteSavedSnapshot: (name: string, sourceSandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
   readonly checkEgress: (sandboxId: string, host: string) => Effect.Effect<BoatEgressDecision, { readonly retryable: boolean }>;
   readonly getEgressLogs: (sandboxId: string) => Effect.Effect<ReadonlyArray<BoatEgressLogEntry>, { readonly retryable: boolean }>;
-  readonly setNetworkPolicy: (sandboxId: string, onTrial: boolean) => Effect.Effect<void, { readonly retryable: boolean }>;
+  readonly setNetworkPolicy: (sandboxId: string, onTrial: boolean) => Effect.Effect<boolean, { readonly retryable: boolean }>;
 }
 
 export class BoatProvider extends Context.Service<BoatProvider, BoatProviderShape>()("@vc/containers/BoatProvider") {}
@@ -223,11 +211,6 @@ export function boatNotice(body: Uint8Array) {
 }
 
 /** @throws {never} */
-export function networkPolicyForTrial(onTrial: boolean): BoatNetworkPolicy {
-  return onTrial ? { mode: "allowlist", allow: TRIAL_OUTBOUND_ALLOWLIST } : { mode: "open" };
-}
-
-/** @throws {never} */
 export function snapshotNameOf(containerKey: string): string {
   const cleaned = containerKey.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").slice(0, 50);
   return `snap-${cleaned === "" ? "box" : cleaned}`;
@@ -253,6 +236,21 @@ const SandboxPage = Schema.Struct({
 const DeclinedRetry = Schema.fromJsonString(Schema.Struct({
   error: Schema.Struct({ details: Schema.Struct({ retryable: Schema.Literal(false) }) }),
 }));
+const decodeNetwork = Schema.decodeUnknownOption(Schema.Struct({
+  ok: Schema.Literal(true),
+  type: Schema.Literals(["network.info", "network.updated"]),
+  network: Schema.Struct({
+    mode: Schema.Literals(["open", "deny", "allow"]),
+    allow: Schema.Array(Schema.String),
+    status: Schema.Literals(["pending", "enforced", "none"]),
+  }),
+}));
+
+function trialNetwork(network: { readonly mode: string; readonly allow: ReadonlyArray<string> }) {
+  return network.mode === "allow" && network.allow.length === TRIAL_OUTBOUND_ALLOWLIST.length &&
+    TRIAL_OUTBOUND_ALLOWLIST.every((host) => network.allow.includes(host));
+}
+
 const HttpFailure = Schema.Struct({ status: Schema.Int, retryable: Schema.Boolean });
 
 function parseSandbox(raw: unknown): BoatSandboxInfo {
@@ -337,7 +335,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(input.labels === undefined ? {} : { labels: input.labels }),
           ...(input.env === undefined ? {} : { env: input.env }),
           ...(input.noEnv === undefined ? {} : { noEnv: input.noEnv }),
-          ...(input.network !== undefined ? { network: input.network } : input.trial !== undefined ? { network: networkPolicyForTrial(input.trial) } : {}),
+          ...(input.network !== undefined ? { network: input.network } : input.trial ? { network: networkPolicyForTrial(true) } : {}),
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),
@@ -349,7 +347,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         {
           ...(input.name === undefined ? {} : { name: input.name }),
           ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }),
-          ...(input.network !== undefined ? { network: input.network } : input.trial !== undefined ? { network: networkPolicyForTrial(input.trial) } : {}),
+          ...(input.network !== undefined ? { network: input.network } : input.trial ? { network: networkPolicyForTrial(true) } : {}),
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),
@@ -506,14 +504,21 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         ),
       ),
 
-    setNetworkPolicy: (sandboxId, onTrial) =>
-      requestJson(
-        "PATCH",
-        `/sandboxes/${encodeURIComponent(sandboxId)}`,
-        { network: networkPolicyForTrial(onTrial) },
-        undefined,
-        [404],
-      ).pipe(Effect.asVoid),
+    setNetworkPolicy: (sandboxId, onTrial) => Effect.gen(function* () {
+      const path = `/sandboxes/${encodeURIComponent(sandboxId)}/network`;
+      const current = Option.getOrUndefined(decodeNetwork((yield* requestJson("GET", path)).data));
+      const invalid = { retryable: false };
+      if (!current || current.type !== "network.info") return yield* Effect.fail(invalid);
+      const restricted = trialNetwork(current.network);
+      if (!onTrial && !restricted) return current.network.status !== "pending";
+      if (onTrial && !restricted && current.network.mode !== "open") return yield* Effect.fail(invalid);
+      if (restricted === onTrial) return current.network.status === "enforced";
+      const response = yield* requestJson("PUT", path, networkPolicyForTrial(onTrial));
+      const next = Option.getOrUndefined(decodeNetwork(response.data));
+      if (!next || next.type !== "network.updated" ||
+          (onTrial ? !trialNetwork(next.network) : next.network.mode !== "open")) return yield* Effect.fail(invalid);
+      return onTrial ? next.network.status === "enforced" : next.network.status !== "pending";
+    }),
   };
 
   return Layer.succeed(BoatProvider, shape);

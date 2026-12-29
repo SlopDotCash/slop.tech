@@ -3,7 +3,7 @@
 import { Button } from "@repo/ui"
 import { committedCents, type MeterFrame, projectBudget } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
-import { untilText } from "../../money.ts"
+import { productionStatus } from "../../money.ts"
 import { may, walletActive } from "../may.ts"
 import { to, type Where } from "../where.ts"
 
@@ -25,7 +25,7 @@ export function Banner({ meter, where }: BannerProps) {
     : meter && walletActive(meter) && may(role, "topUp") && where.route.place !== "billing" && <Link to={to.orgPlace(where.org, "billing")}>Open billing</Link>
   const message = stop?.deleted ? "Production stopped. An Owner or Admin can restore the project while it’s in Deleted."
     : stop?.stopped ? "Production stopped · data, domains and secrets kept 30 days"
-    : stop ? `Production stops in ${untilText(stop.leftMinutes)}`
+    : stop ? productionStatus(stop)
     : capped ? "Paid work paused at the cap. Review your point limit in Billing."
     : meter?.buildsPaused ? "Paid work paused. Check your points and plan payment in Billing."
     : "This project reached its spending cap. An Owner or Billing member can raise it to resume builds and previews."

@@ -232,6 +232,7 @@ effect function scheduleRefund(db: SqlDriver, key: InstanceKey, amount: number, 
   for (const leg of legs) {
     db.run("insert into billing_wallet_refund_leg (request_id, payment_intent, amount, status) values (?, ?, ?, 'pending')", id, leg.paymentIntent, leg.amount)
   }
+  if (legs.length > 1) return { kind: "many", inputs: legs.map((leg) => ({ id, createdAt, legs: [leg] })) }
   return legs.length === 0 ? skip : { kind: "run", input: { id, createdAt, legs } }
 }
 

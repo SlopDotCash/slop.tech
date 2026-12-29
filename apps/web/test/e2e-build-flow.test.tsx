@@ -1506,6 +1506,15 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.isNull(new URLSearchParams(window.location.search).get("story"))
   assert.deepStrictEqual(markedChecks().map(row => row.closest("article")?.querySelector("h3")?.textContent),
     ["Invite a member", "Share a task", "Share a task", "Share a task"])
+  const requests = () => Array.from(document.querySelectorAll("main li code"), code => code.textContent)
+  assert.deepStrictEqual(requests(), [
+    "POST /api/invitations · 201", "GET /api/tasks/:id · 200", "PATCH /api/tasks/:id · 403", "DELETE /api/tasks/:id · 403",
+  ])
+  reportAt(otherSha, "Failed")
+  await waitForUi(() => assert.isEmpty(markedChecks()))
+  assert.isEmpty(requests())
+  reportAt(sha, "Failed")
+  await waitForUi(() => assert.lengthOf(markedChecks(), 4))
   const buildLinks = () => [...document.querySelectorAll<HTMLAnchorElement>("main a")].filter(link => link.textContent === "Build checks")
   assert.isEmpty(buildLinks())
   visit("Build")

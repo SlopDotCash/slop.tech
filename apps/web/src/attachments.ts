@@ -1,35 +1,33 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"
-import { SurplusTier } from "@vc/kit"
+import {
+  ALLOWED_ATTACHMENT_SUMMARY,
+  canonicalMimeType,
+  classifyAttachment,
+  defaultEncodingFor,
+  formatAttachmentBytes,
+  type AttachmentEncoding,
+  stripDataUrlPrefix,
+  SurplusTier,
+  type AttachmentKind,
+} from "@vc/kit"
 import { Schema } from "effect"
 import { draftFile } from "./shell/browser.ts"
-export type AttachmentKind = "Image" | "Html" | "Pdf" | "Markdown" | "Text"
 
-export type AttachmentEncoding = "utf8" | "base64"
+export {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  ALLOWED_ATTACHMENT_SUMMARY,
+  canonicalMimeType,
+  classifyAttachment,
+  defaultEncodingFor,
+  formatAttachmentBytes,
+  stripDataUrlPrefix,
+  type AttachmentEncoding,
+  type AttachmentKind,
+} from "@vc/kit"
 
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 export const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024
-
-export const ALLOWED_ATTACHMENT_EXTENSIONS: Readonly<Record<AttachmentKind, ReadonlyArray<string>>> = {
-  Image: [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"],
-  Html: [".html", ".htm"],
-  Pdf: [".pdf"],
-  Markdown: [".md", ".markdown"],
-  Text: [".txt"],
-}
-
-export const ALLOWED_ATTACHMENT_MIME_TYPES: Readonly<Record<AttachmentKind, ReadonlyArray<string>>> = {
-  Image: ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"],
-  Html: ["text/html"],
-  Pdf: ["application/pdf"],
-  Markdown: ["text/markdown", "text/x-markdown"],
-  Text: ["text/plain"],
-}
-
-export const ALLOWED_ATTACHMENT_ACCEPT =
-  "image/*,.png,.jpg,.jpeg,.webp,.gif,.svg,.html,.htm,text/html,.pdf,application/pdf,.md,.markdown,text/markdown,.txt,text/plain"
-
-export const ALLOWED_ATTACHMENT_SUMMARY = "Images, HTML, PDF, Markdown, or text files"
 
 export interface PromptAttachment {
   readonly id: string
@@ -71,44 +69,6 @@ export interface HomeDraft {
   readonly person?: string
 }
 
-const EXTENSION_TO_KIND: Readonly<Record<string, AttachmentKind>> = {
-  ".png": "Image",
-  ".jpg": "Image",
-  ".jpeg": "Image",
-  ".webp": "Image",
-  ".gif": "Image",
-  ".svg": "Image",
-  ".html": "Html",
-  ".htm": "Html",
-  ".pdf": "Pdf",
-  ".md": "Markdown",
-  ".markdown": "Markdown",
-  ".txt": "Text",
-}
-
-const EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".html": "text/html",
-  ".htm": "text/html",
-  ".pdf": "application/pdf",
-  ".md": "text/markdown",
-  ".markdown": "text/markdown",
-  ".txt": "text/plain",
-}
-
-const DEFAULT_MIME_BY_KIND: Readonly<Record<AttachmentKind, string>> = {
-  Image: "image/png",
-  Html: "text/html",
-  Pdf: "application/pdf",
-  Markdown: "text/markdown",
-  Text: "text/plain",
-}
-
 const KIND_LABELS: Readonly<Record<AttachmentKind, string>> = {
   Image: "IMG",
   Html: "HTML",
@@ -125,80 +85,12 @@ const KIND_NAMES: Readonly<Record<AttachmentKind, string>> = {
   Text: "Text",
 }
 
-function extensionOf(name: string): string {
-  const trimmed = name.trim().toLowerCase()
-  const dot = trimmed.lastIndexOf(".")
-  if (dot <= 0 || dot === trimmed.length - 1) return ""
-  return trimmed.slice(dot)
-}
-
-function normalizeMime(mimeType: string | undefined): string {
-  if (mimeType === undefined) return ""
-  return (mimeType.split(";")[0] ?? "").trim().toLowerCase()
-}
-
-function classifyMime(mime: string): AttachmentKind | "unsupported" | undefined {
-  if (mime === "" || mime === "application/octet-stream") return undefined
-  if (mime.startsWith("image/")) return "Image"
-  if (mime === "text/html") return "Html"
-  if (mime === "application/pdf") return "Pdf"
-  if (mime === "text/markdown" || mime === "text/x-markdown") return "Markdown"
-  if (mime === "text/plain") return "Text"
-  return "unsupported"
-}
-
-export function classifyAttachment(name: string, mimeType?: string): AttachmentKind | undefined {
-  const ext = extensionOf(name)
-  const extKind = ext === "" ? undefined : EXTENSION_TO_KIND[ext]
-  const mime = normalizeMime(mimeType)
-  const mimeKind = classifyMime(mime)
-  if (mimeKind === "unsupported") return undefined
-  if (mimeKind === undefined) return extKind
-  if (extKind === undefined) return mimeKind
-  if (extKind === mimeKind) return extKind
-  if (mimeKind === "Text" && (extKind === "Markdown" || extKind === "Html")) return extKind
-  return undefined
-}
-
-export function canonicalMimeType(name: string, kind: AttachmentKind, mimeType?: string): string {
-  const mime = normalizeMime(mimeType)
-  if (mime !== "" && mime !== "application/octet-stream") {
-    if (kind === "Markdown" && mime === "text/plain") return "text/markdown"
-    if (kind === "Html" && mime === "text/plain") return "text/html"
-    return mime
-  }
-  const ext = extensionOf(name)
-  return EXTENSION_TO_MIME[ext] ?? DEFAULT_MIME_BY_KIND[kind]
-}
-
-export function defaultEncodingFor(kind: AttachmentKind, mimeType: string): AttachmentEncoding {
-  if (kind === "Image" && mimeType !== "image/svg+xml") return "base64"
-  if (kind === "Pdf") return "base64"
-  return "utf8"
-}
-
-export function formatAttachmentBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 export function attachmentKindLabel(kind: AttachmentKind): string {
   return KIND_LABELS[kind]
 }
 
 export function attachmentKindName(kind: AttachmentKind): string {
   return KIND_NAMES[kind]
-}
-
-export function stripDataUrlPrefix(content: string): string {
-  const trimmed = content.trim()
-  const marker = ";base64,"
-  const idx = trimmed.indexOf(marker)
-  if (trimmed.startsWith("data:") && idx >= 0) {
-    return trimmed.slice(idx + marker.length)
-  }
-  return trimmed
 }
 
 export function attachmentPreviewSrc(attachment: PromptAttachment): string | undefined {
