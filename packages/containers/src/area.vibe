@@ -284,7 +284,12 @@ function networkJob(event: "setTrial" | "wake"): Job<Event, Container, BoatProvi
       const onTrial = wake && admitUsage ? (try admitUsage(cell.org, cell.project)).onTrial : current.onTrial
       const managed = current.managed ?? box.labels.slopTrial === "true"
       const policy = onTrial || managed ? try boat.setNetworkPolicy(input, onTrial) : undefined
-      if (wake && box.state === "archived") try boat.resumeSandbox(input)
+      if (wake && box.state === "archived") {
+        if (onTrial && !managed && policy?.changed) {
+          return { events: [], result: { onTrial, observedOnTrial: current.onTrial, ready: false } }
+        }
+        try boat.resumeSandbox(input)
+      }
       if (!policy) return []
       if (!policy.ready && !policy.changed) throw { retryable: true }
       if (onTrial && !policy.changed) return []

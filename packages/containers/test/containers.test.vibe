@@ -311,12 +311,13 @@ effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCe
     const dev = cells.transport(memberActing(org, "Developer"))
     try dev.tool("containers_hibernate", labels, ids.make("IdemKey"))
     try cells.settle()
-    for (let attempt = 0; attempt < 20 && (try boat.getSandbox(box.id))?.state === "archiving"; attempt++) try sleep("25 millis")
     const sleeping = try readContainer(cells, ref, container)
+    try Effect.try(() => assert.isTrue(sleeping.onTrial))
+    try setTrial(false, 7)
+    for (let attempt = 0; attempt < 20 && (try boat.getSandbox(box.id))?.state === "archiving"; attempt++) try sleep("25 millis")
     const stopped = try boat.getSandbox(box.id)
     const asleep = try outside()
     try Effect.try(() => {
-      assert.isTrue(sleeping.onTrial)
       assert.strictEqual(stopped?.state, "archived")
       assert.isFalse(asleep.allowed)
     })
@@ -329,8 +330,32 @@ effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCe
       assert.notStrictEqual(resumed?.state, "archived")
       assert.isTrue(awake.allowed)
     })
-    try setTrial(false, 7)
+    try dev.tool("containers_hibernate", labels, ids.make("IdemKey"))
+    try cells.settle()
+    for (let attempt = 0; attempt < 20 && (try boat.getSandbox(box.id))?.state === "archiving"; attempt++) try sleep("25 millis")
     try setTrial(true, 8)
+    const unavailable = try Effect.tryPromise(() => sendHttp("POST", cells.endpoints.boat.replace(/\/boat$/, "/__control/fault"), {
+      body: { method: "POST", path: `/boat/sandboxes/${box.id}/resume`, status: 503 },
+    }))
+    try Effect.try(() => assert.strictEqual(unavailable.status, 200))
+    try dev.tool("containers_wake", labels, ids.make("IdemKey"))
+    try cells.settle()
+    try cells.crash(ref)
+    for (const delay of [2000, 4000, 8000]) {
+      try cells.advance(delay)
+      try cells.settle()
+    }
+    const restrictedAgain = try outside()
+    const recovered = try boat.getSandbox(box.id)
+    try Effect.try(() => {
+      assert.isDefined(recovered)
+      assert.notStrictEqual(recovered?.state, "archived")
+      assert.isFalse(restrictedAgain.allowed)
+    })
+    try setTrial(false, 9)
+    const reopened = try outside()
+    try Effect.try(() => assert.isTrue(reopened.allowed))
+    try setTrial(true, 10)
   }
   try Effect.try(() => {
     const source = { org, project, id: "build", ref: "refs/heads/main", sha: "1".repeat(40) }
@@ -348,7 +373,6 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
     const stores = new Map<string, SqlDriver>()
     const cells = try inCells([containers], {
       schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" },
-      admitUsage: () => Effect.succeed({ onTrial: false }),
       bindHosts: (ref, db, hosts) => {
         if (ref.kind === "container") stores.set(cellName(ref), db)
         return hosts
