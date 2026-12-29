@@ -935,8 +935,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Missing local metering sink");
+      let now = sample - 14 * DAY_MS;
       const env = {
-        AUTH_SECRET, CACHE_DB: db, blobStore: createMemoryBlobStore(), now: () => sample,
+        AUTH_SECRET, CACHE_DB: db, blobStore: createMemoryBlobStore(), now: () => now,
         METERING_SINK_URL: `http://127.0.0.1:${address.port}/metering`, METERING_TOKEN: "estimates",
       };
       const call = (path: string, token: string, method: string, body?: string) => cacheGatewayWorker.fetch(
@@ -944,8 +945,13 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       );
       const scheduled = (scheduledTime: number) => cacheGatewayWorker.scheduled({ scheduledTime }, { ...env });
       const history = async () => (await (await call("/v1/usage/" + orgId, platform, "GET")).json() as { recentMetering: MeteringRecord[] }).recentMetering;
-      expect((await call("/v1/entries/artifact", auth, "PUT", "π")).status).toBe(201);
+      for (let i = 0; i < 97; i++) {
+        expect((await call("/v1/entries/old-" + i, auth, "PUT", "old")).status).toBe(201);
+      }
+      expect((await call("/v1/entries/artifact?kind=PackageStore", auth, "PUT", "π")).status).toBe(201);
+      now = sample;
       await expect(scheduled(sample)).rejects.toThrow("HTTP 503");
+      expect((await call("/v1/entries/old-96", auth, "GET")).status).toBe(404);
       expect(await history()).toMatchObject([{ delivery: "pending", bytesUsed: 2, hourlyMillicents: 2 / BYTES_PER_GB * 1500 / 720 }]);
       expect(requests[0]?.auth).toBe("Bearer estimates");
       expect((await call("/v1/entries/artifact", auth, "DELETE")).status).toBe(200);
@@ -953,6 +959,11 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       expect(await history()).toMatchObject([{ delivery: "pending" }]);
       expect((await call("/v1/sweep", platform, "POST")).status).toBe(200);
       expect(await history()).toMatchObject([{ delivery: "delivered" }]);
+      expect((await call("/v1/entries/old-96", auth, "PUT", "replacement")).status).toBe(201);
+      await scheduled(sample + 2);
+      expect(env.blobStore.rawMap.size).toBe(1);
+      expect(await (await call("/v1/entries/old-96", auth, "GET")).text()).toBe("replacement");
+      expect((await call("/v1/entries/old-96", auth, "DELETE")).status).toBe(200);
       await scheduled(sample + 3600000);
       expect(requests).toEqual([requests[0], requests[0], requests[0]]);
       for (let i = 0; i < 257; i++) {

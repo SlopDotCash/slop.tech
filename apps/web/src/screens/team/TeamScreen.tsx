@@ -10,6 +10,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  DialogDescription,
   DialogTitle,
   EmptyState,
   Input,
@@ -109,9 +110,9 @@ function MembersTable({
   readonly onRequestRemove: (member: TeamRow) => void
 }) {
   return (
-    <Card className="p-0">
-      <Table aria-label="Organization members">
-        <TableHeader>
+    <Card className="@container min-w-0 p-0">
+      <Table aria-label="Organization members" className="@max-3xl:block">
+        <TableHeader className="@max-3xl:sr-only">
           <TableRow>
             <TableHead>Member</TableHead>
             <TableHead>Status</TableHead>
@@ -119,43 +120,39 @@ function MembersTable({
             {canManage ? <TableHead className="text-right">Actions</TableHead> : null}
           </TableRow>
         </TableHeader>
-        <TableBody>
+        <TableBody className="@max-3xl:block">
           {members.map((member) => {
             const active = "user" in member
             const canEdit = canManage && (isOwner || member.role !== "owner") && (!active || member.userId !== viewerId)
             const role = roleOf[member.role]
+            const selector = canEdit && active ? {
+              "aria-label": `Role for ${member.user.name || member.user.email}`,
+              value: role, disabled: busy, className: "@3xl:min-w-36",
+              onValueChange: (next: string) => {
+                const chosen = assignableRoles.find((r) => r === next)
+                if (chosen && chosen !== role) onChangeRole(member, chosen)
+              },
+            } : undefined
+            const options = selector && assignableRoles.map((r) => <SelectOption key={r} value={r}>{r}</SelectOption>)
             return (
-              <TableRow key={member.id}>
-                <TableCell>
+              <TableRow key={member.id} className="@max-3xl:grid @max-3xl:grid-cols-[minmax(0,1fr)_auto] @max-3xl:items-center @max-3xl:gap-2 @max-3xl:p-4 @max-3xl:[&>td]:p-0">
+                <TableCell className="wrap-anywhere">
                   <div className="flex flex-col">
                     {active && member.user.name ? <span className="font-medium">{member.user.name}</span> : null}
                     <span className="text-xs text-muted-foreground">{active ? member.user.email : member.email}</span>
                   </div>
                 </TableCell>
-                <TableCell>
+                <TableCell className="@max-3xl:text-right">
                   <Badge variant={active ? "success" : "warning"} dot>
                     {active ? "Member" : <time dateTime={member.expiresAt} title={new Date(member.expiresAt).toLocaleString()}>Invited · {member.expiresDays}d</time>}
                   </Badge>
                 </TableCell>
                 <TableCell>
-                  {canEdit && active ? (
-                    <Select
-                      aria-label={`Role for ${member.user.name || member.user.email}`}
-                      value={role}
-                      disabled={busy}
-                      onValueChange={(next) => {
-                        const chosen = assignableRoles.find((r) => r === next)
-                        if (chosen && chosen !== role) onChangeRole(member, chosen)
-                      }}
-                      className="w-36"
-                    >
-                      {assignableRoles.map((r) => <SelectOption key={r} value={r}>{r}</SelectOption>)}
-                    </Select>
-                  ) : (
-                    <span className="text-sm text-muted-foreground">{role}</span>
-                  )}
+                  {!selector ? <span className="text-sm text-muted-foreground">{role}</span>
+                    : isOwner ? <Select {...selector} data-story='spec/identity/index.md, "Story: Work as a team"' data-quint="changeRole">{options}</Select>
+                    : <Select {...selector} data-story='spec/identity/index.md, "Story: Work as a team"' data-quint="adminChangeRole">{options}</Select>}
                 </TableCell>
-                {canManage ? <TableCell className="text-right">
+                {canManage ? <TableCell className="text-right @max-3xl:ml-auto">
                   {canEdit ? (
                     <Button variant="ghost" size="sm" disabled={busy} onClick={() => onRequestRemove(member)}>
                       {active ? "Remove" : "Cancel invite"}
@@ -323,7 +320,12 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
   const [inviteRole, setInviteRole] = useState<Role>("Developer")
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameDraft, setRenameDraft] = useState(orgName)
-  const [removeTarget, setRemoveTarget] = useState<TeamRow | undefined>(undefined)
+  const [pending, setPending] = useState<{
+    readonly action: Extract<TeamChange, { kind: "remove" | "cancel" | "role" }>
+    readonly label: string
+    readonly detail: string
+    readonly message: string
+  }>()
   const [busy, setBusy] = useState(false)
 
   const [problem, setProblem] = useState<string>()
@@ -337,7 +339,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
     const outcome = await attempt(where.runtime, changeTeam(where.org, action))
     refresh()
     setBusy(false)
-    setRemoveTarget(undefined)
+    setPending(undefined)
     if (outcome.kind === "failed") {
       setProblem(outcome.error?.reason ?? "Could not confirm this change. Check the refreshed team before retrying.")
       return
@@ -356,19 +358,51 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
     })
   }
 
-  const removal = removeTarget && ("user" in removeTarget
-    ? { action: { kind: "remove" as const, memberId: removeTarget.id }, label: "Remove", target: removeTarget.user.name || removeTarget.user.email }
-    : { action: { kind: "cancel" as const, invitationId: removeTarget.id }, label: "Cancel invite", target: removeTarget.email })
+  const stopBuilding = "Their running work stops and their cloud logins and API keys here are deleted. Saved work stays."
+  const changeRole = (member: TeamMember, next: Role) => {
+    const action = { kind: "role" as const, memberId: member.id, role: next }
+    const message = `${member.user.email} is now ${next}`
+    if (next !== "Billing") return void change(action, message)
+    setPending({
+      action, message, label: "Make Billing",
+      detail: `${member.user.email} will manage payments and lose build access. ${stopBuilding}`,
+    })
+  }
+  const requestRemove = (member: TeamRow) => setPending("user" in member ? {
+    action: { kind: "remove", memberId: member.id },
+    label: "Remove", message: `Removed ${member.user.email}`,
+    detail: `${member.user.email} will lose access immediately.${member.role === "billing" ? "" : ` ${stopBuilding}`}`,
+  } : {
+    action: { kind: "cancel", invitationId: member.id },
+    label: "Cancel invite", message: `Cancelled invite for ${member.email}`,
+    detail: `The invitation link for ${member.email} will stop working immediately.`,
+  })
+  const confirm = () => {
+    if (!pending) return null
+    const props = { variant: "destructive" as const, disabled, loading: busy, onClick: () => void change(pending.action, pending.message) }
+    switch (pending.action.kind) {
+      case "role": return isOwner
+        ? <Button {...props} data-story='spec/identity/index.md, "Story: Work as a team"' data-quint="changeRole">{pending.label}</Button>
+        : <Button {...props} data-story='spec/identity/index.md, "Story: Work as a team"' data-quint="adminChangeRole">{pending.label}</Button>
+      case "cancel": return isOwner
+        ? <Button {...props} data-story='spec/identity/index.md, "Story: Work as a team"' data-quint="cancelInvite">{pending.label}</Button>
+        : <Button {...props} data-story='spec/identity/index.md, "Story: Work as a team"' data-quint="adminCancelInvite">{pending.label}</Button>
+      case "remove": return isOwner
+        ? <Button {...props} data-story='spec/identity/index.md, "Story: Remove someone completely"' data-quint="remove">{pending.label}</Button>
+        : <Button {...props} data-story='spec/identity/index.md, "Story: Remove someone completely"' data-quint="adminRemove">{pending.label}</Button>
+    }
+  }
   const feedback = problem ? <Alert variant="destructive">{problem}</Alert> : null
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      <div className="flex flex-col gap-2">
-        <h2 className="break-words text-lg font-semibold">{workspaceName(where)}</h2>
-        {may(role, "billing") ? <p className="max-w-prose text-sm text-muted-foreground">
-          Owners, Admins and Developers are builders and share workspace points. Billing members can manage payments; they cannot generate apps.
-        </p> : null}
-        <p className="max-w-prose text-sm text-muted-foreground">{builderApproval}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="wrap-anywhere text-lg font-semibold">{workspaceName(where)}</h2>
+        {isOwner ? (
+          <Button variant="ghost" size="sm" disabled={disabled} onClick={() => { setProblem(undefined); setRenameDraft(orgName); setRenameOpen(true) }}>
+            Rename organization
+          </Button>
+        ) : null}
       </div>
       {!inviteOpen && !renameOpen ? feedback : null}
       {status.kind === "failed" ? <Alert variant="warn">
@@ -398,11 +432,6 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
           </TabsList>
           <div className="flex flex-wrap items-center gap-2">
             {activeTab === "members" && team.kind === "value" ? <Button variant="ghost" size="sm" disabled={busy} onClick={refresh}>Refresh</Button> : null}
-            {isOwner ? (
-              <Button variant="ghost" size="sm" disabled={disabled} onClick={() => { setProblem(undefined); setRenameDraft(orgName); setRenameOpen(true) }}>
-                Rename organization
-              </Button>
-            ) : null}
             {canManage ? <Button size="sm" disabled={disabled} onClick={() => { setProblem(undefined); setInviteOpen(true) }}>Invite member</Button> : null}
           </div>
         </div>
@@ -421,8 +450,8 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
               canManage={canManage}
               isOwner={isOwner}
               assignableRoles={assignableRoles}
-              onChangeRole={(member, next) => void change({ kind: "role", memberId: member.id, role: next }, `${member.user.email} is now ${next}`)}
-              onRequestRemove={setRemoveTarget}
+              onChangeRole={changeRole}
+              onRequestRemove={requestRemove}
             />
           )}
           {isOwner && org?.phase === "Active" ? (
@@ -492,24 +521,13 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={removal !== undefined} onOpenChange={(open) => { if (!open && !busy) setRemoveTarget(undefined) }}>
+      <Dialog open={!!pending} onOpenChange={(open) => { if (!open && !busy) setPending(undefined) }}>
         <DialogContent>
-          <DialogTitle>{removal?.action.kind === "cancel" ? "Cancel invite for" : "Remove"} {removal?.target}</DialogTitle>
-          <p className="text-sm text-muted-foreground">
-            {removal?.action.kind === "cancel" ? "The invitation link will stop working immediately." : "They will lose access to this organization."}
-          </p>
+          <DialogTitle>{pending?.label} · {workspaceName(where)}</DialogTitle>
+          <DialogDescription className="wrap-anywhere text-foreground">{pending?.detail}</DialogDescription>
           <CardFooter>
             <DialogClose asChild><Button disabled={busy} variant="ghost">Keep</Button></DialogClose>
-            <Button
-              variant="destructive"
-              disabled={disabled}
-              loading={busy}
-              onClick={() => {
-                if (removal) void change(removal.action, `${removal.action.kind === "cancel" ? "Cancelled invite for" : "Removed"} ${removal.target}`)
-              }}
-            >
-              {removal?.label}
-            </Button>
+            {confirm()}
           </CardFooter>
         </DialogContent>
       </Dialog>

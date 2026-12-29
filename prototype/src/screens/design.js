@@ -16,7 +16,7 @@
 .design-review hr { border: 0; border-top: 1px solid var(--border); margin: 0; }
 .design-vmenu { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.375rem; margin-left: -0.375rem; border-radius: calc(var(--radius) - 2px); font: 600 1rem/1.2 var(--mono); }
 .design-vmenu:hover { background: var(--muted); }
-.design-url { font-size: 0.75rem; color: var(--muted-foreground); }
+.design-url { overflow-wrap: anywhere; font-size: 0.75rem; color: var(--muted-foreground); }
 .design-c { display: flex; flex-direction: column; gap: 0.5rem; }
 .design-c[aria-current="true"] { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
 .design-c-head { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-width: 0; padding: 0; border: 0; background: none; text-align: left; color: inherit; }
@@ -304,7 +304,6 @@
     items: s.design.versions.map((x) => ({ label: `v${x.n} · ${ui.ago(x.minutesAgo)} · ${x.note}`, act: "design-version", data: { n: x.n }, current: x === v })),
   });
 
-  const EXPIRES = [["never", "Never"], ["7", "7 days"], ["30", "30 days"]];
   const endsOn = (sh) => new Date(2026, 11, sh.endsDay).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   const review = (s, v) => {
     const d = s.design;
@@ -324,11 +323,10 @@
       ${!newest ? '<p class="quiet small">Only the current version can be shared.</p>' : `<div class="stack">
         <div class="row">${VC.may("build") ? `<label class="grow" for="design-share">Client link</label>` : `<span class="grow">Client link</span>`}${VC.may("build") ? `<input type="checkbox" class="switch" id="design-share" data-story="${esc(shareStory)}" data-quint="${sh.on ? "stopSharing" : "share"}" data-act="design-share"${sh.on ? " checked" : ""}>` : `<span class="small quiet">${sh.on ? "On" : "Off"}</span>`}</div>
         ${sh.on ? (VC.review.protected(sh) ? '<span class="small quiet">Password required</span>' : "") : VC.may("build") ? `<label class="field"><span>Password (optional)</span><input id="share-password" class="input" type="password" autocomplete="new-password" maxlength="128" aria-describedby="share-access" data-scope="${esc(JSON.stringify([s.me.email, s.org.slug, s.here, v.n, sh.url]))}"></label><span class="small quiet" id="share-access">Use at least 12 characters. Send the password separately.</span>` : ""}
-        ${sh.on ? `<span class="clip mono design-url" title="https://${esc(sh.url)}">${esc(sh.url)}</span>
-          ${sh.expired ? `<span class="row tight small">${ui.dot("fail", "expired")}<span>Expired ${endsOn(sh)} · choose an expiry to renew it</span></span>` : `<div class="row">${ui.btn("Copy link", "copy", { size: "sm", icon: "copy", data: { text: `https://${sh.url}` } })}${VC.may("build") ? `<a class="small" href="#review" data-act="design-preview">Preview</a>` : ""}</div>`}` : ""}
-        ${ui.disclosure(`design-link-${s.here}`, "Link settings", `<div class="stack tight"><div class="row between"><span class="field-label">Link expires</span><span class="small quiet num">${ui.plural(sh.views, "view")}</span></div>
-          ${VC.may("build") ? `<div class="seg" role="group" aria-label="Link expires">${EXPIRES.map(([value, label]) => `<button type="button" data-act="design-expires" data-value="${value}" aria-pressed="${!sh.expired && sh.expires === value}">${label}</button>`).join("")}</div>` : sh.endsDay ? "" : `<span class="small quiet">Never expires</span>`}
-          ${sh.endsDay && !sh.expired ? `<span class="small quiet">Expires ${endsOn(sh)}</span>` : ""}</div>`, { open: sh.on && sh.expired ? true : undefined })}
+        ${sh.on ? `<span class="mono design-url">https://${esc(sh.url)}</span>
+          ${sh.expired ? `<span class="small">The link expired. Renewing lets anyone with ${VC.review.protected(sh) ? "the link and password" : "the link"} view and comment on v${v.n}.</span>` : `<div class="row">${ui.btn("Copy link", "copy", { size: "sm", icon: "copy", data: { text: `https://${sh.url}` } })}${VC.may("build") ? `<a class="small" href="#review" data-act="design-preview">Preview</a>` : ""}</div>`}
+          <span class="small quiet">${sh.endsDay && !sh.expired ? `Expires ${endsOn(sh)} · ` : ""}${ui.plural(sh.views, "view")}</span>
+          ${VC.may("build") ? ui.btn(sh.expired ? "Renew for seven days" : sh.endsDay ? "Remove expiry" : "Expire in seven days", "design-expires", { size: "sm", data: { link: sh.url, value: sh.endsDay && !sh.expired ? "never" : "7" } }) : ""}` : ""}
       </div>`}
     </section>`;
   };
@@ -401,6 +399,7 @@
     if (!VC.may("build")) return;
     const sh = s.design.share;
     const value = el.dataset.value;
+    if (!sh.on || sh.url !== el.dataset.link || (value === "never" && sh.expired)) return;
     Object.assign(sh, { expires: value, endsDay: value === "never" ? null : s.billing.day + Number(value), expired: false });
     VC.toast(value === "never" ? "The link never expires" : `The link expires ${endsOn(sh)}`);
   });

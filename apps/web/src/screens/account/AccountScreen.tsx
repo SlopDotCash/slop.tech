@@ -136,7 +136,7 @@ function SignInSection({ self }: { readonly self: Self }) {
           {verify ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "verify" })}>Verify with a passkey</Button>
           ) : (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "register" })}>Add a passkey</Button>
+            <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="addPasskey" size="sm" variant="outline" disabled={busy} onClick={() => void change({ kind: "register" })}>Add a passkey</Button>
           )}
         </div>
         {verify ? <Alert variant="info">Adding or removing a passkey needs one you already have, presented in the last 5 minutes.</Alert> : null}
@@ -145,7 +145,7 @@ function SignInSection({ self }: { readonly self: Self }) {
             <div key={p.id} className="flex items-center justify-between gap-3 border-t border-border px-4 py-2.5 text-sm first:border-t-0">
               <span className="min-w-0 break-words">{keyName(p)}</span>
               <span className="text-xs text-muted-foreground">Added {new Date(p.createdAt).toLocaleDateString()}</span>
-              {passkeys.length > 1 ? <Button size="sm" variant="ghost" aria-label={`Remove passkey ${keyName(p)}`} disabled={busy || verify} onClick={() => setSelection({ id: p.id, current, freshUntil })}>Remove</Button> : null}
+              {passkeys.length > 1 ? <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="removePasskey" size="sm" variant="ghost" aria-label={`Remove passkey ${keyName(p)}`} disabled={busy || verify} onClick={() => setSelection({ id: p.id, current, freshUntil })}>Remove</Button> : null}
             </div>
           ))}
         </Card>
@@ -155,7 +155,7 @@ function SignInSection({ self }: { readonly self: Self }) {
             <p className="text-sm text-muted-foreground">It can no longer sign in or approve.</p>
             <CardFooter>
               <DialogClose asChild><Button variant="ghost" disabled={busy}>Cancel</Button></DialogClose>
-              <Button variant="destructive" disabled={busy || !removing} loading={busy} onClick={() => removing && void change({ kind: "remove", id: removing.id, current })}>Remove passkey</Button>
+              <Button data-story='spec/identity/index.md, "Story: Sign in and stay signed in"' data-quint="removePasskey" variant="destructive" disabled={busy || !removing} loading={busy} onClick={() => removing && void change({ kind: "remove", id: removing.id, current })}>Remove passkey</Button>
             </CardFooter>
           </DialogContent>
         </Dialog>
@@ -410,6 +410,7 @@ export function AccountScreen({ self }: { readonly self: Self }) {
           {sections.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
         </TabsList>
         <TabsContent value="sign-in" className="flex flex-col gap-6 pt-4">
+          <p className="text-sm wrap-anywhere text-muted-foreground">Signed in as {self.viewer.email}</p>
           <SignInSection key={`sign-in/${self.viewer.id}`} self={self} />
           <Disclosure key={`agents/${self.viewer.id}`} summary="Authorized agents">
             <AuthorizedAgents self={self} />

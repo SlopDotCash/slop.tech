@@ -1385,7 +1385,7 @@ effect function deleteAndRestoreProject(
   try same(try admit(submittedWhileDeleted, "generation", person), "removed")
 }
 
-it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.md, "Story: Remove someone completely"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting" — a managed Git build stops when its builder loses a seat or the project is deleted, even after rejoining or restoring`, () => effect {
+it.live(`spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/identity/index.md, "Story: Remove someone completely"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting" — a managed Git build stops when its builder loses a seat or the project is deleted, even after rejoining or restoring`, () => effect {
   provide leasedRevisionTwins {
     const { endpoints } = try Twins
     const registry = memoryD1()
@@ -1600,6 +1600,62 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try cells.advance(minuteMs)
         try same([(try status(interrupted)).result, observations.commands.length, observations.disposed, try tenants()],
           ["Failed", beforeExpiry, 6, beforeOutage])
+        const obsolete = repeatText("4", 40)
+        const replacement = repeatText("5", 40)
+        observations.generating = true
+        try same((try push(obsolete)).result, "Running")
+        try same([observations.created, observations.disposed], [7, 6])
+        try same((try push(replacement)).result, "Running")
+        try same([(try status(obsolete)).result, observations.created, observations.disposed, try tenants()],
+          ["Cancelled", 8, 7, beforeOutage])
+        const currentBox = boxes.at(-1)
+        if (currentBox?.kind !== "container") return try Effect.die("Expected a fresh machine for the next push")
+        const staleKey = checksRunKey(main, obsolete)
+        const stop = (container: typeof currentBox.container, seq: number) => {
+          const target = { ...currentBox, container }
+          const message = wireSignal(ref, target, container as unknown as InstanceKey, "checksStopRevision", { runKey: staleKey, container }, seq)
+          return deliver({ ...message, cause: { cell: ref, area: "checks", key: staleKey, seq } })
+        }
+        try stop(currentBox.container, 7)
+        const early = ids.make("ContainerId")
+        try stop(early, 8)
+        const delayed = wireSignal(ref, { ...currentBox, container: early }, early as unknown as InstanceKey, "checksBuildRevision", {
+          org, project, id: pushId(ref, main, obsolete), sha: obsolete, ref: main, owner: requester, runKey: staleKey,
+        }, 9)
+        try same((try deliver({ ...delayed, cause: { cell: ref, area: "checks", key: staleKey, seq: 1 } })).kind, "ack")
+        observations.generating = undefined
+        try cells.advance(minuteMs)
+        try same([(try status(obsolete)).result, (try status(replacement)).result, observations.created, observations.disposed],
+          ["Cancelled", "Passed", 8, 8])
+        try same((try tenants()).filter(name => !beforeOutage.includes(name)).map(name => name.slice(7, 19)), [replacement.slice(0, 12)])
+        const starting = repeatText("6", 40)
+        const incoming = repeatText("7", 40)
+        const previousStarts = observations.generations
+        const projectCell = try cells.at(ref)
+        observations.duringProvision = () => Effect.runPromise(effect {
+          observations.sha = incoming
+          try handIn(incoming, try cells.clock.now, 10)
+          try projectCell.pump
+        })
+        try same((try push(starting)).result, "Cancelled")
+        try cells.advance(minuteMs)
+        try same([(try status(incoming)).result, observations.generations - previousStarts, observations.created, observations.disposed],
+          ["Passed", 1, 10, 10])
+        const retrying = repeatText("8", 40)
+        const newest = repeatText("9", 40)
+        observations.sha = retrying
+        observations.retrySetup = true
+        try handIn(retrying, try cells.clock.now, 11)
+        try cells.settle()
+        try cells.advance(2_000)
+        try same([(try status(retrying)).result, observations.retrySetup, observations.created, observations.disposed],
+          ["Running", false, 11, 10])
+        observations.sha = newest
+        try handIn(newest, try cells.clock.now, 12)
+        try cells.settle()
+        try same([(try status(retrying)).result, observations.created, observations.disposed], ["Cancelled", 11, 11])
+        try cells.advance(minuteMs)
+        try same([(try status(newest)).result, observations.created, observations.disposed], ["Passed", 12, 12])
       }, Effect.sync(() => restore()))
     }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
   }
@@ -3435,7 +3491,10 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const before = try statement()
       try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1500), trialCredit: Schema.Literal(500) }))(before?.state)
       const answer = "A seven-day view with available rental times"
-      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: answer } }] } }))
+      const preparePlan = () => Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, {
+        body: { replies: [{ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: answer } }] },
+      }))
+      try preparePlan()
       try cells.advance(2_000)
       try same(try status(kept), { phase: "waiting", last: answer })
       try same((try status(discarded)).phase, "done")
@@ -3566,13 +3625,30 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try (try cells.at(queued)).pump
       try (try cells.at(delayed)).pump
       try same(try calls(), afterHandoff)
+      const damaged = address()
+      const hours = { id: "hours", name: "hours.txt", mimeType: "text/plain", bytes: 8, content: "9am open" }
+      try same((try issue(damaged, "chat_startThread", { prompt, mode: "Plan", attachments: [file, hours] })).kind, "done")
+      const objectPath = projectFiles(setup, "chat") + sha256Of(damaged.thread) + "/" + sha256Of(hours.content)
+      try promise(() => bucket.put(objectPath, "8am open"))
+      try (try cells.at(damaged)).pump
+      try same((try status(damaged)).phase, "failed")
+      try same(try calls(), afterHandoff)
+      try cells.crash(damaged)
+      try promise(() => bucket.put(objectPath, hours.content))
+      try preparePlan()
+      try send(damaged, "chat_answer", { answer: "Retry" })
+      try same(try status(damaged), { phase: "waiting", last: answer })
+      const recovered = try calls()
+      try same(recovered.length, afterHandoff.length + 1)
+      const message = recovered.at(-1) ?? ""
+      try check(message.includes(requirements) && message.includes(hours.content) && !message.includes("8am open"), "only verified attachments reach the model after retry")
       const app = { summary: "Show holiday rentals", files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Holiday rentals</main> }" }] }
       try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: JSON.stringify(app) }] } }))
       const fresh = try draft("restored days")
       try projectCell.pump
       try (try cells.at(fresh)).pump
       const restoredCalls = try calls()
-      try same(restoredCalls.length, afterHandoff.length + 1)
+      try same(restoredCalls.length, recovered.length + 1)
       try check(restoredCalls.at(-1)?.includes("Offer rentals on restored days.") === true, "only the new request runs after restoration")
       const merge = () => effect {
         const target = try cells.at(fresh)
@@ -5556,6 +5632,9 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(expired, 409, "expired export requires a new request")
         try same(expired.json.why, { kind: "NotAnInput", issues: "This download expired. Prepare a new copy." })
         try same(observations.created, afterExpiry)
+        const requests = () => promise(() => db.prepare("SELECT count(*) AS n FROM source_exports").first<number>("n"))
+        const count = try requests()
+        try check(count !== null && count > 0, "expired downloads retain their request keys for a day")
 
         try env.apiPasskeyTool("identity_closeOrganization", owner, { org })
         const reopened = try env.apiTool("identity_restore", `session:${owner}`, { org })
@@ -5564,6 +5643,8 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
 
         try env.apiPasskeyTool("identity_closeOrganization", owner, { org })
         try env.stack.advanceClock(31 * dayMs)
+        try drainArchives(db, env.storage, env.stack.clockNow())
+        try same(try requests(), 0)
         const staff = `staff:${ids.make("PersonId")}`
         try expectStatus(try env.apiTool("identity_readOrg", staff, { org }), 403, "staff cannot read organization data directly")
         try expectStatus(try env.apiTool("identity_openSupportView", staff, { org }), 409, "no support visit after purge")

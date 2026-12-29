@@ -57,12 +57,14 @@ function Projects({ where }: { readonly where: Where }) {
   const inSettings = route.place === "settings"
   return (
     <nav aria-label="Projects" className="flex flex-col gap-px">
-      <div className="flex items-center justify-between pr-0.5">
-        <span className="px-2 pb-1 text-xs text-muted-foreground">Projects</span>
-        <Link to={to.org(org)} aria-label="New project" className="rounded-md p-1 text-foreground hover:bg-muted">
-          <Icon name="plus" className="size-3.5" />
+      {route.place === "projects" ? (
+        <span className={navItem} aria-current="page">Projects</span>
+      ) : (
+        <Link to={to.org(org)} className={navItem}>
+          Projects
+          <Icon name="plus" className="ml-auto size-3.5" />
         </Link>
-      </div>
+      )}
       {projects === undefined
         ? [0, 1, 2].map((n) => <Skeleton key={n} className="my-1.5 h-4" />)
         : projects.map((p) => (

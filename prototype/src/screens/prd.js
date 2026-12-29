@@ -298,15 +298,17 @@
     return "";
   };
 
+  const sameWording = (d, sec) => d.title.trim() === sec.title.trim() && d.body.trim() === sec.body.trim();
   const editor = (s, sec) => {
     const d = s.ui.prdDraft || sec;
     const changed = stale(s, d, sec);
+    const same = sameWording(d, sec);
     return `<form class="stack" data-submit="prd-save" data-id="${sec.id}">
       ${d.key ? `<p>Revise this section for “${esc(d.story)}” or confirm it already describes the story.</p>` : ""}
       ${changed ? staleMessage : ""}
-      <label class="sr" for="prd-title">Section title</label><input class="input" id="prd-title" data-model="ui.prdDraft.title" value="${esc(d.title)}" placeholder="Title" style="font-weight:600;font-size:1rem">
-      <label class="sr" for="prd-body">Section text</label><textarea class="textarea" id="prd-body" rows="5" data-model="ui.prdDraft.body">${esc(d.body)}</textarea>
-      <div class="row wrap"><button type="submit" class="btn primary sm"${changed ? " disabled" : ""}><span>${d.key && sec.body === d.body && sec.title === d.title ? "Confirm wording" : "Save"}</span></button>${ui.btn("Cancel", "prd-cancel", { kind: "ghost", size: "sm" })}
+      <label class="sr" for="prd-title">Section title</label><input class="input" id="prd-title" data-model="ui.prdDraft.title" data-model-live value="${esc(d.title)}" placeholder="Title" style="font-weight:600;font-size:1rem">
+      <label class="sr" for="prd-body">Section text</label><textarea class="textarea" id="prd-body" rows="5" data-model="ui.prdDraft.body" data-model-live>${esc(d.body)}</textarea>
+      <div class="row wrap"><button type="submit" class="btn primary sm" data-story='spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"' data-quint="${d.key ? "catchUpPrd" : "editPrd"}"${changed || (!d.key && same) ? " disabled" : ""}><span>${d.key && same ? "Confirm wording" : "Save"}</span></button>${ui.btn("Cancel", "prd-cancel", { kind: "ghost", size: "sm" })}
         ${sec.fresh ? "" : `<span class="right">${ui.btn("Remove section", "open-dialog", { kind: "ghost danger", size: "sm", data: { name: "prd-remove", arg: sec.id } })}</span>`}</div>
     </form>`;
   };
@@ -416,7 +418,9 @@
     const title = d.title.trim();
     if (!title) { VC.toast("Give the section a title"); s.ui.focus = "prd-title"; return; }
     const body = d.body.trim();
-    if (title !== sec.title || body !== sec.body) {
+    if (sameWording(d, sec)) {
+      if (!d.key) return;
+    } else {
       sec.was ??= sec.body;
       sec.version = (sec.version || 0) + 1;
       sec.stories.forEach((l) => { l[2] = SPEC_AHEAD.includes(markOf(l)) ? "both" : "prd"; });

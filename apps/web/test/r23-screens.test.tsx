@@ -72,6 +72,7 @@ const publishedReview = { link: sharedLink, threadId: designThread, sha: designS
 interface Publication {
   current: typeof publishedReview | "missing" | "unavailable"
   delay?: Promise<void>
+  expired?: boolean
 }
 
 interface ServerOptions {
@@ -98,6 +99,7 @@ function makeServer(options: ServerOptions = {}) {
   let publishShare = (_link: string): void => assert.fail("No review subscription")
   const share = {
     ...publishedReview, on: !options.unsharedRevision, opens: 3,
+    ...(options.publication?.expired ? { passwordProtected: true, expired: true, expiresAt: 1 } : {}),
     ...(options.unsharedRevision ? { link: "", sha: "a".repeat(40) } : {}),
   }
   const role = options.role ?? "Owner"
@@ -456,8 +458,15 @@ function makeServer(options: ServerOptions = {}) {
         publishShare("")
         return jsonResponse({ kind: "done", seq: 0, value: { linkOpens: false } })
       }
+      if (tool === "review_setExpiry" && share.on && body.link === share.link) {
+        share.expired = false
+        share.expiresAt = Date.now() + 7 * 86_400_000
+        publishShare(share.link)
+        return jsonResponse({ kind: "done", seq: 1, value: { linkOpens: true, link: share.link } })
+      }
       if (tool === "review_share") return jsonResponse({ kind: "done", seq: 1, value: { linkOpens: true, link: sharedLink } })
-      if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve" || tool === "review_comment") {
+      if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve" ||
+          tool === "review_changeVerdict" || tool === "review_comment" || tool === "review_reply") {
         if (body.link === endedLink) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)
         if (body.link === protectedLink && body.password !== reviewPassword && body.grant !== privateAccess.grant) {
           if (tool !== "review_openLink") return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: "reviewGrantExpired" } }, 403)
@@ -621,7 +630,17 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   const editButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Edit")
   act(() => editButtons[0]?.click())
   const area = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no prd textarea")
+  const save = area.form?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? assert.fail("no section save")
+  assert.equal(save.textContent?.trim(), "Save")
+  assert.equal(save.dataset.story, 'spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"')
+  assert.equal(save.dataset.quint, "editPrd")
+  assert.isTrue(save.disabled)
+  setInput(area, `  ${area.value}  `)
+  assert.isTrue(save.disabled)
+  act(() => area.form?.requestSubmit())
+  assert.isFalse(page.server.toolCalls.some((c) => c.tool === "prd_editPrd"))
   setInput(area, "Guests pay a 30% deposit on booking.")
+  assert.isFalse(save.disabled)
   clickByText("Save")
   await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_editPrd")))
   await page.shows("Saved Deposits and refunds")
@@ -641,6 +660,10 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   assert.isNull(document.querySelector('[aria-label="0 proved, 0 tested, 0 failing, 0 unchecked"]'))
   clickByText("Add to PRD")
   const revision = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no PRD draft")
+  const confirm = revision.form?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? assert.fail("no section confirmation")
+  assert.equal(confirm.textContent?.trim(), "Confirm wording")
+  assert.equal(confirm.dataset.quint, "catchUpPrd")
+  assert.isFalse(confirm.disabled)
   const body = "Guests pay a 25% deposit and can extend by one night."
   setInput(revision, body)
   clickByText("Save")
@@ -929,6 +952,22 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   unavailable()
   await missing.close()
 
+  const renewal = mountApp(reviewPath, { publication: { current: publishedReview, expired: true } })
+  await renewal.shows("The link expired.")
+  await renewal.shows("the link and password")
+  await renewal.shows(`${location.origin}/r/${sharedLink}`)
+  assert.isNull(document.querySelector('button[aria-label="Copy share link"], a[href^="/r/"]'))
+  assert.notInclude(renewal.text(), "Remove expiry")
+  assert.isFalse(renewal.server.toolCalls.some((c) => c.tool === "review_setExpiry"))
+  clickByText("Renew for seven days")
+  await renewal.shows("Remove expiry")
+  await renewal.shows("Password required")
+  await waitForUi(() => assert.isNotNull(document.querySelector(`a[href="/r/${sharedLink}"]`)))
+  assert.deepEqual(renewal.server.toolCalls.filter((c) => c.tool === "review_setExpiry" || c.tool === "review_clearExpiry"), [
+    { tool: "review_setExpiry", input: { org: designOrg, project: designProject, link: sharedLink } },
+  ])
+  await renewal.close()
+
   publication.current = "unavailable"
   const reloaded = mountApp(reviewPath, { publication })
   await reloaded.shows("Check again")
@@ -987,6 +1026,11 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   clickByText("Looks good")
   await waitForUi(() => assert.isTrue(review.server.toolCalls.some((c) => c.tool === "review_approve")))
   await review.shows("You approved v2")
+  clickByText("Change my verdict")
+  await review.shows("We couldn’t confirm your verdict")
+  await review.shows("Check the current review in a new tab")
+  assert.notInclude(review.text(), "You asked for changes")
+  await review.shows("You approved v2")
   await review.close()
 
   const privateReview = mountApp(`/r/${protectedLink}`, { signedIn: false })
@@ -1032,6 +1076,17 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   assert.strictEqual(reply().value, "")
   assert.lengthOf(feedback(), 2)
   assert.deepEqual(feedback()[1]?.input, { link: protectedLink, text: "Move the total above the button", version: 2, grant: "c".repeat(43) })
+  setInput(comment(), "Check the desktop version")
+  clickByText("Post")
+  await privateReview.shows("We couldn’t confirm delivery")
+  assert.strictEqual(comment().value, "Check the desktop version")
+  assert.notInclude(privateReview.text(), "Comment 1 posted")
+  setInput(reply(), "Please keep the padding")
+  clickByText("Reply")
+  await waitForUi(() => assert.isTrue(privateReview.server.toolCalls.some((c) => c.tool === "review_reply")))
+  await waitForUi(() => assert.isFalse(reply().form?.querySelector("button")?.disabled))
+  assert.strictEqual(reply().value, "Please keep the padding")
+  assert.notInclude(privateReview.text(), "Reply posted")
   await privateReview.close()
 
   const invalid = mountApp(`/r/${invalidPreviewLink}`, { signedIn: false })
@@ -1330,8 +1385,10 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     assert.isNull(document.querySelector('button[aria-label="Leave Tidewater Studio"]'))
     await waitForUi(() => assert.strictEqual(document.querySelector('a[aria-label="Open Team for Tidewater Studio"]')?.getAttribute("href"), "/tidewater/team"))
     assert.notInclude(account.text(), "Couldn’t verify another Owner.")
+    const passkeyStory = 'spec/identity/index.md, "Story: Sign in and stay signed in"'
     clickByText("Verify with a passkey")
     await account.shows("Add a passkey")
+    assert.strictEqual(document.querySelector('button[data-quint="addPasskey"]')?.getAttribute("data-story"), passkeyStory)
     clickByText("Add a passkey")
     await account.shows("YubiKey 5")
     const { devices, sessions } = account.server
@@ -1365,6 +1422,7 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     clickByText("Add a passkey")
     await account.shows("YubiKey 5")
     await clickAction("Remove passkey YubiKey 5")
+    assert.strictEqual(document.querySelector('[role="dialog"] button[data-quint="removePasskey"]')?.getAttribute("data-story"), passkeyStory)
     clickByText("Remove passkey")
     await waitForUi(() => assert.deepStrictEqual(account.server.passkeys.map((key) => key.id), ["pk1"]))
     await waitForUi(() => {

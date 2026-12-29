@@ -21,9 +21,7 @@
 @media (max-width: 479px) { .set-sec-what { flex-direction: column; align-items: flex-start; gap: 0.125rem; } .set-sec-what > .mono { flex: none; max-width: 100%; } }
 .set-name { display: inline-flex; align-items: center; gap: 0.375rem; font-weight: 500; }
 .list > .set-export { flex-direction: column; align-items: stretch; }
-.set-secret { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; padding: 1rem; }
-.set-secret > .full { grid-column: 1 / -1; }
-@media (max-width: 479px) { .set-secret { grid-template-columns: minmax(0, 1fr); } }
+.set-secret { display: grid; gap: 0.75rem; padding: 1rem; }
 .set-mach { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) 8.5rem 4.5rem 7rem; gap: 0.75rem; align-items: center; }
 .set-mach.head { font-size: 0.75rem; color: var(--muted-foreground); padding-block: 0.5rem; }
 .set-mach > * { min-width: 0; }
@@ -89,15 +87,15 @@
 
   const secrets = (s) => {
     const d = s.ui.secret;
-    const may = approver();
-    return `${s.secrets.length ? `<div class="card flush list set-rows">${s.secrets.map((x) => `<div class="set-row set-sec"><span class="set-sec-what"><span class="mono small clip">${esc(x.name)}</span><span class="small quiet nowrap">${esc(x.env)} · set <span class="num">${ui.ago(x.setMin)}</span> ago</span></span>
-        ${may ? ui.btn("", "open-dialog", { kind: "ghost icon sm", icon: "trash", label: `Remove ${x.name}`, data: { name: "settings-secret-remove", arg: `${x.name}|${x.env}` } }) : ""}</div>`).join("")}</div>` : `<p class="quiet">No secrets yet.${may ? "" : " Owners and Admins set them."}</p>`}
-      ${!may ? (s.org.suspended ? ui.readOnly() : "") : d ? `<form class="card set-secret" data-submit="settings-secret-save" data-story='spec/hosting/index.md, "Story: Keep secrets in their environment"'>
-          <label class="field"><span>Name</span><input class="input mono" id="settings-secret-name" data-model="ui.secret.name" value="${esc(d.name)}" placeholder="STRIPE_SECRET_KEY" autocomplete="off" spellcheck="false"></label>
-          <label class="field"><span>Value</span><input class="input mono" type="password" data-model="ui.secret.value" value="${esc(d.value)}" autocomplete="off"></label>
-          <div class="full row between wrap">${ui.seg("ui.secret.env", [["Production", "Production"], ["Previews", "Previews"], ["Both", "Both"]], { label: "Environment" })}
-            <span class="row">${ui.btn("Cancel", "settings-secret-cancel", { kind: "ghost" })}<button type="submit" class="btn primary">${VC.needs("secrets") ? ui.icon("shield") : ""}<span>Save</span></button></span></div>
-        </form>` : `<div>${ui.btn("Add secret", "settings-secret-add", { kind: "ghost", icon: "plus" })}</div>`}`;
+    if (!approver()) return s.org.suspended ? ui.readOnly() : "<p>Only Owners and Admins manage project secrets.</p>";
+    return `<p class="small quiet">Record names only. Never paste a secret value here. Your live app and previews stay unchanged.</p>
+      ${s.secrets.length ? `<div class="card flush list set-rows">${s.secrets.map((x) => `<div class="set-row set-sec"><span class="set-sec-what"><span class="mono small clip">${esc(x.name)}</span><span class="small quiet nowrap">${esc(x.env)}</span></span>
+        ${ui.btn("", "open-dialog", { kind: "ghost icon sm", icon: "trash", label: `Remove ${x.name} from ${x.env}`, data: { name: "settings-secret-remove", arg: `${x.name}|${x.env}` } })}</div>`).join("")}</div>` : `<p class="quiet">No secret names recorded</p>`}
+      ${d ? `<form class="card set-secret" data-submit="settings-secret-save" data-story='spec/hosting/index.md, "Story: Keep secrets in their environment"' data-quint="${d.env === "Production" ? "setProductionSecret" : "setPreviewSecret"}">
+          <label class="field"><span>Name</span><input class="input mono" id="settings-secret-name" data-model="ui.secret.name" value="${esc(d.name)}" placeholder="API_KEY" autocomplete="off" spellcheck="false" pattern="[A-Za-z_][A-Za-z0-9_]*" required></label>
+          <div class="row between wrap">${ui.seg("ui.secret.env", [["Production", "Production"], ["Preview", "Preview"]], { label: "Environment" })}
+            <span class="row">${ui.btn("Cancel", "settings-secret-cancel", { kind: "ghost" })}<button type="submit" class="btn primary">${VC.needs("secrets") ? ui.icon("shield") : ""}<span>Declare secret name</span></button></span></div>
+        </form>` : `<div>${ui.btn("Add secret name", "settings-secret-add", { kind: "ghost", icon: "plus" })}</div>`}`;
   };
 
   const idleLine = (s, c) => {
@@ -175,7 +173,7 @@
       </div>`;
   };
 
-  const del = (s) => (approver() ? `<div>${ui.btn(`Delete ${VC.project().name}`, "open-dialog", { kind: "ghost danger", icon: "trash", data: { name: "delete-project" } })}</div>` : "");
+  const del = (s) => (approver() ? `<a href="#settings/code" data-go="settings/code">Export a copy before deleting</a><div>${ui.btn(`Delete ${VC.project().name}`, "open-dialog", { kind: "ghost danger", icon: "trash", data: { name: "delete-project" } })}</div>` : "");
 
   const SECTIONS = { general, secrets, machines, code, delete: del };
 
@@ -188,7 +186,7 @@
     },
     render: (s) => {
       const at = s.ui.settingsSection || "general";
-      const shown = VC.SETTINGS.filter(([id]) => id !== "delete" || approver());
+      const shown = VC.SETTINGS.filter(([id]) => approver() || (id !== "delete" && (id !== "secrets" || at === "secrets")));
       return `<div class="settings">
         <nav class="settings-index" aria-label="Sections">${shown.map(([id, label]) => `<a href="#settings/${id}" data-go="settings/${id}" aria-current="${id === at}">${esc(label)}</a>`).join("")}</nav>
         <div class="settings-body">${shown.map(([id, label]) => `<section id="settings-${id}" aria-labelledby="settings-${id}-h"><h2 id="settings-${id}-h"${id === "delete" ? ' class="sr"' : ""}>${esc(label)}</h2>${SECTIONS[id](s)}</section>`).join("")}</div>
@@ -216,34 +214,35 @@
     p.maxParallel = Math.max(1, Math.min(16, (p.maxParallel || 8) + Number(el.dataset.dir)));
   });
 
-  VC.on("settings-secret-add", () => { Object.assign(VC.state.ui, { secret: { name: "", value: "", env: "Production" }, focus: "settings-secret-name" }); });
+  VC.on("settings-secret-add", () => { Object.assign(VC.state.ui, { secret: { name: "", env: "Production" }, focus: "settings-secret-name" }); });
   VC.on("settings-secret-cancel", () => { VC.state.ui.secret = null; });
   VC.on("settings-secret-save", (el) => {
     const s = VC.state;
     const d = s.ui.secret;
     if (!d || !approver()) return;
-    const name = d.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_");
-    if (!name || !d.value) { VC.toast("A secret needs a name and a value"); return; }
-    const where = d.env === "Both" ? "for both environments" : `for ${d.env}`;
-    const p = VC.project().name;
-    if (VC.ask("secrets", "settings-secret-save", el.dataset, { title: `Set ${name} in ${p} ${where}` })) return;
-    s.secrets = s.secrets.filter((x) => x.name !== name || (d.env !== "Both" && x.env !== d.env && x.env !== "Both")).concat({ name, env: d.env, setMin: 0 });
-    s.audit.unshift({ icon: "key", what: `Set ${name} in ${p} ${where}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
+    const { name, env } = d;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
+    if (s.secrets.some((x) => x.name === name && x.env === env)) return VC.toast(`Already recorded in ${env}`);
+    const title = `Record ${name} in ${VC.project().name} for ${env}`;
+    if (VC.ask("secrets", "settings-secret-save", el.dataset, { title })) return;
+    s.secrets.push({ name, env });
+    s.audit.unshift({ icon: "key", what: title, by: s.me.name, channel: "web", ...VC.activityStamp() });
     Object.assign(s.ui, { secret: null, dialog: null });
-    VC.toast(`${name} set ${where}`);
+    VC.toast(`${name} recorded for ${env}`);
   });
   VC.dialog("settings-secret-remove", {
     get title() { return `Remove ${(VC.state.ui.dialogArg || "").split("|")[0]}`; },
     render: (s) => {
       const [name, env] = s.ui.dialogArg.split("|");
-      return ui.consequence({ text: "The next deploy runs without it.", button: "Remove", act: "settings-secret-remove", data: { name, env }, key: "secrets", what: `Remove ${name} from ${VC.project().name}` });
+      return ui.consequence({ text: `Remove the name from ${env}. Your live app and previews stay unchanged.`, button: "Remove", act: "settings-secret-remove", data: { name, env }, key: "secrets", what: `Remove ${name} from ${VC.project().name}` });
     },
   });
   VC.on("settings-secret-remove", (el) => {
     const s = VC.state;
     const { name, env } = el.dataset;
+    if (!approver()) return;
     s.secrets = s.secrets.filter((x) => !(x.name === name && x.env === env));
-    s.audit.unshift({ icon: "trash", what: `Removed ${name} from ${VC.project().name} ${env === "Both" ? "for both environments" : `for ${env}`}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
+    s.audit.unshift({ icon: "trash", what: `Removed ${name} from ${VC.project().name} for ${env}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Removed ${name}`);
   });

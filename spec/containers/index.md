@@ -820,6 +820,10 @@ checks the labels on that same live sandbox. Conflicting identities, late
 notices from a replaced sandbox and duplicate deliveries have no effect.
 Leased checks manage their own lifecycle. A notice cannot complete a check,
 start a second meter or count a blocked request as allowed.
+A cancelled check stops only its assigned container. A stop that arrives
+before dispatch prevents startup. If setup is already in flight, dispose of
+any machine that returns without starting verification. Stop polling and
+release an active machine as soon as its cancellation arrives.
 
 ### Containers declares its cross-area wires and external tools
 
@@ -837,6 +841,11 @@ pure val acceptChecksBuildRevision: W::Wire = {
   name: "checksBuildRevision", side: W::Accept, from: "checks",
   after: Set("arrive"), to: "containers",
   does: "provision", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksStopRevision: W::Wire = {
+  name: "checksStopRevision", side: W::Accept, from: "checks",
+  after: Set("supersede", "stopWithItsWork", "pauseRun"), to: "containers",
+  does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitContainersReportRevisionChecks: W::Wire = {
   name: "containersReportRevisionChecks", side: W::Emit, from: "containers",

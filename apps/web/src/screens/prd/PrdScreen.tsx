@@ -232,13 +232,14 @@ function WordingEditor({ where, writing, plan, close }: {
 
 type ProposalStory = ReturnType<typeof outline>[number]["proposals"][number]
 const sameChecks = Schema.toEquivalence(Schema.UndefinedOr(ApiChecks))
-function BackendChecks({ checks, detail, unlinked, status }: { readonly checks?: typeof ApiChecks.Type; readonly status: SectionProps["backend"]; readonly detail: boolean; readonly unlinked?: boolean }) {
+function BackendChecks({ checks, detail, unlinked, status, children }: { readonly checks?: typeof ApiChecks.Type; readonly status: SectionProps["backend"]; readonly detail: boolean; readonly unlinked?: boolean; readonly children?: ReactNode }) {
   if (!checks?.length) return null
   const { verified, failed } = status
   return (
     <div className="grid min-w-0 gap-1 text-sm">
       <h4 className="font-medium">{verified ? "Backend checks passed" : "Expected backend checks"}</h4>
       <BackendOutcomes checks={checks} detail={detail} unlinked={unlinked} failed={failed} />
+      {children}
     </div>
   )
 }
@@ -308,8 +309,12 @@ function SectionCard(props: SectionProps) {
   const changed = editing && (!canBuild || base.version !== section.version || base.body !== body ||
     openedPlan?.requirements !== conversation?.buildState?.requirements || !sameChecks(openedPlan?.apiChecks, conversation?.buildState?.apiChecks) ||
     (syncStory && syncStory.specVersion !== section.stories.find((s) => s.story === syncStory.story)?.specVersion))
-  const confirmWording = syncStory && draft.trim() === body.trim()
   const [busy, setBusy] = useState(false)
+  const unchanged = draft.trim() === body.trim()
+  const confirmWording = syncStory && unchanged
+  const disabled = busy || !canBuild || !!changed || !draft.trim() || (!syncStory && unchanged) || !!conversation?.draftAttachments?.length
+  const submit = { type: "submit", loading: busy, disabled } as const
+  const answering = conversation?.state === "waiting"
   const projectId = where.route.params.project ?? ""
   const selected = current ? section.stories.find((s) => s.story === openStory) : undefined
   const stories = selected ? [selected] : section.stories
@@ -333,12 +338,11 @@ function SectionCard(props: SectionProps) {
   }
 
   const save = async () => {
-    if (busy || changed || !canBuild || !draft.trim() || conversation?.draftAttachments?.length) return
+    if (disabled) return
     const from = window.location.href
     setBusy(true)
     if (conversation) {
       const message = `Revise the “${section.title}” section of the PRD to read as follows. Keep the other sections and update affected stories and the design.\n\n${draft.trim()}`
-      const answering = conversation.state === "waiting"
       const result = await attempt(where.runtime, launchTool(where.viewer.id, answering ? "chat_answer" : "chat_steer", {
         org: where.org, project: projectId, thread: conversation.id, tier: props.tier,
         expectedPlan: openedPlan?.requirements, expectedChecks: openedPlan?.apiChecks, attachments: [],
@@ -398,10 +402,13 @@ function SectionCard(props: SectionProps) {
           {syncStory ? <p className="text-sm">Revise this section for “{syncStory.title}” or confirm it already describes the story.</p> : null}
           {changed && !conversation?.savedBuild ? <Alert variant="warn">This section changed while you were editing. Copy your draft before reopening it.</Alert> : null}
           <Label htmlFor={`prd-edit-${key}`} className="sr-only">{section.title}</Label>
-          <Textarea className="min-h-48" id={`prd-edit-${key}`} value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Textarea className="min-h-48" id={`prd-edit-${key}`} readOnly={busy} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
-            <Button type="submit" disabled={busy || !canBuild || !draft.trim() || changed || !!conversation?.draftAttachments?.length} loading={busy}>{conversation ? "Update plan" : confirmWording ? "Confirm wording" : "Save"}</Button>
+            {answering ? <Button {...submit} data-story='spec/chat/index.md, "Story: Decide what waits on me"' data-quint="answer">Update plan</Button>
+              : conversation ? <Button {...submit} data-story='spec/chat/index.md, "Story: Talk to one chat per project"' data-quint="steer">Update plan</Button>
+              : syncStory ? <Button {...submit} data-story='spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"' data-quint="catchUpPrd">{confirmWording ? "Confirm wording" : "Save"}</Button>
+              : <Button {...submit} data-story='spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"' data-quint="editPrd">Save</Button>}
           </div>
         </form>
       ) : (
@@ -546,11 +553,11 @@ function PlanDocument({ where }: { readonly where: Where }) {
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
           <h2 className="text-3xl font-bold tracking-tight">Product requirements</h2>
           <div className="flex flex-wrap items-center gap-2">
-            {!openStory && canBuild && !savedProposal && acceptsChange(active) ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
+            {!locked && !openStory && canBuild && !savedProposal && acceptsChange(active) ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
             {ready ? <ModelPicker runtime={where.runtime} tier={tier} side="bottom" disabled={locked} onChange={(tier) => setSelection({ thread: threadId, tier })} /> : null}
             {ready && active ? <PlanApproval active={active} disabled={locked} onApprove={(reviewed) => void build(reviewed)} />
               : continueThread ? <Button asChild size="sm"><Link to={continueThread}>Continue in Chat</Link></Button>
-              : canBuild && !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
+              : !locked && canBuild && !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
           </div>
         </div>
         {savedProposal ? (
@@ -587,7 +594,11 @@ function PlanDocument({ where }: { readonly where: Where }) {
             />
           )
         })}
-        {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked status={backend} /> : null}
+        {!focused ? (
+          <BackendChecks checks={checks.get(undefined)} detail unlinked status={backend}>
+            {!locked && active?.buildState?.sha ? <Link className="w-fit" to={to.spine(where.org, projectId, "build", active.id, { revision: active.buildState.sha })}>Build checks</Link> : null}
+          </BackendChecks>
+        ) : null}
         {!focused && orphans.length > 0 ? (
           <section aria-labelledby="unlinked-stories" className="grid gap-4 border-t border-border py-7">
             <h2 id="unlinked-stories" className="text-2xl font-bold tracking-tight">Stories with no PRD section</h2>

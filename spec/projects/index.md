@@ -174,14 +174,18 @@ browser history entry cannot replace the text, attach newer files to an
 older prompt or bring back a cleared brief. Returning from terminal
 approval or sign-in keeps the organization I explicitly chose.
 
-Projects has one primary brief, including when I have no projects.
+The Projects link in the sidebar takes me back to the directory. Projects
+has one primary brief, including when I have no projects.
 I can also start with a name or import a repository. A project card opens
 its chat and has a separate settings action. Each inbox entry links to
 its project and the decision that needs me.
 
 Projects uses the same brief, model and files as Home. I can add files by
 choosing, dropping or pasting them, remove any of them and start with a
-file alone. Enter starts the project and Shift+Enter adds a line. An empty
+file alone. While spending is paused I can still edit or restore the brief
+and add or remove files locally. Start and Enter cannot create a project
+until spending resumes. Resuming never submits my draft automatically.
+Enter starts the project and Shift+Enter adds a line. An empty
 submission focuses the brief. A failed submission keeps the brief editable
 and shows the problem beside it. If I close the new project or import
 dialog while waiting, the response cannot take me away from my current

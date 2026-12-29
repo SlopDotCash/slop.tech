@@ -517,6 +517,13 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
           const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
           try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
         }
+        const cancellations = cells.inFlight().flatMap(({ body, to }) => body.kind === "wire" && body.wire === "checksStopRevision" ? [{ to, msg: body.msg }] : [])
+        try same(cancellations.length, 3)
+        for (const [source, to] of [[first, firstBox], [prior, priorBox]] as const) {
+          const runKey = checksRunKey(source.ref, source.sha)
+          try same(cancellations.filter(signal => signal.to.kind === "container" && signal.to.container === to.container),
+            [{ to, msg: { runKey, container: to.container } }])
+        }
         const database = openDatabase(dir + "/" + cellName(ref).replace(/[^A-Za-z0-9]/g, "_") + ".db")
         const stops = database.rows(`select log.key, log.seq, machine.seq as saved, json_extract(log.cause, '$.area') as source
           from log left join machine using (area, key) where log.area = 'checks' and json_extract(log.event, '$.type') = 'stopWithItsWork'`)

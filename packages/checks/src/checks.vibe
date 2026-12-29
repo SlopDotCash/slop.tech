@@ -20,6 +20,7 @@ import {
   emitChecksFailSwarm,
   emitChecksReopenSwarm,
   emitChecksBuildRevision,
+  emitChecksStopRevision,
   emitChecksFinalSwarm,
   emitChecksPassHosting,
   emitChecksPassMainHosting,
@@ -1327,6 +1328,25 @@ const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => 
   }),
 )
 
+const stopCancelledRevision: Job<ChecksEvent, Run> = {
+  name: "checks_stop_revision",
+  when: (accepted) => accepted.result === "Cancelled" && !accepted.external,
+  prepare: ({ key }) => effect {
+    const container = ids.parse("ContainerId", (try readStoredDetail(key))?.container)
+    return { kind: "many" as const, inputs: [], reports: [{ wire: emitChecksStopRevision, details: container ? [container] : [] }] }
+  },
+  perform: () => Effect.succeed([]),
+}
+
+const releaseRevision = emit<Run, ContainerId, { readonly container: ContainerId; readonly runKey: InstanceKey }>(
+  emitChecksStopRevision,
+  (after, _before, container, runKey) => after.result === "Cancelled" && container ? { container, runKey } : undefined,
+  ({ container }, from) => ({
+    cell: from.kind === "project" ? { ...from, kind: "container", container } : from,
+    key: container as unknown as InstanceKey,
+  }),
+)
+
 const announceNativeMainPush = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision>(
   emitChecksReceiveMainPush,
   (accepted, _before, detail) => {
@@ -1357,13 +1377,13 @@ function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: Ext
   const accepts = [...checksAccepts(allowed !== undefined), importedRevision(allowed)]
   const managedHost = {
     ...checksHost,
-    jobs: [runActionsChecks(actions), collectLeasedChecks, openFailureJob],
+    jobs: [runActionsChecks(actions), collectLeasedChecks, openFailureJob, stopCancelledRevision],
   }
   return defineArea({
     name: "checks",
     hosts: [allowed === undefined ? checksHost : managedHost],
     tools: [...readTool, ...retryTool(allowed)],
-    emits: allowed === undefined ? checksEmits : [...checksEmits, announceThreadPush, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
+    emits: allowed === undefined ? checksEmits : [...checksEmits, announceThreadPush, announceNativeMainPush(allowed), requestLeasedRevision(allowed), releaseRevision],
     accepts: allowed === undefined ? [...accepts, standaloneHandIn] : [...accepts, revisionHandIn(allowed), accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
       acceptContainersReportRevisionChecks,
       RevisionChecksSchema,

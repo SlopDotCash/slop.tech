@@ -486,8 +486,11 @@ pure def lawOnlyOwnersAppointOwners(actor: Role, role: Role): bool =
 
 ### A person joins in a seat given by a member who may give it
 
-Whoever gives a seat must hold their own role in this organization. The
-watched person is invited, also back after removal, and takes the seat when
+Whoever gives a seat must hold their own role in this organization. Show
+an invite to its recipient only while it is unexpired and the inviter can
+still grant the offered role. Rejoining an organization does not revive
+invites sent during an earlier membership. The watched person is
+invited, also back after removal, and takes the seat when
 they accept, which they do signed in: an invitee without an account makes it
 by signing in first. Only an account whose verified email is the invited
 address may Join. If the address differs, the page shows only the signed-in
@@ -957,9 +960,10 @@ sees each closed organization they own as "Closed · N days left", with
 Restore, which opens the organization again. Signing in with no open
 organization lands on Your organizations are closed. It lists each closed
 organization the person belongs to as "Closed · N days left", with Restore
-for an Owner while its data is kept, and offers New organization and Sign
-out. The model calls a closed
-organization Deleted, and one past its 30 days Purged.
+for an Owner while its data is kept, and offers New organization, Your
+account and Sign out. Your account shows the signed-in email and lets me
+review devices and agent access without reopening or creating an organization.
+The model calls a closed organization Deleted, and one past its 30 days Purged.
 
 ### Only an Owner closes or restores the organization
 

@@ -2,7 +2,7 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, ProjectBudgetRow, UsageReceiptSchema, Schemas as BillingSchemas, cashBasisWallet, dayLine, providerCostOf } from "@vc/billing"
+import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, ProjectBudgetRow, UsageReceiptSchema, Schemas as BillingSchemas, type Wallet, cashBasisWallet, dayLine, funds, graceHours, providerCostOf } from "@vc/billing"
 import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, RevisionActivity, SurplusTier, Transport, mostSubscriptions, jsonText } from "@vc/kit"
 import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
@@ -30,6 +30,7 @@ export schema ProjectsFrame {
 }
 
 export schema Stop {
+  readonly deleted?: boolean
   readonly stopped: boolean
   readonly leftMinutes: number
 }
@@ -466,28 +467,37 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
   }
 }
 
-function walletCosts(raw: Record<string, unknown>, spent: number, rows?: ReadonlyArray<unknown>) {
+function walletCosts(raw: Record<string, unknown>, spent: number, wallet: Wallet | undefined, rows?: ReadonlyArray<unknown>) {
   const markupCents = raw.markupSpent
   if (typeof markupCents !== "number" || !Number.isSafeInteger(markupCents) || markupCents < 0 || markupCents > spent) return {}
   if (!("machinePaid" in raw || "machineProviderMilli" in raw)) {
     return { cost: { providerCents: spent - markupCents, markupCents, machineAdjustmentCents: 0 } }
   }
-  const parsed = Schema.decodeUnknownOption(BillingSchemas.Wallet)(raw)
-  if (Option.isNone(parsed)) return {}
-  const { machinePaid, machineProviderMilli, cashSpent } = parsed.value
+  if (!wallet) return {}
+  const { machinePaid, machineProviderMilli, cashSpent } = wallet
   if (machinePaid < 0 || machineProviderMilli < 0 || machinePaid > spent - markupCents) return {}
   const ledgers = rows?.filter((row) => isRecord(row) && row.kind === "walletRefunds")
   const bonus = ledgers?.length === 1 && isRecord(ledgers[0]) ? ledgers[0].cashBonusSpent : undefined
   const payment = typeof bonus === "number" && Number.isSafeInteger(bonus) && bonus >= 0 && bonus <= cashSpent && cashSpent <= spent
-    ? { walletPaymentCents: cashBasisWallet(parsed.value, [{ kind: "walletRefunds", cashBonusSpent: bonus }]).cashSpent }
+    ? { walletPaymentCents: cashBasisWallet(wallet, [{ kind: "walletRefunds", cashBonusSpent: bonus }]).cashSpent }
     : {}
-  const providerCents = providerCostOf(parsed.value)
+  const providerCents = providerCostOf(wallet)
   const machineProvider = dayLine(machineProviderMilli)
   const machineAdjustmentCents = machinePaid - machineProvider
   const lines = []
   if (spent > machinePaid) lines.push({ line: "Other charges, including any domain registrations", providerCents: providerCents - machineProvider, markupCents })
   if (machinePaid || machineProvider) lines.push({ line: "Compute, models and devices", providerCents: machineProvider, markupCents: machineAdjustmentCents })
   return { cost: { providerCents, markupCents, machineAdjustmentCents }, lines, ...payment }
+}
+
+function productionStop(raw: Record<string, unknown>, wallet: Wallet | undefined): Stop | undefined {
+  if (raw.productionDeleted === true) return { stopped: true, leftMinutes: 0, deleted: true }
+  if (raw.productionUp === false) return { stopped: true, leftMinutes: 0 }
+  const hours = typeof raw.emptyHours === "number" ? raw.emptyHours : 0
+  if (hours > 0 || (wallet?.made && funds(wallet) === 0)) {
+    return { stopped: false, leftMinutes: Math.max(0, (graceHours - hours) * 60) }
+  }
+  return undefined
 }
 
 function projectBudgetsOf(raw: Record<string, unknown>, rows?: ReadonlyArray<unknown>) {
@@ -530,11 +540,8 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       const registration = mode !== "disabled" || orders.length > 0 || raw.domainHold
         ? Option.getOrUndefined(Schema.decodeUnknownOption(DomainRegistration)({ mode, wallet: raw, orders }))
         : undefined
-      const emptyHours = typeof raw.emptyHours === "number" ? raw.emptyHours : 0
-      const productionUp = raw.productionUp !== false
-      const stop = !productionUp || emptyHours > 0
-        ? { stopped: !productionUp, leftMinutes: Math.max(0, (72 - emptyHours) * 60) }
-        : undefined
+      const wallet = registration?.wallet ?? Option.getOrUndefined(Schema.decodeUnknownOption(BillingSchemas.Wallet)(raw))
+      const stop = productionStop(raw, wallet)
       const trialDaysLeft = raw.trialGranted === true && typeof raw.trialDays === "number" && raw.trialDays > 0 && raw.trialCredit !== 0 ? raw.trialDays : undefined
       return {
         spentCents: raw.spent,
@@ -547,7 +554,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
           ? { freePromptsUsed: raw.freePromptsUsed, freeSecondsUsed: raw.freeSecondsUsed } : {}),
         ...(typeof raw.included === "number" ? { includedCents: raw.included } : {}),
         ...(typeof raw.cashSpent === "number" ? { cashSpentCents: raw.cashSpent } : {}),
-        ...walletCosts(raw, raw.spent, rows),
+        ...walletCosts(raw, raw.spent, wallet, rows),
         ...(typeof raw.planCharged === "number" ? { planChargedCents: raw.planCharged } : {}),
         ...(typeof raw.paidFor === "number" ? { paidFor: raw.paidFor } : {}),
         ...(typeof raw.subscriptionIssued === "number" ? { subscriptionIssued: raw.subscriptionIssued } : {}),

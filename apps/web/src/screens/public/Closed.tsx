@@ -108,6 +108,7 @@ export function Recovery({ runtime, viewer, closedOrg, agent, targets, members }
           <Button asChild variant="outline" disabled={pending !== undefined}>
             <Link to={startHref({ place: "start", step: "organization", agent })}>Start a new organization</Link>
           </Button>
+          <Link to={to.account()}>Your account</Link>
           <Button variant="ghost" disabled={pending !== undefined} loading={pending === "leave"} onClick={() => void leave()}>
             Sign out
           </Button>

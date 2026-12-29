@@ -70,7 +70,7 @@ function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
   readonly frame: DesignFrame
   readonly current: string | undefined
   readonly busy: boolean
-  readonly changeExpiry: () => void
+  readonly changeExpiry: (remove: boolean) => void
 }) {
   const { share } = frame
   const { link, threadId, sha, expiresAt } = share
@@ -78,6 +78,7 @@ function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
   const expiry = useLive(where.runtime, `review-expiry/${expiresAt}`, () =>
     expiresAt === undefined ? Stream.empty : quoteExpiredAt(expiresAt))
   const expired = share.expired || expiry.kind === "value"
+  const remove = expiresAt !== undefined && !expired
   const check = !!current && !expired && !busy
   const result = useLive(where.runtime, check
     ? `publication/${where.viewer.id}/${where.org}/${project}/${link}/${threadId}/${sha}/${frame.version}/${expiresAt}/${current}/${retry}`
@@ -98,7 +99,7 @@ function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
           </>
         ) : (
           <span className="text-sm" role="status">
-            {expired ? "The link expired." : !current ? "The shared preview is unavailable." :
+            {!current ? "The shared preview is unavailable." : expired ? "The link expired." :
               busy || result.kind === "waiting" ? "Checking the share link…" : "Could not verify the link. Check again or turn sharing off and back on."}
           </span>
         )}
@@ -110,9 +111,17 @@ function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
         {share.passwordProtected ? "Password required · " : ""}
         {ready && expiresAt ? `Expires ${new Date(expiresAt).toLocaleDateString()} · ` : ""}opened {share.opens} {share.opens === 1 ? "time" : "times"} by people outside the team
       </span>
-      <Button variant="outline" size="sm" disabled={busy} onClick={changeExpiry}>
-        {expiresAt ? "Remove expiry" : "Expire in seven days"}
-      </Button>
+      {expired && current ? (
+        <p className="text-sm">
+          Renewing lets anyone with {share.passwordProtected ? "the link and password" : "the link"} view and comment on v{frame.version}.
+          <span className="mt-1 block font-mono text-xs wrap-anywhere">{url}</span>
+        </p>
+      ) : null}
+      {current ? (
+        <Button key={`${link}/${expiresAt}/${expired}`} variant="outline" size="sm" disabled={busy || (!expired && !ready)} onClick={() => changeExpiry(remove)}>
+          {expired ? "Renew for seven days" : remove ? "Remove expiry" : "Expire in seven days"}
+        </Button>
+      ) : null}
       {ready ? <Link to={`/r/${link}`} className="text-sm font-medium">Reply as a reviewer</Link> : null}
     </>
   )
@@ -251,9 +260,9 @@ export function DesignScreen({ where }: { readonly where: Where }) {
               frame={frame}
               current={currentShare}
               busy={busy}
-              changeExpiry={() => void run(
-                frame.share.expiresAt ? "review_clearExpiry" : "review_setExpiry", { link: frame.share.link },
-                frame.share.expiresAt ? "Removed the link expiry" : "Link expires in seven days",
+              changeExpiry={(remove) => void run(
+                remove ? "review_clearExpiry" : "review_setExpiry", { link: frame.share.link },
+                remove ? "Removed the link expiry" : "Link expires in seven days",
               )}
             />
           ) : null}

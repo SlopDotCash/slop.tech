@@ -723,9 +723,20 @@ it.live('Workspace missed payments replace the unpaid invoice without granting p
     try h.env.freezeClock(february)
     try h.deliver("invoice.payment_failed", try h.get(`invoices/${failed.invoice}`))
     const paused = try h.read()
+    if (!paused.plan.paymentUrl) return try die(new Error("Expected a payment link for the unpaid month"))
+    try h.env.freezeClock(march - 1)
+    const due = try h.read()
+    try h.env.crash(h.cell)
+    try h.env.at(h.cell)
+    try h.env.freezeClock(march)
+    const waiting = try h.read()
+    try Effect.try(() => {
+      assert.strictEqual(due.plan.paymentUrl, paused.plan.paymentUrl)
+      assert.strictEqual(due.plan.paymentExpiresAt, march)
+      assert.deepStrictEqual([waiting.plan.paymentUrl, waiting.plan.paymentExpiresAt, waiting.wallet.included, waiting.wallet.planDeclined], [undefined, undefined, 0, true])
+    })
     const later = try h.cycle(first.subscription)
     if (!later.invoice) return try die(new Error("Expected a second failed renewal"))
-    try h.env.freezeClock(march)
     try h.env.advance(31_000)
     const current = try h.read()
     const url = current.plan.paymentUrl
@@ -735,6 +746,7 @@ it.live('Workspace missed payments replace the unpaid invoice without granting p
     const resumed = try h.read()
     try Effect.try(() => {
       assert.notStrictEqual(paused.plan.paymentUrl, url)
+      assert.strictEqual(current.plan.paymentExpiresAt, april)
       assert.deepStrictEqual([current.wallet.included, current.wallet.planDeclined, current.invoices.length], [0, true, 1])
       assert.deepStrictEqual([paid.status, resumed.wallet.included, resumed.plan.rollover, resumed.plan.paidThrough, resumed.invoices.length],
         [200, 3000, 0, april, 2])

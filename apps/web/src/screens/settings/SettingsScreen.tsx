@@ -115,10 +115,11 @@ const validSections = new Set(["general", "secrets", "machines", "code", "histor
 
 function SecretsSection({ where, project }: { readonly where: Where; readonly project: ProjectId }) {
   const cell = { kind: "project", org: where.org, project } as const
-  const frame = useLive(where.runtime, `secret-names/${cellName(cell)}`, () =>
+  const key = `secret-names/${cellName(cell)}`
+  const frame = useLive(where.runtime, key, () =>
     watched({ schema: SecretNames, cell, area: "hosting", key: "" as InstanceKey }))
   if (frame.kind === "waiting") return <p role="status">Loading secret names…</p>
-  if (frame.kind === "failed") return <Alert variant="warn">Could not load secret names. Reload to try again.</Alert>
+  if (frame.kind === "failed") return <Alert variant="warn">Could not load secret names. <Button size="sm" variant="outline" onClick={() => refreshLive(where.runtime, key)}>Retry</Button></Alert>
   return <SecretEditor where={where} project={project} names={frame.value} />
 }
 
@@ -190,7 +191,7 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
 
   return (
     <div className="flex flex-col gap-4 pt-2">
-      <Alert variant="info">Slop records the names each environment needs. Adding or removing a name leaves deployed Workers unchanged.</Alert>
+      <Alert variant="info">Record names only. Never paste a secret value here. Your live app and previews stay unchanged.</Alert>
       <Card className="p-0">
         {entries.length === 0 ? <EmptyState title="No secret names recorded" /> : (
           <Table aria-label="Environment secrets">
@@ -207,7 +208,7 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
                   <TableCell className="font-mono text-xs">{entry.name}</TableCell>
                   <TableCell><Badge variant="neutral">{entry.env}</Badge></TableCell>
                   <TableCell className="text-right">
-                    <Button size="sm" variant="ghost" disabled={!!step} onClick={() => setStep({ ...entry, kind: "remove", stage: "request", idem: ids.make("IdemKey") })}>Remove</Button>
+                    <Button data-story='spec/hosting/index.md, "Story: Keep secrets in their environment"' data-quint="removeSecret" size="sm" variant="ghost" disabled={!!step} onClick={() => setStep({ ...entry, kind: "remove", stage: "request", idem: ids.make("IdemKey") })}>Remove</Button>
                   </TableCell>
                 </TableRow>
               ))}
@@ -218,6 +219,7 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
       <Card>
         <CardTitle>Declare a secret name</CardTitle>
         <form
+          data-story='spec/hosting/index.md, "Story: Keep secrets in their environment"'
           className="grid grid-cols-1 gap-3 sm:grid-cols-2"
           autoComplete="off"
           onSubmit={(e) => {
@@ -228,6 +230,10 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
             const name = data.get("name")
             const env = data.get("env")
             if (typeof name !== "string" || !name.trim() || (env !== "Production" && env !== "Preview")) return
+            if (entries.some((entry) => entry.env === env && entry.name === name.trim())) {
+              toast({ title: `Already recorded in ${env}` })
+              return
+            }
             form.reset()
             void submit({ kind: "set", name: name.trim(), env, stage: "request", idem: ids.make("IdemKey") }, form)
           }}
@@ -239,8 +245,8 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="secret-env">Environment</Label>
             <Select id="secret-env" name="env" disabled={!!step}>
-              <SelectOption value="Production">Production</SelectOption>
-              <SelectOption value="Preview">Preview</SelectOption>
+              <SelectOption data-story='spec/hosting/index.md, "Story: Keep secrets in their environment"' data-quint="setProductionSecret" value="Production">Production</SelectOption>
+              <SelectOption data-story='spec/hosting/index.md, "Story: Keep secrets in their environment"' data-quint="setPreviewSecret" value="Preview">Preview</SelectOption>
             </Select>
           </div>
           <div className="sm:col-span-2">
@@ -251,7 +257,7 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
       <Dialog open={!!step} onOpenChange={(open) => { if (!open && !busy) clear() }}>
         <DialogContent>
           <DialogTitle>{step?.kind === "remove" ? "Remove" : "Save"} {step?.name} · {step?.env}</DialogTitle>
-          <p className="text-sm text-muted-foreground">This changes the list of secret names only. Deployed Workers stay unchanged.</p>
+          <p className="text-sm text-muted-foreground">This changes the list of secret names only. Your live app and previews stay unchanged.</p>
           {step?.stage === "enroll" ? <p>Add a passkey first to confirm this change.</p> : null}
           {error ? <Alert variant="warn">{error}</Alert> : null}
           <CardFooter>
@@ -397,6 +403,7 @@ function DeleteProject({ where, project, name, active }: {
     <Card className="gap-3">
       <CardTitle>Delete {name}</CardTitle>
       <p className="text-sm text-muted-foreground">Production stops and the project moves to Deleted. You can restore it for 30 days.</p>
+      {active ? <Link className="text-sm underline" to={to.settings(where.org, project, "history")}>Export a copy before deleting</Link> : null}
       <RemoveWithPasskey where={where} name={name} active={active} target={{ kind: "project", project }} />
     </Card>
   )
@@ -477,12 +484,12 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       {frame.kind === "failed" ? <Alert variant="warn">Could not load this project. <Button size="sm" variant="outline" onClick={() => refreshLive(where.runtime, settingsKey)}>Retry</Button></Alert> : null}
-      {live?.phase === "Deleted" ? <Alert variant="warn">This project is in Deleted. Open Projects to restore it.</Alert> : null}
+      {live?.phase === "Deleted" ? <Alert variant="warn">This project is in Deleted. <Link className="underline" to={to.org(where.org)}>Open Projects</Link>{canManage ? " to restore it." : "."}</Alert> : null}
 
       <Tabs value={activeSection} onValueChange={(next) => navigate(to.settings(where.org, projectId, next))}>
         <TabsList aria-label="Project settings sections">
           <TabsTrigger value="general">General</TabsTrigger>
-          <TabsTrigger value="secrets">Secrets</TabsTrigger>
+          {canManage || activeSection === "secrets" ? <TabsTrigger value="secrets">Secrets</TabsTrigger> : null}
           {hasMachines || activeSection === "machines" ? <TabsTrigger value="machines">Machines</TabsTrigger> : null}
           <TabsTrigger value="code">Code</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
@@ -537,6 +544,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
           {canBuild || role === "Billing" ? cloneUrl
             ? <CodeBlock code={`slop login --url ${window.location.origin}\ngit clone ${cloneUrl} --config credential.helper= --config 'credential.helper=!slop git-credential'`} filename="Clone repository" copyable />
             : <span role="status">Setting up repository…</span> : <Alert variant="info">You need clone access to view source history.</Alert>}
+          {active && canBuild ? <Link className="self-start text-sm underline" to={to.settings(where.org, projectId, "history")}>View history and export</Link> : null}
           {canBuild ? (
             <Card className="gap-4">
               <div className="flex items-center justify-between gap-4">

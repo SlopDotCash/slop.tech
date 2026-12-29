@@ -1,6 +1,6 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds, jsonText, uriPart } from "@vc/kit"
-import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
+import type { ActiveBuilds, BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
 import { activeRevisionStep } from "../gen/containers.ts"
 import { emitContainersReportRevisionChecks } from "../gen/containers.effect.vibe"
@@ -149,6 +149,7 @@ interface RevisionFailure {
 }
 
 export interface LeasedRevisionWork {
+  readonly cancelRevision?: ActiveBuilds["cancelRevision"]
   readonly provision: (source: typeof QueuedSource.Type, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!RevisionFailure
   readonly build: (source: typeof QueuedSource.Type, sandboxId: string, owner?: BuildOwner, progress?: RevisionProgress, lastAttempt?: boolean) =>
     (RevisionChecks | { readonly source: SourceRevision; readonly outcome: RevisionProgress })!RevisionFailure
@@ -211,7 +212,7 @@ export effect function legacyContainerJob(key: InstanceKey, detail: unknown): Jo
   return { kind: "run", input: (try readContainerDetail(key))?.sandboxId ?? key }
 }
 
-effect function pendingRevision(key: InstanceKey) {
+export effect function pendingRevision(key: InstanceKey) {
   const store = try CellStore
   const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'pendingRevision' AND id = ?", key)
   return row && Option.getOrUndefined(Schema.decodeUnknownOption(PendingRevision)(row.body))
@@ -242,7 +243,7 @@ effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWit
   return { kind: "accepted" as const, detail: { ...checks, ...(runKey !== undefined ? { runKey } : {}) } }
 }
 
-export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event, Container, Permits>> {
+export function revisionJobs(work: LeasedRevisionWork, load: (key: InstanceKey) => Container!!CellStore): ReadonlyArray<Job<Event, Container, Permits>> {
   return [
     {
       name: "boat_provision_revision",
@@ -257,9 +258,12 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
           key, jsonText(source.value))
         return { kind: "run" as const, input: source.value }
       },
-      perform: (_key, _accepted, idem, { input, lastAttempt }) => effect {
+      perform: (_key, _accepted, idem, { input, lastAttempt, currentState }) => effect {
         const { owner, runKey: _runKey, ...source } = try (Schema.decodeUnknownEffect(SourceRevisionWithRunKey)(input)
           |> Effect.mapError(%, () => ({ retryable: false })))
+        if (!Schema.is(Schema.Struct({ phase: Schema.Literal("Provisioning"), stopped: Schema.Literal(false) }))(try currentState)) {
+          return { events: [{ type: "destroy" as const }], result: unreportedChecks(source, "interrupted") }
+        }
         try (try Permits).take("boatStart")
         const sandbox = work.provision(source, idem, lastAttempt, owner) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
@@ -277,6 +281,10 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const store = try CellStore
         store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
           key, jsonText({ source: baseSource, sandbox: sandbox.value, owner, runKey }))
+        if ((try load(key)).stopped) {
+          const failed = try recordChecks(key, source.value, unreportedChecks(baseSource, "interrupted"), sandbox.value.sandboxId)
+          return { ...failed, events: [{ type: "destroy" as const }] }
+        }
         try writeContainerDetail(key, {
           ...(runKey ? { activity: { runKey, step: "Checkout" as const } } : {}),
           sandboxId: sandbox.value.sandboxId,
@@ -292,7 +300,8 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const revision = try storedRevision(key)
         return Option.isNone(revision) ? { kind: "skip" as const } : { kind: "run" as const, input: { ...revision.value, started: now } }
       },
-      perform: (_key, _accepted, _idem, { input, lastAttempt, now }) => effect {
+      perform: (_key, _accepted, _idem, { input, lastAttempt, now, currentState }) => effect {
+        if (!Schema.is(Schema.Struct({ phase: Schema.Literal("Busy") }))(try currentState)) return []
         const revision = try (Schema.decodeUnknownEffect(LeasedRevision)(input)
           |> Effect.mapError(%, () => ({ retryable: false })))
         const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
@@ -309,7 +318,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
       },
       complete: (key, input, result) => effect {
         const revision = Schema.decodeUnknownOption(LeasedRevision)(input)
-        if (Option.isNone(revision)) return { kind: "stale" as const }
+        if (Option.isNone(revision) || (try load(key)).phase !== "Busy") return { kind: "stale" as const }
         const { source, runKey, sandbox } = revision.value
         const progress = Option.getOrUndefined(Schema.decodeUnknownOption(Progress)(result))
         if (progress) {
@@ -323,16 +332,21 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
     {
       name: "boat_remove_revision",
       when: (accepted, event) => event.type === "destroy" || event.type === "sweep" || event.type === "sleepStopped" || event.type === "sleepIdle" ||
-        (event.type === "setStopped" && accepted.halted),
-      prepare: ({ key, event }) => effect {
+        (event.type === "setStopped" && (accepted.halted || (accepted.stopped && accepted.phase === "Provisioning"))),
+      prepare: ({ key, event, accepted }) => effect {
         const revision = try storedRevision(key)
-        const inputs = Option.isNone(revision) ? [] : [revision.value.sandbox]
         const pending = event.type === "setStopped" || event.type === "sleepStopped" ? try pendingRevision(key) : undefined
-        if (!pending) return { kind: "many" as const, inputs }
+        const inputs = Option.isSome(revision) ? [revision.value.sandbox]
+          : pending?.owner && work.cancelRevision ? [pending.owner] : []
+        if (!pending || accepted.phase === "Provisioning") return { kind: "many" as const, inputs }
         const failed = try recordChecks(key, pending, unreportedChecks(pending, "interrupted"))
         return { kind: "many" as const, inputs, reports: [{ wire: emitContainersReportRevisionChecks.instance, details: [failed.detail] }] }
       },
-      perform: (_key, _accepted, _idem, { input }) => effect {
+      perform: (_key, _accepted, _idem, { input, cell }) => effect {
+        if (cell.kind === "container" && work.cancelRevision && Schema.is(BuildOwnerSchema)(input)) {
+          try work.cancelRevision(cell, input)
+          return []
+        }
         const sandbox = try (Schema.decodeUnknownEffect(ProvisionedRevision)(input)
           |> Effect.mapError(%, () => ({ retryable: false })))
         try work.remove(sandbox.sandboxId)

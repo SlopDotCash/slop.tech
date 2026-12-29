@@ -388,21 +388,24 @@ TS2307 on `worker.ts`'s import of `../../src/auth.vibe`. A pattern module
 `live.test.ts` deploys the same Worker to the live account in a `preview`
 stage, with a `previews-<stage>` dispatch namespace, signs a person up, pushes
 one commit through the git edge to a new Artifacts repository, uploads one
-preview twice, then deletes the script and the repository and destroys the
-stack. It runs only when all of these are set, and is skipped otherwise. Run it
-with `pnpm --filter @vc/control test:deploy`, which passes the environment
-through; the root `pnpm test:deploy` goes through Turborepo, whose strict
-environment mode keeps these variables from the task, so there it is always
-skipped (and cached as such) until `turbo.json` lists them for `test:deploy`:
+preview twice, requests deletion of the script and repository, and destroys
+the stack. The test checks both deletion responses even if one request fails.
+
+Run `pnpm --filter @vc/control test:deploy deploy/spikes/live.test.ts` with
+the following settings. The root `pnpm test:deploy` uses Turborepo's strict
+environment and skips this live test. An explicit `VC_SPIKE_PREVIEW=1`
+requires a valid preview stage and three distinct tokens before deployment.
 
 - `VC_SPIKE_PREVIEW=1` and `VC_SPIKE_STAGE=pr-<n>`;
 - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, which Alchemy alone
   uses to deploy the stack;
 - `CF_DEPLOYER_TOKEN` (Workers Scripts Edit on the previews namespace) and
   `ARTIFACTS_TOKEN` (Artifacts write on the spike namespace), each its own
-  token: the public spike Worker holds these two, never the deploy token
-  (design.md section 11), so the run is skipped when either is missing or
-  is the deploy token itself.
+  token. The public spike Worker holds these two. Only Alchemy receives the
+  deployment token (design.md section 11).
+- A dedicated Artifacts namespace named `vc-spike-pr-<n>` or set with
+  `VC_SPIKE_ARTIFACTS_NAMESPACE`. The test creates the repository in that
+  namespace.
 
 It has not run here:
 

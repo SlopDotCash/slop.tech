@@ -1666,8 +1666,14 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.deepStrictEqual(await ownership(cookie), { id: organizationId, soleOwner: false, soleMember: false })
       const ownerInvite = await invite(colleague, "owner", joinedCookie)
       const colleagueCookie = await signIn(colleague)
+      const pendingIds = async (auth = joinedCookie) => {
+        const pendingInvitations = await getTeam("list-user-invitations", auth)
+        assert.strictEqual(pendingInvitations.status, 200, "List pending team invitations")
+        return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })))(pendingInvitations.body).map((item) => item.id)
+      }
       const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
       assert.strictEqual((await ownerReview()).status, 200)
+      assert.deepStrictEqual(await pendingIds(colleagueCookie), [ownerInvite.invitationId])
       await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(founder.userId).run()
       assert.strictEqual((await post("update", { organizationId, data: { name: "New name" } })).status, 403)
       assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id })).status, 403)
@@ -1691,6 +1697,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       await suspension("admin")
       assert.strictEqual((await tool("billing_quoteFee", { cookie: joinedCookie }, { cost: 200 })).status, 200)
       assert.strictEqual((await ownerReview()).status, 409)
+      assert.deepStrictEqual(await pendingIds(colleagueCookie), [])
       assert.strictEqual((await post("accept-invitation", ownerInvite, colleagueCookie)).status, 409)
       assert.strictEqual((await post("cancel-invitation", ownerInvite)).status, 200)
       const builderInvite = await invite(colleague, "developer", joinedCookie)
@@ -1867,14 +1874,22 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.isFalse((await Effect.runPromise(replayed.mergeBranch(merge))).merged)
       assert.strictEqual((await Effect.runPromise(boat.getSandbox(other.id)))?.id, other.id)
       assert.strictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 409)
+      assert.deepStrictEqual(await pendingIds(colleagueCookie), [])
       assert.strictEqual((await recover()).status, 200)
       assert.isUndefined(await member())
       assert.isUndefined(await identityFrame(403))
       assert.strictEqual((await generation(developerAccess)).status, 403)
       const oneBuilder = { builders: 1, billers: 0, ...paid }
       assert.deepStrictEqual(await seats(), oneBuilder)
-      assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
+      assert.strictEqual((await post("accept-invitation", await invite(recipient, workspacePlan ? "admin" : "developer"), joinedCookie)).status, 200)
       assert.notStrictEqual((await member())?.tenure, renewedTenure)
+      assert.deepStrictEqual(await pendingIds(colleagueCookie), [])
+      assert.notStrictEqual((await post("accept-invitation", builderInvite, colleagueCookie)).status, 200)
+      const replacementInvite = await invite(colleague)
+      assert.deepStrictEqual(await pendingIds(colleagueCookie), [replacementInvite.invitationId])
+      await mem.db.prepare("UPDATE invitation SET expiresAt = ? WHERE id = ?")
+        .bind("2000-01-01T00:00:00.000Z", replacementInvite.invitationId).run()
+      assert.deepStrictEqual(await pendingIds(colleagueCookie), [])
       assert.deepStrictEqual(await seats(), twoBuilders)
       const departureStaff = { authorization: `Bearer ${await staffSession()}` }
       assert.strictEqual((await tool("identity_suspend", departureStaff)).status, 200)
@@ -1980,11 +1995,6 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.deepStrictEqual(await seats(), oneBuilder)
       assert.isUndefined(await identityFrame(403))
       const old = await invite()
-      const pendingIds = async () => {
-        const pendingInvitations = await getTeam("list-user-invitations")
-        assert.strictEqual(pendingInvitations.status, 200, "List pending team invitations")
-        return Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })))(pendingInvitations.body).map((item) => item.id)
-      }
       assert.deepStrictEqual(await pendingIds(), [old.invitationId])
       return {
         org: organizationId,

@@ -295,11 +295,11 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
         where={where} project={project} canApprove={canApprove} canBuild={canBuild} release={hosting?.release}
         previews={hosting?.previews ?? []} loading={live.kind === "waiting"} awaitingMain={awaitingMain}
       />
-      {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
+      {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped</Alert> : null}
       {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
-      <DomainRegistration where={where} project={project} />
       <Domains where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
         managedDomains={hosting?.publication === "platformAndCustom"} />
+      <DomainRegistration where={where} project={project} />
       {canBuild ? (
         <Disclosure data-story='spec/hosting/index.md, "Story: Run a long-lived backend"' summary="Database and service fees">
           {services ? (

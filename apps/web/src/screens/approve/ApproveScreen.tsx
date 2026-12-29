@@ -4,11 +4,11 @@ import { type AskId, cellName, ids, type IdemKey, type InstanceKey, type OrgId }
 import { Schema, Stream } from "effect"
 import { useState } from "react"
 import { Link } from "../../Link.tsx"
-import { useLive } from "../../live.ts"
+import { refreshLive, useLive } from "../../live.ts"
 import { points, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp, type Viewer } from "../../session.vibe"
-import { type AppRuntime, useFrame } from "../../shell/watches.ts"
+import { type AppRuntime, refreshFrame, useFrame } from "../../shell/watches.ts"
 import { to, workspaceLabel } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { releaseAsk } from "../ship/release.vibe"
@@ -39,7 +39,13 @@ type Scope = { readonly runtime: AppRuntime; readonly viewer: Viewer }
 type Target = { readonly org: OrgId; readonly key: AskId }
 type Verification = { readonly kind: "enroll" | "assert"; readonly ask: AskId; readonly idem: IdemKey }
 
-function AskBody({ runtime, viewer, target, view, name }: Scope & { readonly target: Target; readonly view: typeof Request.Type; readonly name: string }) {
+function AskBody({ runtime, viewer, target, view, name, checking, check }: Scope & {
+  readonly target: Target
+  readonly view: typeof Request.Type
+  readonly name: string
+  readonly checking: boolean
+  readonly check: () => void
+}) {
   const { change, cents, raisedBy } = view.state
   const [state, setState] = useState(view.state.status)
   const [step, setStep] = useState<Verification>()
@@ -82,10 +88,11 @@ function AskBody({ runtime, viewer, target, view, name }: Scope & { readonly tar
           reply.after.status === (approve ? "Approved" : "Refused")) return setState(reply.after.status)
     }
     setStep(undefined)
-    setNote("Couldn’t confirm your decision. Reload to check the current request.")
+    setNote("This request is still pending. Review it before trying again.")
+    if (button.isConnected) check()
   }
   const submit = async (approve: boolean, button: HTMLButtonElement) => {
-    if (busy || state !== "Pending") return
+    if (busy || checking || state !== "Pending") return
     setBusy(true)
     setNote(undefined)
     await decide(approve, button)
@@ -103,9 +110,9 @@ function AskBody({ runtime, viewer, target, view, name }: Scope & { readonly tar
         {view.requiresPasskey ? <Badge variant="danger" dot className="w-fit">Hard to undo</Badge> : null}
         <p className="text-sm text-muted-foreground">Your decision records consent. The requested change is a separate step.</p>
       </Card>
-      {note ? <Alert variant="destructive">{note}</Alert> : null}
-      {state === "Pending" ? (
+      {checking && state === "Pending" ? <Alert>Checking the decision</Alert> : state === "Pending" ? (
         <div className="flex flex-col gap-2">
+          {note ? <Alert variant="destructive">{note}</Alert> : null}
           <Button size="lg" disabled={busy} loading={busy} onClick={(e) => void submit(true, e.currentTarget)}>
             {step?.kind === "enroll" ? "Add a passkey" : step ? "Approve with passkey" : view.requiresPasskey ? "Continue to approval" : "Approve"}
           </Button>
@@ -128,18 +135,31 @@ function Unavailable() {
 }
 
 function RequestPage({ target, name, ...scope }: Scope & { readonly target: Target; readonly name: string }) {
-  const loaded = useLive(scope.runtime, `approve/${scope.viewer.id}/${target.org}/${target.key}`, () => Stream.fromEffect(launchTool(scope.viewer.id, "approvals_readPending", target)))
-  const live = useFrame(scope.runtime, {
+  const key = `approve/${scope.viewer.id}/${target.org}/${target.key}`
+  const loaded = useLive(scope.runtime, key, () => Stream.fromEffect(launchTool(scope.viewer.id, "approvals_readPending", target)))
+  const check = () => refreshLive(scope.runtime, key)
+  const watch = {
     schema: Decision, cell: { kind: "org", org: target.org }, area: "approvals", key: target.key as unknown as InstanceKey,
-  }, "missing")
-  if (loaded.kind === "failed" || live.kind === "failed") return <Unavailable />
+  } as const
+  const live = useFrame(scope.runtime, watch, "missing")
+  if (live.kind === "failed" && live.trouble === "missing") return <Unavailable />
   if (loaded.kind === "waiting" || live.kind === "waiting") return <EmptyState title="Opening the approval" />
-  const view = loaded.value.kind === "done" ? loaded.value.value : undefined
+  if (loaded.kind === "value" && loaded.value.kind === "refused" && loaded.value.why.kind === "NotPermitted") return <Unavailable />
+  if (loaded.kind === "failed" || live.kind === "failed" || loaded.value.kind !== "done") {
+    return <EmptyState title="Could not check the request">
+      <Button disabled={loaded.kind === "value" && loaded.refreshing} onClick={() => {
+        if (live.kind === "failed") refreshFrame(scope.runtime, watch)
+        check()
+      }}>Check again</Button>
+      <Link to={to.org(target.org)}>Back to {name}</Link>
+    </EmptyState>
+  }
+  const view = loaded.value.value
   const current = live.value
   if (!isRequest(view) || view.org !== target.org || view.key !== target.key || view.state.change !== current.change ||
       view.state.cents !== current.cents || view.state.raisedBy !== current.raisedBy) return <Unavailable />
-  const state = current.status === "Pending" ? view.state : current
-  return <AskBody key={state.status} {...scope} target={target} view={{ ...view, state }} name={name} />
+  const state = current.status === "Pending" || view.state.status === "Expired" ? view.state : current
+  return <AskBody key={state.status} {...scope} target={target} view={{ ...view, state }} name={name} checking={!!loaded.refreshing} check={check} />
 }
 
 export function ApproveScreen({ runtime, viewer, target }: Scope & { readonly target: Target | undefined }) {

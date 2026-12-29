@@ -1157,6 +1157,8 @@ export function stubBoatRevision(
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
+    duringProvision?: () => Promise<void>;
+    retrySetup?: boolean;
     duringCheck?: (commandsSent: number) => Promise<void>;
     duringMirrorLookup?: () => Promise<void>;
     afterMergeVerification?: () => Promise<void>;
@@ -1410,6 +1412,10 @@ export function stubBoatRevision(
           return Response.json({ success: false, exitCode: 1, stdout: error.stdout });
         }
       }
+      if (observations.retrySetup) {
+        observations.retrySetup = false;
+        return Response.json({}, { status: 503 });
+      }
       box.remainingSeconds -= command.timeoutSeconds ?? 1;
       if (observations.failNextCommand || box.remainingSeconds <= 0) {
         observations.failNextCommand = false;
@@ -1489,6 +1495,9 @@ export function stubBoatRevision(
     observations.created += 1;
     const sandboxId = `bx_fixture_${observations.created}`;
     sandboxes.set(sandboxId, { settings: create, remainingSeconds: create.ttlSeconds });
+    const during = observations.duringProvision;
+    observations.duringProvision = undefined;
+    await during?.();
     return Response.json({ sandbox: { id: sandboxId, ...create, state: observations.sandboxState ?? "ready" } });
   });
   return { observations, restore: () => fetch.mockRestore() };

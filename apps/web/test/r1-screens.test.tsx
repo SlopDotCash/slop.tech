@@ -79,6 +79,7 @@ interface FakeServerOptions {
   readonly projectsResponse?: () => Response | undefined
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
   readonly dropFirstWatch?: boolean
+  readonly malformedFirstSecrets?: boolean
   readonly stepUpTools?: ReadonlySet<string>
 }
 
@@ -370,6 +371,9 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       }
       if (sub === `list:${chatOrg}:waiting` || (sub === `list:${chatOrg}:projects` && role !== "Billing")) return sseResponse([], true)
       if (sub === `list:${chatOrg}:deleted` && (role === "Owner" || role === "Admin")) return sseResponse([], true)
+      if (options.malformedFirstSecrets && sub === secretsSub && count === 1) {
+        return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame: { seq: count, state: {} } })}\n\n`], true)
+      }
       const key = sub === branchChecks ? chatChecks : sub
       if (Object.hasOwn(scenes, key)) {
         const rows = sub === chatHosting ? [{
@@ -1266,17 +1270,26 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
 it(`Settings screen manages General, secret names, Machines, Code, and Delete/Restore with role gating (spec/projects/index.md, "Story: Keep my work mine"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work")`, async () => {
   let otherAccount = false
   const page = mountApp("/tidewater/harbor/settings/secrets", {
+    malformedFirstSecrets: true,
     authResponse: (path) => otherAccount && path === "/auth/get-session" ? jsonResponse({ user: devon }) : undefined,
     getAssertion: () => Promise.resolve({
       id: "cred-1", rawId: new Uint8Array([1]).buffer, type: "public-key",
       response: { authenticatorData: new Uint8Array([2]).buffer, clientDataJSON: new Uint8Array([3]).buffer, signature: new Uint8Array([4]).buffer, userHandle: null },
     }),
   })
+  await page.shows("Could not load secret names.")
+  assert.isNull(document.querySelector("#secret-name"))
+  clickByText("Retry")
   await page.shows("STRIPE_SECRET_KEY")
   await page.shows("Declare a secret name")
 
   const nameInput = document.querySelector<HTMLInputElement>("#secret-name") ?? assert.fail("no secret name")
   assert.isNull(document.querySelector("#secret-value"))
+  setInputValue(nameInput, "STRIPE_SECRET_KEY")
+  clickByText("Declare secret name")
+  await page.shows("Already recorded in Production")
+  assert.isFalse(page.server.toolCalls.some((entry) => entry.tool === "hosting_setProductionSecret"))
+  assert.equal(nameInput.value, "STRIPE_SECRET_KEY")
   setInputValue(nameInput, "POSTMARK_TOKEN")
   clickByText("Declare secret name")
   await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "hosting_setProductionSecret")))
@@ -1344,7 +1357,13 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
 
   await act(() => Promise.resolve(clickByText("Code")))
   await page.shows("git clone https://slop.example/tidewater/harbor.git")
-  clickByText("History")
+  clickByText("View history and export", "a")
+  await page.shows("Export source")
+  clickByText("Delete")
+  await page.shows("Export a copy before deleting")
+  clickByText("Export a copy before deleting", "a")
+  await page.shows("Export source")
+  assert.isFalse(page.server.toolCalls.some((entry) => entry.tool === "projects_remove" || entry.tool === "projects_exportProject"))
   const exportsSent = () => page.server.toolCalls.filter((call) => call.tool === "projects_exportProject")
   const interrupted = async (response: () => Response, button = "Resume source export", after = button) => {
     const count = exportsSent().length
@@ -1458,6 +1477,8 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   await devPage.shows("Machines")
   clickByText("Machines")
   await devPage.shows("harbor-1")
+  assert.isFalse(devPage.server.watchCounts.has("project:tidewater/harbor/hosting/"))
+  assert.isFalse([...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent === "Secrets"))
   await devPage.shows("Sleep now")
   clickByText("Cleaned up (1)")
   await devPage.shows("Slept idle container harbor-0")
@@ -1526,8 +1547,15 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   assert.lengthOf(document.querySelectorAll('[role="dialog"] #cap-error[role="alert"]'), 1)
   assert.strictEqual(page.text().split("Enter a positive amount").length, 2)
   assert.isFalse(page.server.toolCalls.some((c) => c.tool === "billing_changeCap"))
+  setInputValue(cap, "550")
+  await page.shows("You’ve already reached 550.00 points. New builds and previews will pause.")
+  assert.strictEqual(cap.getAttribute("aria-describedby"), "cap-impact")
+  setInputValue(cap, "551")
+  assert.isNull(document.querySelector("#cap-impact"))
   setInputValue(cap, "99.99")
   assert.isNull(document.querySelector("#cap-error"))
+  await page.shows("You’ve already reached 99.97 points. New builds and previews will pause.")
+  assert.isFalse(page.server.toolCalls.some((c) => c.tool === "billing_changeCap"))
   clickByText("Save cap")
   await page.shows("Could not confirm the new organization cap.")
   assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "99.99")

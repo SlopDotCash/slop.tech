@@ -84,6 +84,7 @@ export function makeLeasedRevisionWork(
     }
   }
   return {
+    cancelRevision: managed?.builds.cancelRevision,
     provision: (revision, operation, lastAttempt, owner) => effect {
       const { org, project } = try authorize(revision, owner)
       provide provider {

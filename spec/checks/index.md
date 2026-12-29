@@ -1041,7 +1041,8 @@ pure val eval_witness_sometimesMainFailureOpened = (
 > replaces it, and unchanged stages reused instead of run again, so that I
 > pay only for checks that still matter.
 
-No person cancels or re-runs a run by hand; a newer push, a newer merge to
+A retry creates a separate attempt. No person can cancel an active run.
+A newer push, a newer merge to
 main, closing its thread, deleting its project or suspending the
 organization cancels it. What is running lists a run without a Stop, and
 stopping the agent that pushed leaves it running
@@ -1052,6 +1053,9 @@ stopping the agent that pushed leaves it running
 An internal stage the cancel cuts off is billed for the seconds it had run, as its
 container was awake for them, and nothing after it is. A cancel that lands
 before a stage has run for a second bills nothing.
+When an internal attempt is cancelled, tell its dedicated container to stop,
+even if the next attempt checks the same revision. Never stop a sibling
+branch, another attempt or an external runner.
 
 ```quint
 pure def canSupersede(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
@@ -1318,6 +1322,11 @@ pure val emitChecksBuildRevision: W::Wire = {
   name: "checksBuildRevision", side: W::Emit, from: "checks",
   after: Set("arrive"), to: "containers",
   does: "provision", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val emitChecksStopRevision: W::Wire = {
+  name: "checksStopRevision", side: W::Emit, from: "checks",
+  after: Set("supersede", "stopWithItsWork", "pauseRun"), to: "containers",
+  does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksReceiveMainPush: W::Wire = {
   name: "checksReceiveMainPush", side: W::Emit, from: "checks",

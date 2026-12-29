@@ -385,7 +385,7 @@ const completedStages = () => [
   { name: "Preview", label: "Deploy preview", status: "ok", secs: 2 },
 ]
 
-it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage checks -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
+it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage checks -> embedded preview -> follow-up steer -> merge -> new thread (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
 
@@ -1037,12 +1037,20 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
 
   const nextComposer = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer"), { timeout: 4000 })
   setInput(nextComposer, "add keyboard shortcuts")
+  const picker = nextComposer.form?.querySelector<HTMLInputElement>('input[aria-label="Add files"]') ?? assert.fail("Missing follow-up picker")
+  assert.isFalse(picker.disabled)
+  const shortcuts = new File(["Ctrl+S to save"], "shortcuts.txt", { type: "text/plain" })
+  Object.defineProperty(picker, "files", { value: [shortcuts], configurable: true })
+  act(() => { picker.dispatchEvent(new Event("change", { bubbles: true })) })
+  await page.shows(shortcuts.name)
+  assert.isFalse(srv.toolCalls.some((call) => call.tool === "chat_attachFile" && call.input.thread === threadId))
   await clickButton("Start new thread")
   await waitForUi(() => {
     const starts = srv.toolCalls.filter((call) => call.tool === "chat_startThread")
     assert.lengthOf(starts, 2)
     const created = ids.parse("ThreadId", starts[1]?.input.thread) ?? assert.fail("Missing new thread")
     assert.notStrictEqual(created, threadId)
+    assert.deepInclude((starts[1]?.input.attachments as ReadonlyArray<Record<string, unknown>>)[0] ?? {}, { name: shortcuts.name, content: "Ctrl+S to save" })
     assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${created}`)
     assert.include(srv.watchRequests, `thread:${srv.orgId}/${projectId}/${created}/chat/${created}`)
     assert.include(document.body.textContent ?? "", "add keyboard shortcuts")
@@ -1346,7 +1354,18 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows("Review full plan")
   await clickButton("Edit")
   const editor = document.querySelector<HTMLTextAreaElement>("#prd-edit-plan-assignments") ?? assert.fail("No section editor")
+  const update = editor.form?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? assert.fail("Missing plan update")
+  assert.equal(update.textContent?.trim(), "Update plan")
+  assert.equal(update.dataset.story, 'spec/chat/index.md, "Story: Decide what waits on me"')
+  assert.equal(update.dataset.quint, "answer")
+  assert.isTrue(update.disabled)
+  setInput(editor, `  ${editor.value}  `)
+  assert.isTrue(update.disabled)
+  act(() => editor.form?.requestSubmit())
+  assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2)
   setInput(editor, "An owner can edit a shared task.")
+  assert.isFalse(update.disabled)
+  assert.notInclude(document.body.textContent ?? "", "Ask for a change")
   const approve = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Review full plan")
   assert.isTrue(approve?.disabled)
   act(() => srv.publish(chatSub, saved, [meta]))
@@ -1487,6 +1506,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.isNull(new URLSearchParams(window.location.search).get("story"))
   assert.deepStrictEqual(markedChecks().map(row => row.closest("article")?.querySelector("h3")?.textContent),
     ["Invite a member", "Share a task", "Share a task", "Share a task"])
+  const buildLinks = () => [...document.querySelectorAll<HTMLAnchorElement>("main a")].filter(link => link.textContent === "Build checks")
+  assert.isEmpty(buildLinks())
   visit("Build")
   const repeated = revised + "\n## Sharing\n### Share a task\nAnother task."
   failedPlan(repeated)
@@ -1494,6 +1515,13 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => failedLink()?.click())
   await page.shows("Needs attention")
   assert.include(markedChecks()[0]?.textContent ?? "", "Share a task")
+  assert.lengthOf(buildLinks(), 1)
+  const back = buildLinks()[0] ?? assert.fail("Missing build link for ambiguous checks")
+  assert.strictEqual(back.getAttribute("href"), `/${srv.orgId}/${projectId}/build/${threadId}?revision=${sha}`)
+  act(() => back.click())
+  await page.shows("Review failed check in Plan")
+  act(() => failedLink()?.click())
+  await page.shows("Needs attention")
   failedPlan(repeated, exhausted, { runKey: runKey.replace(sha, otherSha), threadSha: sha })
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   reportAt(sha, "Failed")

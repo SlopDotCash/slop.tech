@@ -937,6 +937,19 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       const back = try readApp(cells, org, project)
       try same([back.production, back.checked, back.database], [approved, live.checked, live.database])
       try same(try publishedVersions(), [{ version: latest, sha: newer.sha }])
+      const openRequest = try requestMain(newer)
+      available = false
+      try check((try switchTo(approved, latest)).ok, "queue a switch to the same version as an open request")
+      try same((try readApp(cells, org, project)).production, approved)
+      const readSwitch = try callTool(cells, owner, "hosting_readHosting", { org, project })
+      if (!readSwitch.ok || readSwitch.reply.kind !== "done") return try Effect.die("Missing switch result")
+      const { release: failedSwitch } = try Schema.decodeUnknownEffect(Schema.Struct({ release: Schema.Struct({
+        approval: Schema.Struct({ status: Schema.String, requestSeq: Schema.Int }),
+        rollback: Schema.Struct({ status: Schema.String }),
+      }) }))(readSwitch.reply.value)
+      try same(failedSwitch, { approval: { status: "requested", requestSeq: openRequest.requestSeq }, rollback: { status: "failed" } })
+      try check((try callTool(cells, owner, "hosting_refuseApproval", openRequest)).ok, "a failed switch must leave the original request actionable")
+      available = true
       try check((try switchTo(approved, latest)).ok, "undo rollback")
       try same((try readApp(cells, org, project)).production, latest)
       const bill = (wire: string, seq: number) => runtime.command({
@@ -1026,6 +1039,26 @@ it.live(`${storyPreview}, ${storySecrets}, ${storyTakeBack} and ${storyShip} —
       try same((try deploy(nextRequest)).kind, "done")
       try cells.settle()
       try same(installs, beforeInstall + 2)
+      available = true
+      const beforeStop = try readApp(cells, org, project)
+      const waiting = try runtime.command({ kind: "tool", tool: "hosting_rollBack", acting: owner,
+        input: { org, project, current: beforeStop.production, version: latest }, idem: ids.make("IdemKey") })
+      try same(waiting.kind, "done")
+      try bill("billingStopHostingProd", 45)
+      try bill("billingRestartHostingProd", 46)
+      try cells.settle()
+      const afterRestart = try readApp(cells, org, project)
+      try same([afterRestart.production, afterRestart.rollbacks, installs], [beforeStop.production, beforeStop.rollbacks, beforeInstall + 2])
+      try check((try switchTo(beforeStop.production, latest)).ok, "a fresh switch can start after restart")
+      try same([(try readApp(cells, org, project)).production, installs], [latest, beforeInstall + 3])
+      stopAfterWrite = () => effect {
+        try bill("billingStopHostingProd", 47)
+        try bill("billingRestartHostingProd", 48)
+        installed = { sha: release.sha, generation: 0 }
+      }
+      try check((try switchTo(latest, approved)).ok, "start another switch")
+      const replaced = try readApp(cells, org, project)
+      try same([replaced.production, replaced.rollbacks, installs], [latest, beforeStop.rollbacks + 1, beforeInstall + 4])
       try cells.close()
     }
   },

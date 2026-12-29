@@ -4,6 +4,7 @@ import * as Workers from "@alchemy.run/cloudflare/Workers";
 import * as WorkersForPlatforms from "@alchemy.run/cloudflare/WorkersForPlatforms";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import { resolveStage } from "vibestack/alchemy";
 import { prebuild } from "../build.ts";
 import type { PermitWindow } from "./rest.ts";
 import type * as Spike from "./worker.ts";
@@ -29,13 +30,21 @@ export type SpikeSecrets = { readonly authSecret: Redacted.Redacted<string>; rea
 
 export const freshSecrets = (): SpikeSecrets => ({ authSecret: Redacted.make(randomBytes(32).toString("hex")), operatorToken: Redacted.make(randomBytes(32).toString("hex")) });
 
-export const liveTargets = (env: Readonly<Record<string, string | undefined>>, stage: string): SpikeTargets | undefined => {
-  const accountId = env.CLOUDFLARE_ACCOUNT_ID;
-  const reposToken = env.ARTIFACTS_TOKEN;
-  const deployerToken = env.CF_DEPLOYER_TOKEN;
-  if (env.VC_SPIKE_PREVIEW !== "1" || !env.CLOUDFLARE_API_TOKEN || !accountId || !reposToken || !deployerToken) return undefined;
-  if (reposToken === env.CLOUDFLARE_API_TOKEN || deployerToken === env.CLOUDFLARE_API_TOKEN) return undefined;
+export const liveTargets = (env: Readonly<Record<string, string | undefined>>): (SpikeTargets & { stage: string }) | undefined => {
+  if (env.VC_SPIKE_PREVIEW !== "1") return undefined;
+  const target = env.VC_SPIKE_STAGE?.trim() ? resolveStage({ stage: env.VC_SPIKE_STAGE }) : undefined;
+  if (target?.kind !== "preview") throw new Error("Set VC_SPIKE_STAGE to pr-<number> for a live preview.");
+  const { stage } = target;
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = env.CLOUDFLARE_API_TOKEN?.trim();
+  const reposToken = env.ARTIFACTS_TOKEN?.trim();
+  const deployerToken = env.CF_DEPLOYER_TOKEN?.trim();
+  if (!accountId || !apiToken || !reposToken || !deployerToken) {
+    throw new Error("Live preview requires CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, ARTIFACTS_TOKEN and CF_DEPLOYER_TOKEN.");
+  }
+  if (new Set([apiToken, reposToken, deployerToken]).size !== 3) throw new Error("Use separate tokens for Alchemy, Artifacts and preview uploads.");
   return {
+    stage,
     artifactsUrl: "https://api.cloudflare.com",
     artifactsNamespace: env.VC_SPIKE_ARTIFACTS_NAMESPACE ?? `vc-spike-${stage}`,
     reposToken: Redacted.make(reposToken),

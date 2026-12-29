@@ -217,6 +217,11 @@ export function organizationBootstrap(
       END`),
     ...activeBuildTables(db),
     ...surplusTables(db),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS control_discard_prior_invitations AFTER INSERT ON member
+      WHEN NEW.organizationId GLOB 'org_*' BEGIN
+        UPDATE invitation SET status = 'canceled'
+          WHERE organizationId = NEW.organizationId AND inviterId = NEW.userId AND status = 'pending';
+      END`),
     db.prepare(membershipTrigger("INSERT")),
     db.prepare(membershipTrigger("UPDATE")),
     db.prepare(membershipTrigger("DELETE")),
@@ -311,7 +316,8 @@ export function organizationBootstrap(
       if (state.phase !== "Active" || state.suspended) return
       if (invitationId !== undefined) {
         const pending = await db.prepare(`SELECT 1 FROM invitation
-          WHERE organizationId = ? AND id = ? AND status = 'pending' AND issuedAfterClosure IS ?`)
+          WHERE organizationId = ? AND id = ? AND status = 'pending' AND issuedAfterClosure IS ?
+            AND julianday(expiresAt) > julianday('now')`)
           .bind(organizationId, invitationId, closureRevision).first()
         if (!pending) return
       }

@@ -356,9 +356,9 @@ const VC = (() => {
       return `<slop-studio view="model" side="${side}" data-scope="${esc(JSON.stringify(scope))}" data-model="${esc(path)}" value="${esc(get(path) ?? "Normal")}"></slop-studio>`;
     },
     composer: (o) => {
-      const picker = o.tier ? ui.modelPicker(o.tier) : "";
+      const picker = !o.tier ? "" : o.paused ? `<fieldset disabled class="projects-model">${ui.modelPicker(o.tier)}</fieldset>` : ui.modelPicker(o.tier);
       const value = esc(get(o.model) ?? "");
-      const verb = `<button type="submit" class="btn ${o.primary === false ? "" : "primary"}">${o.icon === false ? "" : ui.icon(o.icon || "arrow", 14)}<span>${esc(o.verb || "Send")}</span></button>`;
+      const verb = `<button type="submit"${o.paused ? " disabled" : ""} class="btn ${o.primary === false ? "" : "primary"}">${o.icon === false ? "" : ui.icon(o.icon || "arrow", 14)}<span>${esc(o.verb || "Send")}</span></button>`;
       const label = `<label class="sr" for="${o.id}">${esc(o.label || o.placeholder)}</label>`;
       const attach = o.attachments
         ? `<input type="file" id="${o.id}-files" class="sr" multiple accept="${ATT_ACCEPT}" data-att-input="${esc(o.attachments)}" data-att-err="${esc(o.attachmentError || "")}"><button type="button" class="btn ghost sm composer-attach" data-att-pick="${o.id}-files">${ui.icon("paperclip", 14)}<span>Add files</span></button>`
@@ -522,7 +522,7 @@ const VC = (() => {
       <button type="button" class="rail-org" data-act="open-dialog" data-name="orgs" aria-label="${esc(state.org.name)}, switch organization"><span class="clip grow">${esc(state.org.name)}</span>${ui.icon("down", 14)}</button>
       <div class="rail-scroll">
         <nav class="nav" aria-label="Projects">
-          <div class="nav-head"><a class="nav-label" href="#projects" data-go="projects">Workspace</a>${!may("build") ? "" : `<button type="button" class="btn ghost icon sm" data-act="new-project" aria-label="New project">${ui.icon("plus", 14)}</button>`}</div>
+          <div class="nav-head"><a class="nav-label" href="#projects" data-go="projects"${name === "projects" ? ' aria-current="page"' : ""}>Projects</a>${!may("build") || name === "projects" ? "" : `<button type="button" class="btn ghost icon sm" data-act="new-project" aria-label="New project">${ui.icon("plus", 14)}</button>`}</div>
           ${state.projects.map(row).join("")}
         </nav>
         <nav class="nav" aria-label="Organization">${ORG_NAV.filter(([n]) => may(n)).map(([n, l, i]) => `<a href="#${n}" data-go="${n}"${name === n ? ' aria-current="page"' : ""}>${ui.icon(i)}<span class="clip grow">${l}</span></a>`).join("")}</nav>
@@ -865,7 +865,7 @@ const VC = (() => {
     secret: null, connect: {}, orgDraft: "", signinEmail: "", signinStep: "choose",
     newProject: VC_PROJECT_DRAFT(), chatDrafts: {}, reviewDrafts: {}, reviewDraft: "", reviewReply: "", reviewPinning: false, reviewDrop: null,
     reviewAccess: null, reviewVisitor: null, reviewScope: null, reviewerId: null, reviewName: "", reviewNameDraft: "", reviewEmailDraft: "", reviewAsk: null, previewing: false,
-    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
+    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null, passkeyProof: null,
     adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null, manageAccess: null, accessName: "", revoking: null,
     workspaceCode: "", inviteCode: "", inviteMonths: "", invitePercent: "",
   });

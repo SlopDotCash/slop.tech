@@ -92,6 +92,7 @@
   };
   const purgeDay = (s) => new Date(2026, 11, s.billing.day + 30).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
+  const roleAction = (s) => ({ story: 'spec/identity/index.md, "Story: Work as a team"', quint: owns(s) ? "changeRole" : "adminChangeRole" });
   const roleMenu = (s, m) => {
     const me = m.email === s.me.email;
     const manage = manages(s) && !outranks(s, m.role);
@@ -99,7 +100,7 @@
     if (!manage && !leave) return `<span class="small quiet">${esc(m.role)}</span>`;
     const out = m.pending ? manage && "Cancel invite" : me ? leave && "Leave team" : manage && !lastOwner(s, m) && "Remove from team";
     const items = [
-      ...(manage && !m.pending ? memberRoles(s).map(([r, what]) => ({ label: r, sub: what, act: "set-role", data: { email: m.email, role: r }, current: m.role === r })) : []),
+      ...(manage && !m.pending ? memberRoles(s).map(([r, what]) => ({ label: r, sub: what, act: "set-role", data: { ...roleAction(s), email: m.email, role: r }, current: m.role === r })) : []),
       manage && !m.pending && out && "sep",
       out && { label: out, act: "ask-remove", data: { email: m.email }, danger: true },
     ];
@@ -181,7 +182,7 @@
       const threads = s.projects.flatMap((p) => VC.records(p.id).threads.filter((t) => t.by === m.email && ["working", "waiting"].includes(t.state))).length;
       const parts = [threads && `${ui.plural(threads, "thread")} ${threads === 1 ? "waits" : "wait"} for a builder`, loginWords(s, m)].filter(Boolean);
       const text = `${m.name} no longer builds in ${s.org.name}.${parts.length ? ` ${parts.join("; ").replace(/^./, (x) => x.toUpperCase())}.` : ""} Their work so far is kept.`;
-      return ui.consequence({ text, button: `Make ${s.ui.roleTo}`, act: "set-role", data: { email: m.email, role: s.ui.roleTo, confirmed: "1" } });
+      return ui.consequence({ text, button: `Make ${s.ui.roleTo}`, act: "set-role", data: { ...roleAction(s), email: m.email, role: s.ui.roleTo, confirmed: "1" } });
     },
   });
 

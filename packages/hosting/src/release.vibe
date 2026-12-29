@@ -258,9 +258,12 @@ export effect function approveCandidate(key: InstanceKey, candidate: Publication
   try keep(key, "passkeyApproval", releaseRef(candidate))
 }
 
-export effect function activationFor(key: InstanceKey, candidate: PublicationCandidate, generation?: number) {
+export effect function activationFor(key: InstanceKey, candidate: PublicationCandidate & Pick<Activation, "generation" | "rollback">) {
   const activation = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
-  return Option.isSome(activation) && (generation === undefined || activation.value.generation === generation) && sameRelease(activation.value.release, releaseRef(candidate)) ? activation.value.status : undefined
+  if (Option.isNone(activation)) return undefined
+  const { release, generation, rollback, status } = activation.value
+  if ((rollback ?? false) !== (candidate.rollback ?? false) || (candidate.generation !== undefined && generation !== candidate.generation)) return undefined
+  return sameRelease(release, releaseRef(candidate)) ? status : undefined
 }
 
 export effect function requestCandidate(key: InstanceKey, candidate: PublicationCandidate) {

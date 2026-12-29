@@ -44,6 +44,14 @@ usable. Honor paid entitlements and outstanding orders even when a new
 feature is deferred. Keep authorization, account cleanup, billing accuracy,
 data recovery and tenant isolation in the release checks.
 
+Keep the first release focused on these outcomes. New native store targets,
+external replies and push notifications, unattended agent handoff, custom
+analytics dashboards, additional showcase apps and a detailed proof viewer
+can follow. Plan still needs to show what was checked and what failed.
+A builder with an existing domain can connect it without buying one.
+Keep domain orders and refunds accessible. Track generated app examples,
+delivery replays and provider isolation as tests of those outcomes.
+
 ## Goals
 
 | Goal | Held by |
@@ -233,7 +241,7 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Retrying never approves a release.
 - The homepage opens immediately with a single brief, file attachments,
   desktop agent choices directly under the brief, a five-stage walkthrough,
-  catalog prices and three read-only examples. Each handoff identifies the
+  a link to pricing and three read-only examples. Each handoff identifies the
   application that opens. Only the text travels to the desktop agent.
   An orange wireframe assembles an app beside the brief and fades at the
   edges. Turning on reduced motion shows the assembled app and pauses
@@ -1782,7 +1790,7 @@ build on each platform before offering its public release action.
 |---|---|---|
 | Fix work in progress | **Chat → Undo** on the latest request, **Project menu → Version History** for a whole revision | **Undo** and **Redo** in the top bar for Design and Stories together. **Project menu → Version history** to inspect and restore older work. |
 | Recover the live website | **Publish → Web** lists every version previously live | **App → Published versions** switches to a retained release. The previous release also has a shortcut. |
-| Take the project elsewhere | **Project settings → Code** for clone, sync and export | **Project menu → Download a copy** for design and stories. **App → Download app code** in Advanced mode for a built app. |
+| Take the project elsewhere | **Project settings → Code** for clone and sync. **History** for export. | **Project menu → Download a copy** for design and stories. **App → Download app code** in Advanced mode for a built app. |
 | Reach a store | **Publish** alongside Web | Offer **App → Publish to stores** after the first working preview. Keep **Publish** as the one-press web action. |
 
 Keep Git and signing details out of the ordinary workspace. Show the owner
@@ -1836,8 +1844,10 @@ release leaves the current one live.
 
 #### What can I take with me?
 
-In Studio, a builder uses **Project settings → Code** to clone,
-mirror a repository to GitHub or export it. Select a revision in History.
+In Studio, a builder uses **Project settings → Code** to clone or
+mirror a repository to GitHub. Both Code and Delete link to **History**
+for export. Opening History does not prepare or charge for an export.
+Select a revision there or use the default.
 The default is the verified live revision, falling back to main when the
 project has never shipped. **Export source** contains a Git bundle of all
 pushed branches and tags, a source checkout and a manifest of sizes and

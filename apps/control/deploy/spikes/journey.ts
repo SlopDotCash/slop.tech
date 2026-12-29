@@ -14,6 +14,18 @@ export type Call = ReturnType<typeof client>;
 
 export const clientAddress = () => `2001:db8:${randomBytes(2).toString("hex")}:${randomBytes(2).toString("hex")}::1`;
 
+export const removeSpikeResource = async (url: string, token: string) => {
+  try {
+    const response = await fetch(url, { method: "DELETE", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) return `HTTP ${response.status}`;
+    if (response.status === 204) return "accepted";
+    const result = await response.json() as { success?: boolean };
+    return result.success === true ? "accepted" : "request refused";
+  } catch {
+    return "no valid response";
+  }
+};
+
 export const client = (origin: string, address = clientAddress()) => async (pathOrUrl: string, init: RequestInit & { readonly jar?: Jar; readonly json?: unknown; readonly form?: Record<string, string> } = {}) => {
   const { jar, json, form, ...rest } = init;
   const headers = new Headers(rest.headers);

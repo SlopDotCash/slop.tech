@@ -68,6 +68,7 @@ export const BuilderPlanSchema = Schema.Struct({
   quote: Schema.optional(PlanQuoteSchema),
   checkoutUrl: Schema.optional(Schema.NonEmptyString),
   paymentUrl: Schema.optional(Schema.NonEmptyString),
+  paymentExpiresAt: Schema.optional(positive),
 })
 
 export const QuotePlanInput = Schema.Struct({ org: Schema.String, revision: positive, offer, code: Schema.optional(InviteCode) })

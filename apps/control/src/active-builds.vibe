@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"; spec/identity/index.md, "Story: Answer a support question"
 import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
-import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, boatAcceptsCommands, ids, SourceRevisionSchema, jsonText } from "@vc/kit"
+import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, boatAcceptsCommands, cellName, ids, SourceRevisionSchema, jsonText } from "@vc/kit"
 import type { D1DatabaseLike, D1StatementLike } from "./db.vibe"
 import { digest } from "./edge.web.ts"
 import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
@@ -421,6 +421,14 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
       try guard(reservation, sandbox.id)
     },
     guard,
+    cancelRevision: (cell, owner) => effect {
+      const rows = try query(() => db.prepare(`UPDATE control_active_build SET revoked = 1
+        WHERE org = ? AND person = ? AND tenure = ? AND kind = 'revision' AND deleted = 0
+          AND instr(operation, ?) = 1 AND marker IN (SELECT marker FROM control_revision_project WHERE project = ?)
+        RETURNING ${fields}`).bind(cell.org, owner.person, owner.tenure, cellName(cell) + ":", cell.project).all())
+      const builds = Schema.decodeUnknownEffect(Schema.Array(Build))(rows.results) catch effect () => { throw retryLater }
+      for (const build of builds) try discard(build)
+    },
     remove: (sandboxId) => effect {
       const row = try query(() => db.prepare(`UPDATE control_active_build SET revoked = 1
         WHERE sandbox = ? AND deleted = 0 RETURNING ${fields}`).bind(sandboxId).first())

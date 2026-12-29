@@ -1074,6 +1074,25 @@ const PublicationJob = Schema.Struct({
 })
 const readPublicationJob = Schema.decodeUnknownEffect(PublicationJob)
 
+schema PublicationState { stopped: boolean; promotion?: number; rollback?: number }
+
+effect function queuedRollback(key: InstanceKey) {
+  const store = try CellStore
+  const [last] = store.rows<{ readonly kind: string; readonly version: number | null }>(
+    `SELECT json_extract(event, '$.type') AS kind, json_extract(event, '$.version') AS version FROM log
+      WHERE area = 'hosting' AND key = ? AND kind IN ('queueRollBack', 'stopProduction')
+      ORDER BY seq DESC LIMIT 1`, key,
+  )
+  return last?.kind === "queueRollBack" ? last.version ?? undefined : undefined
+}
+
+effect function publicationState(key: InstanceKey) {
+  const app = try loadHostingState(key)
+  if (app.stopped) return { stopped: true }
+  if (app.publishing.length) return { stopped: false, promotion: canPromote(app, 0) ? app.checked[0] : undefined }
+  return { stopped: false, rollback: try queuedRollback(key) }
+}
+
 function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> {
   return {
     name: "hosting_publish_verified_main",
@@ -1101,15 +1120,16 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
       const generation = try beginActivation(key, candidate, false, accepted.production)
       return { kind: "run" as const, input: { ...candidate, generation, expiresAt: request.expiresAt } }
     },
+    readForDelivery: publicationState,
     perform: (_key, _accepted, _idem, { input, lastAttempt, currentState, now }) => effect {
       if (work === undefined) throw { retryable: false }
       const candidate = try (readPublicationJob(input) |> Effect.mapError(%, () => ({ retryable: false })))
-      const app = decodeState(try currentState) catch () => undefined
-      if (!app || app.stopped) return { events: [], result: { pending: true } }
+      const state = Option.getOrUndefined(Schema.decodeUnknownOption(PublicationState)(try currentState))
+      if (!state || state.stopped) return { events: [], result: { pending: true } }
       const rollback = candidate.rollback === true
       const inspect = candidate.inspect === true || candidate.confirmedUrl !== undefined ||
         (candidate.expiresAt !== undefined && candidate.expiresAt <= now) ||
-        (!rollback && (candidate.expiresAt === undefined || app.publishing.length === 0 || app.checked[0] !== candidate.version || !canPromote(app, 0)))
+        (rollback ? state.rollback !== candidate.version : candidate.expiresAt === undefined || state.promotion !== candidate.version)
       const attempt = try Effect.result(work.activate(candidate, candidate.generation ?? candidate.version, rollback, inspect))
       if (Result.isFailure(attempt)) {
         if (attempt.failure.retryable && !lastAttempt) throw attempt.failure
@@ -1120,7 +1140,7 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
     complete: (key, input, raw, now) => effect {
       const candidate = readPublicationJob(input) catch () => undefined
       const result = Schema.decodeUnknownOption(ActivationResult)(raw)
-      if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate, candidate.generation)) !== "publishing") {
+      if (candidate === undefined || Option.isNone(result) || (try activationFor(key, candidate)) !== "publishing") {
         return { kind: "stale" as const }
       }
       const state = try loadHostingState(key, true)
@@ -1132,10 +1152,9 @@ function publishManagedRevision(work?: PublicationWork): Job<HostingEvent, App> 
       }
       const version = candidate.version
       const approved = app.checked[0] === version && canPromote(app, 0)
-      const recovering = !candidate.rollback && !approved
-      if (pending || (recovering && !inspected)) {
+      if (pending || (!inspected && (candidate.rollback ? (try queuedRollback(key)) !== version : !approved))) {
         return { kind: "accepted" as const, detail: undefined, events: [],
-          next: { afterMs: pending ? 60_000 : 0, input: { ...candidate, inspect: true } } }
+          next: { afterMs: pending ? 60_000 : 0, input: { ...candidate, inspect: true, confirmedUrl: url ?? candidate.confirmedUrl } } }
       }
       const confirmable = canConfirmPromotion(app, version)
       const valid = candidate.rollback ? canRollBack(app, version, "Owner") : confirmable || (approved && app.publishing.length === 1)

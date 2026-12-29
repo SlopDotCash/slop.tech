@@ -8,6 +8,7 @@ import { BoatProvider, type BoatSandboxInfo, TRIAL_OUTBOUND_ALLOWLIST, boatNotic
 import {
   SourceRevisionWithRunKey,
   legacyContainerJob,
+  pendingRevision,
   readContainerDetail,
   revisionJobs,
   writeContainerDetail,
@@ -547,7 +548,7 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
       ...job,
       prepare: ({ key, detail }) => legacyContainerJob(key, detail),
     })),
-    ...(revisionWork ? revisionJobs(revisionWork) : []),
+    ...(revisionWork ? revisionJobs(revisionWork, containerLens.load) : []),
   ]
   return defineArea({
   name: "containers",
@@ -615,7 +616,24 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
     ...(revisionWork === undefined ? [] : [accept(
       gen.acceptChecksBuildRevision.instance,
       SourceRevisionWithRunKey,
-      (source, cause) => ({ event: { type: "provision" } satisfies Event, detail: { ...source, queuedAt: source.queuedAt ?? cause.at ?? 0 } }),
+      (source, cause, key) => effect {
+        if (!gen.canProvision(try containerLens.load(key))) return []
+        return [{ event: { type: "provision" } satisfies Event, detail: { ...source, queuedAt: source.queuedAt ?? cause.at ?? 0 } }]
+      },
+      () => succeed("Owner" as Role),
+    ), accept(
+      gen.acceptChecksStopRevision.instance,
+      Schema.Struct({ container: Schema.NonEmptyString, runKey: Schema.NonEmptyString }),
+      ({ container, runKey }, cause, key, target) => effect {
+        const from = cause.cell
+        if (from.kind !== "project" || cause.area !== "checks" || cause.key !== runKey ||
+            target.kind !== "container" || target.org !== from.org || target.project !== from.project ||
+            target.container !== container || key !== container) return []
+        const state = try containerLens.load(key)
+        const pending = try pendingRevision(key)
+        if (pending ? pending.runKey !== runKey : state.phase !== "Cold") return []
+        return [{ event: { type: "setStopped", stopped: true, halted: state.phase !== "Provisioning" } satisfies Event, detail: undefined }]
+      },
       () => succeed("Owner" as Role),
     )]),
     accept(

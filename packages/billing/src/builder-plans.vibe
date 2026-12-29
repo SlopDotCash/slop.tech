@@ -51,11 +51,12 @@ function renewalProbe({ contract }: WorkspacePlan): typeof PlanProbe.Type | unde
   return { kind: "cycle", subscription: contract.subscription, attempt: contract.attempt, customer: contract.customer, priorEnd: contract.periodEnd }
 }
 
-function inspectLater(input: typeof Inspection.Type, now: number) {
-  const elapsed = now - input.started
+function inspectLater(input: typeof Inspection.Type, now: number, action: WorkspacePlan["action"]) {
+  const renewal = action.phase === "renewal" ? action.periodEnd * second : 0
+  const elapsed = now - (renewal > now ? input.started : Math.max(renewal, input.started))
   const afterMs = elapsed < 2 * 60 * second ? 30 * second : elapsed < hour ? 5 * 60 * second :
     elapsed < 24 * hour ? hour : elapsed < 35 * 24 * hour ? 6 * hour : 24 * hour
-  return { afterMs, input }
+  return { afterMs: renewal > now ? Math.min(afterMs, renewal - now) : afterMs, input }
 }
 
 effect function readPlan() {
@@ -539,6 +540,7 @@ export effect function planRows(key: InstanceKey, active: boolean) {
   const renewalAmount = !contract || ending ? undefined : action.phase === "renewal" ? action.amount :
     planTotal(contract.nextOffer ?? contract.offer, contract.seats.length, discountAt(contract, contract.periodEnd))
   const belowMinimum = renewalAmount !== undefined && belowStripeMinimum(renewalAmount)
+  const paymentExpiresAt = action.phase === "renewal" ? action.periodEnd * second : action.phase === "pending" && "quote" in action ? action.quote.periodEnd : 0
   const card: typeof BuilderPlanSchema.Type = {
     kind: "builderPlan", revision: roster.revision, seats, renewing: ending ? 0 : contract?.offer ? 1 : contract?.seats.length ?? 0,
     ...(contract?.offer ? { offer: contract.offer, nextOffer: contract.nextOffer } : {}),
@@ -552,7 +554,8 @@ export effect function planRows(key: InstanceKey, active: boolean) {
     phase: belowMinimum && contract?.expired ? "review" : action.phase === "settling" || action.phase === "renewal" ? "pending" : action.phase,
     ...("quote" in action ? { quote: action.quote } : {}),
     ...(action.phase === "checkout" ? { checkoutUrl: action.url } : {}),
-    ...("paymentUrl" in action && action.paymentUrl ? { paymentUrl: action.paymentUrl } : {}),
+    ...("paymentUrl" in action && action.paymentUrl && paymentExpiresAt > now
+      ? { paymentUrl: action.paymentUrl, paymentExpiresAt } : {}),
   }
   const candidates = contract && !contract.offer && card.paidThrough !== undefined &&
     (card.phase === "ready" || card.phase === "failed" || card.phase === "quoted") ? renewable(plan) : []
@@ -996,7 +999,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       const { probe } = check.value
       const current = probe.kind === "cycle" ? renewalProbe(plan) : paymentProbe(plan)
       if (!current || !Schema.toEquivalence(PlanProbe)(probe, current)) return { kind: "stale" as const }
-      return { kind: "accepted" as const, detail: undefined, next: inspectLater(check.value, now) }
+      return { kind: "accepted" as const, detail: undefined, next: inspectLater(check.value, now, plan.action) }
     }
     const sent = Schema.decodeUnknownOption(WorkspacePlan)(input)
     const received = Schema.decodeUnknownOption(PlanResult)(result)
@@ -1031,7 +1034,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
         : { ...approved, phase: "pending", invoice: response.invoice, paymentUrl: response.paymentUrl } }
       try writePlan(next)
       const probe = paymentProbe(next)
-      if (probe) return { kind: "accepted" as const, detail: undefined, next: inspectLater({ probe, started: now }, now) }
+      if (probe) return { kind: "accepted" as const, detail: undefined, next: inspectLater({ probe, started: now }, now, next.action) }
     } else if (response.kind === "reduced" && contract?.offer && action.phase === "starting") {
       if (!action.offer || (action.quote.change === "schedule" ? !response.targetPrice : action.quote.change !== "resume")) return { kind: "stale" as const }
       try writePlan({ ...plan, action: ready, contract: { ...contract, renewalOff: false,

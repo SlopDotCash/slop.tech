@@ -478,16 +478,27 @@ export function mirrorForChecks(config: ProviderInputsShape, cells: WorkCells, g
 const archiveTable = "CREATE TABLE IF NOT EXISTS source_archive_expiry (expires INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY (expires, path)) WITHOUT ROWID"
 const expiredArchive = Schema.Struct({ expires: Schema.Int, path: Schema.String.check(Schema.isPattern(/^exports\/[\w-]+\/[\w-]+\/[\w-]+$/)) })
 
+function exportTables(db: D1DatabaseLike) {
+  return [
+    db.prepare("CREATE TABLE IF NOT EXISTS source_exports (id TEXT PRIMARY KEY, choice TEXT NOT NULL, started INTEGER NOT NULL, ticket TEXT, receipt TEXT)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS source_exports_started ON source_exports(started)"),
+  ]
+}
+
 export function drainArchives(db: D1DatabaseLike, storage: unknown, now: number) {
   return Effect.tryPromise({
     try: async () => {
       const limit = 250
+      const pending = db.prepare("SELECT expires, path FROM source_archive_expiry WHERE expires <= ? ORDER BY expires LIMIT ?").bind(now, limit)
+      const first = await db.batch([
+        ...exportTables(db),
+        db.prepare("DELETE FROM source_exports WHERE id IN (SELECT id FROM source_exports WHERE started <= ? ORDER BY started LIMIT ?)").bind(now - requestLifetimeMs, limit),
+        db.prepare(archiveTable),
+        pending,
+      ])
       for (let page = 0; page < 4; page += 1) {
-        const result = await db.batch([
-          db.prepare(archiveTable),
-          db.prepare("SELECT expires, path FROM source_archive_expiry WHERE expires <= ? ORDER BY expires LIMIT ?").bind(now, limit),
-        ])
-        const expired = Schema.decodeUnknownSync(Schema.Array(expiredArchive))(result[1]?.results)
+        const result = page === 0 ? first.at(-1) : await pending.all()
+        const expired = Schema.decodeUnknownSync(Schema.Array(expiredArchive))(result?.results)
         if (!expired.length) return
         if (!canPurge(storage)) throw new Error("Export storage unavailable")
         await storage.delete(expired.map((row) => row.path))
@@ -1069,10 +1080,8 @@ effect function prepareExport(
   const raw = try Effect.tryPromise({
     try: async () => {
       const result = await db.batch([
-        db.prepare("CREATE TABLE IF NOT EXISTS source_exports (id TEXT PRIMARY KEY, choice TEXT NOT NULL, started INTEGER NOT NULL, ticket TEXT, receipt TEXT)"),
-        db.prepare("CREATE INDEX IF NOT EXISTS source_exports_started ON source_exports(started)"),
+        ...exportTables(db),
         db.prepare("DELETE FROM source_exports WHERE id = ? AND started <= ?").bind(key, cutoff),
-        db.prepare("DELETE FROM source_exports WHERE id IN (SELECT id FROM source_exports WHERE started <= ? ORDER BY started LIMIT 2)").bind(cutoff),
         db.prepare("INSERT INTO source_exports (id, choice, started, ticket) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING").bind(key, choice, now, ticket),
         db.prepare("SELECT choice, started, ticket, receipt FROM source_exports WHERE id = ?").bind(key),
       ])

@@ -650,12 +650,15 @@ function organizationChecks(bootstrap: OrganizationBootstrap | undefined) {
     })
     return window
   }
-  const requireInviter = async ({ id, organizationId, inviterId, role }: InvitationGrant) => {
-    if (!bootstrap) return oneRole(role)
-    await invitationWindow(organizationId, id)
+  const mayOfferSeat = async ({ organizationId, inviterId, role }: InvitationGrant) => {
     const org = ids.parse("OrgId", organizationId)
-    const inviter = org && inviterId ? await bootstrap.membershipCeiling({ org, person: inviterId as PersonId }) : undefined
-    if (inviter?.kind !== "member" || !isMemberRole(role) || !appoints(inviter.role, memberRoles[role])) {
+    const inviter = org && inviterId ? await bootstrap?.membershipCeiling({ org, person: inviterId as PersonId }) : undefined
+    return inviter?.kind === "member" && isMemberRole(role) && appoints(inviter.role, memberRoles[role])
+  }
+  const requireInviter = async (invitation: InvitationGrant) => {
+    if (!bootstrap) return oneRole(invitation.role)
+    await invitationWindow(invitation.organizationId, invitation.id)
+    if (!await mayOfferSeat(invitation)) {
       throw new APIError("CONFLICT", { code: "INVITATION_AUTHORITY_CHANGED", message: "This invitation is no longer valid. Ask an Owner for a new one." })
     }
   }
@@ -667,7 +670,7 @@ function organizationChecks(bootstrap: OrganizationBootstrap | undefined) {
       })
     }
   }
-  return { requireOpen, requireAnotherOwner, invitationWindow, requireInviter }
+  return { requireOpen, requireAnotherOwner, invitationWindow, requireInviter, mayOfferSeat }
 }
 
 function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombstones) {
@@ -681,7 +684,7 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
   const bootstrap = setup.organizationBootstrap
   const invitationMail = emailConfigFrom(setup.endpoints, setup.secrets)
-  const { requireOpen, requireAnotherOwner, invitationWindow, requireInviter } = organizationChecks(bootstrap)
+  const { requireOpen, requireAnotherOwner, invitationWindow, requireInviter, mayOfferSeat } = organizationChecks(bootstrap)
   if (bootstrap !== undefined) extraPlugins.push({
     id: "control-organization-bootstrap",
     hooks: {
@@ -756,7 +759,9 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           if (!Schema.is(Schema.Array(InvitationGrant))(invitations)) return
           const pending: InvitationGrant[] = []
           for (const invitation of invitations) {
-            if (await bootstrap.invitationWindow(invitation.organizationId, invitation.id)) pending.push(invitation)
+            if (await bootstrap.invitationWindow(invitation.organizationId, invitation.id) && await mayOfferSeat(invitation)) {
+              pending.push(invitation)
+            }
           }
           return context.json(pending)
         }),

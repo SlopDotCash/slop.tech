@@ -382,11 +382,12 @@
   });
   VC.screen("closed", {
     shell: "public", title: "Organizations closed",
-    render: () => {
+    render: (s) => {
+      if (VC.route().name === "prefs" && VC.accountSignIn) return `<div class="page narrow prefs"><h1>Your account</h1><section>${VC.accountSignIn(s)}<a class="link" href="#closed" data-go="closed">Closed · Review</a></section></div>`;
       const list = VC.memberships().filter((o) => o.org.deleted);
       return `<div class="page signin"><h1>Your organizations are closed</h1>
         <div class="card flush list">${list.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${VC.role(o) === "Owner" ? ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } }) : ""}</div>`).join("")}</div>
-        <div class="row wrap">${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}${ui.btn("Sign out", "account-sign-out", { kind: "ghost" })}</div></div>`;
+        <div class="row wrap">${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}${VC.accountSignIn ? '<a class="link" href="#prefs/sign-in" data-go="prefs/sign-in">Your account</a>' : ""}${ui.btn("Sign out", "account-sign-out", { kind: "ghost" })}</div></div>`;
     },
   });
   const taken = (s, n) => n === s.org.name || s.orgs.some((o) => o.org.name === n);

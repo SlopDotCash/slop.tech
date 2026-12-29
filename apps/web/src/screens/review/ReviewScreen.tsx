@@ -244,16 +244,22 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
     }
     const result = outcome.kind === "ok" && outcome.value.kind === "done"
       ? Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(outcome.value.value)) : undefined
-    if (!result?.me || (subscribed !== undefined && result.me.subscribed !== subscribed)) {
+    const posted = tool === "review_comment" ? result?.comments.find((c) => c.n === result.posted) : undefined
+    const answered = tool === "review_reply" ? result?.comments.find((c) => c.n === input.comment) : undefined
+    if (!result?.me || (subscribed !== undefined && result.me.subscribed !== subscribed) ||
+        (input.version !== undefined && Math.max(...result.versions.map((v) => v.n)) !== input.version) ||
+        (input.verdict !== undefined && result.me.verdict !== input.verdict) ||
+        (tool === "review_reply" && !answered?.replies.some((r) => r.by === me?.name && r.text === input.text)) ||
+        (tool === "review_comment" && (!posted || posted.v !== input.version || posted.text !== input.text || posted.by !== me?.name))) {
       setNotice({ tone: "destructive", text: slot
         ? "We couldn’t confirm delivery. Your draft is still here. Try sending it again."
-        : "That did not go through. Reopen the link to check whether it is still available." })
+        : input.verdict !== undefined ? "We couldn’t confirm your verdict. Check the current version before deciding again."
+        : "That did not go through.", checkReview: !slot })
       return undefined
     }
     if (slot) attemptsRef.current.delete(slot)
     setReview(result)
-    const posted = tool === "review_comment" ? result.posted ?? result.comments.at(-1)?.n : undefined
-    setNotice({ tone: "ok", text: posted ? `Comment ${posted} posted` : ok })
+    setNotice({ tone: "ok", text: posted ? `Comment ${posted.n} posted` : ok })
     return result
   }
 
@@ -329,7 +335,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
                   setDraft((current) => current === draft ? "" : current)
                   setPin(undefined)
                   setPinning(false)
-                  setSelected(result.posted ?? result.comments.at(-1)?.n)
+                  setSelected(result.posted)
                 })
               }}
             >

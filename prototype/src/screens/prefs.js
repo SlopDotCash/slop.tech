@@ -95,9 +95,16 @@
       ${ui.disclosure("prefs-advisory", "Personal preferences · demo only", choices)}`;
   };
 
-  const signIn = (s) => `<div class="prefs-group"><span class="field-label">Passkeys</span><div class="card flush list" aria-label="Passkeys">
-      ${s.prefs.passkeys.map((p, i) => `<div><span class="grow clip">${esc(p.name)}</span>${s.prefs.passkeys.length > 1 ? ui.btn("Remove", "ask-remove-passkey", { kind: "ghost", size: "sm", label: `Remove ${p.name}`, data: { i } }) : ""}</div>`).join("")}
-      <div>${ui.btn("Add a passkey", "open-passkey", { kind: "ghost prefs-add", size: "sm", icon: "plus" })}</div>
+  const signInStory = 'spec/identity/index.md, "Story: Sign in and stay signed in"';
+  const thisSession = (s) => s.prefs.sessions.find((x) => x.here)?.id;
+  const needsProof = (s) => {
+    const proof = s.ui.passkeyProof;
+    return s.prefs.passkeys.length > 0 && (!proof || proof.person !== s.me.email || proof.session !== thisSession(s) || Date.now() > proof.until);
+  };
+  VC.accountSignIn = (s) => `<p class="small quiet">Signed in as ${esc(s.me.email)}</p>
+    <div class="prefs-group"><span class="field-label">Passkeys</span><div class="card flush list" aria-label="Passkeys">
+      ${s.prefs.passkeys.map((p, i) => `<div><span class="grow clip">${esc(p.name)}</span>${s.prefs.passkeys.length > 1 ? ui.btn("Remove", "ask-remove-passkey", { kind: "ghost", size: "sm", label: `Remove passkey ${p.name}`, disabled: needsProof(s), data: { i, story: signInStory, quint: "removePasskey" } }) : ""}</div>`).join("")}
+      <div>${needsProof(s) ? ui.btn("Verify with a passkey", "verify-passkey", { kind: "ghost prefs-add", size: "sm", icon: "key" }) : ui.btn("Add a passkey", "open-passkey", { kind: "ghost prefs-add", size: "sm", icon: "plus", data: { story: signInStory, quint: "addPasskey" } })}</div>
     </div></div>
     <div class="prefs-group"><span class="field-label">Signed in</span><div class="card flush list" aria-label="Signed in">
       ${s.prefs.sessions.map((x) => `<div><div class="stack tight grow"><span class="clip">${esc(x.device)}</span><span class="small quiet clip">${esc(x.app)}${x.here ? " · This device" : ` · ${ui.ago(x.lastMin)}`}</span></div>${ui.btn("Sign out", "sign-out", { kind: "ghost", size: "sm", label: `Sign out ${x.app} on ${x.device}`, data: { id: x.id } })}</div>`).join("")}
@@ -109,7 +116,7 @@
     return `<div class="card flush list"><div><span class="grow">Theme</span><div class="seg" role="group" aria-label="Theme">${[["system", "System"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<button type="button" data-act="set-theme" data-value="${v}" aria-pressed="${theme === v}">${l}</button>`).join("")}</div></div></div>`;
   };
 
-  const BODY = { notifications, approvals, "sign-in": signIn, appearance };
+  const BODY = { notifications, approvals, "sign-in": VC.accountSignIn, appearance };
   VC.screen("prefs", {
     shell: "app", title: "Your account",
     enter: (s, r) => { s.ui.reveal = BODY[r.seg] ? `prefs-${r.seg}` : null; },
@@ -175,32 +182,53 @@
     VC.render();
   });
 
+  VC.on("verify-passkey", () => {
+    const s = VC.state;
+    const session = thisSession(s);
+    if (!s.me.signedIn || !session || !s.prefs.passkeys.length) return;
+    s.ui.passkeyProof = { person: s.me.email, session, until: Date.now() + 5 * 60_000 };
+    VC.toast("Passkey verified");
+  });
+  VC.tick((s) => {
+    if (!s.ui.passkeyProof || !needsProof(s)) return;
+    s.ui.passkeyProof = null;
+    if (["add-passkey", "remove-passkey"].includes(s.ui.dialog)) s.ui.dialog = null;
+    if (VC.current() === "prefs") VC.render();
+  });
   VC.on("open-passkey", () => { VC.state.ui.passkeyName = ""; VC.state.ui.dialog = "add-passkey"; });
   VC.dialog("add-passkey", {
     title: "Add a passkey",
     render: (s) => `<form class="stack loose" data-submit="add-passkey">
         <label class="field"><span>Name</span><input class="input" id="prefs-passkey-name" data-model="ui.passkeyName" value="${esc(s.ui.passkeyName)}" placeholder="Chrome on MacBook Pro"></label>
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">${ui.icon("key")}<span>Create passkey</span></button></div>
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary" data-story='${signInStory}' data-quint="addPasskey">${ui.icon("key")}<span>Create passkey</span></button></div>
       </form>`,
   });
   VC.on("add-passkey", () => {
     const s = VC.state;
+    if (!s.me.signedIn || needsProof(s)) return;
     const name = s.ui.passkeyName.trim() || "Chrome on MacBook Pro";
     s.prefs.passkeys.push({ name, addedDays: 0 });
     s.ui.dialog = null;
     VC.toast(`Passkey added: ${name}`);
   });
-  VC.on("ask-remove-passkey", (el) => { VC.state.ui.dialog = "remove-passkey"; VC.state.ui.dialogArg = el.dataset.i; });
-  VC.dialog("remove-passkey", {
-    get title() { const p = VC.state.prefs.passkeys[Number(VC.state.ui.dialogArg)]; return p ? `Remove ${p.name}` : "Remove passkey"; },
-    render: (s) => ui.consequence({ text: "It can no longer sign in or approve.", button: "Remove", act: "remove-passkey", data: { i: s.ui.dialogArg } }),
-  });
-  VC.on("remove-passkey", (el) => {
+  VC.on("ask-remove-passkey", (el) => {
     const s = VC.state;
-    if (s.prefs.passkeys.length < 2) return;
-    const [gone] = s.prefs.passkeys.splice(Number(el.dataset.i), 1);
+    const key = s.prefs.passkeys[Number(el.dataset.i)];
+    if (!key || needsProof(s) || s.prefs.passkeys.length < 2) return;
+    s.ui.dialog = "remove-passkey";
+    s.ui.dialogArg = key;
+  });
+  VC.dialog("remove-passkey", {
+    get title() { return `Remove ${VC.state.ui.dialogArg.name}?`; },
+    render: () => ui.consequence({ text: "It can no longer sign in or approve.", button: "Remove passkey", act: "remove-passkey", data: { story: signInStory, quint: "removePasskey" } }),
+  });
+  VC.on("remove-passkey", () => {
+    const s = VC.state;
+    const key = s.ui.dialogArg;
     s.ui.dialog = null;
-    VC.toast(`Removed ${gone.name}`);
+    if (!s.me.signedIn || needsProof(s) || s.prefs.passkeys.length < 2 || !s.prefs.passkeys.includes(key)) return;
+    s.prefs.passkeys = s.prefs.passkeys.filter((p) => p !== key);
+    VC.toast(`Removed ${key.name}`);
   });
 
   VC.on("sign-out", (el) => {

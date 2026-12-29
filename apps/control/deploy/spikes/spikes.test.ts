@@ -13,8 +13,8 @@ import { writeFileSync } from "node:fs";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import { reservedSlugs, type Endpoints } from "@vc/kit";
-import { client, clientAddress, deviceToken, eventually, invitedAs, type Jar, memberWithAgent, pkce, pktLine, postInTwoParts, signUpWithPasskey, storedWith, withPassword, workTree } from "./journey.ts";
-import { freshSecrets, spikeStack, type SpikeTargets } from "./stack.ts";
+import { client, clientAddress, deviceToken, eventually, invitedAs, type Jar, memberWithAgent, pkce, pktLine, postInTwoParts, removeSpikeResource, signUpWithPasskey, storedWith, withPassword, workTree } from "./journey.ts";
+import { freshSecrets, liveTargets, spikeStack, type SpikeTargets } from "./stack.ts";
 import { Authenticator } from "./webauthn.ts";
 import { tenant } from "./tenant.ts";
 import { signInLimits } from "../../src/auth.vibe";
@@ -288,6 +288,14 @@ test("Connect the agent I already use: one address may ask for only so many sign
 test("Preview every change: the platform uploads a tenant Worker with assets of any size, byte for byte, and a Durable Object class to the dispatch namespace, and uploads it again on the next push; a Billing member's agent may not preview (spec/hosting/index.md, \"Story: Preview every change\")", Effect.gen(function* () {
   const url = workerUrl(yield* stack);
   yield* Effect.promise(async () => {
+    const launch = { VC_SPIKE_PREVIEW: "1", VC_SPIKE_STAGE: "pr-42", CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: randomBytes(24).toString("hex"), ARTIFACTS_TOKEN: reposToken, CF_DEPLOYER_TOKEN: deployerToken };
+    expect(liveTargets({})).toBeUndefined();
+    for (const VC_SPIKE_STAGE of [undefined, "", "production", "staging"]) expect(() => liveTargets({ ...launch, VC_SPIKE_STAGE })).toThrow("VC_SPIKE_STAGE");
+    expect(() => liveTargets({ ...launch, ARTIFACTS_TOKEN: " " })).toThrow("ARTIFACTS_TOKEN");
+    for (const replacement of [{ ARTIFACTS_TOKEN: deployerToken }, { CLOUDFLARE_API_TOKEN: deployerToken }, { CLOUDFLARE_API_TOKEN: reposToken }]) {
+      expect(() => liveTargets({ ...launch, ...replacement })).toThrow("separate tokens");
+    }
+    expect(liveTargets(launch)).toMatchObject({ stage: "pr-42", previewsNamespace: "previews-pr-42", artifactsNamespace: "vc-spike-pr-42" });
     const [hopper, outsider] = await Promise.all([memberWithAgent(url, operator, "hopper@example.com", "hooli"), memberWithAgent(url, operator, "mallory@example.com", "evilcorp")]);
     const biller = await invitedAs(url, operator, hopper, "bertha@example.com", "billing");
     const preview = (token: string | undefined, json: unknown) => hopper.call("/spike/preview", { json, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -328,6 +336,10 @@ test("Preview every change: the platform uploads a tenant Worker with assets of 
       `POST hooli--${"p".repeat(40)}--t${"7".repeat(13)}/assets-upload-session 200`,
       `PUT scripts/hooli--${"p".repeat(40)}--t${"7".repeat(13)} 200`,
     ]);
+    const scriptUrl = `${targets.cloudflareUrl}/client/v4/accounts/${accountId}/workers/dispatch/namespaces/previews-test/scripts/hooli--shop--t7`;
+    expect(await removeSpikeResource(scriptUrl, deployerToken)).toBe("accepted");
+    expect(await cloudflare.script("previews-test", "hooli--shop--t7")).toBeUndefined();
+    expect(await removeSpikeResource(scriptUrl, deployerToken)).toBe("HTTP 404");
   });
 }), { timeout: journeyTimeout });
 

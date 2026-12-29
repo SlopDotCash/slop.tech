@@ -1393,6 +1393,12 @@ pure def sometimesServiceAsleep(a: App): bool = a.service == Asleep
 
 ### An Owner or an Admin sets a secret by name for the preview or for production, and its value is never shown again
 
+Hosted project settings record a name for one environment at a time.
+They never ask for a value. Recording an existing name for the same
+environment requires no change or approval. A name may still be recorded
+separately in the other environment. Declarations alone neither supply
+credentials to the application nor change a deployed Worker.
+
 The app keeps the name only. The value has a secret type: the check refuses
 a spec that puts it anywhere it could be read, and nothing here lets it out.
 An export carries each secret by name only, in `.env.example`, never its

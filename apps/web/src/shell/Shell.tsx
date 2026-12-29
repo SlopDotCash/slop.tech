@@ -17,7 +17,7 @@ import { refreshViewer, type Viewer } from "../session.vibe"
 import { YourAccount } from "./Account.tsx"
 import { Banner } from "./banner/Banner.tsx"
 import { BellDrawer, RunningDrawer } from "./Drawers.tsx"
-import { may, walletActive } from "./may.ts"
+import { may } from "./may.ts"
 import { Rail } from "./Rail.tsx"
 import { ProjectTabs, TopBar } from "./TopBar.tsx"
 import { useStudioProgress } from "./useBuildNotice.ts"
@@ -138,7 +138,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
-          <Banner meter={meter} project={route.params.project} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
+          <Banner meter={meter} where={where} />
           {blocked && where.project ? (
             <div className={cn("flex flex-wrap items-center justify-center gap-3 px-4 pt-5", waitingToPublish && "flex-col pt-16")}>
               {waitingToPublish ? <h1 className="text-lg font-semibold">Publish</h1> : null}

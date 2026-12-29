@@ -2,7 +2,7 @@
   const { ui, esc } = VC;
   VC.css(`
 .projects-start { display: flex; flex-direction: column; gap: 0.625rem; max-width: 40rem; border: 0; padding: 0; margin: 0; min-width: 0; }
-.projects-start[disabled] { opacity: 0.5; }
+.projects-model, .projects-from { border: 0; padding: 0; margin: 0; min-width: 0; }
 .projects-start textarea { min-height: 4rem; }
 .projects-from { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding-left: 0.25rem; }
 .projects-from button { color: var(--muted-foreground); font-size: 0.8125rem; }
@@ -76,12 +76,12 @@
       return `<div class="page">
         ${!VC.canGenerate(s) && !blocked ? ui.generation(s) : ""}
         ${VC.unfunded(s) ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds blocked")}<span class="grow">${esc(VC.unfundedLine())}</span>${VC.may("topUp") ? ui.btn("Add a card", null, { kind: "primary", go: "usage" }) : ""}</div>` : ""}
-        ${blocked && !VC.unfunded(s) && VC.may("build") ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds paused")}<span class="grow">${esc(VC.pauseWord(s, { spentCents: 0 }))}. New projects start when builds resume</span></div>` : ""}
-        ${VC.may("build") ? `<fieldset class="projects-start" data-story='spec/projects/index.md, "Story: Start a project from a prompt"' data-quint="create"${blocked ? " disabled" : ""}>
+        ${blocked && !VC.unfunded(s) && VC.may("build") ? `<div class="well row wrap" role="status">${ui.dot("wait", "builds paused")}<span class="grow">${esc(VC.pauseWord(s, { spentCents: 0 }))}. You can edit your draft and start it when builds resume.</span></div>` : ""}
+        ${VC.may("build") ? `<section class="projects-start" data-story='spec/projects/index.md, "Story: Start a project from a prompt"' data-quint="create">
           ${s.projects.length ? "" : "<h2>Start your first project</h2>"}
-          ${ui.composer({ id: "projects-prompt", model: "ui.newProject.prompt", tier: "ui.newProject.tier", placeholder: "What do you want to build?", verb: "Start", submit: "projects-start", attachments: "ui.newProject.attachments", attachmentError: "ui.newProject.attachmentError", primary: !blocked })}
-          <div class="projects-from"><button type="button" class="plain" data-act="new-project" data-from="prompt">Start with a name</button><button type="button" class="plain" data-act="new-project" data-from="github">Import from GitHub</button></div>
-        </fieldset>` : ""}
+          ${ui.composer({ id: "projects-prompt", model: "ui.newProject.prompt", tier: "ui.newProject.tier", placeholder: "What do you want to build?", verb: "Start", submit: "projects-start", attachments: "ui.newProject.attachments", attachmentError: "ui.newProject.attachmentError", paused: blocked })}
+          <fieldset class="projects-from"${blocked ? " disabled" : ""}><button type="button" class="plain" data-act="new-project" data-from="prompt">Start with a name</button><button type="button" class="plain" data-act="new-project" data-from="github">Import from GitHub</button></fieldset>
+        </section>` : ""}
         ${waits.length || VC.settled(s, null).length ? `<section class="stack" aria-labelledby="projects-waiting"><h2 id="projects-waiting">Waiting on you</h2>${ui.waitList(s, waits, null)}</section>` : ""}
         ${s.projects.length ? `<div class="stack">${search}${matches.length ? `<section class="grid" aria-label="Project list">${matches.map((p) => card(s, p)).join("")}</section>` : `<p role="status" class="small quiet">No projects match this name.</p>`}</div>` : VC.may("build") ? "" : `<p class="quiet">No projects yet. Owners, Admins and Developers start them.${VC.may("usage") ? ` <a href="#usage" data-go="usage">Billing</a>` : ""}</p>`}
         ${deleted(s)}
@@ -92,6 +92,7 @@
   VC.on("project-settings", (el) => { VC.state.ui.project = el.dataset.id; VC.go("settings"); });
   VC.on("project-clear", () => { VC.state.ui.projectQuery = ""; VC.state.ui.focus = "find-project"; });
   VC.on("projects-start", () => {
+    if (VC.unfunded(VC.state) || VC.stalled(VC.state)) return;
     const np = VC.state.ui.newProject;
     if (!np.prompt.trim() && !np.attachments?.length) { VC.state.ui.focus = "projects-prompt"; return; }
     Object.assign(np, { from: "prompt", name: "", start: "browser" });

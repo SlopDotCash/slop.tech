@@ -39,7 +39,7 @@ import { Link } from "../../Link.tsx"
 import { GenerationStatus } from "../agents/GenerationStatus.tsx"
 import { PlanApproval, type ReviewedPlan } from "../PlanApproval.tsx"
 import { type Kept, navigate, useHere } from "../../location.ts"
-import { approvePlan, confirmedRefusal, replyFailureMessage, rootThreadId } from "../../projects.ts"
+import { approvePlan, confirmedRefusal, projectNameFromPrompt, replyFailureMessage, rootThreadId } from "../../projects.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { Settle } from "../../Settle.tsx"
@@ -107,7 +107,9 @@ function ThreadHeader({ where, workspace, draftFiles, runAction }: {
   readonly draftFiles: ReturnType<typeof useChatDraft>
   readonly runAction: ReturnType<typeof createChatActions>["runAction"]
 }) {
-  const { projectId, active, activeTitle: title, threads, canBuild, live, chatLive } = workspace
+  const { projectId, active, activeTitle: title, canBuild, live, chatLive } = workspace
+  const threads = [...workspace.threads, ...draftFiles.unsent.filter(({ id }) => !workspace.threads.some((item) => item.id === id))]
+  const blank = active.state === "unstarted" && !draftFiles.text.trim() && !draftFiles.attachments.length
   const [confirming, setConfirming] = useState(false)
   const select = (id: string) => navigate(to.chat(where.org, projectId, id))
   const multiple = threads.length > 1
@@ -147,7 +149,7 @@ function ThreadHeader({ where, workspace, draftFiles, runAction }: {
   return (
     <div className="flex min-w-0 items-center justify-between gap-2">
       {picker}
-      {canBuild ? <Button size="sm" variant="ghost" onClick={() => select(ids.make("ThreadId"))} className="gap-1.5 text-muted-foreground">
+      {canBuild && !blank ? <Button size="sm" variant="ghost" onClick={() => select(ids.make("ThreadId"))} className="gap-1.5 text-muted-foreground">
         <Icon name="plus" />New thread
       </Button> : null}
       {canClose ? <Dialog open={confirming} onOpenChange={setConfirming}>
@@ -256,7 +258,7 @@ interface ChatComposerProps {
   readonly attachError: string | undefined
   readonly busy: boolean
   readonly saving: boolean
-  readonly disabledAttach: boolean
+  readonly updatingFiles: boolean
   readonly sendLabel: string
   readonly onDraftChange: (value: string) => void
   readonly onAddFiles: (files: ReadonlyArray<File>) => void
@@ -276,7 +278,7 @@ function ChatComposer({
   attachError,
   busy,
   saving,
-  disabledAttach,
+  updatingFiles,
   sendLabel,
   onDraftChange,
   onAddFiles,
@@ -337,7 +339,7 @@ function ChatComposer({
           className="min-h-16 resize-y border-0 bg-transparent px-2 shadow-none focus-visible:ring-0"
           placeholder={placeholder}
           value={draft}
-          disabled={busy}
+          disabled={busy && !updatingFiles}
           onChange={(e) => onDraftChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={(event) => {
@@ -356,7 +358,7 @@ function ChatComposer({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {modelPicker}
-            {!taskOnly ? <AttachmentPicker disabled={busy || disabledAttach} onAddFiles={onAddFiles} /> : null}
+            {!taskOnly ? <AttachmentPicker disabled={busy} onAddFiles={onAddFiles} /> : null}
             {attachments.length > 1 ? (
               <Button
                 type="button"
@@ -536,13 +538,14 @@ function WaitingActions({ active, busy, onRetry, onApprove, onApprovePlan }: {
 }
 
 interface ChatDraft {
+  readonly unsentThread?: string
   readonly tier?: SurplusTier
   readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly registration: string }
   readonly text: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
   readonly stagedIds?: ReadonlyArray<string>
   readonly attachError?: string
-  readonly busy?: boolean
+  readonly pending?: "action" | "files"
   readonly dismissed?: boolean
   readonly retry?: {
     readonly tier: SurplusTier
@@ -562,7 +565,8 @@ export function ProjectDrafts({ children }: { readonly children: ReactNode }) {
 }
 
 function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild: boolean, kept: Kept) {
-  const scope = `${where.viewer.id}/${where.org}/${project}/${active.id}`
+  const prefix = `${where.viewer.id}/${where.org}/${project}/`
+  const scope = prefix + active.id
   const context = use(DraftContext)
   if (!context) throw new Error("A project must own chat drafts")
   const [drafts, setDrafts] = context
@@ -577,38 +581,37 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   }
   const draft = currentDraft(drafts[draftKey])
   const update = (change: Partial<ChatDraft>) => setDrafts((all) => ({
-    ...all, [draftKey]: { ...currentDraft(all[draftKey]), ...change },
+    ...all, [draftKey]: { ...currentDraft(all[draftKey]), unsentThread: active.state === "unstarted" ? active.id : undefined, ...change },
   }))
   const attachments = draft.attachments ?? (closed ? [] : active.draftAttachments ?? [])
-  const stagedIds = new Set(attachments.filter((file) =>
+  const followUp = active.state === "done"
+  const stagedIds = new Set((followUp ? [] : attachments).filter((file) =>
     draft.stagedIds?.includes(file.id) || active.draftAttachments?.some((staged) => staged.id === file.id),
   ).map((file) => file.id))
   const address = { org: where.org, project, thread: active.id }
-  const busy = draft.busy === true || active.merging === true
-  const stage = async (files: ReadonlyArray<PromptAttachment>, next: ReadonlyArray<PromptAttachment>) => {
-    for (const file of files) {
-      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_attachFile", { ...address, ...toAttachmentInput(file) }, ids.make("IdemKey")))
-      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
-        update({ attachments: next, stagedIds: [...stagedIds], busy: false, retry: undefined, attachError: `Could not sync ${file.name}. The files are still in your draft and will be included when you send.` })
-        return
-      }
-      stagedIds.add(file.id)
-    }
-    update({ attachments: next, stagedIds: [...stagedIds], busy: false, retry: undefined, attachError: undefined })
-  }
+  const busy = !!draft.pending || active.merging === true
   const addFiles = async (files: ReadonlyArray<File>) => {
-    if (!files.length || !canBuild || busy || active.state === "done") return
-    if (active.workerGoal !== undefined) {
+    if (!files.length || !canBuild || busy) return
+    if (!followUp && active.workerGoal !== undefined) {
       update({ attachError: "Task instructions accept text only. Start a new thread to send files." })
       return
     }
-    update({ busy: true })
+    update({ pending: "files" })
     const result = await readBrowserFiles(files, attachments)
     if (!result.ok) {
-      update({ busy: false, attachError: result.message })
+      update({ pending: undefined, attachError: result.message })
       return
     }
-    await stage(result.attachments, [...attachments, ...result.attachments])
+    let attachError: string | undefined
+    for (const file of followUp ? [] : result.attachments) {
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_attachFile", { ...address, ...toAttachmentInput(file) }, ids.make("IdemKey")))
+      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+        attachError = `Could not sync ${file.name}. The files are still in your draft and will be included when you send.`
+        break
+      }
+      stagedIds.add(file.id)
+    }
+    update({ attachments: [...attachments, ...result.attachments], stagedIds: [...stagedIds], pending: undefined, retry: undefined, attachError })
   }
   const remove = async (id?: string) => {
     if (busy || !canBuild) return
@@ -616,23 +619,27 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
     if (remaining.length === attachments.length) return
     const keepIds = remaining.filter((file) => stagedIds.has(file.id)).map((file) => file.id)
     if (keepIds.length !== stagedIds.size) {
-      update({ busy: true })
+      update({ pending: "files" })
       const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_clearAttachments", { ...address, keepIds, expectedIds: [...stagedIds] }, ids.make("IdemKey")))
       if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
-        update({ busy: false, attachError: "Could not update the attached files. Refresh to review the latest draft before removing them again." })
+        update({ pending: undefined, attachError: "Could not update the attached files. Refresh to review the latest draft before removing them again." })
         return
       }
     }
-    update({ attachments: remaining, stagedIds: keepIds, busy: false, retry: undefined, attachError: undefined })
+    update({ attachments: remaining, stagedIds: keepIds, pending: undefined, retry: undefined, attachError: undefined })
   }
   const reset = () => {
     if (kept.threadError) clearSubmittedDraft({ person: where.viewer.id, prompt: kept.prompt ?? "", tier: kept.tier ?? "Normal", attachments: kept.attachments ?? [] })
-    update({ text: "", mark: undefined, attachments: [], stagedIds: [], busy: false, attachError: undefined, retry: undefined, dismissed: true })
+    update({ text: "", mark: undefined, attachments: [], stagedIds: [], pending: undefined, attachError: undefined, retry: undefined, dismissed: true })
   }
+  const unsent = Object.entries(drafts).flatMap(([key, { unsentThread: id, text, attachments }]) =>
+    canBuild && id && key === prefix + id && (text.trim() || attachments?.length)
+      ? [{ id, title: projectNameFromPrompt(text, attachments), state: "unstarted" as const }]
+      : [])
   return {
-    ...draft, scope, busy, attachments, addFiles, remove, update, reset,
-    setDraft: (text: string) => update({ text, retry: undefined }),
-    setBusy: (next: boolean) => update({ busy: next }),
+    ...draft, unsent, scope, busy, attachments, addFiles, remove, update, reset,
+    setDraft: (text: string) => update(draft.retry ? { text, retry: undefined, attachError: undefined } : { text }),
+    setBusy: (next: boolean) => update({ pending: next ? "action" : undefined }),
   }
 }
 
@@ -726,7 +733,7 @@ function createChatActions(args: {
     const from = window.location.href
     const loaded = await attempt(where.runtime, resolveFiles(draftFiles.attachments, "chat"))
     if (loaded.kind === "failed") {
-      draftFiles.update({ busy: false, attachError: loaded.error ?? "Could not load your files. Reattach them to continue." })
+      draftFiles.update({ pending: undefined, attachError: loaded.error ?? "Could not load your files. Reattach them to continue." })
       return
     }
     const command = draftFiles.retry ?? {
@@ -745,10 +752,11 @@ function createChatActions(args: {
       const refused = confirmedRefusal(outcome) || (mark && outcome.kind === "ok" && outcome.value.kind === "refused" &&
         !(outcome.value.why.kind === "NotAnInput" && outcome.value.why.retryable))
       if (mark && !refused) followChanges(from)
+      const reason = refused ? "Could not send message" : "Delivery is unconfirmed. Retry without editing to check the same request."
       draftFiles.update({
-        busy: false,
+        pending: undefined,
         retry: refused ? undefined : command,
-        attachError: replyFailureMessage(outcome, "Could not send message") ?? "Message delivery is unconfirmed. Try again.",
+        attachError: replyFailureMessage(outcome, reason) ?? reason,
       })
       return
     }
@@ -1134,7 +1142,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const taskFiles = taskOnly && draftFiles.attachments.length > 0
   const showComposer = canBuild && (!active.starterLeft || active.state === "done") && !showLoadingSkeleton && workspace.chatLive.kind !== "waiting" &&
     (!taskOnly || steerable || draftFiles.text || taskFiles) &&
-    (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id))
+    (!draftFiles.retry || draftFiles.retry.tool === "chat_startThread" || live?.threads.some((entry) => entry.id === active.id))
   const taskActions = task && canBuild ? (
     <>
       <Button size="sm" variant="outline" aria-describedby="worker-scheduling-notice" disabled={busy}
@@ -1318,8 +1326,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               attachError={taskFiles ? "Remove draft files before sending text instructions to this worker." : draftFiles.attachError}
               busy={busy}
               saving={Boolean(active.applyingCheckpoint || active.buildState?.developing || active.merging)}
-              disabledAttach={active.state === "done"}
-              sendLabel={taskOnly ? "Send changes" : mark && draftFiles.retry ? "Retry send" : sendAction.label}
+              updatingFiles={draftFiles.pending === "files"}
+              sendLabel={taskOnly ? "Send changes" : draftFiles.retry ? "Retry send" : sendAction.label}
               onDraftChange={draftFiles.setDraft}
               onAddFiles={(files) => void draftFiles.addFiles(files)}
               onRemoveAttachment={(id) => void draftFiles.remove(id)}

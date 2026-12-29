@@ -346,7 +346,7 @@ const VC_SEED = {
     { v: "v40", storage: "database", what: "Fix double booking on back-to-back stays", minutesAgo: 2840, by: "Mara Okafor", state: "ok" },
     { v: "v39", storage: "database", what: "Checkout with deposit", minutesAgo: 4300, by: "Jonas Lind", state: "ok", migration: true },
   ],
-  secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 12000 }, { name: "STRIPE_WEBHOOK_SECRET", env: "Production", setMin: 12000 }, { name: "NOAA_TOKEN", env: "Both", setMin: 1600 }],
+  secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production" }, { name: "STRIPE_WEBHOOK_SECRET", env: "Production" }, { name: "NOAA_TOKEN", env: "Production" }, { name: "NOAA_TOKEN", env: "Preview" }],
   targets: [
     { id: "web", name: "Web", icon: "globe", state: "ok", status: "Live", detail: "book.portofastoria.example", needs: [] },
     { id: "pwa", name: "Installable web app", icon: "phone", state: "ok", status: "Live", detail: "Add to Home Screen, offline shell", needs: [] },
@@ -662,7 +662,7 @@ VC_SEED.records.fieldnotes = {
   ],
   traffic: Array(30).fill(0),
   deploys: [],
-  secrets: [{ name: "PUSH_KEY", env: "Both", setMin: 3000 }],
+  secrets: [{ name: "PUSH_KEY", env: "Production" }, { name: "PUSH_KEY", env: "Preview" }],
   targets: [
     { id: "ios", name: "iOS", icon: "apple", state: "wait", status: "Build 1 paused at the cap", detail: "TestFlight, then the App Store", needs: [["Apple Developer membership", true], ["App Store Connect API key", true], ["App record created", true], ["Privacy answers", true]] },
     { id: "android", name: "Android", icon: "android", state: "wait", status: "Build 1 paused at the cap", detail: "Play testing, then Google Play", needs: [["Play Console account", true], ["Play API access", true], ["Play app record", true]] },
@@ -785,7 +785,7 @@ VC_SEED.records.ledgerline = {
     { v: "v11", storage: "database", what: "Invoice reminders", minutesAgo: 12000, by: "Jonas Lind", state: "ok" },
     { v: "v10", storage: "database", what: "Refunds", minutesAgo: 26000, by: "Mara Okafor", state: "ok", migration: true },
   ],
-  secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 26000 }],
+  secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production" }],
   targets: [{ id: "web", name: "Web", icon: "globe", state: "ok", status: "Live", detail: "ledger.tidewater.example", needs: [] }],
   builds: [{ id: "b-12", target: "web", n: 12, state: "ok", secs: 31, costCents: 1, where: "ll-1", step: "Deployed" }],
   containers: [{ id: "ll-1", role: "Agent workspace", size: "4 vCPU, 8 GB", state: "hibernated", thread: "l1", idleSecs: 0, billedSecs: 7200, rate: 0, start: "snapshot", startSecs: 4, asleepMin: 4370 }],

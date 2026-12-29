@@ -358,15 +358,15 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const capReached = meter !== undefined && meter.capCents > 0 && committedCents(meter) >= meter.capCents
   const pauseReason = meter && !walletActive(meter) ? "The wallet is inactive. Check Billing before starting a new project."
     : stopped ? "Production is stopped."
-    : capReached ? "Paused at the spend cap. New projects start when builds resume."
+    : capReached ? "Paused at the spend cap. You can edit your draft and start it when builds resume."
     : meter?.buildsPaused ? "Builds are paused. Check Billing before starting a new project."
     : undefined
   const blocked = pauseReason !== undefined
-  const draft = useProjectDraft(where.runtime, where.viewer.id, blocked || sending)
+  const draft = useProjectDraft(where.runtime, where.viewer.id, sending)
   const { prompt: quickPrompt, attachments: quickAttachments, tier: quickTier = "Normal", busy: quickBusy } = draft
 
   const startFromPrompt = async () => {
-    if (quickBusy) return
+    if (blocked || quickBusy) return
     if (!quickPrompt.trim() && !quickAttachments.length) return draft.fieldRef.current?.focus()
     draft.setError(undefined)
     setSending(true)
@@ -460,7 +460,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               aria-label="What do you want to build?"
               placeholder="What do you want to build?"
               value={quickPrompt}
-              disabled={blocked || sending}
+              disabled={sending}
               onChange={(event) => draft.updatePrompt(event.target.value)}
               onPaste={draft.handlePaste}
               onKeyDown={(event) => {
@@ -481,12 +481,12 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             {draft.error ? <Alert variant="warn" className="w-full">{draft.error}</Alert> : null}
             <AttachmentPicker disabled={quickBusy} size="md" onAddFiles={draft.onAddFiles} />
             <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || sending} side="bottom" onChange={draft.updateTier} />
-            <Button className="ml-auto" type="submit" disabled={quickBusy} loading={quickBusy && !blocked}>Start</Button>
+            <Button className="ml-auto" type="submit" disabled={blocked || quickBusy} loading={sending}>Start</Button>
           </form>
           <div className="flex flex-wrap gap-4 pl-1 text-xs text-muted-foreground">
             <button
               type="button"
-              disabled={quickBusy}
+              disabled={blocked || quickBusy}
               className="cursor-pointer hover:text-foreground hover:underline disabled:opacity-50"
               onClick={() => setModal({ open: true, source: "prompt" })}
             >
@@ -494,7 +494,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             </button>
             <button
               type="button"
-              disabled={quickBusy}
+              disabled={blocked || quickBusy}
               className="cursor-pointer hover:text-foreground hover:underline disabled:opacity-50"
               onClick={() => setModal({ open: true, source: "github" })}
             >
@@ -528,7 +528,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         </Alert>
       ) : null}
       {canManage && deleted.length > 0 ? (
-        <Disclosure summary={`Deleted (${deleted.length})`}>
+        <Disclosure key={meter?.stop?.deleted ? "restore" : "trash"} defaultOpen={meter?.stop?.deleted} summary={`Deleted (${deleted.length})`}>
           <p className="text-sm text-muted-foreground">Restoring a project can bring its site back online and resume monthly fees.</p>
           <Card className="divide-y divide-border p-0">
             {deleted.map((item) => (
