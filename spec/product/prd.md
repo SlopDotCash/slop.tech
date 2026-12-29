@@ -490,6 +490,9 @@ Spec: [containers](../containers/). Prototype: `#settings` (Machines).
   the idle limit, then it sleeps for free; a sleeping container is deleted
   after the keep period. Seconds a container works after its project is paused
   are not charged.
+- The [trial network policy](../containers/index.md#on-a-trial-a-containers-outbound-traffic-reaches-only-package-registries-github-and-the-agent-vendors-apis-and-a-refused-request-logs-its-reason)
+  allows only package registries, GitHub and agent vendors' APIs.
+  The command log explains each refusal.
 - A warm spare means the next thread starts at once.
 - Cleanup never interrupts a run.
 - Project settings shows Machines when the project reports inventory, cache
@@ -900,15 +903,17 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   operator. It contains no values and gives no permission. Keep it out
   of the source repository. A configuration check can confirm that each
   grant matches before deployment.
-- Logs, requests, errors and cost per resource on one page are
-  [Later](#later).
+- Hosting keeps logs for seven days and reports requests, errors and
+  cost per resource. Only members with SeeUsage see the cost. Ship › Web ›
+  Health still needs [live data](#later).
 
 Stories: [Preview every change](../hosting/index.md#story-preview-every-change),
 [Ship to production safely](../hosting/index.md#story-ship-to-production-safely),
 [Take it back](../hosting/index.md#story-take-it-back),
 [Run a long-lived backend](../hosting/index.md#story-run-a-long-lived-backend),
 [Keep secrets in their environment](../hosting/index.md#story-keep-secrets-in-their-environment),
-[Use my own domain](../hosting/index.md#story-use-my-own-domain).
+[Use my own domain](../hosting/index.md#story-use-my-own-domain),
+[Watch logs, requests, errors and cost](../hosting/index.md#story-watch-logs-requests-errors-and-cost).
 
 ### App builds and stores
 
@@ -1115,11 +1120,12 @@ Spec: [approvals](../approvals/). Prototype: `#prefs`.
   outbound notices and external replies stay unavailable until the
   recipient proves control of the destination and the service can
   associate it with that member across restarts.
-- From any channel the user can read status and answer a question. Status
-  lists what is running and what waits on the person, filtered as Waiting on
-  you is, with dollars only for those who may see usage; it is answered only
-  on the channel that asked and changes nothing.
-  Starting and stopping a thread from a channel is [Later](#later).
+- In the local walkthrough, a user can read status and answer a question
+  from a paired channel. Status lists what is running and what waits on
+  the person, with the same filters as Waiting on you. Only members with
+  SeeUsage see costs. A status request changes nothing and gets a reply
+  only on the channel that asked. A builder can also [start or stop a thread](../approvals/index.md#a-builder-can-start-or-stop-a-thread-from-a-paired-channel).
+  [Hosted channel commands](#later) still require verified pairing.
 - Production deploys, database restores and store submissions always need
   approval: production deploys and database restores from an Owner or Admin,
   a store submission from the user every time. The user's setting covers the
@@ -1401,8 +1407,12 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   builds and previews pause, and each waiting thread shows one
   action, add points or raise the cap. A ready thread can still be merged by
   hand, since merging spends nothing; Merge when checks pass and Merge all
-  ready wait until builds resume. How long a stage already running may finish is
-  [Later](#later). Production stays up until the wallet is empty
+  ready wait until builds resume. A running check stage on a Slop runner
+  has [up to 10 minutes](../checks/index.md#at-a-pause-a-stage-already-running-finishes-within-10-minutes-and-nothing-new-starts)
+  to finish. No new stage starts. The [container](../containers/index.md#a-stage-still-running-when-its-project-pauses-finishes-within-10-minutes-or-is-ended-charged-nothing)
+  counts those seconds without charging for them. Without a stage report,
+  Checks cancels the run immediately and records zero extra seconds.
+  Production stays up until the wallet is empty
   and for 72 hours after, with a warning each day. While
   production is stopping or stopped, every screen of the organization says
   so, with a link to Billing.
@@ -1477,12 +1487,12 @@ the provider confirms the machine is gone.
 | Thing | Sleeps | Deleted | Rule |
 |---|---|---|---|
 | Container | 10 idle minutes | 7 days asleep | [containers](../containers/) |
-| Project snapshot | never | 14 days unused | [Later](#later) |
+| Project snapshot | never | 14 days unused | [Snapshot expiry](../containers/index.md#a-project-snapshot-goes-away-after-14-days-unused-and-never-sooner) |
 | Device or browser session | never | 10 idle minutes, or when its run ends | [builds](../builds/) |
-| Session recording | never | 30 days | [Playback](../builds/#every-session-that-ends-leaves-a-recording), [provider deletion](#later) |
-| Build that was not released | never | 30 days | [Later](#later) |
+| Session recording | never | Playback expires 30 days after the session ends | [Recording retention](../builds/index.md#session-recordings-and-unreleased-builds-are-deleted-after-30-days-and-released-builds-stay-kept), [provider deletion still pending](#later) |
+| Unreleased test build | never | 30 days, except while under store review | [Build retention](../builds/index.md#session-recordings-and-unreleased-builds-are-deleted-after-30-days-and-released-builds-stay-kept) |
 | Preview | never | 7 days after its last deploy | [hosting](../hosting/) |
-| Logs | never | 7 days | [Later](#later) |
+| Hosting logs | never | 7 days | [Log retention](../hosting/index.md#story-watch-logs-requests-errors-and-cost) |
 | Cache entry | never | 14 or 30 days unused, or over 20 GB | [cache](../cache/) |
 | Cloud box login | with its box | with its box; when the member stops building there (moved to Billing, leaves, is removed or deletes their account), after the running turn ends; or when the organization is purged | [agents](../agents/), [identity](../identity/) |
 | API key and provider-managed keys in an organization | never | when the member stops building there, after the running turn ends | [agents](../agents/) |
@@ -1535,11 +1545,10 @@ from the last item so that new events do not shift older entries.
 
 Stories: [Issue and revoke keys](../keys/index.md#story-issue-and-revoke-keys),
 [Suspend an organization](../identity/index.md#story-suspend-an-organization),
-[Answer a support question](../identity/index.md#story-answer-a-support-question).
+[Answer a support question](../identity/index.md#story-answer-a-support-question),
+[Watch each organization's margin](../billing/index.md#story-watch-each-organizations-margin).
 What cleanup stopped belongs to
-[Clean up after me](../containers/index.md#story-clean-up-after-me). Revenue
-against provider cost belongs to [billing](../billing/); its story is still
-to write ([Later](#later)).
+[Clean up after me](../containers/index.md#story-clean-up-after-me).
 
 ## Architecture
 
@@ -1759,22 +1768,19 @@ data until a separate migration decision.
 
 ### Later
 
-The original release numbers below record the roadmap. A safeguard for a
+The remaining work keeps its original release numbers. A safeguard for a
 live feature applies as soon as the feature is available. A prototype
 alone does not establish that the corresponding service is ready.
 
-| What | Spec it goes in | Release |
+| What remains | Spec | Release |
 |---|---|---|
-| Project snapshots deleted after 14 days unused | [containers](../containers/) | 1 |
-| On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs; a refused request names the reason in the command's log | [containers](../containers/) | 1 |
-| At a pause, a stage already running finishes within 10 minutes, and nothing new starts; its seconds are counted on the container and charged nothing ([containers](../containers/index.md#nothing-is-charged-for-a-container-while-its-project-is-stopped)) | [billing](../billing/index.md#a-charge-is-never-more-than-the-providers-price-plus-its-markup-and-is-taken-from-trial-credit-first-then-included-usage-then-the-balance), [checks](../checks/), [containers](../containers/index.md#nothing-starts-for-a-stopped-project) | 2 |
-| Logs deleted after 7 days; logs, requests, errors and cost per resource on one page | [hosting](../hosting/) | 2 |
-| The story for the Staff console's revenue against provider cost per organization, lowest margin first | [billing](../billing/) | 2 |
-| Session recordings and unreleased builds deleted after 30 days | [builds](../builds/) | 3 |
-| Invite and manage TestFlight and Play testers | [builds](../builds/) | 3 |
-| Start and stop a thread from a channel | [approvals](../approvals/) | 3 |
-| Closing a dormant account after notice and refunding its paid balance | [billing](../billing/), [identity](../identity/) | 4 |
-| After Sync to GitHub, an Owner or Admin can make the repository public and list it on [Slop Cash](https://slop.cash/go/slop-tech): the whole history is checked for secrets while the repository is still private, a license is added when there is none, the person types the repository name to confirm what becomes public, and private vulnerability reporting is turned on. Slop Cash's listing form then opens with the repository filled in. Sync keeps working with the public repository. Nothing becomes public by default, and the page promises no contributors or money. Waits for new projects finishing setup (#166) and Sync to GitHub working in production | [projects](../projects/) | 4 |
+| When billing pauses a hosted build, pass the running stage's elapsed seconds and completion or timeout to Checks so it can apply the 10-minute grace period. | [Stage grace period](../checks/index.md#at-a-pause-a-stage-already-running-finishes-within-10-minutes-and-nothing-new-starts) | 2 |
+| Connect Ship › Web › Health to live hosting logs, requests, errors and per-resource cost. The page is tested with sample data. | [Hosting](../hosting/index.md#story-watch-logs-requests-errors-and-cost) | 2 |
+| Delete session recordings at the device provider after 30 days. Playback links already expire. | [Recording retention](../builds/index.md#session-recordings-and-unreleased-builds-are-deleted-after-30-days-and-released-builds-stay-kept) | 3 |
+| Connect Ship's tester list to TestFlight and Play so builders can invite testers, cancel invitations, see acceptances and remove testers. | [Manage store testers](../builds/index.md#story-manage-store-testers) | 3 |
+| Let builders start and stop threads from hosted channels. Verify control of each destination and keep its link to the member across restarts. | [Channel commands](../approvals/index.md#a-builder-can-start-or-stop-a-thread-from-a-paired-channel) | 3 |
+| Before closing a dormant workspace automatically and refunding its paid balance, verify 365 days of workspace-wide inactivity, delivery of notice to an owner and 30 more inactive days. | [Dormancy](../identity/index.md#a-dormant-organization-is-closed-only-after-365-days-of-inactivity-and-30-days-of-prior-notice-then-purged-with-its-paid-balance-refunded), [Refund](../billing/index.md#closing-a-dormant-account-happens-only-after-prior-notice-and-refunds-the-full-paid-balance) | 4 |
+| Extend private Sync to GitHub so an Owner or Admin can make the repository public and list it on [Slop Cash](https://slop.cash/go/slop-tech). While still private, check the whole history for secrets, add a missing license and require the person to type the repository name to confirm publication. Enable private vulnerability reporting, keep sync working and open the listing form with the repository filled in. Nothing becomes public by default. Promise no contributors or money. Depends on project setup (#166) and production sync. | [Projects](../projects/) | 4 |
 | One sign-in across Slop Tech, Slop Cash and Sloperator. Not designed yet | [identity](../identity/) | Not set |
 
 ### Recovery, export and native releases
