@@ -323,7 +323,7 @@
         "9a139fda8198"
       ],
       "Story: Work as a team / A person joins in a seat given by a member who may give it": [
-        "d39532cac1dc",
+        "534619cae28a",
         "a9d026ad35de",
         "e538e0f17314"
       ],
@@ -396,7 +396,7 @@
         "f6a40a4cd519"
       ],
       "## Story: Close the organization": [
-        "83c0232649b1"
+        "413563fe535e"
       ],
       "Story: Close the organization / Only an Owner closes or restores the organization": [
         "7f654c0d146b",
@@ -1702,10 +1702,10 @@
         "05362f5f4e73"
       ],
       "## Story: Stop paying for stale runs": [
-        "5d136791f0b3"
+        "528412f3918c"
       ],
       "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
-        "5141407f0643",
+        "8459c3282478",
         "7d1cf0c94346",
         "cec67ba3613d"
       ],
@@ -1784,7 +1784,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "64858a42b679",
-        "4559f9fd6a2c",
+        "e77d63d8e0ae",
         "678a048cc563"
       ]
     },
@@ -2029,11 +2029,11 @@
         "ae2c79acb54d"
       ],
       "## Story: Wire and tool bindings for containers": [
-        "e5e0ffdcd010"
+        "30c6a20a6c53"
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "9d19218b2396",
+        "bf8e701bd4f8",
         "678a048cc563"
       ]
     },
@@ -2708,7 +2708,7 @@
         "d33b5e6208c0"
       ],
       "Story: Keep secrets in their environment / An Owner or an Admin sets a secret by name for the preview or for production, and its value is never shown again": [
-        "fb117901ce0b",
+        "257aee29f9d0",
         "1e5936bdbec1",
         "afebf8eb43e1"
       ],
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "90ba0d96828d"
+        "e9e092b2d92c"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
