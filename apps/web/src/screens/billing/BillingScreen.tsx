@@ -745,17 +745,22 @@ function usePlanRequest(sequence: number | undefined) {
   return { request, setRequest: setPending, onApproved, stopped } as const
 }
 
-function useInvoicePayment(where: Where, plan: Plan, declined: boolean, terms: PlanQuote | undefined) {
+function usePlanPayment(where: Where, plan: Plan, declined: boolean, terms: PlanQuote | undefined) {
   const renewal = declined && !plan.quote && !plan.paidThrough && !plan.endingAt
-  const url = plan.phase === "pending" && (declined ? renewal : terms) ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
-  const expiresAt = url ? renewal ? plan.paymentExpiresAt : terms?.periodEnd : undefined
-  const key = `invoice-expiry/${expiresAt}`
+  const checkout = plan.phase === "checkout"
+  const url = checkout && terms ? stripeCheckoutUrl(plan)
+    : plan.phase === "pending" && (declined ? renewal : terms) ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
+  const expiresAt = url ? checkout || renewal ? plan.paymentExpiresAt : terms?.periodEnd : undefined
+  const key = `payment-expiry/${expiresAt}`
   const expiry = useLive(where.runtime, key, () => expiresAt ? quoteExpiredAt(expiresAt) : Stream.empty)
   if (!url || !expiresAt || expiry.kind !== "waiting") return undefined
-  return () => {
+  const pay = () => {
     if (Date.now() >= expiresAt) refreshLive(where.runtime, key)
     else browserRedirect(url)
   }
+  return <Button className="self-start" onClick={pay}>
+    {checkout ? "Open Stripe Checkout" : renewal ? "Pay renewal on Stripe" : "Complete payment on Stripe"}
+  </Button>
 }
 
 function ApprovePlan({ where, revision, quote, onApproved, onSubmitting, refresh }: {
@@ -888,11 +893,10 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
   const editable = phase === "ready" || phase === "failed" || phase === "quoted"
   const mutable = !waiting && !submitting && (editable || phase === "ending")
   const choosing = canPay && editable && !scheduled
-  const review = choosing && !terms && (phase !== "ready" || declined || !sameOffer(offer, selected))
+  const review = choosing && !terms && !sameOffer(offer, selected)
   const renewalOffer = plan.nextOffer ?? offer
   const details = !canPay ? offer : terms?.offer ?? (choosing ? selected : renewalOffer)
-  const checkout = phase === "checkout" && terms ? stripeCheckoutUrl(plan) : undefined
-  const payment = useInvoicePayment(where, plan, declined, terms)
+  const payment = usePlanPayment(where, plan, declined, terms)
   const getQuote = async (choice = selected) => {
     if (!canPay || waiting || submitting || invalidCode) return
     if (where.route.place === "billing" && requestedOffer(where.route.query)) {
@@ -925,7 +929,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
     : phase === "failed" && firstTerm && code ? "Check the invite code. Limited-duration discounts require a monthly plan. The discounted price must be $0 or at least $0.50."
     : phase === "failed" ? "The plan change failed. Review a fresh quote to try again."
     : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access lasts until ${new Date(plan.endingAt).toLocaleString()}.`
-    : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh billing to check the subscription."
+    : phase === "checkout" && !payment ? "Stripe Checkout is unavailable. Refresh billing to check the subscription."
     : undefined
 
   return (
@@ -1006,8 +1010,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
       </> : null}
       {review && mutable ? <Button className="self-start" disabled={invalidCode}
         onClick={() => void getQuote()}>{plan.frozen ? "Review resubscription" : "Review workspace plan"}</Button> : null}
-      {canPay && !waiting && checkout ? <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button> : null}
-      {canPay && !waiting && payment ? <Button className="self-start" onClick={payment}>{declined ? "Pay renewal on Stripe" : "Complete payment on Stripe"}</Button> : null}
+      {canPay && !waiting ? payment : null}
       {canPay && mutable && offer && scheduled && phase !== "quoted" ? <Button className="self-start" variant="outline" onClick={() => void getQuote(offer)}>{plan.nextOffer ? "Keep current plan" : "Restore renewal"}</Button> : null}
       {canPay && mutable && renewalOffer && paidThrough && plan.renewing > 0 && phase !== "ending" ? <StopRenewal where={where} offer={renewalOffer} amount={plan.renewalAmount ?? offerPrice(renewalOffer)}
         renewal={{ revision: plan.revision, periodEnd: paidThrough, renewing: plan.renewing }} onSubmitted={stopped} /> : null}
@@ -1063,9 +1066,8 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
 
   const terms = !waiting && quote && !quote.offer && quote.builders === eligible && quote.added === additional &&
     showPlanTerms(phase, !editing) ? quote : undefined
-  const checkout = phase === "checkout" && terms ? stripeCheckoutUrl(plan) : undefined
   const renewalDue = declined && phase === "pending" && !quote && !paidThrough
-  const payment = useInvoicePayment(where, plan, declined, terms)
+  const payment = usePlanPayment(where, plan, declined, terms)
   const canRequest = canPay && additional > 0 && (phase === "ready" || phase === "failed" || (phase === "quoted" && editing))
   const discount = terms?.discount ?? plan.discount
   const status = request === "uncertain" ? "Could not confirm the plan change. Refresh to check the plan."
@@ -1074,7 +1076,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     : renewalDue && !canPay ? "An Owner or Billing member can pay the renewal invoice in an active workspace."
     : renewalDue && !payment ? "The renewal invoice is unavailable. Refresh billing or contact support."
     : renewalDue ? "Generation and included points resume when Stripe confirms payment."
-    : payment ? "Complete payment on Stripe to activate the new builder seats."
+    : phase === "pending" && payment ? "Complete payment on Stripe to activate the new builder seats."
     : phase === "starting" || phase === "pending" ? "Waiting for Stripe to confirm payment. Paid access hasn’t changed."
     : phase === "updating" ? "Updating the renewal with Stripe…"
     : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access and remaining included points last until ${new Date(plan.endingAt).toLocaleString()}. You can restart after the term ends and Stripe confirms cancellation.`
@@ -1082,7 +1084,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     : plan.belowMinimum ? "Your renewal is below $0.50. Stripe may carry the balance to your next invoice. Contact support before your term ends."
     : phase === "failed" && firstTerm && code ? "Check the code and builder count. The discounted total must be $0 or at least $0.50."
     : phase === "failed" ? "The plan change failed. Check your billing details and try again."
-    : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh to check the subscription."
+    : phase === "checkout" && !payment ? "Stripe Checkout is unavailable. Refresh to check the subscription."
     : phase === "quoted" && !terms && !editing ? "Waiting for a complete quote…"
     : !canPay && additional > 0 ? "An Owner or Billing member can approve this change."
     : undefined
@@ -1139,13 +1141,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
             onApproved={onApproved(terms.quoteId)} refresh={() => firstTerm && terms.discount && !code ? setEditing(true) : void getQuote()} />
           {firstTerm ? <Button variant="ghost" className="self-start" disabled={!!submitting} onClick={() => setEditing(true)}>{terms.discount ? "Change invite code" : "Add invite code"}</Button> : null}
         </>
-      ) : canPay && checkout ? (
-        <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button>
-      ) : canPay && payment ? (
-        <Button className="self-start" onClick={payment}>
-          {renewalDue ? "Pay renewal on Stripe" : "Complete payment on Stripe"}
-        </Button>
-      ) : null}
+      ) : canPay ? payment : null}
       {canPay && !waiting && !submitting && settled && renewing > 0 && paidThrough ? (
         <StopRenewal key={phase} where={where} amount={renewalAmount} renewal={{ revision, periodEnd: paidThrough, renewing }}
           onSubmitted={stopped} />

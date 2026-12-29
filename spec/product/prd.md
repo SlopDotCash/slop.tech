@@ -1326,12 +1326,15 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   allowance. Annual billing includes the current and all later monthly
   allowances in the term, each worth one twelfth of the annual price.
   Stripe rounds its credit and debit to cents separately. The payer must
-  approve the exact charge before payment. Release only the difference
-  in points. A quote cannot
-  cross the next allowance boundary. Apply downgrades and cadence changes
-  at renewal. Stopping renewal and undoing a scheduled change preserve the
-  paid term. Legacy per-builder contracts keep their original $25 per builder
-  and prorated additions until canceled.
+  approve the exact charge before payment. Approval authorizes the upgrade
+  charge. Release only the difference in points after payment. A quote cannot
+  cross the next allowance boundary. For a new subscription, approval creates
+  a Stripe Checkout session with its own deadline. Hide an expired
+  link and wait for Stripe to confirm the outcome before offering another
+  quote. Apply downgrades and cadence changes at renewal. Stopping renewal
+  and undoing a scheduled change preserve the paid term. Legacy per-builder
+  contracts keep their original $25 per builder and prorated additions
+  until canceled.
 - **Business billing reports** let Owners, Admins and Billing members review
   monthly metered spending by project and service and export that report and
   the month's subscription invoices. Keep ordinary invoice access on every

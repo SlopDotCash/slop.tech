@@ -10980,7 +10980,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const credit = change === "schedule" ? 0 : change === "upgrade" ? Math.max(0, offer.points - w.offer.points) * pointUnits : offer.points * pointUnits;
     return { offer, change, amount, credit, discount, effectiveAt, renewal: price(offer, renewal), revision: w?.revision ?? 0, roster: s.billing.rosterRevision ?? 0, org: s.org.slug };
   };
-  const usableOrder = (s, order) => canPay(s) && !s.billing.planDeclined && order && order.actor === s.me.email && order.expires > Date.now() &&
+  const usableOrder = (s, order) => canPay(s) && !s.billing.planDeclined && order && order.actor === s.me.email && (order.expires === null || order.expires > Date.now()) &&
     order.quote.org === s.org.slug && order.quote.revision === (s.billing.workspace?.revision ?? 0) && order.quote.roster === (s.billing.rosterRevision ?? 0) &&
     (order.quote.change !== "start" || !order.quote.discount || (firstPurchase(s) && availableCode(s, order.quote.discount)));
   const reviewing = (s, order) => usableOrder(s, order) && same(order.quote.offer, offerOf(s.ui.workspaceOffer));
@@ -10999,6 +10999,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.workspaceCard = (s) => {
     const w = s.billing.workspace;
     const pending = s.billing.workspaceCheckout?.quote;
+    const upgrade = pending?.change === "upgrade" ? s.billing.workspaceCheckout : null;
     s.ui.workspaceOffer ??= { ...(w?.offer ?? initialOffer()) };
     const offer = pending?.offer ?? offerOf(s.ui.workspaceOffer);
     const locked = pending ? " disabled" : "";
@@ -11016,10 +11017,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
         <label>Monthly points<select class="input" data-model-live data-model="ui.workspaceOffer.points"${locked}>${workspaceTiers.map((p) => `<option value="${p}"${p === offer.points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label>
         <label>Billing<select class="input" data-model-live data-model="ui.workspaceOffer.cadence"${locked}><option value="month"${offer.cadence === "month" ? " selected" : ""}>Monthly</option><option value="year"${offer.cadence === "year" ? " selected" : ""}>Annual · pay for 10 months</option></select></label>
         <strong>${ui.usd(offerPrice(offer))}/${offer.cadence === "year" ? "year" : "month"}</strong></div>
-        ${pending ? `<p role="status">Checkout is pending for ${ui.usd(pending.amount)}. Open it to finish or cancel before changing plans.</p>` : ""}
+        ${upgrade ? `<p role="status">Simulation only. Waiting for Stripe to confirm the ${ui.usd(pending.amount)} upgrade. No real card is charged.</p>`
+          : pending ? `<p role="status">Checkout is pending for ${ui.usd(pending.amount)}. Open it to finish or cancel before changing plans.</p>` : ""}
         ${firstPurchase(s) && !s.billing.workspaceCheckout ? `<label class="field">Invite code (optional)<input class="input" id="workspace-code" data-model="ui.workspaceCode" value="${esc(s.ui.workspaceCode || "")}" maxlength="32"></label>
           <p class="small quiet">First subscription only. ${offer.cadence === "year" ? "Annual plans accept only codes with no time limit." : "Time-limited codes apply to monthly plans."} Discounts do not reduce points or apply to top-ups.</p>` : ""}
-        <div class="row wrap">${s.billing.workspaceCheckout ? ui.btn("Open Stripe Checkout", "workspace-checkout", { kind: "primary" }) : !w?.active || !same(offer, w.offer) ? ui.btn("Review workspace price", "workspace-quote", { kind: "primary" }) : ""}
+        <div class="row wrap">${upgrade ? ui.btn(`Simulate Stripe confirmation of ${ui.usd(pending.amount)}`, "workspace-pay", { kind: "primary", data: { id: upgrade.id } })
+          : pending ? ui.btn("Open Stripe Checkout", "workspace-checkout", { kind: "primary" })
+          : !w?.active || !same(offer, w.offer) ? ui.btn("Review workspace price", "workspace-quote", { kind: "primary" }) : ""}
           ${w?.active ? ui.btn(w.cancel ? "Keep subscription" : "Cancel renewal", "workspace-cancel", { kind: "ghost" }) : ""}
           ${w?.nextOffer ? ui.btn("Keep current plan", "workspace-unschedule", { kind: "ghost" }) : ""}</div>` : '<p class="small quiet">An Owner or Billing member manages the plan.</p>'}
     </section>`;
@@ -11040,7 +11044,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.on("workspace-quote", () => {
     const s = VC.state;
     if (!canPay(s) || s.billing.planDeclined || s.billing.checkout) return;
-    if (s.billing.workspaceCheckout) { s.ui.dialog = "workspace-checkout"; return; }
+    if (s.billing.workspaceCheckout) return VC.act("workspace-checkout");
     s.ui.workspaceOffer ??= initialOffer();
     const code = firstPurchase(s) && s.ui.workspaceCode?.trim().toUpperCase();
     const invite = code && s.builderCodes?.find((item) => item.code === code);
@@ -11056,7 +11060,10 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     title: "Review workspace price",
     render: (s) => {
       const order = s.ui.workspaceOrder;
-      return `<div class="stack loose">${details(order.quote)}<p class="small">Quote valid for five minutes. Approval does not charge your card or grant points.</p>
+      const { change, amount } = order.quote;
+      const terms = change === "upgrade" ? `In the app, approval charges ${ui.usd(amount)} to your subscription card. This prototype simulates the payment.`
+        : change === "schedule" ? "No charge today. The change starts at renewal." : "Complete payment in Stripe Checkout after approval.";
+      return `<div class="stack loose">${details(order.quote)}<p class="small">Quote valid for five minutes. ${terms}</p>
         <div class="row end wrap">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${s.prefs.passkeys.length ? ui.passkey("workspace-approve", { id: order.id }, label(order.quote.offer), "", { label: `Approve ${ui.usd(order.quote.amount)} with passkey` }) : ui.btn("Add a passkey to approve this", "workspace-enroll", { data: { id: order.id }, kind: "primary" })}</div></div>`;
     },
   });
@@ -11080,29 +11087,40 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       VC.toast("Plan change scheduled. No charge today.");
       return;
     }
-    s.billing.workspaceCheckout = order;
-    s.ui.dialog = "workspace-checkout";
+    const upgrade = order.quote.change === "upgrade";
+    s.billing.workspaceCheckout = { ...order, expires: upgrade ? null : Date.now() + 86_400_000 };
+    s.ui.dialog = upgrade ? null : "workspace-checkout";
   });
-  VC.on("workspace-checkout", () => { if (canPay(VC.state) && VC.state.billing.workspaceCheckout) VC.state.ui.dialog = "workspace-checkout"; });
+  VC.on("workspace-checkout", () => {
+    const s = VC.state;
+    const order = s.billing.workspaceCheckout;
+    if (canPay(s) && order && order.quote.change !== "upgrade") s.ui.dialog = "workspace-checkout";
+  });
   VC.dialog("workspace-checkout", {
     title: "Stripe Checkout · Simulation",
     render: (s) => {
       const order = s.billing.workspaceCheckout;
       if (!order || !canPay(s)) return "<p>Checkout unavailable.</p>";
       return `<div class="stack loose"><p>Prototype only. No real card is charged.</p>${details(order.quote)}
-        ${!usableOrder(s, order) ? '<p role="alert">This quote expired or the plan changed. Cancel and review a fresh price.</p>' : ""}
+        ${!usableOrder(s, order) ? '<p role="alert">Checkout expired or the plan changed. Cancel and review a fresh price.</p>' : ""}
         <div class="row end wrap">${ui.btn("Cancel checkout", "workspace-abandon", { kind: "ghost" })}${usableOrder(s, order) ? ui.btn(`Simulate payment of ${ui.usd(order.quote.amount)}`, "workspace-pay", { kind: "primary", data: { id: order.id } }) : ""}</div></div>`;
     },
   });
-  VC.on("workspace-abandon", () => { if (canPay(VC.state)) { VC.state.billing.workspaceCheckout = null; VC.state.ui.dialog = null; } });
+  VC.on("workspace-abandon", () => {
+    const s = VC.state;
+    if (!canPay(s) || s.billing.workspaceCheckout?.quote.change === "upgrade") return;
+    s.billing.workspaceCheckout = null;
+    s.ui.dialog = null;
+  });
   VC.on("workspace-pay", (el) => {
     const s = VC.state;
     const b = s.billing;
     const order = b.workspaceCheckout;
     if (!order || order.id !== el.dataset.id) return;
-    if (!usableOrder(s, order)) return stale();
-    if (order.quote.amount > 0 && b.declineNext) { b.declineNext = false; VC.toast("Payment declined. Your plan and points are unchanged."); return; }
     const q = order.quote;
+    if (q.change === "upgrade") b.workspaceCheckout = null;
+    if (!usableOrder(s, order)) return stale();
+    if (q.amount > 0 && b.declineNext) { b.declineNext = false; VC.toast("Payment declined. Your plan and points are unchanged."); return; }
     if (!b.workspace) {
       const old = VC.wallet(s);
       let prior = Math.max(0, old.funds - old.trialLeft);

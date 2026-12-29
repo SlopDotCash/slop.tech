@@ -56,7 +56,8 @@ function inspectLater(input: typeof Inspection.Type, now: number, action: Worksp
   const elapsed = now - (renewal > now ? input.started : Math.max(renewal, input.started))
   const afterMs = elapsed < 2 * 60 * second ? 30 * second : elapsed < hour ? 5 * 60 * second :
     elapsed < 24 * hour ? hour : elapsed < 35 * 24 * hour ? 6 * hour : 24 * hour
-  return { afterMs: renewal > now ? Math.min(afterMs, renewal - now) : afterMs, input }
+  const deadline = action.phase === "checkout" ? action.expiresAt : renewal
+  return { afterMs: deadline > now ? Math.min(afterMs, deadline - now) : afterMs, input }
 }
 
 effect function readPlan() {
@@ -553,7 +554,8 @@ export effect function planRows(key: InstanceKey, active: boolean) {
     ...(currentDiscount && contract?.periodStart ? { discount: currentDiscount, periodStart: contract.periodStart * second } : {}),
     phase: belowMinimum && contract?.expired ? "review" : action.phase === "settling" || action.phase === "renewal" ? "pending" : action.phase,
     ...("quote" in action ? { quote: action.quote } : {}),
-    ...(action.phase === "checkout" ? { checkoutUrl: action.url } : {}),
+    ...(action.phase === "checkout" ? { paymentExpiresAt: action.expiresAt } : {}),
+    ...(action.phase === "checkout" && action.expiresAt > now ? { checkoutUrl: action.url } : {}),
     ...("paymentUrl" in action && action.paymentUrl && paymentExpiresAt > now
       ? { paymentUrl: action.paymentUrl, paymentExpiresAt } : {}),
   }
