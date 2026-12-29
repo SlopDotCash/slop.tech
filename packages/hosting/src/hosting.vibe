@@ -61,9 +61,7 @@ import {
   createHyperdriveConfig,
   deleteCustomHostname,
   deleteDispatchWorker,
-  deleteWorkerSecret,
   ensureDispatchNamespace,
-  putWorkerSecret,
   queryCloudflareObservability,
   rollbackDispatchWorker,
   uploadDispatchWorker,
@@ -128,8 +126,6 @@ export service HostingProvider {
   getPreviewDomain(): string!never
   deployProduction(appKey: string, version: number, resourceKey?: string, hyperdriveId?: string): WorkerUploadResult!HostingProviderError
   rollbackProduction(appKey: string, version: number): { readonly deploymentId: string; readonly versionId: string }!HostingProviderError
-  setSecret(appKey: string, env: "preview" | "production", name: string, value: string): void!HostingProviderError
-  removeSecret(appKey: string, env: "preview" | "production", name: string): boolean!HostingProviderError
   addCustomDomain(appKey: string, hostname: string): CustomHostnameResult!HostingProviderError
   checkCustomDomain(hostname: string): (CustomHostnameResult | undefined)!HostingProviderError
   removeCustomDomain(appKey: string): boolean!HostingProviderError
@@ -615,13 +611,6 @@ export function makeHostingProvider(secrets: Readonly<Record<string, string>>, e
       }),
     rollbackProduction: (appKey, version) =>
       runCf(() => rollbackDispatchWorker(cf, productionScriptName(appKey), version)),
-    setSecret: (appKey, env, name, value) =>
-      runCf(async () => {
-        const scriptName = env === "production" ? productionScriptName(appKey) : previewScriptName(appKey, 1)
-        await putWorkerSecret(cf, scriptName, name, value)
-      }),
-    removeSecret: (appKey, env, name) =>
-      runCf(() => deleteWorkerSecret(cf, env === "production" ? productionScriptName(appKey) : previewScriptName(appKey, 1), name)),
     addCustomDomain: (appKey, hostname) =>
       runCf(async () => {
         const created = await createCustomHostname(cf, hostname, appKey)

@@ -342,6 +342,7 @@
   });
 
   /* A person in several organizations moves between them; projects, the meter, Billing and Team follow. */
+  const accountLink = () => VC.accountSignIn ? '<a class="link" href="#prefs/sign-in" data-go="prefs/sign-in">Your account</a>' : "";
   VC.dialog("orgs", {
     title: "Organizations",
     render: (s) => {
@@ -354,7 +355,7 @@
       return `<div class="stack">${offer ? `<p>Choose a workspace for ${esc(offer.plan)}.</p>` : ""}<div class="card flush list">${orgs.map((o) => `<button type="button" data-act="org-open" data-name="${esc(o.name)}" aria-label="${esc(o.name)}"${o.here ? ' aria-current="true"' : ""}>
           ${ui.dot(o.here ? "ok" : "off", o.here ? "open" : "")}<span class="stack tight grow"><strong class="clip">${esc(o.name)}</strong><span class="small quiet">${esc(o.plan)}, ${ui.plural(o.projects, "project")}</span></span>${o.spent === false ? "" : ui.money(o.spent)}</button>`).join("")}
           ${closed.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } })}</div>`).join("")}</div>
-        ${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}</div>`;
+        ${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}${s.me.signedIn && !VC.memberships().length ? accountLink() : ""}</div>`;
     },
   });
   VC.on("org-open", (el) => {
@@ -383,11 +384,13 @@
   VC.screen("closed", {
     shell: "public", title: "Organizations closed",
     render: (s) => {
-      if (VC.route().name === "prefs" && VC.accountSignIn) return `<div class="page narrow prefs"><h1>Your account</h1><section>${VC.accountSignIn(s)}<a class="link" href="#closed" data-go="closed">Closed · Review</a></section></div>`;
-      const list = VC.memberships().filter((o) => o.org.deleted);
+      const memberships = VC.memberships();
+      const create = ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" });
+      if ((!memberships.length || VC.route().name === "prefs") && VC.accountSignIn) return `<div class="page narrow prefs"><h1>Your account</h1><section>${VC.accountSignIn(s)}${memberships.length ? '<a class="link" href="#closed" data-go="closed">Closed · Review</a>' : create}</section></div>`;
+      const list = memberships.filter((o) => o.org.deleted);
       return `<div class="page signin"><h1>Your organizations are closed</h1>
         <div class="card flush list">${list.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${VC.role(o) === "Owner" ? ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } }) : ""}</div>`).join("")}</div>
-        <div class="row wrap">${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}${VC.accountSignIn ? '<a class="link" href="#prefs/sign-in" data-go="prefs/sign-in">Your account</a>' : ""}${ui.btn("Sign out", "account-sign-out", { kind: "ghost" })}</div></div>`;
+        <div class="row wrap">${create}${accountLink()}${ui.btn("Sign out", "account-sign-out", { kind: "ghost" })}</div></div>`;
     },
   });
   const taken = (s, n) => n === s.org.name || s.orgs.some((o) => o.org.name === n);
@@ -395,7 +398,7 @@
     const s = VC.state;
     let name = `${s.me.name.split(" ")[0]}'s organization`;
     for (let i = 2; taken(s, name); i += 1) name = `${s.me.name.split(" ")[0]}'s organization ${i}`;
-    const dialogArg = s.ui.dialog === "orgs" ? s.ui.dialogArg : null;
+    const dialogArg = s.ui.dialog === "orgs" || !VC.memberships().length ? s.ui.dialogArg : null;
     Object.assign(s.ui, { orgName: name, dialog: "new-org", dialogArg, focus: "org-new-name" });
   });
   VC.dialog("new-org", {

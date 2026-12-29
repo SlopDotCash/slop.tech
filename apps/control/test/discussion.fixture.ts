@@ -112,9 +112,9 @@ export default function App() {
       if ((cookie && !/^__Host-discussion=[a-f0-9-]+$/.test(cookie)) || request.headers.has("authorization") || request.headers.has("referer") ||
           url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
       const path = url.pathname.slice(5)
-      if (path === "session-proof") {
+      if (path === "session-proof" || path === "binding-proof") {
         const enc = new TextEncoder()
-        const key = await crypto.subtle.importKey("raw",enc.encode(SESSION_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"])
+        const key = await crypto.subtle.importKey("raw",enc.encode(path === "binding-proof" ? APP_KEY : SESSION_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"])
         const proof = await crypto.subtle.sign("HMAC",key,enc.encode("discussion"))
         return new Response(Array.from(new Uint8Array(proof),n => n.toString(16).padStart(2,"0")).join(""))
       }

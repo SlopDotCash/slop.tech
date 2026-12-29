@@ -572,6 +572,13 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         const stopped = try boat.getUsage(box.id)
         try Effect.try(() => assert.deepStrictEqual([stopped.running, stopped.seconds], [false, 1800]))
         offline = false
+        try promise(() => sendHttp("POST", `${new URL(endpoints.boat).origin}/__control/fault`, {
+          body: { method: "DELETE", path: `/boat/sandboxes/${box.id}`, status: 202, count: 1 },
+        }))
+        try isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
+        try strictEqual((try boat.getSandbox(box.id))?.state, "archived")
+        try strictEqual(try promise(() => mem.db.prepare("SELECT final FROM control_boat_meter WHERE sandbox = ?")
+          .bind(box.id).first<number>("final")), 1800)
         interrupt = true
         try isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
         try strictEqual(try leases(true), 0)

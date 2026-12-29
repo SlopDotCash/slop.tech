@@ -607,7 +607,8 @@ const VC = (() => {
   const publicNav = (name) => `<header class="public-nav">
       <a class="brand" href="#home" data-go="home" aria-label="slop.tech"><slop-studio view="brand"></slop-studio><span class="wordmark">slop<span class="tone-brand">.</span>tech</span></a>
       <nav class="links" aria-label="Site">
-        ${state.me.signedIn
+        ${state.me.signedIn && !memberships().length ? ui.btn("Sign out", "account-sign-out", { kind: "ghost", size: "sm" })
+          : state.me.signedIn
           ? ui.btn("Open workspace", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
           : name === "signin" && state.ui.signinMode !== "join" ? ""
           : ui.btn("Sign in", "signin-mode", { kind: ownPrimary(name) ? "" : "primary", size: "sm", data: { mode: "in", story: 'spec/identity/index.md, "Story: Sign in and stay signed in"', quint: "signIn" } })}
@@ -687,7 +688,7 @@ const VC = (() => {
     const r = route();
     const name = screens[r.name] ? r.name : screens.home ? "home" : Object.keys(screens)[0];
     const needsProject = screens[name].shell === "project" || name === "review" || name === "settings";
-    if (state.me.signedIn && state.org.deleted && screens.closed && screens[name].shell !== "public" && screens[name].shell !== "bare") return "closed";
+    if (state.me.signedIn && screens.closed && screens[name].shell !== "public" && screens[name].shell !== "bare" && (state.org.deleted || !memberships().length)) return "closed";
     if (name === "closed" && !(state.me.signedIn && state.org.deleted)) return state.me.signedIn ? "projects" : "signin";
     return (needsProject && !state.projects.length) || barred({ ...r, name }) ? (screens.projects ? "projects" : name) : name;
   };

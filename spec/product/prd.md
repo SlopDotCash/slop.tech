@@ -1189,9 +1189,11 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 - Everything belongs to an organization: projects, secrets, the wallet. A
   person can belong to several.
 - First setup suggests an editable workspace name based on the creator.
-  Confirming it can start the first project in the same action. A later
-  organization starts with "{first name}'s organization" in the New
-  organization dialog. An Owner renames it from Team.
+  Confirming it can start the first project in the same action. People with
+  no workspace can also open Your account and return without losing their
+  project brief or creating an organization. A later organization starts
+  with "{first name}'s organization" in the New organization dialog.
+  An Owner renames it from Team.
 - Signing in for a plan shows the selected terms. Keep any separate
   project draft and files for the builder's return to Projects.
 
@@ -1460,7 +1462,11 @@ The worker registers only the minute usage check and hourly public cache
 sweep. Project and organization clocks handle expiry and grace periods.
 Targeted cleanup jobs can still be dispatched explicitly. Provider-wide
 orphan detection needs a working inventory and reconciliation before the
-daily sweep below can be counted as delivered.
+daily sweep below can be counted as delivered. Staff cleanup reports an
+unavailable inventory when it cannot verify the provider list. An empty
+hosted list cannot justify a deletion or establish that nothing is running.
+For a known machine, keep its final usage reading and retry cleanup until
+the provider confirms the machine is gone.
 
 | Thing | Sleeps | Deleted | Rule |
 |---|---|---|---|

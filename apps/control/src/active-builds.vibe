@@ -133,6 +133,7 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
       if (expired && !keep) {
         localEphemerals.delete(sandbox)
         try boat.deleteSandbox(sandbox)
+        if (try boat.getSandbox(sandbox)) throw retryLater
       }
       if (seconds > 0) try usage({ kind: "boat", receipt: "boat:" + sandbox, org, project, seconds })
       if (expired && keep) try query(() => db.prepare(`UPDATE control_boat_meter SET expires = -1, checked = unixepoch()

@@ -1181,6 +1181,21 @@ const JOURNEYS = [
     await press("Closed · Review");
     await see("Your organizations are closed");
     deepStrictEqual(await page.evaluate(() => VC.memberships().every((o) => o.org.deleted?.daysLeft === 30)), true);
+    at("return after leaving the last workspace and review devices without creating another");
+    await press("Sign out");
+    await route("signin?mode=in");
+    await page.evaluate(() => {
+      for (const o of VC.memberships()) o.team = o.team.filter((m) => m.email !== VC.state.me.email);
+      delete VC.state.org.deleted;
+    });
+    await press("Sign in with passkey");
+    await press("Your account", dialog());
+    await route("prefs/sign-in");
+    await see("Signed in as mara@tidewater.example", "This device", "New organization");
+    if (await has(".rail-org, [data-go=projects], [data-go=closed]")) throw new Error("Account linked to a former organization");
+    deepStrictEqual(await page.evaluate(() => VC.memberships().length), 0);
+    await press("Sign out");
+    await route("signin?mode=in");
   }],
   ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has, open, route }) => {
     at("open the failed reminder check on the affected stay");

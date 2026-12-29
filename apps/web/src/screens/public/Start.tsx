@@ -145,6 +145,7 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
           </Button>
         ) : <Button type="submit" size="lg" disabled={busy} loading={busy} className="w-full">Continue</Button>}
       </form>
+      {!viewer.orgs.length && !busy ? <Link className="self-center text-sm underline" to={to.account()}>Your account</Link> : null}
     </div>
   )
 }

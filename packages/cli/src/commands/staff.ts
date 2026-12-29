@@ -388,6 +388,12 @@ async function showMargins(baseUrl: string, token: string | undefined, filter: s
 }
 
 // spec/containers/index.md, "Story: Clean up after me"
+const resourceName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/));
+const orphanInventory = Schema.decodeUnknownOption(Schema.Struct({
+  orphans: Schema.NonEmptyArray(Schema.Struct({
+    id: resourceName, provider: resourceName, kind: resourceName, costCents: Schema.Natural,
+  })),
+}), { onExcessProperty: "error" });
 const orphanDeletion = Schema.is(Schema.Struct({
   deleted: Schema.Literal(true), org: Schema.String, project: Schema.String, container: Schema.String, id: Schema.String,
   kind: Schema.optional(Schema.Literal("done")), status: Schema.optional(Schema.Literal("deleted")), ok: Schema.optional(Schema.Literal(true)),
@@ -404,11 +410,22 @@ async function cleanupOrphans(
   project: string | undefined,
   reason: string | undefined,
 ): Promise<CommandResult> {
+  if (deleteId !== undefined && ![deleteId, org, project].every(Schema.is(resourceName))) {
+    return { ok: false, message: "Use staff cleanup orphans --delete <id> --org <org> --project <project>.", exitCode: 2 };
+  }
+  const inventory = await requestControl(baseUrl, token, "/api/v1/lists/orphans");
+  if (!inventory.ok) return { ok: false, message: inventory.message, exitCode: 1 };
+  if (!inventory.res.ok) return { ok: false, message: formatHttpFailure(inventory.res.status, inventory.res.json, "List orphans"), exitCode: 1 };
+  const orphans = Option.getOrUndefined(orphanInventory(inventory.res.json))?.orphans;
+  if (inventory.res.status !== 200 || !orphans || new Set(orphans.map(({ id }) => id)).size !== orphans.length) {
+    return { ok: false, message: "Provider inventory unavailable. Check ownership at the provider.", exitCode: 1 };
+  }
   if (deleteId !== undefined) {
-    if (!deleteId.trim() || !org?.trim() || !project?.trim()) {
-      return { ok: false, message: "Use staff cleanup orphans --delete <id> --org <org> --project <project>.", exitCode: 2 };
+    const resource = orphans.find(({ id }) => id === deleteId);
+    if (resource?.provider !== "boat" || resource.kind !== "sandbox") {
+      return { ok: false, message: "No matching Boat sandbox in the provider inventory.", exitCode: 1 };
     }
-    const target = { org: org.trim(), project: project.trim(), container: deleteId.trim(), id: deleteId.trim() };
+    const target = { org, project, container: deleteId, id: deleteId };
     const response = await requestControl(baseUrl, token, "/api/v1/tools/containers_destroy", {
       method: "POST",
       idempotencyKey: `cli-staff-cleanup-${randomUUID()}`,
@@ -432,21 +449,9 @@ async function cleanupOrphans(
     };
   }
 
-  const response = await requestControl(baseUrl, token, "/api/v1/lists/orphans");
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "List orphans"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const orphans = Array.isArray(body?.orphans) ? asArray(body.orphans) : Array.isArray(body?.items) ? asArray(body.items) : asArray(response.res.json);
   const lines = [
     `orphans (${String(orphans.length)})`,
-    ...orphans.map((entry) => {
-      const o = asRecord(entry);
-      const id = textOf(o?.id, "?");
-      const provider = textOf(o?.provider, "unknown");
-      const kind = textOf(o?.kind, "resource");
-      const cost = formatCents(o?.costCents ?? 0);
-      return `  ${id}  ${provider}/${kind}  cost:${cost}`;
-    }),
+    ...orphans.map(({ id, provider, kind, costCents }) => `  ${id}  ${provider}/${kind}  cost:${formatCents(costCents)}`),
   ];
   return { ok: true, data: { orphans }, lines };
 }
