@@ -93,6 +93,12 @@ jobs:
           pnpm all gen
           pnpm exec node prototype/build.mjs
           git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
+      - name: Run the full checker on Linux
+        run: pnpm check
+      - name: Check the spec record and run lint
+        run: |
+          git diff --exit-code --stat -- spec/lock.json
+          pnpm lint
       - run: pnpm verify --frozen --timings
       - run: test -s apps/web/dist/index.html
       - name: Run deployment tests against the verified build
@@ -274,3 +280,29 @@ jobs:
             ~/.cache/ms-playwright
             ~/.quint
           key: ${{ steps.tools.outputs.cache-primary-key }}
+
+  stories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      VIBESTACK_QA_TIMEOUT_MS: "2400000"
+      TURBO_CONCURRENCY: "50%"
+      VITEST_MAX_WORKERS: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - *root_node
+      - *root_store
+      - *root_packages
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vibestack doctor --install
+      - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
+      - run: pnpm all gen
+      - run: pnpm all build
+      - name: Exercise story links on Linux
+        run: pnpm exec vibestack qa run --changed
+      - name: Count current story records
+        if: always()
+        run: pnpm exec vibestack qa trace --json | jq '.summary'
