@@ -181,7 +181,9 @@ const awaiting = (place: string): Resolve => (h, at, facts) => {
   return to === undefined ? undefined : `${to}${at.search}#${h.raw}`
 }
 
-const newest = (running: NonNullable<AliasFacts["running"]>) => running.reduce<(typeof running)[number] | undefined>((best, row) => (best === undefined || row.minutes < best.minutes ? row : best), undefined)
+const newest = (running: NonNullable<AliasFacts["running"]>) => running
+  .filter((row) => Number.isFinite(row.minutes) && row.minutes >= 0)
+  .reduce<(typeof running)[number] | undefined>((best, row) => (best === undefined || row.minutes < best.minutes ? row : best), undefined)
 
 const sectionOf = (sections: ReadonlyArray<SectionLinks>, key: string) =>
   sections.find((section) => section.links.some((link) => link.spec === key || link.story === key))?.id
