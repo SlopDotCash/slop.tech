@@ -106,7 +106,7 @@ export function previewRouteKey(orgSlug: string, projectSlug: string, threadId: 
 
 /** @throws {never} */
 export function productionRouteKey(orgSlug: string, projectSlug: string): string {
-  return `prod:${orgSlug.toLowerCase()}--${projectSlug.toLowerCase()}`
+  return `prod:${orgSlug.trim().toLowerCase()}--${projectSlug.trim().toLowerCase()}`
 }
 
 /** @throws {never} */
