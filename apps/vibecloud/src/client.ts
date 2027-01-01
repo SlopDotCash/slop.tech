@@ -208,7 +208,7 @@ export async function pollDeviceToken(
     const rec = asRecord(parseJson(await response.text()));
     if (response.ok && rec !== undefined) {
       const accessToken = asString(rec.access_token);
-      if (accessToken === undefined) throw new Error("Token response missing access_token.");
+      if (accessToken === undefined || !accessToken.trim()) throw new Error("Token response missing access_token.");
       return {
         accessToken,
         refreshToken: asString(rec.refresh_token),
