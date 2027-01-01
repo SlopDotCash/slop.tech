@@ -6,7 +6,8 @@ export const slug = (s: string) =>
   clean(s)
     .toLowerCase()
     .replace(/[^\p{L}\p{N} -]/gu, "")
-    .replaceAll(" ", "-")
+    .replace(/[ -]+/g, "-")
+    .replace(/^-+|-+$/g, "")
 
 interface PlanStory {
   readonly id: string
