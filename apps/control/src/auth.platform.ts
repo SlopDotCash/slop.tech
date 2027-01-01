@@ -97,18 +97,18 @@ export function timingSafeEqual(a: string, b: string): boolean {
 /** @throws {never} */
 export function bearerOrBasicToken(authorization: string | undefined): string | undefined {
   if (authorization === undefined || authorization === "") return undefined;
-  if (authorization.startsWith("Bearer ")) return authorization.slice(7).trim() || undefined;
-  if (authorization.startsWith("Basic ")) {
-    try {
-      const decoded = atob(authorization.slice(6).trim());
-      const colon = decoded.indexOf(":");
-      const pass = colon >= 0 ? decoded.slice(colon + 1) : decoded;
-      return pass || undefined;
-    } catch {
-      return undefined;
-    }
+  const match = /^\s*(bearer|basic)\s+(.+?)\s*$/i.exec(authorization);
+  if (match === null) return undefined;
+  const [, scheme = "", credential = ""] = match;
+  if (scheme.toLowerCase() === "bearer") return credential.trim() || undefined;
+  try {
+    const decoded = atob(credential.trim());
+    const colon = decoded.indexOf(":");
+    const pass = colon >= 0 ? decoded.slice(colon + 1) : decoded;
+    return pass || undefined;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 /** @throws {never} */
