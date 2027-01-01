@@ -40,6 +40,12 @@ export interface SessionData {
 export function normalizeUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   const parsed = new URL(trimmed);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Control URL must use http or https: ${raw}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Control URL must not contain embedded credentials.");
+  }
   return `${parsed.protocol}//${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`.replace(/\/+$/, "");
 }
 
