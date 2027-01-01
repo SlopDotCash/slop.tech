@@ -81,6 +81,7 @@ export function decodeUtf8(bytes: Uint8Array): string {
 
 /** @throws {never} */
 export async function hmacSign(secret: string, payload: string): Promise<string> {
+  if (secret.trim() === "") throw new Error("Missing HMAC signing secret");
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
   return toBase64Url(new Uint8Array(sig));
