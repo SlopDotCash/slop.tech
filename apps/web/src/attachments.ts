@@ -134,6 +134,7 @@ export function validateAttachmentBatch(
 ): AttachmentValidationResult {
   let count = existing.length
   let totalBytes = existing.reduce((sum, item) => sum + item.bytes, 0)
+  const seenIds = new Set(existing.map((item) => item.id))
   const accepted: Array<PromptAttachment> = []
   for (let i = 0; i < incoming.length; i += 1) {
     const raw = incoming[i]
