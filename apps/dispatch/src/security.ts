@@ -285,7 +285,8 @@ export function refusalResponse(request: Request, spec: RefusalSpec): Response {
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
-    ...(spec.retryAfter !== undefined ? { "retry-after": String(spec.retryAfter) } : {}),
+    ...(spec.retryAfter !== undefined && Number.isFinite(spec.retryAfter) && spec.retryAfter >= 0
+      ? { "retry-after": String(Math.floor(spec.retryAfter)) } : {}),
   }
   if (wantsJson(request)) {
     return new Response(JSON.stringify({ error: spec.code, title: spec.title, detail: spec.detail }), {
