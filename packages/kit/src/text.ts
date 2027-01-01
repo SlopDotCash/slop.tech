@@ -3,7 +3,11 @@ import { HttpServerResponse } from "effect/http"
 
 /** @throws {never} */
 export function jsonText(value: unknown, replacer?: (string | number)[] | null, space?: string | number): string {
-  return JSON.stringify(value, replacer, space)
+  try {
+    return JSON.stringify(value, replacer, space) ?? "null"
+  } catch {
+    return "null"
+  }
 }
 
 /** @throws {never} */
