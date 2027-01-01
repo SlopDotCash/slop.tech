@@ -94,6 +94,7 @@ const bind = (parts: ReadonlyArray<string>, segments: ReadonlyArray<string>): Pa
       if (segment !== part) return undefined
       continue
     }
+    if (segment !== undefined && (segment === "." || segment === "..")) return undefined
     if (part === ":org" && segment !== undefined && isReservedSlug(segment)) return undefined
     if (segment !== undefined) params[part.slice(1).replace(/\?$/, "") as Param] = segment
   }
