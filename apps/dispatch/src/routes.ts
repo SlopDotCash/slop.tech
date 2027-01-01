@@ -161,8 +161,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
     env: rec.env,
     status: rec.status,
     ...(typeof rec.threadId === "string" ? { threadId: rec.threadId } : {}),
-    ...(typeof rec.deployedAt === "number" ? { deployedAt: rec.deployedAt } : {}),
-    ...(typeof rec.expiresAt === "number" ? { expiresAt: rec.expiresAt } : {}),
+    ...(typeof rec.deployedAt === "number" && Number.isFinite(rec.deployedAt) ? { deployedAt: rec.deployedAt } : {}),
+    ...(typeof rec.expiresAt === "number" && Number.isFinite(rec.expiresAt) ? { expiresAt: rec.expiresAt } : {}),
     ...(typeof rec.customHostname === "string" ? { customHostname: rec.customHostname } : {}),
     ...(limits !== undefined ? { limits } : {}),
   }
