@@ -213,7 +213,7 @@ export async function pollDeviceToken(
         accessToken,
         refreshToken: asString(rec.refresh_token),
         tokenType: asString(rec.token_type) ?? "Bearer",
-        expiresIn: asNumber(rec.expires_in),
+        expiresIn: positiveNumber(rec.expires_in),
         scope: asString(rec.scope),
       };
     }
