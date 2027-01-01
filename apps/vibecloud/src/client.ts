@@ -162,8 +162,8 @@ export async function requestDeviceCode(
     userCode,
     verificationUri,
     verificationUriComplete,
-    expiresIn: asNumber(rec.expires_in) ?? 900,
-    interval: asNumber(rec.interval) ?? 5,
+    expiresIn: positiveNumber(rec.expires_in) ?? 900,
+    interval: positiveNumber(rec.interval) ?? 5,
   };
 }
 
