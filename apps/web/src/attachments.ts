@@ -289,9 +289,10 @@ export function isPromptAttachment(value: unknown): value is PromptAttachment {
   const record = value as Record<string, unknown>
   if (typeof record.id !== "string" || record.id.trim() === "") return false
   if (typeof record.name !== "string" || record.name.trim() === "") return false
-  if (typeof record.mimeType !== "string") return false
+  if (typeof record.mimeType !== "string" || record.mimeType.trim() === "") return false
   if (!isAttachmentKind(record.kind)) return false
-  if (typeof record.bytes !== "number" || !Number.isSafeInteger(record.bytes) || record.bytes < 0) return false
+  if (classifyAttachment(record.name.trim(), record.mimeType) !== record.kind) return false
+  if (typeof record.bytes !== "number" || !Number.isSafeInteger(record.bytes) || record.bytes < 0 || record.bytes > MAX_ATTACHMENT_BYTES) return false
   if (record.content !== undefined && typeof record.content !== "string") return false
   if (record.sha256 !== undefined) return false
   if (record.encoding !== undefined && record.encoding !== "utf8" && record.encoding !== "base64") return false
