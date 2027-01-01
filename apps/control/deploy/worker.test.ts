@@ -1293,7 +1293,7 @@ test("Work as a team: a public page names itself when its link is shared, every 
     const missing = await Promise.all([
       `${workspace}/nothing/here`, "/favicon.ico", "/showcase/missing.jpg", "/r", "/auth", "/mcp/unknown",
       "/pricing/unknown", "/examples/unknown", "/signin/unknown", "/r/", "/approve", "/approve/", "/auth/", "/mcp/", "/api", "/api/", "/app.shell",
-      "/assets/missing.js", "/fonts/missing.woff2", "/guest/missing.json", "/acme/setup.php", "/acme/setup.php/chat",
+      "/assets/missing.js", "/fonts/missing.woff2", "/guest/missing.json", "/acme/setup.php", "/acme/setup.php/chat", "/acme/v1.0-beta", "/acme/v1.0-beta/chat",
     ].map(served));
     for (const [status, answers] of [[200, hidden], [404, missing]] as const) {
       for (const page of answers) {

@@ -35,7 +35,7 @@ const pages = [...publicPages, ...privatePages].map((pattern) => {
 })
 
 /** @throws {never} */
-export const isFileName = (segment: string): boolean => /^[^/]*\.\w+$/.test(segment)
+export const isFileName = (segment: string): boolean => /^[^/]*\.[^/]*$/.test(segment)
 
 const bind = (parts: ReadonlyArray<string>, segments: ReadonlyArray<string>): PageParams | undefined => {
   const required = parts.filter((part) => !part.endsWith("?")).length
