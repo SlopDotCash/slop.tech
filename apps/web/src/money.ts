@@ -25,10 +25,15 @@ export const untilText = (minutes: number) => {
 export const productionStatus = (stop: Stop) =>
   stop.stopped ? "Production stopped" : `Production stops in ${untilText(stop.leftMinutes)}`
 
-export const agoText = (minutes: number) =>
-  minutes < 1 ? "now" : minutes < 60 ? `${Math.round(minutes)}m` : minutes < 1440 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1440)}d`
+export const agoText = (minutes: number) => {
+  const value = finiteOrZero(minutes)
+  return value < 1 ? "now" : value < 60 ? `${Math.round(value)}m` : value < 1440 ? `${Math.round(value / 60)}h` : `${Math.round(value / 1440)}d`
+}
 
-export const points = (hundredths: number, digits = 2) =>
-  `${hundredths < 0 ? "−" : ""}${(Math.abs(hundredths) / pointUnits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} points`
+export const points = (hundredths: number, digits = 2) => {
+  const value = finiteOrZero(hundredths)
+  const places = clampDigits(digits)
+  return `${value < 0 ? "−" : ""}${(Math.abs(value) / pointUnits).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places })} points`
+}
 
 export { creditGrant as purchasedCredits } from "@vc/billing"
