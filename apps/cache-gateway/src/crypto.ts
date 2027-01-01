@@ -72,6 +72,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 export const DEFAULT_CACHE_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 export async function mintCacheToken(secret: string, claims: CacheTokenClaims): Promise<string> {
+  if (!secret.trim()) throw new Error("Missing cache token signing material");
   const normalized: CacheTokenClaims = {
     ...claims,
     exp: typeof claims.exp === "number" && Number.isFinite(claims.exp) ? claims.exp : Date.now() + DEFAULT_CACHE_TOKEN_TTL_MS,
@@ -83,6 +84,7 @@ export async function mintCacheToken(secret: string, claims: CacheTokenClaims): 
 }
 
 export async function verifyCacheToken(secret: string, token: string, nowMs: number): Promise<CachePrincipal | null> {
+  if (!secret.trim()) return null;
   const parts = token.split(".");
   if (parts.length !== 3 || parts[0] !== "vcc1") return null;
   const payloadB64 = parts[1] ?? "";
@@ -107,12 +109,12 @@ export async function verifyCacheToken(secret: string, token: string, nowMs: num
   if (rec.kind === "sweeper") return { kind: "sweeper", actor: "Sweeper" };
   if (rec.projectId !== undefined && (typeof rec.projectId !== "string" || !rec.projectId.trim())) return null;
   if (rec.kind === "run") {
-    if (typeof rec.orgId !== "string" || typeof rec.projectId !== "string") return null;
+    if (typeof rec.orgId !== "string" || !rec.orgId.trim() || typeof rec.projectId !== "string") return null;
     const trusted = rec.trusted === true;
     return { kind: "run", orgId: rec.orgId, projectId: rec.projectId, trusted, actor: trusted ? "TrustedRun" : "Run" };
   }
   if (rec.kind === "org") {
-    if (typeof rec.orgId !== "string") return null;
+    if (typeof rec.orgId !== "string" || !rec.orgId.trim()) return null;
     const trusted = rec.trusted === true;
     const projectId = rec.projectId;
     return { kind: "org", orgId: rec.orgId, ...(projectId !== undefined ? { projectId } : {}), trusted, actor: trusted ? "TrustedRun" : "Run" };
