@@ -153,7 +153,7 @@ export function httpMeteringSink(endpoint: string, fetcher: typeof fetch = fetch
   const base = endpoint.replace(/\/+$/, "")
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    ...(authToken !== undefined && authToken !== "" ? { authorization: `Bearer ${authToken}` } : {}),
+    ...(authToken?.trim() ? { authorization: `Bearer ${authToken.trim()}` } : {}),
   }
   return {
     recordUsage: async (event) => {
