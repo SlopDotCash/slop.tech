@@ -24,7 +24,8 @@ export function repeatText(text: string, count: number): string {
 
 /** @throws {never} */
 export function fixed(value: number, digits: number): string {
-  return value.toFixed(digits)
+  const places = Number.isFinite(digits) ? Math.min(100, Math.max(0, Math.trunc(digits))) : 0
+  return value.toFixed(places)
 }
 
 /** @throws {never} */
