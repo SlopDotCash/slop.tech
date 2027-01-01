@@ -152,7 +152,7 @@ export async function requestDeviceCode(
   const verificationUri = controlEndpoint(controlUrl, rec.verification_uri);
   const verificationUriComplete = rec.verification_uri_complete === undefined
     ? undefined : controlEndpoint(controlUrl, rec.verification_uri_complete);
-  if (!deviceCode || !userCode || (verificationUriComplete && new URL(verificationUriComplete).searchParams.get("user_code") !== userCode)) {
+  if (!deviceCode?.trim() || !userCode?.trim() || (verificationUriComplete && new URL(verificationUriComplete).searchParams.get("user_code") !== userCode)) {
     throw new Error("Control returned an incomplete device code response.");
   }
   return {
