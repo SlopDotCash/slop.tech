@@ -51,7 +51,7 @@ export function DocumentText({ body, link }: DocumentProps) {
         case "list": {
           const children = t.items.map((li: Tokens.ListItem) => <li key={child++}>{nested(li.tokens)}</li>)
           return t.ordered ? (
-            <ol key={key} start={t.start || 1}>
+            <ol key={key} start={t.start === "" ? 1 : t.start}>
               {children}
             </ol>
           ) : (
