@@ -872,6 +872,25 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
       stalePayload,
     )
     try same(staleRes.status, 401)
+    // Reconfiguring with the secret revoked must drop the previously configured
+    // secret: a fresh signature made with the old secret fails closed.
+    const cellsRevoked = try inCells([builds], {
+      secrets: {
+        APPSTORE_WEBHOOK_SECRET: "",
+        PLAY_WEBHOOK_SECRET: "",
+        RUNNERS_WEBHOOK_SECRET: "",
+        DEVICES_WEBHOOK_SECRET: "",
+      },
+    })
+    const revokedTs = Math.floor(cellsRevoked.clockNow() / 1000)
+    const revokedPayload = jsonText({ type: "job.succeeded", job: { id: jobA, status: "succeeded" } })
+    const revokedMac = try promise(() => hmacSha256Hex(twinWebhookSecrets.RUNNERS_WEBHOOK_SECRET, `${revokedTs}.${revokedPayload}`))
+    const revokedRes = try cellsRevoked.receiveWebhook(
+      "runners",
+      toWebHeaders({ "x-runners-signature": `t=${revokedTs},v1=${revokedMac}` }),
+      revokedPayload,
+    )
+    try same(revokedRes.status, 401)
   }
 })
 
