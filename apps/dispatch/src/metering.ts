@@ -124,8 +124,8 @@ export function buildLogEntry(event: UsageEvent, message?: string): LogEntry {
     method: event.method,
     path: event.path,
     status: event.status,
-    durationMs: event.durationMs,
-    egressBytes: event.egressBytes,
+    durationMs: Number.isFinite(event.durationMs) ? Math.max(0, event.durationMs) : 0,
+    egressBytes: Number.isFinite(event.egressBytes) ? Math.max(0, event.egressBytes) : 0,
     ...(message !== undefined ? { message } : {}),
   }
 }
