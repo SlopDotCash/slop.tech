@@ -62,7 +62,9 @@ export function isPreviewExpired(route: RouteRecord, nowMs: number): boolean {
 
 /** @throws {never} */
 export function isWebSocketUpgrade(request: Request): boolean {
-  return request.headers.get("upgrade")?.toLowerCase() === "websocket"
+  if (request.headers.get("upgrade")?.trim().toLowerCase() !== "websocket") return false
+  const connection = request.headers.get("connection") ?? ""
+  return connection.split(",").some((token) => token.trim().toLowerCase() === "upgrade")
 }
 
 /** @throws {never} */
