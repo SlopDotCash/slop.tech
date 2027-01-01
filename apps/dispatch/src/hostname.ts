@@ -11,7 +11,7 @@ export const DEFAULT_DOMAINS: DispatchDomains = {
 
 /** @throws {never} */
 export function stagingAppPath(orgSlug: string, projectSlug: string): string {
-  return `/_slop/app/${orgSlug}--${projectSlug}/`
+  return `/_slop/app/${encodeURIComponent(orgSlug)}--${encodeURIComponent(projectSlug)}/`
 }
 
 export type ParsedHost =
