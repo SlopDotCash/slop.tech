@@ -147,8 +147,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   const limits: WorkerLimits | undefined = limitsRaw === undefined
     ? undefined
     : {
-        ...(typeof limitsRaw.cpuMs === "number" ? { cpuMs: limitsRaw.cpuMs } : {}),
-        ...(typeof limitsRaw.subRequests === "number" ? { subRequests: limitsRaw.subRequests } : {}),
+        ...(typeof limitsRaw.cpuMs === "number" && Number.isFinite(limitsRaw.cpuMs) && limitsRaw.cpuMs >= 0 ? { cpuMs: limitsRaw.cpuMs } : {}),
+        ...(typeof limitsRaw.subRequests === "number" && Number.isFinite(limitsRaw.subRequests) && limitsRaw.subRequests >= 0 ? { subRequests: limitsRaw.subRequests } : {}),
       }
   return {
     orgId: rec.orgId,
