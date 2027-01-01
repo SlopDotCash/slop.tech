@@ -56,6 +56,7 @@ export type AttachmentRejectionReason =
   | "file-too-large"
   | "too-many-files"
   | "total-size-exceeded"
+  | "duplicate-file"
   | "read-failed"
 
 export type AttachmentValidationResult =
