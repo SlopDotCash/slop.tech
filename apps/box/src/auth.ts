@@ -90,7 +90,7 @@ export async function verifyRunToken(
   const container = ids.parse("ContainerId", parsed.container);
   const lease = ids.parse("LeaseId", parsed.lease);
   const trusted = typeof parsed.trusted === "boolean" ? parsed.trusted : undefined;
-  const exp = typeof parsed.exp === "number" ? parsed.exp : undefined;
+  const exp = typeof parsed.exp === "number" && Number.isFinite(parsed.exp) ? parsed.exp : undefined;
   if (org === undefined || project === undefined || container === undefined || lease === undefined || trusted === undefined || exp === undefined) {
     return { valid: false, reason: "malformed" };
   }
