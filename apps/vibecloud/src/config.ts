@@ -142,7 +142,7 @@ export function allowedGitHosts(session: SessionData): ReadonlySet<string> {
   const controlHost = hostKeyOf(session.controlUrl);
   if (controlHost !== undefined) {
     hosts.add(controlHost);
-    hosts.add(`git.${controlHost}`);
+    hosts.add(`git.${controlHost.replace(/:\d+$/, "")}`);
   }
   for (const extra of session.gitHosts ?? []) {
     const trimmed = extra.trim().toLowerCase();
