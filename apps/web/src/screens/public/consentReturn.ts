@@ -62,5 +62,6 @@ export function consentRedirect(request: ConsentRequest, accept: boolean, url: s
   if (accept ? !params.get("code") || params.has("error") || params.has("error_description")
     : params.get("error") !== "access_denied" || params.has("code")) return undefined
   for (const key of responseFields) params.delete(key)
-  return params.toString() === expected.searchParams.toString() ? url : undefined
+  const entries = (search: URLSearchParams) => JSON.stringify([...search.entries()].sort())
+  return entries(params) === entries(expected.searchParams) ? url : undefined
 }
