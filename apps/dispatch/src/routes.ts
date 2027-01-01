@@ -101,7 +101,7 @@ export function customDomainKey(hostname: string): string {
 
 /** @throws {never} */
 export function previewRouteKey(orgSlug: string, projectSlug: string, threadId: string): string {
-  return `preview:${orgSlug.toLowerCase()}--${projectSlug.toLowerCase()}--t${threadId.toLowerCase()}`
+  return `preview:${orgSlug.trim().toLowerCase()}--${projectSlug.trim().toLowerCase()}--t${threadId.trim().toLowerCase()}`
 }
 
 /** @throws {never} */
