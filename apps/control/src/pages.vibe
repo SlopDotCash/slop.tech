@@ -1,0 +1,21 @@
+// spec/identity/index.md, "Story: Work as a team"; spec/review/index.md, "Story: Share a prototype with a client"
+import { opensPrivatePage } from "@vc/kit"
+
+interface AssetBinding {
+  readonly fetch: (address: URL) => Promise<globalThis.Response>
+}
+
+export service SiteFiles {
+  readonly assets: AssetBinding
+}
+
+export function isAssetBinding(binding: unknown): binding is AssetBinding {
+  return typeof binding === "object" && !!binding && "fetch" in binding && typeof binding.fetch === "function"
+}
+
+export effect function appPage(method: string, url: URL) {
+  const files = try Effect.serviceOption(SiteFiles)
+  if (Option.isNone(files) || (method !== "GET" && method !== "HEAD")) return undefined
+  const shell = try promise(() => files.value.assets.fetch(new URL("/app.shell", url)))
+  return HttpServerResponse.raw(shell.body, { status: opensPrivatePage(url.pathname) ? 200 : 404, headers: shell.headers })
+}

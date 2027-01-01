@@ -1,5 +1,5 @@
 import { WorkspaceOffer } from "@vc/billing"
-import { ids, isReservedSlug, type OrgId, type ProjectId, ReleasePin, type ReservedSlug, type ThreadId } from "@vc/kit"
+import { decodeSegment, ids, isFileName, isReservedSlug, matchPage, type OrgId, type PageParam, type PageParams, type PagePattern, type ProjectId, ReleasePin, segmentsOf, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { isVendor, type Vendor } from "./screens/public/catalog.ts"
 
@@ -10,11 +10,6 @@ export type Place =
 export type Shell = "public" | "bare" | "org" | "project" | "person"
 
 export type Who = "anyone" | "reviewer" | "person"
-
-export type Param = "org" | "project" | "thread" | "section" | "target" | "link" | "ask"
-export type Params = Partial<Record<Param, string>>
-
-type RoutePattern = "/" | `/:${string}` | `/${ReservedSlug}` | `/${ReservedSlug}/${string}`
 
 interface RouteDef {
   readonly place: Place
@@ -48,10 +43,10 @@ export const routes = {
   "/account/closed": { place: "closed", shell: "bare", who: "person", title: "Your organizations" },
   "/account/:section?": { place: "account", shell: "person", who: "person", title: "Your account" },
   "/staff/:section?": { place: "staff", shell: "person", who: "person", title: "Staff console" },
-} as const satisfies Partial<Record<RoutePattern, RouteDef>>
+} as const satisfies Record<PagePattern, RouteDef>
 
 export type Pattern = keyof typeof routes
-export type Route = (typeof routes)[Pattern] & { readonly pattern: Pattern; readonly params: Params; readonly query: URLSearchParams }
+export type Route = (typeof routes)[Pattern] & { readonly pattern: Pattern; readonly params: PageParams; readonly query: URLSearchParams }
 
 export const spine = [
   ["chat", "Chat", "chat"],
@@ -69,50 +64,14 @@ export const orgPlaces = [
 
 export const reservedProjectNames: ReadonlySet<string> = new Set(orgPlaces.map(([place]) => place))
 
-const decodeSegment = (segment: string) => {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
-}
-
-const segmentsOf = (path: string) => path.split("/").filter(Boolean).map(decodeSegment)
-
-const patterns = (Object.keys(routes) as Pattern[]).map((pattern) => {
-  const parts = segmentsOf(pattern)
-  return { pattern, parts, literals: parts.filter((part) => !part.startsWith(":")).length }
-})
-
-const bind = (parts: ReadonlyArray<string>, segments: ReadonlyArray<string>): Params | undefined => {
-  const required = parts.filter((part) => !part.endsWith("?")).length
-  if (segments.length < required || segments.length > parts.length) return undefined
-  const params: Params = {}
-  for (const [i, part] of parts.entries()) {
-    const segment = segments[i]
-    if (!part.startsWith(":")) {
-      if (segment !== part) return undefined
-      continue
-    }
-    if (part === ":org" && segment !== undefined && isReservedSlug(segment)) return undefined
-    if (segment !== undefined) params[part.slice(1).replace(/\?$/, "") as Param] = segment
-  }
-  return params
-}
-
 export function match(pathname: string, search = ""): Route | undefined {
-  const segments = segmentsOf(pathname)
-  const found = patterns
-    .map((p) => ({ ...p, params: bind(p.parts, segments) }))
-    .filter((p) => p.params !== undefined)
-    .sort((a, b) => b.literals - a.literals)[0]
-  if (found === undefined || found.params === undefined) return undefined
-  return { ...routes[found.pattern], pattern: found.pattern, params: found.params, query: new URLSearchParams(search) }
+  const found = matchPage(pathname)
+  return found && { ...routes[found.pattern], pattern: found.pattern, params: found.params, query: new URLSearchParams(search) }
 }
 
-export function href(pattern: Pattern, params: Params = {}, query: Record<string, string | undefined> | URLSearchParams = {}): string {
+export function href(pattern: Pattern, params: PageParams = {}, query: Record<string, string | undefined> | URLSearchParams = {}): string {
   const path = segmentsOf(pattern)
-    .map((part) => (part.startsWith(":") ? params[part.slice(1).replace(/\?$/, "") as Param] : part))
+    .map((part) => (part.startsWith(":") ? params[part.slice(1).replace(/\?$/, "") as PageParam] : part))
     .filter((part): part is string => part !== undefined && part !== "")
     .map(encodeURIComponent)
     .join("/")
@@ -169,7 +128,7 @@ const inProject = (place: string, rest: (h: Hash) => ReadonlyArray<string> = (h)
 
 const inOrg = (place: string): Resolve => (h, at) => (at.org ? `${href("/:org", { org: at.org })}/${[place, ...h.segs].map(encodeURIComponent).join("/")}` : undefined)
 
-const top = (pattern: Pattern, param?: Param): Resolve => (h) => {
+const top = (pattern: Pattern, param?: PageParam): Resolve => (h) => {
   const query = `${new URLSearchParams(h.params)}`
   const path = href(pattern, param && h.segs[0] ? { [param]: h.segs[0] } : {})
   return `${path}${query ? `?${query}` : ""}`
@@ -265,7 +224,7 @@ export function canonical(url: Address, facts: AliasFacts = {}): string | undefi
   if (route?.place === "start" && route.query.has("org")) return undefined
   if (route?.place === "start" && facts.home && startReturn(route)?.offer) return facts.home
   const segments = segmentsOf(url.pathname)
-  const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !segments.some(dotSegment)
+  const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !isFileName(segments[1]) && !segments.some(dotSegment)
   const at: Where = bareProject
     ? { org: segments[0], project: segments[1], routed: false, search: url.search }
     : { org: route?.params.org, project: route?.params.project, routed: route !== undefined, search: url.search }

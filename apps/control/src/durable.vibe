@@ -31,6 +31,7 @@ import { ListsService, persistentListsStore, organizationListHosts, projectAfter
 import { boatPlans, generationAdmission, policiesFor, projectAdmission, usageAdmission, usageSink } from "./policies.vibe"
 import { drainDepartedThreads, drainPendingRosters, drainPreviewRevocations, membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
+import { SiteFiles, isAssetBinding } from "./pages.vibe"
 import { SmokeTarget, customerDomains, publicationStage, runApplicationSchedules, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
 import { tenantInvoker } from "./revision.platform.ts"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "./revision.policy.vibe"
@@ -649,6 +650,9 @@ export function controlWorker(
     }
     if (isMergeQueue(workerEnv?.CONTROL_QUEUE)) {
       handler = Effect.provideService(handler, MergeQueue, { queue: workerEnv.CONTROL_QUEUE })
+    }
+    if (isAssetBinding(workerEnv?.ASSETS)) {
+      handler = Effect.provideService(handler, SiteFiles, { assets: workerEnv.ASSETS })
     }
     const fetch = Effect.flatMap(publicDownload(workerEnv?.STORAGE, cells.read, gitConfig ? nativeAuthority(workerEnv?.STORAGE, inputs, cells, gitConfig, db) : undefined), (download) => download ? Effect.succeed(download) : handler)
     return { fetch }

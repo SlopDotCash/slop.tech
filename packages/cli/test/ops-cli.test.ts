@@ -320,11 +320,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
   });
 
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
-    let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "propagating" | "none" = "links";
+    let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "propagating" | "title" | "none" = "links";
     const stale = new Set<string>();
     const changed = new Set<string>();
     const revision = "ab".repeat(20);
     const shell = '<html><head><script type="module" src="/assets/studio.js"></script><link rel="modulepreload" href="/assets/ui.js"><link rel="stylesheet" href="/assets/theme.css"></head><body><div id="root"></div>';
+    const titled = (path: string) => shell.replace("</head>", `<title>${path}</title><meta property="og:url" content="${path}"><link rel="canonical" href="${path}"></head>`);
     const files = new Map([
       ["/assets/studio.js", "import './ui.js'"],
       ["/assets/ui.js", "export const ui = 1"],
@@ -368,11 +369,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       if (path === "/") {
         const prefix = fault === "home" ? "</body>" : "";
         const beacon = '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v1" data-cf-beacon="{}"></script>\n';
-        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + shell + beacon + "</body></html>");
+        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + titled(path) + beacon + "</body></html>");
       }
       if (fault === "links" && path === "/examples/feed") return res.writeHead(302, { location: "/" }).end();
       if (fault === "links" && path === "/examples/operator") return res.writeHead(410).end();
-      let page = shell;
+      let page = titled(path === "/examples/cash" && fault === "title" ? "/" : path);
+      if (path === "/examples/cash" && fault === "title") fault = "none";
       if (path === "/examples/cash" && fault === "links") page = shell.replace("studio.js", "old.js");
       if (path === "/examples/cash" && fault === "prefix") page = "<html><body>Wrong app</body></html>" + shell;
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page + "<script></script></body></html>");
@@ -434,7 +436,10 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       files.set("/assets/studio.js", "");
       expect(await failures()).toMatchObject([{ url: server.url + "/", status: 200, error: "Invalid download at /assets/studio.js" }]);
       files.set("/assets/studio.js", "import './ui.js'");
-      fs.writeFileSync(path.join(dist, "index.html"), shell + "</body></html>");
+      fs.mkdirSync(path.join(dist, "examples"));
+      for (const page of ["/", "/examples/cash", "/examples/feed", "/examples/operator"]) {
+        fs.writeFileSync(path.join(dist, page === "/" ? "index.html" : `${page}.html`), titled(page) + "</body></html>");
+      }
       fs.mkdirSync(path.join(dist, "assets"));
       for (const [file, body] of files) fs.writeFileSync(path.join(dist, file), body);
       const checkBuild = () => execCli(["deploy", "--verify", "--url", server.url, "--dist", dist, "--json"], dist);
@@ -487,6 +492,11 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(verified.data.receipt.probes.filter(item => item.attempts === 2).map(item => new URL(item.url).pathname).sort()).toEqual([
         "/", "/examples/cash", "/examples/feed", "/examples/operator",
       ]);
+      for (const [check, attempts] of [[verify, 1], [checkBuild, 2]] as const) {
+        fault = "title";
+        const { data } = Schema.decodeUnknownSync(success)((await check()).json);
+        expect(data.receipt.probes.find(item => item.url === server.url + "/examples/cash")).toMatchObject({ ok: true, attempts });
+      }
       fault = "home";
       expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/", status: 200, attempts: 1 }]);
       fault = "none";

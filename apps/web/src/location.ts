@@ -98,6 +98,8 @@ function read(): Entry {
 
 function publish(next: Entry) {
   here = next
+  const served = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')
+  if (served && URL.parse(served.href)?.pathname !== window.location.pathname) served.remove()
   for (const listener of [...listeners]) listener()
 }
 

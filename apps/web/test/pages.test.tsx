@@ -288,6 +288,12 @@ it(`Work as a team: every page of the site's own opens under its own title, and 
       await page.close()
     }
   }
+  for (const path of ["/showcase/missing.jpg", "/tidewater/setup.php", "/tidewater/v1.0-beta"]) {
+    const file = open(path)
+    await file.shows("Not found")
+    assert.strictEqual(here(), path)
+    await file.close()
+  }
   const project = open("/tidewater/harbor")
   await project.lands("/tidewater/harbor/chat")
 }, journey)
