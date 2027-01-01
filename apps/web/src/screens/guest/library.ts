@@ -98,9 +98,10 @@ const stopWords = new Set([
   "an", "as", "at", "be", "by", "do", "if", "in", "is", "it", "me", "my", "of", "on", "or", "so", "to", "we",
   "and", "are", "can", "does", "for", "from", "happens", "how", "into", "out", "that", "the", "they", "what", "when", "with",
 ])
+const words = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/g) ?? []
 const terms = (text: string) =>
   new Set(
-    (text.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+    words(text)
       .filter((t) => t.length >= 2 && !stopWords.has(t))
       .map((t) => (t.length > 4 ? t.replace(/(?:ing|ed|s)$/, "") : t)),
   )
@@ -315,18 +316,26 @@ export function library(value: unknown, id: Project) {
       .slice((current?.line ?? 1) - 1, until ? until - 1 : undefined)
       .join("\n")
   }
-  function matches(q: string) {
-    const keys = [...terms(q)]
-    if (!keys.length) return []
-    const score = (s: string) => {
-      const words = terms(s)
-      return keys.reduce((n, k) => n + Number(words.has(k)), 0)
-    }
-    return stories
+  const rankedStories = (score: (s: string) => number) =>
+    stories
       .map(({ d, h }) => ({ d, h, rank: score(h.title) * 10 + score(title(d)) * 4 + score(d.path.replace(/\.md$/, "")) }))
       .filter((e) => e.rank)
       .sort((a, b) => b.rank - a.rank)
       .slice(0, 4)
+
+  function matches(q: string) {
+    const keys = [...terms(q)]
+    if (!keys.length) return []
+    const direct = rankedStories((s) => {
+      const indexed = terms(s)
+      return keys.reduce((n, k) => n + Number(indexed.has(k)), 0)
+    })
+    if (direct.length) return direct
+
+    const [word, second] = words(q)
+    if (!word || second || !/^[a-z]+[b-df-hj-np-tv-z]y$/.test(word)) return direct
+    const plural = word.slice(0, -1) + "ies"
+    return rankedStories((s) => Number(words(s).includes(plural)))
   }
   const partURL = (p: Part, story: string) => {
     const path = item.id === "cash" && p.package.endsWith("/frontend") ? "states" : "components"

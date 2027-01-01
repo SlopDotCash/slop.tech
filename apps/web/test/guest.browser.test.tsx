@@ -149,6 +149,7 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         await visit("#design/app/5", "article ")
         await search("PR", "#plan/file/spec%2Fapp%2Fmaintainer%2Fpr.md/9")
       }
+      if (project === "feed") await search("reply", "#plan/file/spec%2Fsocial%2Fposts.md/165")
       await search(term, story)
       await visit(project === "operator" ? "#chat" : "#design", "nav ")
       if (project === "feed") {
