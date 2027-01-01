@@ -96,7 +96,7 @@ export interface MemoryRouteStore extends RouteStore {
 
 /** @throws {never} */
 export function customDomainKey(hostname: string): string {
-  return `domain:${hostname.toLowerCase()}`
+  return `domain:${hostname.trim().toLowerCase().replace(/\.$/, "")}`
 }
 
 /** @throws {never} */
