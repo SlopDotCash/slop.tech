@@ -134,9 +134,9 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   }
   if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return undefined
   const rec = obj as Record<string, unknown>
-  if (typeof rec.orgId !== "string" || rec.orgId === "") return undefined
-  if (typeof rec.projectId !== "string" || rec.projectId === "") return undefined
-  if (typeof rec.scriptName !== "string" || rec.scriptName === "") return undefined
+  if (typeof rec.orgId !== "string" || !rec.orgId.trim()) return undefined
+  if (typeof rec.projectId !== "string" || !rec.projectId.trim()) return undefined
+  if (typeof rec.scriptName !== "string" || !rec.scriptName.trim()) return undefined
   if (!isRouteEnv(rec.env) || !isRouteStatus(rec.status)) return undefined
   if (rec.schedules !== undefined && !isSchedules(rec.schedules)) return undefined
   if (rec.sessionCookie !== undefined && !isAppCookie(rec.sessionCookie)) return undefined
