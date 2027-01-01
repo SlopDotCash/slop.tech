@@ -104,7 +104,7 @@ async function registerDevice(endpoint: string, computerName: string, fetcher: F
   });
   const registration = asRecord(parseJson(await response.text()));
   const clientId = asString(registration?.client_id);
-  if (!response.ok || !clientId) throw new Error(`Device registration failed (HTTP ${response.status}).`);
+  if (!response.ok || !clientId?.trim()) throw new Error(`Device registration failed (HTTP ${response.status}).`);
   return clientId;
 }
 
