@@ -26,6 +26,7 @@ export function configureBuildsWebhookSecrets(secrets: Readonly<Record<string, s
   for (const vendor of ["runners", "devices"] as const) {
     const value = validSecretValue(secrets[BUILDS_WEBHOOK_SECRET_ENV[vendor]]);
     if (value !== undefined) configuredWebhookSecrets.set(vendor, value);
+    else configuredWebhookSecrets.delete(vendor);
   }
 }
 
