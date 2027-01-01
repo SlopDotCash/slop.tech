@@ -18,7 +18,8 @@ export function uriPart(value: string | number | boolean): string {
 
 /** @throws {never} */
 export function repeatText(text: string, count: number): string {
-  return text.repeat(count)
+  if (!Number.isFinite(count) || count <= 0) return ""
+  return text.repeat(Math.floor(count))
 }
 
 /** @throws {never} */
