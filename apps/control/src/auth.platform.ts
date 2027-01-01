@@ -115,13 +115,16 @@ export function bearerOrBasicToken(authorization: string | undefined): string | 
 export function cookieValue(cookieHeader: string | undefined, name: string): string | undefined {
   if (cookieHeader === undefined || cookieHeader === "") return undefined;
   for (const part of cookieHeader.split(";")) {
-    const [k = "", ...rest] = part.trim().split("=");
-    if (k === name) {
-      try {
-        return decodeURIComponent(rest.join("="));
-      } catch {
-        return rest.join("=");
-      }
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    let raw = part.slice(eq + 1).trim();
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) raw = raw.slice(1, -1);
+    if (raw === "") continue;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
     }
   }
   return undefined;
