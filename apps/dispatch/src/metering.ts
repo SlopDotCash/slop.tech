@@ -112,9 +112,10 @@ export function logLevelForStatus(status: number): "info" | "warn" | "error" {
 
 /** @throws {never} */
 export function buildLogEntry(event: UsageEvent, message?: string): LogEntry {
+  const timestamp = Number.isFinite(event.timestamp) ? event.timestamp : 0
   return {
-    timestamp: event.timestamp,
-    expiresAt: event.timestamp + LOG_RETENTION_MS,
+    timestamp,
+    expiresAt: timestamp + LOG_RETENTION_MS,
     level: logLevelForStatus(event.status),
     orgId: event.orgId,
     projectId: event.projectId,
