@@ -106,6 +106,13 @@ export function extractHostsFromCommand(cmd: ReadonlyArray<string>, extraTargets
     if (h !== "") found.add(h);
     match = ipv4Pattern.exec(joined);
   }
+  const bareNumericPattern = /\b(?:curl|wget|nc|ncat|ssh|scp|ftp|telnet)\b[^\n;|&]*?(?:\s|@)(0x[0-9a-f]+|\d{6,})(?::\d+)?(?:\/|\s|$)/gi;
+  match = bareNumericPattern.exec(joined);
+  while (match !== null) {
+    const h = normalizeHost(match[1] ?? "");
+    if (h !== "") found.add(h);
+    match = bareNumericPattern.exec(joined);
+  }
   const localRefPattern = /\b(localhost|metadata\.google\.internal)\b/gi;
   match = localRefPattern.exec(joined);
   while (match !== null) {
