@@ -55,8 +55,8 @@ export function escapeHtml(value: string): string {
 /** @throws {never} */
 export function isPreviewExpired(route: RouteRecord, nowMs: number): boolean {
   if (route.env !== "preview") return false
-  if (route.expiresAt !== undefined) return nowMs >= route.expiresAt
-  if (route.deployedAt !== undefined) return nowMs >= route.deployedAt + PREVIEW_TTL_MS
+  if (route.expiresAt !== undefined) return !Number.isFinite(route.expiresAt) || nowMs >= route.expiresAt
+  if (route.deployedAt !== undefined) return !Number.isFinite(route.deployedAt) || nowMs >= route.deployedAt + PREVIEW_TTL_MS
   return false
 }
 
