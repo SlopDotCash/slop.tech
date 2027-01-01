@@ -83,7 +83,7 @@ export function loadSession(
     const rec = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
     const controlUrl = asString(rec?.controlUrl);
     const accessToken = asString(rec?.accessToken);
-    if (!rec || !controlUrl || !accessToken) return undefined;
+    if (!rec || !controlUrl?.trim() || !accessToken?.trim()) return undefined;
     const user = asRecord(rec.user);
     const id = asString(user?.id);
     const computer = asRecord(rec.computer);
