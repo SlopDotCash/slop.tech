@@ -101,9 +101,8 @@ export async function verifyRunToken(
 /** @throws {never} */
 export function extractBearerToken(authorization: string | undefined): string | undefined {
   if (authorization === undefined || authorization === "") return undefined;
-  if (!authorization.toLowerCase().startsWith("bearer ")) return undefined;
-  const token = authorization.slice(7).trim();
-  return token === "" ? undefined : token;
+  const match = /^\s*bearer\s+(\S+)\s*$/i.exec(authorization);
+  return match?.[1];
 }
 
 export async function authorizeRunRequest(
