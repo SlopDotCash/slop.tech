@@ -39,9 +39,17 @@ export async function verifyTurnstile(config: TurnstileConfig, token: string, re
     if (!response.ok || parsed === undefined) {
       return { success: false, errorCodes: ["internal-error"] };
     }
+    const errorCodes = parsed["error-codes"];
+    if (
+      (errorCodes !== undefined &&
+        (!Array.isArray(errorCodes) || errorCodes.some((code) => typeof code !== "string"))) ||
+      (parsed.hostname !== undefined && typeof parsed.hostname !== "string")
+    ) {
+      return { success: false, errorCodes: ["internal-error"] };
+    }
     return {
       success: parsed.success === true,
-      errorCodes: parsed["error-codes"] ?? [],
+      errorCodes: errorCodes ?? [],
       hostname: parsed.hostname,
     };
   } catch {
