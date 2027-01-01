@@ -60,7 +60,18 @@ export function normalizeHost(raw: string): string {
 export function isRestrictedLocalOrMetadataHost(host: string): boolean {
   const h = host.toLowerCase();
   if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0.0.0.0") return true;
-  if (h.startsWith("127.") || h.startsWith("169.254.") || h.startsWith("10.") || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")) return true;
+  if (h.startsWith("127.") || h.startsWith("169.254.") || h.startsWith("10.") || h.startsWith("0.")) return true;
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+  if (h.includes(":")) {
+    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true;
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+    if (mapped) {
+      const hi = parseInt(mapped[1] ?? "0", 16);
+      const lo = parseInt(mapped[2] ?? "0", 16);
+      return isRestrictedLocalOrMetadataHost(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+    if (h.startsWith("::ffff:")) return isRestrictedLocalOrMetadataHost(h.slice(7));
+  }
   if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
   if (h.startsWith("192.168.")) return true;
   if (h === "metadata.google.internal" || h === "metadata") return true;
