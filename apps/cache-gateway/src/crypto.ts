@@ -27,6 +27,7 @@ export function base64UrlEncode(bytes: Uint8Array): string {
 }
 
 export function base64UrlDecode(text: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
   try {
     const normalized = text.replace(/-/g, "+").replace(/_/g, "/");
     const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - (normalized.length % 4));
@@ -35,7 +36,7 @@ export function base64UrlDecode(text: string): Uint8Array | null {
     for (let i = 0; i < binary.length; i += 1) {
       out[i] = binary.charCodeAt(i);
     }
-    return out;
+    return base64UrlEncode(out) === text ? out : null;
   } catch {
     return null;
   }
