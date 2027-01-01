@@ -190,6 +190,15 @@ export function validateAttachmentBatch(
         message: `${fileName} could not be attached.`,
       }
     }
+    if (seenIds.has(normalized.id)) {
+      return {
+        ok: false,
+        reason: "duplicate-file",
+        fileName,
+        message: `${fileName} is already attached.`,
+      }
+    }
+    seenIds.add(normalized.id)
     accepted.push(normalized)
     count += 1
     totalBytes += normalized.bytes
