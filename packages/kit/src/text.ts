@@ -12,7 +12,8 @@ export function jsonText(value: unknown, replacer?: (string | number)[] | null, 
 
 /** @throws {never} */
 export function uriPart(value: string | number | boolean): string {
-  return encodeURIComponent(value)
+  const text = String(value).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
+  return encodeURIComponent(text)
 }
 
 /** @throws {never} */
