@@ -61,8 +61,9 @@ export interface MemoryMeteringSink extends MeteringSink {
 
 /** @throws {never} */
 export function estimateCpuMs(durationMs: number, status: number, websocket: boolean): number {
-  if (websocket && status === 101) return Math.max(0.5, Math.min(durationMs, 2))
-  return Math.max(0.1, Math.round(durationMs * 0.25 * 100) / 100)
+  const duration = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0
+  if (websocket && status === 101) return Math.max(0.5, Math.min(duration, 2))
+  return Math.max(0.1, Math.round(duration * 0.25 * 100) / 100)
 }
 
 /** @throws {never} */
