@@ -169,11 +169,16 @@ export async function verifyOAuthBearerWithMcp(
     async (_verified, claims) => {
       const { sub, scope, client_id, azp, slop_grant: grantId } = claims;
       const clientId = client_id ?? azp;
-      if (typeof sub !== "string" || sub === "" || typeof scope !== "string" ||
-          typeof grantId !== "string" || !await authorized(sub, clientId, grantId)) return new Response("unauthorized", { status: 401 });
+      const scopes = typeof scope === "string"
+        ? new Set(scope.split(/\s+/).filter((entry) => entry !== ""))
+        : new Set<string>();
+      if (typeof sub !== "string" || sub.trim() === "" || typeof scope !== "string" ||
+          !scopes.has(requiredScope) ||
+          typeof grantId !== "string" || grantId.trim() === "" ||
+          !await authorized(sub, clientId, grantId)) return new Response("unauthorized", { status: 401 });
       resolved = {
         kind: "oauth", person: sub as PersonId, client: agentClientOf(clientId),
-        grantId: grantId as AgentGrantId, scopes: new Set(scope.split(" ")),
+        grantId: grantId as AgentGrantId, scopes,
       };
       return new Response("ok", { status: 200 });
     },
