@@ -7,4 +7,4 @@ export type ReservedSlug = (typeof reservedSlugs)[number]
 
 const reserved: ReadonlySet<string> = new Set(reservedSlugs)
 
-export const isReservedSlug = (slug: string): slug is ReservedSlug => reserved.has(slug)
+export const isReservedSlug = (slug: string): boolean => reserved.has(slug.trim().toLowerCase())
