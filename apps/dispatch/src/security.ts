@@ -37,8 +37,8 @@ const VIBECLOUD_AUTH_TOKEN_PREFIXES = ["vc_run_", "vc_staff_", "vc_rev_", "vcc1.
 /** @throws {never} */
 export function isVibeCloudAuthHeader(value: string): boolean {
   const trimmed = value.trim()
-  const lower = trimmed.toLowerCase()
-  const token = lower.startsWith("bearer ") ? trimmed.slice(7).trim() : trimmed
+  const bearer = /^bearer\s+/i.exec(trimmed)
+  const token = bearer ? trimmed.slice(bearer[0].length).trim() : trimmed
   return VIBECLOUD_AUTH_TOKEN_PREFIXES.some((prefix) => token.startsWith(prefix))
 }
 
