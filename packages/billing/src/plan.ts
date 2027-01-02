@@ -6,8 +6,10 @@ import { WorkspaceOffer } from "./offers.ts"
 
 export const PaymentPortalUrl = Schema.String.check(Schema.makeFilter((href) => {
   const url = URL.parse(href)
-  if (!url || url.origin !== "https://billing.stripe.com" || url.username || url.password) return false
-  return url.pathname === "/p/session" ? !!url.searchParams.get("secret")?.trim() : /^\/p\/session\/[^/]+/.test(url.pathname)
+  if (!url || url.origin !== "https://billing.stripe.com" || url.username || url.password || url.hash) return false
+  return url.pathname === "/p/session"
+    ? url.searchParams.getAll("secret").length === 1 && !!url.searchParams.get("secret")?.trim()
+    : /^\/p\/session\/[^/]+$/.test(url.pathname)
 }))
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
