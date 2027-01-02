@@ -134,9 +134,9 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   }
   if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return undefined
   const rec = obj as Record<string, unknown>
-  if (typeof rec.orgId !== "string" || rec.orgId === "") return undefined
-  if (typeof rec.projectId !== "string" || rec.projectId === "") return undefined
-  if (typeof rec.scriptName !== "string" || rec.scriptName === "") return undefined
+  if (typeof rec.orgId !== "string" || !rec.orgId.trim()) return undefined
+  if (typeof rec.projectId !== "string" || !rec.projectId.trim()) return undefined
+  if (typeof rec.scriptName !== "string" || !rec.scriptName.trim()) return undefined
   if (!isRouteEnv(rec.env) || !isRouteStatus(rec.status)) return undefined
   if (rec.schedules !== undefined && !isSchedules(rec.schedules)) return undefined
   if (rec.sessionCookie !== undefined && !isAppCookie(rec.sessionCookie)) return undefined
@@ -147,8 +147,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   const limits: WorkerLimits | undefined = limitsRaw === undefined
     ? undefined
     : {
-        ...(typeof limitsRaw.cpuMs === "number" ? { cpuMs: limitsRaw.cpuMs } : {}),
-        ...(typeof limitsRaw.subRequests === "number" ? { subRequests: limitsRaw.subRequests } : {}),
+        ...(typeof limitsRaw.cpuMs === "number" && Number.isFinite(limitsRaw.cpuMs) && limitsRaw.cpuMs >= 0 ? { cpuMs: limitsRaw.cpuMs } : {}),
+        ...(typeof limitsRaw.subRequests === "number" && Number.isFinite(limitsRaw.subRequests) && limitsRaw.subRequests >= 0 ? { subRequests: limitsRaw.subRequests } : {}),
       }
   return {
     orgId: rec.orgId,
@@ -161,8 +161,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
     env: rec.env,
     status: rec.status,
     ...(typeof rec.threadId === "string" ? { threadId: rec.threadId } : {}),
-    ...(typeof rec.deployedAt === "number" ? { deployedAt: rec.deployedAt } : {}),
-    ...(typeof rec.expiresAt === "number" ? { expiresAt: rec.expiresAt } : {}),
+    ...(typeof rec.deployedAt === "number" && Number.isFinite(rec.deployedAt) ? { deployedAt: rec.deployedAt } : {}),
+    ...(typeof rec.expiresAt === "number" && Number.isFinite(rec.expiresAt) ? { expiresAt: rec.expiresAt } : {}),
     ...(typeof rec.customHostname === "string" ? { customHostname: rec.customHostname } : {}),
     ...(limits !== undefined ? { limits } : {}),
   }
