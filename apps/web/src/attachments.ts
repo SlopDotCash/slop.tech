@@ -56,6 +56,7 @@ export type AttachmentRejectionReason =
   | "file-too-large"
   | "too-many-files"
   | "total-size-exceeded"
+  | "duplicate-file"
   | "read-failed"
 
 export type AttachmentValidationResult =
@@ -133,6 +134,7 @@ export function validateAttachmentBatch(
 ): AttachmentValidationResult {
   let count = existing.length
   let totalBytes = existing.reduce((sum, item) => sum + item.bytes, 0)
+  const seenIds = new Set(existing.map((item) => item.id))
   const accepted: Array<PromptAttachment> = []
   for (let i = 0; i < incoming.length; i += 1) {
     const raw = incoming[i]
@@ -188,6 +190,15 @@ export function validateAttachmentBatch(
         message: `${fileName} could not be attached.`,
       }
     }
+    if (seenIds.has(normalized.id)) {
+      return {
+        ok: false,
+        reason: "duplicate-file",
+        fileName,
+        message: `${fileName} is already attached.`,
+      }
+    }
+    seenIds.add(normalized.id)
     accepted.push(normalized)
     count += 1
     totalBytes += normalized.bytes
