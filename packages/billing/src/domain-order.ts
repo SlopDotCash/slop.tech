@@ -9,7 +9,7 @@ const OrderId = Schema.String.check(Schema.makeFilter((id) => ids.parse("IdemKey
 export const QuoteDomainInput = Schema.Struct({ org: Schema.String, project: Project, hostname: Name })
 export const Target = Schema.Struct({ ...QuoteDomainInput.fields, orderId: OrderId })
 export const QuoteJob = Schema.Struct({ ...Target.fields, sandbox: Schema.Boolean })
-const Price = Schema.Struct({ registrationCents: Cents, renewalCents: Cents, expiresAt: Schema.Int })
+const Price = Schema.Struct({ registrationCents: Cents, renewalCents: Cents, expiresAt: Schema.Int.check(Schema.isGreaterThan(0)) })
 export const Offer = Schema.Struct({ ...QuoteJob.fields, ...Price.fields })
 const Credits = Schema.Int.check(Schema.isGreaterThan(0))
 export const BuyDomainInput = Schema.Struct({ ...Offer.fields, acceptedTerms: Schema.Literal(true), holdCredits: Schema.optional(Credits) })
