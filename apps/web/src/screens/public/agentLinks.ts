@@ -11,7 +11,8 @@ const CURSOR_URL_LIMIT = 10_000
 export const productionAgentOrigin = "https://slop.tech"
 
 export const trustedAgentOrigin = (origin: string) => {
-  const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)
+  const localMatch = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/.exec(origin)
+  const local = localMatch !== null && (localMatch[2] === undefined || (Number(localMatch[2]) >= 1 && Number(localMatch[2]) <= 65535))
   return local || origin === productionAgentOrigin || origin === "https://staging.slop.tech" ? origin : undefined
 }
 
