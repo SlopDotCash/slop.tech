@@ -14,6 +14,7 @@ import {
   generateEd25519KeyPair,
   mintCacheToken,
   sha256Hex,
+  verifyCacheToken,
   type CacheEntryRecord,
   type CacheGatewayEnv,
   type D1DatabaseLike,
@@ -128,6 +129,17 @@ async function readAtExpiry(env: CacheGatewayEnv, token: string, record: CacheEn
 }
 
 describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses")`, () => {
+  it(`rejects blank signing secrets and empty org identities in cache tokens (spec/cache/index.md, "Story: Keep my cache mine")`, async () => {
+    await expect(mintCacheToken("   ", { kind: "org", orgId: "org-a" })).rejects.toThrow("Missing cache token signing material");
+    const valid = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "org-a" });
+    expect(await verifyCacheToken("   ", valid, Date.now())).toBeNull();
+    const emptyOrg = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "" });
+    expect(await verifyCacheToken(AUTH_SECRET, emptyOrg, Date.now())).toBeNull();
+    const blankOrgRun = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "  ", projectId: "proj-1", trusted: false });
+    expect(await verifyCacheToken(AUTH_SECRET, blankOrgRun, Date.now())).toBeNull();
+    expect(await verifyCacheToken(AUTH_SECRET, valid, Date.now())).toMatchObject({ kind: "org", orgId: "org-a" });
+  });
+
   it(`verifies SHA-256 integrity on upload and download and refuses duplicate writes (spec/cache/index.md, "A cached entry's content always matches the hash recorded when it was written")`, async () => {
     const fx = await makeFixture();
     const runToken = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-1", trusted: false });
