@@ -33,12 +33,13 @@ export function toBase64Url(bytes: Uint8Array): string {
 
 /** @throws {never} */
 export function fromBase64Url(text: string): Uint8Array | undefined {
+  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return undefined;
   try {
     const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4);
     const binary = atob(padded);
     const out = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-    return out;
+    return toBase64Url(out) === text ? out : undefined;
   } catch {
     return undefined;
   }
