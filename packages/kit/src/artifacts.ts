@@ -36,7 +36,7 @@ export function publicGitHubRepo(value: string): string | undefined {
   const match = /^(?:https:\/\/github\.com\/)?([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]{1,104})\/?$/i.exec(value.trim());
   const owner = match?.[1];
   const name = match?.[2]?.replace(/\.git$/i, "");
-  if (!owner || !name || name.length > 100 || /^\.+$|\.git$/i.test(name)) return undefined;
+  if (!owner || owner.includes("--") || !name || name.length > 100 || /^\.+$|\.git$/i.test(name)) return undefined;
   return `https://github.com/${owner}/${name}`;
 }
 
