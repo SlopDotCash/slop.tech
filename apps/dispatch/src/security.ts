@@ -120,8 +120,12 @@ export function sanitizeForwardRequest(request: Request, verifiedHost: string, e
 
 /** @throws {never} */
 export function sessionRequestAllowed(request: Request, host: string): boolean {
-  const origin = "https://" + host
-  const from = request.headers.get("origin")
+  const origin = "https://" + host.trim().toLowerCase()
+  const rawFrom = request.headers.get("origin")
+  let from: string | null = rawFrom
+  if (rawFrom !== null) {
+    try { from = new URL(rawFrom).origin } catch { return false }
+  }
   const site = request.headers.get("sec-fetch-site")
   if (new URL(request.url).origin !== origin || (from !== null && from !== origin)) return false
   if (request.method === "GET" || request.method === "HEAD") return true
