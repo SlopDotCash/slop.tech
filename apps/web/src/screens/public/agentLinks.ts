@@ -18,7 +18,7 @@ export const trustedAgentOrigin = (origin: string) => {
 const encodeLinkValue = (value: string): string => encodeURIComponent(value.replace(/[\ud800-\udfff]/gu, "\ufffd"))
 
 const grokBuildUrl = (prompt: string): string => {
-  const url = `cursor://anysphere.cursor-deeplink/prompt?text=${encodeURIComponent(encodeLinkValue(prompt))}`
+  const url = `cursor://anysphere.cursor-deeplink/prompt?text=${encodeLinkValue(prompt)}`
   return url.length <= CURSOR_URL_LIMIT ? url : "cursor://anysphere.cursor-deeplink/prompt"
 }
 
