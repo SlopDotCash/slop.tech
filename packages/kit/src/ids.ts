@@ -8,7 +8,7 @@ const prefixes: Readonly<Record<string, string>> = {
 }
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-const ulidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/
+const ulidPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
 
 /** @throws {never} */
 function ulid(): string {
