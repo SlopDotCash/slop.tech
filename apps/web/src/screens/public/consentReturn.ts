@@ -45,7 +45,7 @@ export function readConsent(query: string, resource: string, person: PersonId): 
   if (!clientId || !callback || !scopes || !unique(params, "ba_param") || !params.get("sig") || params.has("claims") ||
     params.has("max_age") || (prompt !== null && prompt.split(" ").some((token) => token !== "login" && token !== "consent")) ||
     params.get("resource") !== resource || params.get("response_type") !== "code" ||
-    params.get("code_challenge_method") !== "S256" || !params.get("code_challenge")) return undefined
+    params.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(params.get("code_challenge") ?? "")) return undefined
   if (callback.protocol !== "https:" && !(callback.protocol === "http:" && loopback.has(callback.hostname))) return undefined
   if (callback.username || callback.password || callback.href.includes("#") || !unique(callback.searchParams) ||
     responseFields.some((key) => callback.searchParams.has(key))) return undefined
