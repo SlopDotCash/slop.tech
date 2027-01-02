@@ -96,17 +96,17 @@ export interface MemoryRouteStore extends RouteStore {
 
 /** @throws {never} */
 export function customDomainKey(hostname: string): string {
-  return `domain:${hostname.toLowerCase()}`
+  return `domain:${hostname.trim().toLowerCase().replace(/\.$/, "")}`
 }
 
 /** @throws {never} */
 export function previewRouteKey(orgSlug: string, projectSlug: string, threadId: string): string {
-  return `preview:${orgSlug.toLowerCase()}--${projectSlug.toLowerCase()}--t${threadId.toLowerCase()}`
+  return `preview:${orgSlug.trim().toLowerCase()}--${projectSlug.trim().toLowerCase()}--t${threadId.trim().toLowerCase()}`
 }
 
 /** @throws {never} */
 export function productionRouteKey(orgSlug: string, projectSlug: string): string {
-  return `prod:${orgSlug.toLowerCase()}--${projectSlug.toLowerCase()}`
+  return `prod:${orgSlug.trim().toLowerCase()}--${projectSlug.trim().toLowerCase()}`
 }
 
 /** @throws {never} */
