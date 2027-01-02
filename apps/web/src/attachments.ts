@@ -97,10 +97,11 @@ export function attachmentPreviewSrc(attachment: PromptAttachment): string | und
   if (attachment.kind !== "Image") return undefined
   const raw = attachment.content?.trim()
   if (!raw) return undefined
-  if (raw.startsWith("data:")) return raw
+  if (raw.startsWith("data:")) return /^data:image\//i.test(raw) ? raw : undefined
   if (attachment.mimeType === "image/svg+xml" && attachment.encoding !== "base64") {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw)}`
   }
+  if (attachment.encoding === "utf8") return undefined
   return `data:${attachment.mimeType};base64,${raw}`
 }
 
