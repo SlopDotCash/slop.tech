@@ -314,6 +314,7 @@ export function startReturn(route: Route): StartReturn | undefined {
   const orgs = route.query.getAll("org")
   const org = ids.parse("OrgId", orgs[0])
   if (orgs.length > 1 || (orgs.length > 0 && !org)) return undefined
+  if (["mode", "step", "agent"].some((field) => route.query.getAll(field).length > 1)) return undefined
   const modes = route.query.getAll("mode")
   const mode = modes.length === 1 && modes[0] === "in" ? "in" : undefined
   const offer = requestedOffer(route.query)
