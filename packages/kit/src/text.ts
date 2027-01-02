@@ -3,22 +3,29 @@ import { HttpServerResponse } from "effect/http"
 
 /** @throws {never} */
 export function jsonText(value: unknown, replacer?: (string | number)[] | null, space?: string | number): string {
-  return JSON.stringify(value, replacer, space)
+  try {
+    return JSON.stringify(value, replacer, space) ?? "null"
+  } catch {
+    return "null"
+  }
 }
 
 /** @throws {never} */
 export function uriPart(value: string | number | boolean): string {
-  return encodeURIComponent(value)
+  const text = String(value).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
+  return encodeURIComponent(text)
 }
 
 /** @throws {never} */
 export function repeatText(text: string, count: number): string {
-  return text.repeat(count)
+  if (!Number.isFinite(count) || count <= 0) return ""
+  return text.repeat(Math.floor(count))
 }
 
 /** @throws {never} */
 export function fixed(value: number, digits: number): string {
-  return value.toFixed(digits)
+  const places = Number.isFinite(digits) ? Math.min(100, Math.max(0, Math.trunc(digits))) : 0
+  return value.toFixed(places)
 }
 
 /** @throws {never} */
