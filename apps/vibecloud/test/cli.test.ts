@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { checkpointId, checksRunKey, ids } from "@vc/kit";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONTROL_URL, loadSession, runGit, runInContainer, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
+import { connectAgents, DEFAULT_CONTROL_URL, loadSession, runGit, runInContainer, runVibecloudCli, saveSession, sessionFilePath } from "../src/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -359,6 +359,19 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
     fs.writeFileSync(path.join(dir, ".mcp.json"), malformed);
     expect((await execCli(["connect", "claude"], { cwd: dir })).code).toBe(1);
     expect(fs.readFileSync(path.join(dir, ".mcp.json"), "utf8")).toBe(malformed);
+
+    const checkout = makeTempDir("connect-crlf");
+    const connect = (controlUrl: string) => connectAgents({ agents: ["codex"], dir: checkout, controlUrl });
+    const files = connect(DEFAULT_CONTROL_URL).files.map(({ path }) => ({
+      path, contents: fs.readFileSync(path, "utf8").replaceAll("\n", "\r\n"),
+    }));
+    for (const file of files) fs.writeFileSync(file.path, file.contents);
+    expect(connect(DEFAULT_CONTROL_URL).files.every((file) => !file.changed)).toBe(true);
+    const staging = "https://staging.slop.tech";
+    connect(staging);
+    for (const file of files) {
+      expect(fs.readFileSync(file.path, "utf8")).toBe(file.contents.replaceAll(DEFAULT_CONTROL_URL, staging));
+    }
   });
 
   it(`login, whoami, pair, unpair, and logout run OAuth device code flow with 0o600 session storage (spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {

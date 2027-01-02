@@ -1,3 +1,4 @@
+// spec/handoff/index.md, "Story: Connect the agent I already use"
 import { hash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -64,9 +65,14 @@ function hasCodexConflict(text: string): boolean {
   return false;
 }
 
+function lineEnding(existing: string | undefined): string {
+  return existing?.includes("\r\n") ? "\r\n" : "\n";
+}
+
 function upsertMarkedBlock(existing: string | undefined, startMarker: string, endMarker: string, blockBody: string): string {
-  const fullBlock = `${startMarker}\n${blockBody.trimEnd()}\n${endMarker}`;
-  if (existing === undefined || existing === "") return `${fullBlock}\n`;
+  const eol = lineEnding(existing);
+  const fullBlock = `${startMarker}\n${blockBody.trimEnd()}\n${endMarker}`.replaceAll("\n", eol);
+  if (existing === undefined || existing === "") return fullBlock + eol;
   const startIdx = existing.indexOf(startMarker);
   const endIdx = existing.indexOf(endMarker);
   const marked = startIdx !== -1 || endIdx !== -1;
@@ -79,7 +85,7 @@ function upsertMarkedBlock(existing: string | undefined, startMarker: string, en
     const conflict = new Error("Review the existing [mcp_servers.slop] entry in .codex/config.toml before configuring Slop.");
     if (hasCodexConflict(before + after)) throw conflict;
     if (marked) {
-      const previous = existing.slice(startIdx + startMarker.length, endIdx);
+      const previous = existing.slice(startIdx + startMarker.length, endIdx).replaceAll("\r\n", "\n");
       if (previous.startsWith(`\n${blockBody}\n`)) return existing;
       const oldUrl = /^url = "([^"]+)"$/m.exec(previous)?.[1];
       const following = after.split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("#"));
@@ -87,8 +93,8 @@ function upsertMarkedBlock(existing: string | undefined, startMarker: string, en
     }
   }
   if (marked) return before + fullBlock + after;
-  const sep = existing.endsWith("\n") ? "\n" : "\n\n";
-  return `${existing}${sep}${fullBlock}\n`;
+  const sep = existing.endsWith("\n") ? eol : eol + eol;
+  return `${existing}${sep}${fullBlock}${eol}`;
 }
 
 function renderCodexBlock(mcpUrl: string): string {
@@ -122,8 +128,9 @@ function renderSkill(controlUrl: string): string {
 
 const legacySkillAtSlopTech = "f14db28e38a0b19fd9a97725b8d0c010e81557d246986f64b46182d8ba3078a4";
 
-function managedSkillUrl(skill: string | undefined): string | undefined {
-  if (skill === undefined) return undefined;
+function managedSkillUrl(existing: string | undefined): string | undefined {
+  if (existing === undefined) return undefined;
+  const skill = existing.replaceAll("\r\n", "\n");
   const origin = /^Slop MCP endpoint: (.+)\/mcp$/m.exec(skill)?.[1];
   if (origin && skill === renderSkill(origin)) return `${origin}/mcp`;
   const legacy = /^- Control URL: `([^`]+)`$/m.exec(skill)?.[1];
@@ -179,7 +186,7 @@ export function connectAgents(options: {
   }
 
   const instructions = renderAgentInstructions(controlUrl, mcpUrl);
-  const nextSkill = renderSkill(controlUrl);
+  const nextSkill = renderSkill(controlUrl).replaceAll("\n", lineEnding(prevSkill));
   writes.push({ path: skillPath, kind: "skill", changed: prevSkill !== nextSkill, content: nextSkill });
 
   const agentsMdPath = path.join(dir, "AGENTS.md");
