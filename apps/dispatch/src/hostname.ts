@@ -79,7 +79,8 @@ export function parseDispatchHost(rawHost: string, domains: DispatchDomains = DE
   const previewDomain = domains.previewDomain.trim().toLowerCase()
   const prodDomain = domains.prodDomain.trim().toLowerCase()
 
-  if (domains.exactHost !== undefined && host === domains.exactHost) {
+  const exact = domains.exactHost === undefined ? undefined : normalizeHost(domains.exactHost)
+  if (exact?.ok && host === exact.host) {
     return { kind: "custom", host }
   }
 
