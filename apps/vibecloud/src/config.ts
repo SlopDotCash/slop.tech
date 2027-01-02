@@ -142,11 +142,18 @@ export function allowedGitHosts(session: SessionData): ReadonlySet<string> {
   const controlHost = hostKeyOf(session.controlUrl);
   if (controlHost !== undefined) {
     hosts.add(controlHost);
-    hosts.add(`git.${controlHost}`);
+    hosts.add(`git.${controlHost.replace(/:\d+$/, "")}`);
   }
   for (const extra of session.gitHosts ?? []) {
     const trimmed = extra.trim().toLowerCase();
-    if (trimmed !== "") hosts.add(trimmed);
+    if (trimmed === "") continue;
+    try {
+      const parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+      if (host !== "") hosts.add(host);
+    } catch {
+      // Ignore malformed saved entries instead of allowing a non-host string.
+    }
   }
   return hosts;
 }
